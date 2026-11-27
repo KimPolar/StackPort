@@ -5,19 +5,20 @@ import {
   BackupPlanDialog, backupRunStatus, backupRunTrigger, formatBackupSize, formatBackupTime, type BackupRun,
 } from "./BackupPlanDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
+import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import type { RedisProfile } from "./RedisProfileDialog";
 import { networkAddressText } from "./quickConnect";
 
 type HistoryEntry = BackupRun & {
-  engine: "SQLite" | "PostgreSQL" | "MySQL · MariaDB" | "Redis";
+  engine: "SQLite" | "PostgreSQL" | "MySQL · MariaDB" | "Redis" | "MongoDB";
   project_id: string; project_name: string; profile_id: string; profile_name: string; archived: boolean;
 };
 type HistoryProject = { id: string; name: string; archived: boolean };
 type Cursor = { started_at: number; rowid: number };
 type HistoryPage = { entries: HistoryEntry[]; projects: HistoryProject[]; next_before: Cursor | null };
 type SQLiteProfile = { id: string; name: string; path: string; environment: string };
-type PlanTarget = { projectId: string; profile: SQLiteProfile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile };
+type PlanTarget = { projectId: string; profile: SQLiteProfile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile };
 
 export type BackupHistoryViewProps = {
   displayPath: (path: string) => string;
@@ -101,6 +102,12 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
         if (!redis) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
         const { id, settings } = redis;
         setTarget({ projectId, redis, profile: { id, name: settings.name, environment: settings.environment, path: networkAddressText(settings) } });
+      } else if (entry.engine === "MongoDB") {
+        const profiles = await invoke<MongoProfile[]>("list_mongo_profiles", { projectId });
+        const mongo = profiles.find(profile => profile.id === entry.profile_id);
+        if (!mongo) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
+        const { id, settings } = mongo;
+        setTarget({ projectId, mongo, profile: { id, name: settings.name, environment: settings.environment, path: mongoAddress(settings.uri) } });
       } else {
         const profiles = await invoke<SQLiteProfile[]>("list_profiles", { projectId });
         const profile = profiles.find(item => item.id === entry.profile_id);
@@ -168,7 +175,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
         }}>이전 기록 더 보기</button>
       </div></div>
     </div>
-    {target && <BackupPlanDialog key={target.profile.id} profile={target.profile} postgres={target.postgres} mysql={target.mysql} redis={target.redis}
+    {target && <BackupPlanDialog key={target.profile.id} profile={target.profile} postgres={target.postgres} mysql={target.mysql} redis={target.redis} mongo={target.mongo}
       displayPath={displayPath} onClose={() => setTarget(null)} onFileBusy={onFileBusy}
       onOpenTunnels={() => onOpenTunnels(target.projectId)} />}
   </section>;

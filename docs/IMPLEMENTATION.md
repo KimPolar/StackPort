@@ -26,6 +26,10 @@ Windows 앱과 TLS MongoDB 8.0.38 독립 서버 및 단일 노드 복제 세트�
 
 데이터베이스 목록의 **백업**에서 일반 데이터베이스 전체 또는 일반 컬렉션 하나를 `mongodump` gzip 아카이브로 로컬에 저장합니다. 같은 버전의 `mongodump.exe`와 `mongorestore.exe`가 있는 MongoDB Database Tools 폴더를 선택합니다. Windows의 로컬 명명된 파이프로 도구에 연결 설정을 전달합니다. 앱은 아카이브의 네임스페이스별 레코드 수·체크섬과 파일 SHA-256을 검사한 뒤 새 파일로 저장합니다. 백업에는 oplog가 포함되지 않아 동시 쓰기가 있으면 컬렉션별 시점이 다를 수 있습니다. [MongoDB mongodump](https://www.mongodb.com/docs/database-tools/mongodump/)
 
+MongoDB 연결의 **백업 계획**에서 백업할 데이터베이스, 도구 폴더, 저장 위치와 일정을 정합니다. 앱이 실행 중일 때 검증된 `.archive.gz` 파일을 저장하고 실행 기록과 보존 만료일을 남깁니다. 사용자 이름을 지정한 연결은 Windows에 저장한 암호를 사용하고, 프로필을 수정하면 계획을 다시 검토해야 합니다. 계획 검증은 연결과 도구를 확인하고 `dbStats.dataSize`로 압축 전 원본 데이터 크기를 보여 줍니다. [MongoDB dbStats](https://www.mongodb.com/docs/manual/reference/command/dbstats/)
+
+`STACKPORT_MONGO_PLAN_ONLY=1`은 TLS·저장 암호, 예약과 즉시 실행, 파일 지문, 작업 기록, 별도 데이터베이스 복원과 프로필 변경을 검사합니다. `STACKPORT_MONGO_PLAN_NO_AUTH=1`은 격리된 인증 없는 서버의 계획 실행을 검사합니다.
+
 Windows의 MongoDB 연결 창에서 **연결 성공 후 Windows에 암호 저장**을 선택하면 접속에 성공한 뒤 현재 사용자의 자격 증명 관리자에 암호를 보관합니다. 연결 창과 백업·복원 화면에서 **저장한 암호 사용**을 선택할 수 있습니다. 각 작업에 설정된 `PROD` 확인과 서버 권한이 적용됩니다.
 
 컬렉션·뷰 관리를 허용한 연결에서는 **백업·복원**에서 아카이브에 담긴 일반 컬렉션 하나를 골라 새 이름으로 복원합니다. 아카이브와 대상 서버는 MongoDB 8.0 이상에서 주·부 버전이 같아야 하며, 설치된 도구는 아카이브를 생성한 도구와 같거나 더 최신이어야 합니다. 실행 전 원본과 대상의 버전·네임스페이스·문서 수·SHA-256을 검토합니다. `mongorestore`로 같은 데이터베이스의 임시 컬렉션에 복원한 뒤 문서 수와 컬렉션 UUID를 확인하고 새 이름으로 변경합니다. 대상 이름이 사용 중이면 서버가 이름 변경을 거절합니다. 복원이 중단된 뒤 임시 컬렉션이 남아 있으면 결과에 이름을 표시합니다. 운영 연결은 실행 시 `PROD`를 확인하고 백업·복원 결과를 작업 기록에 남깁니다. [MongoDB mongorestore](https://www.mongodb.com/docs/database-tools/mongorestore/) · [MongoDB renameCollection](https://www.mongodb.com/docs/manual/reference/command/renameCollection/)

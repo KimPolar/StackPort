@@ -1689,6 +1689,161 @@ async function verifyMongoCredentials(page, port, ca) {
   }
 }
 
+async function verifyMongoBackupPlans(page, port, ca, authenticated) {
+  assert.ok(toolsDirectory, 'Set STACKPORT_MONGO_TOOLS_BIN to verify MongoDB backups.');
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const project = await command('create_project', { name: 'MongoDB 예약 검증' });
+  const database = 'archive_data';
+  const settings = { name: '아카이브 예약', uri: `mongodb://localhost:${port}/visible?directConnection=true`,
+    username: authenticated ? 'archive_restorer' : null, auth_database: authenticated ? 'admin' : null,
+    environment: 'PROD', tls: true, ca_path: ca };
+  const create = input => command('create_mongo_profile', { projectId: project.id, input });
+  const profile = await create(settings);
+  const credential = { profileId: profile.id, revision: profile.revision };
+  const target = { profileId: profile.id, profileRevision: profile.revision, confirmation: 'PROD' };
+  const state = () => command('mongo_backup_plan', { profileId: profile.id });
+  const directory = path.join(root, '예약 백업');
+  fs.mkdirSync(directory);
+  const input = { directory, prefix: 'fixture', retention_days: 7, interval_minutes: null, next_at: null };
+  const save = { ...target, database, tools: toolsDirectory, input };
+  const artifact = run => {
+    assert.equal(run.status, 'succeeded', run.message);
+    assert.equal(run.engine, 'MongoDB');
+    assert.match(run.path, /\.archive\.gz$/u);
+    const contents = fs.readFileSync(run.path);
+    assert.deepEqual(contents.subarray(0, 2), Buffer.from([0x1f, 0x8b]));
+    assert.equal(run.size_bytes, contents.length);
+    assert.equal(run.artifact.sha256, createHash('sha256').update(contents).digest('hex'));
+    assert.ok(run.expires_at > run.finished_at);
+  };
+  await assert.rejects(command('save_mongo_backup_plan', { ...save, confirmation: '' }), /PROD/);
+  await assert.rejects(command('save_mongo_backup_plan', { ...save, database: 'admin' }), /일반 MongoDB 데이터베이스/);
+  if (!authenticated) {
+    const plan = (await command('save_mongo_backup_plan', save)).plan;
+    assert.equal(plan.mongo_database, database);
+    artifact(await command('run_mongo_backup_plan', { ...target, revision: plan.revision }));
+    return;
+  }
+
+  try {
+    await assert.rejects(command('save_mongo_backup_plan', save), /자격 증명/);
+    const login = await command('open_mongo', { ...credential, password: archiveSecret, rememberPassword: true, confirmation: 'PROD' });
+    assert.equal(login.database, 'visible');
+    assert.equal(login.credential_warning, null);
+    await command('close_mongo', { id: login.id });
+    assert.equal((await state()).plan, null);
+
+    await page.reload();
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+    await page.getByRole('button', { name: 'MongoDB 아카이브 예약 열기', exact: true }).click();
+    await page.getByRole('region', { name: 'MongoDB 작업 공간', exact: true }).getByRole('button', { name: '백업 계획', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'MongoDB 백업 계획', exact: true });
+    await dialog.getByLabel('백업 데이터베이스').fill(database);
+    await dialog.getByLabel('MongoDB Database Tools 폴더').fill(toolsDirectory);
+    await dialog.getByLabel('저장 폴더').fill(directory);
+    await dialog.getByLabel('파일 이름 규칙').fill('{prefix}-{engine}-{trigger}');
+    await dialog.getByRole('button', { name: '이름 미리보기' }).click();
+    await dialog.getByText(/mongo-backup-mongodb-scheduled.*\.archive\.gz/).waitFor();
+    await dialog.getByLabel('운영 백업 확인').fill('PROD');
+    await dialog.getByRole('button', { name: '용량 확인' }).click();
+    await dialog.getByText(/원본 크기.*사용 가능/).waitFor();
+    await dialog.getByRole('button', { name: '계획 검증' }).click();
+    const report = dialog.getByRole('region', { name: '백업 계획 검증 결과' });
+    await report.getByText(/archive_data 데이터베이스와 용량 정보를 확인했습니다/).waitFor();
+    await report.getByText(/mongodump와 mongorestore.*확인했습니다/).waitFor();
+    assert.deepEqual(fs.readdirSync(directory), []);
+
+    const first = await page.evaluate(() => {
+      const time = new Date(Date.now() + 8000);
+      return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+    });
+    await dialog.getByLabel('첫 실행 (이 장치 시각)', { exact: true }).fill(first);
+    await dialog.getByRole('button', { name: '계획 저장', exact: true }).click();
+    await dialog.getByText('백업 계획을 저장했습니다.', { exact: true }).waitFor();
+    await dialog.getByRole('region', { name: '백업 실행 이력' }).getByText(/^무결성 검사 통과 · 예약 실행/).waitFor({ timeout: 30000 });
+    const [run] = (await state()).runs;
+    assert.equal(run.scheduled_at, Date.parse(first) / 1000);
+    artifact(run);
+    await page.locator('#workspace-status').getByText('MongoDB 예약 백업 완료', { exact: true }).waitFor();
+    await command('verify_sqlite_backup_file', { profileId: profile.id, runId: run.id });
+
+    await dialog.getByRole('button', { name: '예약 중지', exact: true }).click();
+    await dialog.getByText('예약 실행을 중지했습니다.', { exact: true }).waitFor();
+    const paused = (await state()).plan;
+    assert.equal(paused.next_at, null);
+    assert.equal(paused.mongo_database, database);
+    const runManual = () => command('run_mongo_backup_plan', { ...target, revision: paused.revision });
+    artifact(await runManual());
+
+    const restore = await command('open_mongo', { ...credential, useSavedPassword: true, confirmation: 'PROD', allowNamespaces: true });
+    const request = () => command('prepare_query');
+    try {
+      const preview = await command('preview_mongo_restore', { id: restore.id, request: await request(),
+        input: { source: run.path, directory: toolsDirectory, database: 'schedule_copy', collection: null } });
+      assert.equal(preview.sha256, run.artifact.sha256);
+      assert.equal(preview.database_sources[0].name, database);
+      assert.equal(preview.database_sources[0].views, 2);
+      const copied = await command('apply_mongo_restore', { id: restore.id, request: await request(), token: preview.token,
+        sourceDatabase: database, sourceCollection: null, useSavedPassword: true, confirmation: 'PROD' });
+      const read = db => command('mongo_documents', { id: restore.id, database: db, collection: 'readings', query: { sort_field: '_id' } });
+      assert.deepEqual(await read(copied.database), await read(database));
+      assert.equal(copied.restored_database.collections, 4);
+    } finally {
+      await command('close_mongo', { id: restore.id });
+    }
+
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await page.getByRole('button', { name: '작업 기록', exact: true }).click();
+    await page.getByRole('button', { name: '백업 실행', exact: true }).click();
+    const row = page.getByRole('region', { name: '백업 실행 기록', exact: true }).getByRole('listitem')
+      .filter({ hasText: 'MongoDB 예약 검증 · MongoDB · 예약 실행' });
+    await row.getByRole('button', { name: '백업 계획 열기' }).click();
+    assert.equal(await dialog.getByLabel('백업 데이터베이스').inputValue(), database);
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await command('forget_mongo_password', credential);
+    const missing = await runManual();
+    assert.equal(missing.status, 'failed');
+    assert.match(missing.message, /저장된 MongoDB 암호/u);
+    await command('update_mongo_profile', { id: profile.id, revision: profile.revision, input: { ...settings, name: '변경된 연결' } });
+    assert.equal((await state()).plan.requires_review, true);
+    const files = fs.readdirSync(directory);
+    assert.equal(files.length, 2);
+    assert.ok(files.every(name => name.endsWith('.archive.gz')));
+  } finally {
+    await command('forget_mongo_password', credential).catch(() => {});
+  }
+
+  const sockets = new Set();
+  const blocked = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+  }).listen(0, '127.0.0.1');
+  let pending;
+  try {
+    await once(blocked, 'listening');
+    const unreachable = await create({ ...settings, name: '예약 백업 중단',
+      uri: `mongodb://127.0.0.1:${blocked.address().port}/archive_data?directConnection=true`,
+      username: null, auth_database: null, tls: false, ca_path: null });
+    const scope = { ...target, profileId: unreachable.id, profileRevision: unreachable.revision };
+    const plan = (await command('save_mongo_backup_plan', { ...save, ...scope })).plan;
+    const connected = once(blocked, 'connection');
+    pending = command('run_mongo_backup_plan', { ...scope, revision: plan.revision });
+    await connected;
+    const [active] = (await command('mongo_backup_plan', { profileId: scope.profileId })).runs;
+    assert.equal(active.can_cancel, true);
+    assert.equal(await command('cancel_backup_plan_run', { profileId: scope.profileId, runId: active.id }), true);
+    assert.equal((await pending).status, 'cancelled');
+    assert.equal(fs.readdirSync(directory).length, 2);
+  } finally {
+    const closed = once(blocked, 'close');
+    blocked.close();
+    for (const socket of sockets) socket.destroy();
+    await closed;
+    await pending?.catch(() => {});
+  }
+}
+
 async function main() {
   const port = await availablePort();
   const { ca, combined } = certificates();
@@ -1700,7 +1855,8 @@ async function main() {
     fs.writeFileSync(keyFile, randomBytes(756).toString('base64'), { mode: 0o600 });
     profileArgs.push('--replSet', 'stackport_fixture', '--keyFile', keyFile);
   }
-  const server = spawn(binary, ['--dbpath', db, '--bind_ip', '127.0.0.1', '--port', String(port), '--auth',
+  const noAuthPlan = process.env.STACKPORT_MONGO_PLAN_NO_AUTH === '1';
+  const server = spawn(binary, ['--dbpath', db, '--bind_ip', '127.0.0.1', '--port', String(port), noAuthPlan ? '--noauth' : '--auth',
     '--tlsMode', 'requireTLS', '--tlsCertificateKeyFile', combined, '--tlsCAFile', ca, '--tlsAllowConnectionsWithoutCertificates',
     '--logpath', log, ...profileArgs], { cwd: root, windowsHide: true, stdio: 'ignore' });
   let browser;
@@ -1715,6 +1871,11 @@ async function main() {
     assert.ok(listening, 'The isolated MongoDB server did not start.');
     run(python, [path.join(__dirname, 'mongo-fixture.py'), String(port), ca, ...(replica ? ['initialize_replica'] : [])]);
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
+    if (noAuthPlan || process.env.STACKPORT_MONGO_PLAN_ONLY === '1') {
+      await verifyMongoBackupPlans(browser.contexts()[0].pages()[0], port, ca, !noAuthPlan);
+      console.log(noAuthPlan ? 'MongoDB no-auth plan passed.' : 'MongoDB backup plan passed (TLS, saved credentials, scheduling, history, and isolated archive restore).');
+      return;
+    }
     if (process.env.STACKPORT_MONGO_CREDENTIAL_ONLY === '1') {
       await verifyMongoCredentials(browser.contexts()[0].pages()[0], port, ca);
       console.log('MongoDB Windows credential flow passed (TLS, fresh process, native backup and restore, profile revision and removal).');

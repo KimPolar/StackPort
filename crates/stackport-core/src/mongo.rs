@@ -17,9 +17,11 @@ mod profiles;
 mod query;
 mod restore;
 mod schema;
+mod schedule;
 mod tools;
 
 pub use backup::{MongoBackupInput, MongoBackupReport};
+pub(crate) use backup::check_production as confirm_production;
 pub use document_edit::{MongoDocumentChange, MongoEditDraft, MongoEditReport, MongoEditReview};
 pub use document_structure::{edit_mongo_document_draft, MongoDraftChange, MongoDraftStructure};
 pub use export::{MongoExportInput, MongoExportOutcome};
@@ -36,6 +38,7 @@ pub use credentials::{MongoAuthentication, MongoCredentialStatus};
 pub use query::{MongoDocumentPage, MongoQuery};
 pub use restore::{MongoRestoreInput, MongoRestoreReport, MongoRestoreReview};
 pub use schema::MongoSchemaSample;
+pub(crate) use schedule::{confirm_backup, scheduled_source, scheduled_tools, tools_directory, validate_scheduled_authentication};
 
 use crate::{Result, Store};
 use bson::{doc, Bson, Document};
@@ -162,64 +165,9 @@ impl MongoManager {
         let permit = Arc::clone(&self.capacity)
             .try_acquire_owned()
             .map_err(|_| "열린 MongoDB 연결이 너무 많습니다.")?;
-        let (client, database, auth_database) = timeout(READ_TIMEOUT, async {
-            let mut address = profiles::parse_uri(&settings.uri, settings.tls)?;
-            let uri_source = address.credential.take().and_then(|auth| auth.source);
-            address.credential = settings.username.map(|username| {
-                Credential::builder()
-                    .username(Some(username))
-                    .password(Some(password.0.as_str().to_owned()))
-                    .source(settings.auth_database.or(uri_source))
-                    .build()
-            });
-            drop(password);
-            let mut options = ClientOptions::parse(address)
-                .await
-                .map_err(|_| "MongoDB 주소 또는 DNS 설정을 확인하세요.")?;
-            let database = options.default_database.clone();
-            let auth_database = options.credential.as_ref().map(|credential| credential.source.clone()
-                .or_else(|| database.clone()).unwrap_or_else(|| "admin".into()));
-            options.tls = Some(if settings.tls {
-                let mut tls = TlsOptions::default();
-                if let Some(path) = settings.ca_path {
-                    let path = PathBuf::from(path);
-                    let metadata = tokio::fs::metadata(&path)
-                        .await
-                        .map_err(|_| "MongoDB CA 인증서 파일을 읽을 수 없습니다.")?;
-                    if !metadata.is_file() || !(1..=256 * 1024).contains(&metadata.len()) {
-                        return Err(
-                            "MongoDB CA 인증서는 256 KiB 이하의 PEM 파일을 지정하세요.".into()
-                        );
-                    }
-                    tls.ca_file_path = Some(path);
-                }
-                Tls::Enabled(tls)
-            } else {
-                Tls::Disabled
-            });
-            options.app_name.get_or_insert_with(|| "StackPort".into());
-            options.connect_timeout = Some(Duration::from_secs(5));
-            options.server_selection_timeout = Some(Duration::from_secs(6));
-            options.max_pool_size = Some(4);
-            options.retry_reads = Some(false);
-            options.retry_writes = Some(false);
-            if allow_edits || allow_indexes || allow_namespaces {
-                if options.write_concern.as_ref().is_some_and(|setting| setting.w == Some(Acknowledgment::Nodes(0))) {
-                    return Err("MongoDB 변경에는 서버가 결과를 확인하는 쓰기 설정(w=1 이상)이 필요합니다.".into());
-                }
-                options.selection_criteria = Some(SelectionCriteria::ReadPreference(ReadPreference::Primary));
-            }
-            let client =
-                Client::with_options(options).map_err(|_| "MongoDB 연결 설정을 확인하세요.")?;
-            client
-                .database("admin")
-                .run_command(doc! { "ping": 1 })
-                .await
-                .map_err(message)?;
-            Ok::<_, String>((client, database, auth_database))
-        })
-        .await
-        .map_err(|_| "MongoDB 연결 시간이 초과되었습니다.")??;
+        let (client, database, auth_database) =
+            connect_profile(settings, &password, allow_edits || allow_indexes || allow_namespaces).await?;
+        drop(password);
         let id = Uuid::new_v4().to_string();
         self.sessions
             .lock()
@@ -418,6 +366,70 @@ fn name_filter(search: &str) -> Result<Document> {
         pattern.push(character);
     }
     Ok(doc! { "name": { "$regex": pattern, "$options": "i" } })
+}
+
+async fn connect_profile(
+    settings: MongoSettings,
+    password: &MongoPassword,
+    writes: bool,
+) -> Result<(Client, Option<String>, Option<String>)> {
+    timeout(READ_TIMEOUT, async {
+        let mut address = profiles::parse_uri(&settings.uri, settings.tls)?;
+        let uri_source = address.credential.take().and_then(|auth| auth.source);
+        address.credential = settings.username.map(|username| {
+            Credential::builder()
+                .username(Some(username))
+                .password(Some(password.0.as_str().to_owned()))
+                .source(settings.auth_database.or(uri_source))
+                .build()
+        });
+        let mut options = ClientOptions::parse(address)
+            .await
+            .map_err(|_| "MongoDB 주소 또는 DNS 설정을 확인하세요.")?;
+        let database = options.default_database.clone();
+        let auth_database = options.credential.as_ref().map(|credential| credential.source.clone()
+            .or_else(|| database.clone()).unwrap_or_else(|| "admin".into()));
+        options.tls = Some(if settings.tls {
+            let mut tls = TlsOptions::default();
+            if let Some(path) = settings.ca_path {
+                let path = PathBuf::from(path);
+                let metadata = tokio::fs::metadata(&path)
+                    .await
+                    .map_err(|_| "MongoDB CA 인증서 파일을 읽을 수 없습니다.")?;
+                if !metadata.is_file() || !(1..=256 * 1024).contains(&metadata.len()) {
+                    return Err(
+                        "MongoDB CA 인증서는 256 KiB 이하의 PEM 파일을 지정하세요.".into()
+                    );
+                }
+                tls.ca_file_path = Some(path);
+            }
+            Tls::Enabled(tls)
+        } else {
+            Tls::Disabled
+        });
+        options.app_name.get_or_insert_with(|| "StackPort".into());
+        options.connect_timeout = Some(Duration::from_secs(5));
+        options.server_selection_timeout = Some(Duration::from_secs(6));
+        options.max_pool_size = Some(4);
+        options.retry_reads = Some(false);
+        options.retry_writes = Some(false);
+        if writes {
+            if options.write_concern.as_ref().is_some_and(|setting| setting.w == Some(Acknowledgment::Nodes(0))) {
+                return Err("MongoDB 변경에는 서버가 결과를 확인하는 쓰기 설정(w=1 이상)이 필요합니다.".into());
+            }
+            options.selection_criteria = Some(SelectionCriteria::ReadPreference(ReadPreference::Primary));
+        }
+        let client =
+            Client::with_options(options).map_err(|_| "MongoDB 연결 설정을 확인하세요.")?;
+        client
+            .database("admin")
+            .run_command(doc! { "ping": 1 })
+            .await
+            .map_err(message)?;
+        Ok::<_, String>((client, database, auth_database))
+    })
+    .await
+    .map_err(|_| "MongoDB 연결 시간이 초과되었습니다.")?
 }
 
 fn valid_database(name: &str) -> bool {

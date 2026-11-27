@@ -78,8 +78,10 @@ pub(crate) async fn preview_backup_calendar(input: BackupCalendar) -> Result<Vec
 }
 
 #[tauri::command]
-pub(crate) fn preview_backup_file_name(prefix: String, template: String, postgres: bool, mysql: Option<bool>, redis: Option<bool>, scheduled: bool) -> Result<String, String> {
-    if redis.unwrap_or(false) {
+pub(crate) fn preview_backup_file_name(prefix: String, template: String, postgres: bool, mysql: Option<bool>, redis: Option<bool>, mongo: Option<bool>, scheduled: bool) -> Result<String, String> {
+    if mongo.unwrap_or(false) {
+        stackport_core::backup_schedule::preview_mongo_backup_file_name(&prefix, &template, scheduled)
+    } else if redis.unwrap_or(false) {
         stackport_core::backup_schedule::preview_redis_backup_file_name(&prefix, &template, scheduled)
     } else if mysql.unwrap_or(false) {
         stackport_core::backup_schedule::preview_mysql_backup_file_name(&prefix, &template, scheduled)
@@ -199,6 +201,42 @@ pub(crate) async fn run_redis_backup_plan(store: State<'_, Store>, profile_id: S
 pub(crate) async fn pause_redis_backup_plan(store: State<'_, Store>, profile_id: String, revision: i64) -> Result<BackupPlanState, String> {
     let store = store.inner().clone();
     super::worker(move || store.pause_redis_backup_plan(&profile_id, revision)).await
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_backup_plan(store: State<'_, Store>, profile_id: String) -> Result<BackupPlanState, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.mongo_backup_plan(&profile_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_backup_capacity(store: State<'_, Store>, profile_id: String, profile_revision: i64, confirmation: String, database: String, directory: String) -> Result<BackupCapacity, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.mongo_backup_capacity(&profile_id, profile_revision, &confirmation, &database, &directory)).await
+}
+
+#[tauri::command]
+pub(crate) async fn validate_mongo_backup_plan(store: State<'_, Store>, profile_id: String, profile_revision: i64, confirmation: String, database: String, tools: String, input: BackupPlanWrite) -> Result<BackupPlanValidation, String> {
+    let store = store.inner().clone();
+    super::worker(move || Ok(store.validate_mongo_backup_plan(&profile_id, profile_revision, &confirmation, &database, &tools, &input))).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_mongo_backup_plan(store: State<'_, Store>, profile_id: String, profile_revision: i64, confirmation: String, database: String, tools: String, input: BackupPlanWrite) -> Result<BackupPlanState, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.save_mongo_backup_plan(&profile_id, profile_revision, &confirmation, &database, &tools, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn run_mongo_backup_plan(store: State<'_, Store>, profile_id: String, profile_revision: i64, revision: i64, confirmation: String) -> Result<BackupRun, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.run_mongo_backup_plan(&profile_id, profile_revision, revision, &confirmation)).await
+}
+
+#[tauri::command]
+pub(crate) async fn pause_mongo_backup_plan(store: State<'_, Store>, profile_id: String, revision: i64) -> Result<BackupPlanState, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.pause_mongo_backup_plan(&profile_id, revision)).await
 }
 
 #[tauri::command]

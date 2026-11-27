@@ -51,6 +51,10 @@ pub fn preview_redis_backup_file_name(prefix: &str, template: &str, scheduled: b
     preview_file_name(prefix, template, PlanEngine::Redis, scheduled)
 }
 
+pub fn preview_mongo_backup_file_name(prefix: &str, template: &str, scheduled: bool) -> Result<String> {
+    preview_file_name(prefix, template, PlanEngine::Mongo, scheduled)
+}
+
 fn preview_file_name(prefix: &str, template: &str, engine: PlanEngine, scheduled: bool) -> Result<String> {
     validate_template(template.trim(), prefix.trim())?;
     let trigger = if scheduled { "scheduled" } else { "manual" };
@@ -78,6 +82,7 @@ pub(super) fn backup_file_name(
         PlanEngine::Sqlite => ("sqlite", "sqlite"),
         PlanEngine::Mysql => ("mysql", "sql"),
         PlanEngine::Redis => ("redis", "rdb"),
+        PlanEngine::Mongo => ("mongodb", "archive.gz"),
     };
     let stem = render_stem(template, prefix, time, engine, trigger)?;
     Ok(format!("{stem}-{id}.{extension}"))

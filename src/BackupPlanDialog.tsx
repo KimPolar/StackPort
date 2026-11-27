@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import type { MongoProfile } from "./MongoProfileDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import type { RedisProfile } from "./RedisProfileDialog";
@@ -18,6 +19,8 @@ type Plan = {
   mysql_tools_directory: string | null;
   redis_tools_directory: string | null;
   redis_use_saved_password: boolean | null;
+  mongo_tools_directory: string | null;
+  mongo_database: string | null;
   calendar: Calendar | null;
 };
 export type BackupRun = {
@@ -48,6 +51,7 @@ type Draft = {
   expression: string; timeZone: string; excluded: string;
   tunnel: TunnelChoice | BackupTunnel | null;
   redisUseSaved: boolean; redisApproved: boolean;
+  mongoDatabase: string;
 };
 export const backupRunStatus = { running: "실행 중", succeeded: "무결성 검사 통과", failed: "실패", interrupted: "완료 확인 필요", cancelled: "취소됨", timed_out: "시간 초과", skipped: "건너뜀" };
 export const backupRunTrigger = { scheduled: "예약 실행", retry: "자동 재시도", manual: "수동 실행" };
@@ -63,8 +67,8 @@ function dateInput(seconds: number) {
   return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
 }
 
-function form(plan: Plan | null, displayPath: (value: string) => string, engine: string, initialTunnel: TunnelChoice | null): Draft {
-  const tools = plan?.mysql_tools_directory ?? plan?.redis_tools_directory;
+function form(plan: Plan | null, displayPath: (value: string) => string, engine: string, initialTunnel: TunnelChoice | null, initialMongoDatabase: string): Draft {
+  const tools = plan?.mysql_tools_directory ?? plan?.redis_tools_directory ?? plan?.mongo_tools_directory;
   return {
     revision: plan?.revision ?? null,
     directory: plan ? displayPath(plan.directory) : "",
@@ -86,6 +90,7 @@ function form(plan: Plan | null, displayPath: (value: string) => string, engine:
     tunnel: plan ? plan.tunnel : initialTunnel,
     redisUseSaved: plan?.redis_use_saved_password ?? true,
     redisApproved: Boolean(plan && !plan.requires_review && engine === "redis"),
+    mongoDatabase: plan?.mongo_database ?? initialMongoDatabase,
   };
 }
 
@@ -120,10 +125,12 @@ function matchesTunnel(selected: TunnelChoice | BackupTunnel, running: BackupTun
     selected.profiles.every((item, index) => item.id === running.profiles[index].id && item.revision === running.profiles[index].revision);
 }
 
-export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath, onClose, onFileBusy, preferredTunnel = null, onOpenTunnels }: {
-  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; displayPath: (value: string) => string; onClose: () => void;
+export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displayPath, onClose, onFileBusy,
+  preferredTunnel = null, initialMongoDatabase = "", onOpenTunnels }: {
+  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile;
+  displayPath: (value: string) => string; onClose: () => void;
   onFileBusy?: (busy: boolean) => void;
-  preferredTunnel?: TunnelChoice | null; onOpenTunnels?: () => void;
+  preferredTunnel?: TunnelChoice | null; initialMongoDatabase?: string; onOpenTunnels?: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -143,16 +150,16 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
   const [tunnels, setTunnels] = useState<BackupTunnel[]>([]);
   const [confirmation, setConfirmation] = useState("");
   const profileId = profile.id;
-  const engine = redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
-  const engineLabel = redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
+  const engine = mongo ? "mongo" : redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
+  const engineLabel = mongo ? "MongoDB" : redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
   const remote = engine !== "sqlite";
   const production = remote && profile.environment === "PROD";
-  const usesCredential = remote && (!redis || draft?.redisUseSaved !== false);
+  const usesCredential = remote && (!redis || draft?.redisUseSaved !== false) && (!mongo || Boolean(mongo.settings.username));
   const needsCredential = usesCredential && !credential?.usable;
-  const needsDatabase = Boolean(mysql && !mysql.settings.database);
+  const needsDatabase = Boolean((mysql && !mysql.settings.database) || (mongo && !draft?.mongoDatabase.trim()));
   const approvalMissing = production && confirmation !== "PROD";
   const scopeMissing = Boolean(redis && !draft?.redisApproved);
-  const directProfile = redis ?? mysql;
+  const directProfile = mongo ?? redis ?? mysql;
   const directTarget = directProfile ? { profileId, profileRevision: directProfile.revision, confirmation } : null;
   const selectedTunnel = draft?.tunnel;
   const runningTunnel = tunnels.find(tunnel => tunnel.id === selectedTunnel?.id);
@@ -160,8 +167,10 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
   const routeUnavailable = Boolean(selectedTunnel && !reviewedTunnel);
   const planTarget = directTarget ? { ...directTarget, tools: draft?.tools,
     ...(redis && { useSavedPassword: draft?.redisUseSaved, includeAllDatabases: draft?.redisApproved }),
+    ...(mongo && { database: draft?.mongoDatabase.trim() }),
   } : postgres ? { profile: postgres, confirmation, tunnel: reviewedTunnel } : { profileId };
-  const capacityTarget = directTarget ? { ...directTarget, ...(redis && { useSavedPassword: draft?.redisUseSaved }) } :
+  const capacityTarget = directTarget ? { ...directTarget, ...(redis && { useSavedPassword: draft?.redisUseSaved }),
+    ...(mongo && { database: draft?.mongoDatabase.trim() }) } :
     postgres ? { profile: postgres, tunnel: reviewedTunnel } : { profileId };
 
   useEffect(() => {
@@ -187,7 +196,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
             ? current.execution_policy : state.execution_policy;
           return { ...latestPlan, execution_policy: policy };
         });
-        setDraft(current => current ?? form(state.plan, displayPath, engine, routes.find(route => route.id === preferredTunnel?.id) ?? preferredTunnel));
+        setDraft(current => current ?? form(state.plan, displayPath, engine, routes.find(route => route.id === preferredTunnel?.id) ?? preferredTunnel, initialMongoDatabase));
       } catch (cause) {
         if (live) setError(String(cause));
       } finally { loading = false; }
@@ -195,7 +204,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
     void poll();
     const timer = window.setInterval(() => void poll(), 2500);
     return () => { live = false; window.clearInterval(timer); };
-  }, [profileId, displayPath, engine, postgres, directProfile, preferredTunnel]);
+  }, [profileId, displayPath, engine, postgres, directProfile, preferredTunnel, initialMongoDatabase]);
 
   function change<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft(current => current && { ...current, [key]: value });
@@ -204,7 +213,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
     setNotice("");
     setValidation(null);
     if (key === "prefix" || key === "fileNameTemplate" || key === "scheduled") setFileNameExample("");
-    if (key === "directory" || key === "tunnel" || key === "redisUseSaved") setCapacity(null);
+    if (key === "directory" || key === "tunnel" || key === "redisUseSaved" || key === "mongoDatabase") setCapacity(null);
     if (key === "mode" || key === "expression" || key === "timeZone" || key === "excluded") setPreview([]);
   }
 
@@ -220,7 +229,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
 
   function apply(state: Snapshot) {
     setSnapshot(state);
-    setDraft(form(state.plan, displayPath, engine, tunnels.find(tunnel => tunnel.id === preferredTunnel?.id) ?? preferredTunnel));
+    setDraft(form(state.plan, displayPath, engine, tunnels.find(tunnel => tunnel.id === preferredTunnel?.id) ?? preferredTunnel, initialMongoDatabase));
     setPreview([]);
     setFileNameExample("");
     setValidation(null);
@@ -370,6 +379,18 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
           <label className="files-check"><input type="checkbox" checked={draft.redisApproved} disabled={Boolean(busy)}
             onChange={event => change("redisApproved", event.target.checked)} /> 서버의 모든 논리 DB를 백업합니다.</label>
         </>}
+        {mongo && <>
+          <p className="form-note">앱이 실행 중일 때 지정한 데이터베이스를 압축 아카이브로 저장합니다. {usesCredential ? "Windows에 저장한 암호를 사용합니다." : "프로필 설정에 따라 인증 없이 연결합니다."}</p>
+          <label className="field">백업 데이터베이스<input required maxLength={63} value={draft.mongoDatabase}
+            disabled={Boolean(busy)} onChange={event => change("mongoDatabase", event.target.value)} /></label>
+          <label className="field">MongoDB Database Tools 폴더<span className="file-input">
+            <input required value={draft.tools} disabled={Boolean(busy)} onChange={event => change("tools", event.target.value)} />
+            <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void perform("folder", async () => {
+              const path = await invoke<string | null>("choose_mongo_tools_directory");
+              if (path) change("tools", path);
+            })}>도구 폴더 선택</button>
+          </span></label>
+        </>}
         {usesCredential && credential && !credential.usable && <p className="form-note" role="status">{credential.supported
           ? `${engineLabel}에 연결할 때 Windows에 암호를 저장하면 이 계획을 사용할 수 있습니다.`
           : `${engineLabel} 계획 백업에는 Windows 자격 증명 관리자가 필요합니다.`}</p>}
@@ -399,7 +420,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, displayPath,
             onChange={event => change("fileNameTemplate", event.target.value)} />
           <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void perform("name", async () => {
             setFileNameExample(await invoke<string>("preview_backup_file_name", {
-              prefix: draft.prefix, template: draft.fileNameTemplate, postgres: Boolean(postgres), mysql: Boolean(mysql), redis: Boolean(redis), scheduled: draft.scheduled,
+              prefix: draft.prefix, template: draft.fileNameTemplate, postgres: Boolean(postgres), mysql: Boolean(mysql), redis: Boolean(redis), mongo: Boolean(mongo), scheduled: draft.scheduled,
             }));
           })}>이름 미리보기</button>
         </span></label>

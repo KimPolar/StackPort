@@ -40,7 +40,7 @@ pub struct MongoBackupInput {
 pub struct MongoBackupReport {
     path: String,
     #[serde(flatten)]
-    archive: ArchiveInfo,
+    pub(super) archive: ArchiveInfo,
     audit_warning: bool,
 }
 
@@ -49,6 +49,13 @@ pub(super) struct ArchiveConnection {
     pub(super) profile: MongoProfile,
     pub(super) auth_database: Option<String>,
     pub(super) restore: Option<Arc<RestoreReviewSlot>>,
+}
+
+pub(super) struct ArchiveTarget {
+    pub(super) database: String,
+    pub(super) collection: Option<String>,
+    pub(super) directory: String,
+    pub(super) destination: String,
 }
 
 impl MongoManager {
@@ -96,10 +103,16 @@ impl MongoManager {
         .await?;
         let deadline = Instant::now() + ARCHIVE_TIME;
         let cancel = request.cancellation_check();
+        let target_file = ArchiveTarget {
+            database: input.database,
+            collection: input.collection,
+            directory: input.directory,
+            destination: input.destination,
+        };
         let mut result = tokio::select! {
             biased;
             _ = request.wait_cancelled() => Err(CANCELLED.into()),
-            result = timeout(ARCHIVE_TIME, stage_backup(&connection, input, password, deadline, cancel)) =>
+            result = timeout(ARCHIVE_TIME, stage_backup(&connection, target_file, password, move || check_local(deadline, &cancel))) =>
                 result.map_err(|_| ARCHIVE_TIMEOUT.to_owned()).and_then(|result| result),
         };
         if result.is_ok() {
@@ -145,19 +158,17 @@ impl MongoManager {
     }
 }
 
-async fn stage_backup(
+pub(super) async fn stage_backup(
     connection: &ArchiveConnection,
-    input: MongoBackupInput,
+    input: ArchiveTarget,
     password: MongoPassword,
-    deadline: Instant,
-    cancelled: impl Fn() -> bool + Send + 'static,
+    check: impl Fn() -> Result<()> + Send + 'static,
 ) -> Result<(NewFile, MongoBackupReport)> {
-    let MongoBackupInput {
+    let ArchiveTarget {
         database,
         collection,
         directory,
         destination,
-        ..
     } = input;
     let (tools, expected_version) =
         tokio::try_join!(Tools::open(directory), server_version(&connection.client))?;
@@ -194,7 +205,7 @@ async fn stage_backup(
     )
     .await?;
     let archive = spawn_blocking(move || {
-        let info = archive::scan(file.writer()?, &|| check_local(deadline, &cancelled))?;
+        let info = archive::scan(file.writer()?, &check)?;
         if info.namespaces.is_empty()
             || !info.gzip
             || info.tool_version != tools.version
@@ -229,7 +240,7 @@ pub(super) fn check_database(database: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_production(profile: &MongoProfile, confirmation: &str) -> Result<()> {
+pub(crate) fn check_production(profile: &MongoProfile, confirmation: &str) -> Result<()> {
     if profile.settings.environment == "PROD" && confirmation != "PROD" {
         return Err("운영 환경을 확인하려면 PROD를 입력하세요.".into());
     }

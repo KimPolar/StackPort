@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { invoke } from "@tauri-apps/api/core";
 import { Database, Download, Plug, RefreshCw, ShieldCheck, Upload } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { BackupPlanDialog } from "./BackupPlanDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
 import { MongoSchemaAnalysis } from "./MongoSchemaAnalysis";
@@ -27,9 +28,12 @@ type Index = { name: string; keys: string; unique: boolean; ttl_seconds: number 
 const defaultQuery: MongoDocumentQuery = { filter: "", projection: "", sort_field: "_id", descending: false, page: 0 };
 const displayNumber = new Intl.NumberFormat("ko-KR");
 
-export function MongoWorkspace({ profile, onBusy }: { profile: MongoProfile; onBusy: (busy: boolean) => void }) {
+export function MongoWorkspace({ profile, onBusy, displayPath }: {
+  profile: MongoProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
+}) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
+  const [backupPlan, setBackupPlan] = useState(false);
   const [busy, setBusy] = useState(false);
   const credentials = useDatabaseCredentials("mongo", login ? profile : null);
   const [confirmation, setConfirmation] = useState("");
@@ -82,6 +86,7 @@ export function MongoWorkspace({ profile, onBusy }: { profile: MongoProfile; onB
       </div>
       <div className="header-actions">
         <span className="readonly"><ShieldCheck size={14} aria-hidden /> {permission ? `${permission} 허용` : "읽기 전용"}</span>
+        <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setBackupPlan(true)}>백업 계획</button>
         {session ? <button type="button" className="secondary" onClick={disconnect}>MongoDB 연결 끊기</button> :
           <button type="button" className="primary" onClick={() => {
             setError(""); setConfirmation(""); setAllowEdits(false); setAllowIndexes(false); setAllowNamespaces(false); setLogin(true);
@@ -90,6 +95,9 @@ export function MongoWorkspace({ profile, onBusy }: { profile: MongoProfile; onB
     </div>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
+    {backupPlan && <BackupPlanDialog mongo={profile} initialMongoDatabase={session?.database ?? ""}
+      profile={{ id: profile.id, name: settings.name, environment: settings.environment, path: mongoAddress(settings.uri) }}
+      displayPath={displayPath} onFileBusy={onBusy} onClose={() => setBackupPlan(false)} />}
     {session && <Browse key={session.id} session={session} profile={profile} onBusy={onBusy} />}
     {login && <Dialog title="MongoDB 연결" busy={busy || credentials.clearing} onClose={() => { setLogin(false); setError(""); }}>
       <form onSubmit={event => void connect(event)} aria-busy={busy}>

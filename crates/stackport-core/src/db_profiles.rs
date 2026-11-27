@@ -339,14 +339,19 @@ pub(crate) fn current<T: Settings>(
     id: &str,
     revision: i64,
 ) -> Result<DatabaseProfile<T>> {
+    let profile = find::<T>(db, id)?;
+    if profile.revision != revision {
+        return Err("데이터베이스 연결이 변경되었습니다. 다시 선택하세요.".into());
+    }
+    Ok(profile)
+}
+
+pub(crate) fn find<T: Settings>(db: &Connection, id: &str) -> Result<DatabaseProfile<T>> {
     let stored = db.query_row(&format!(
         "SELECT {COLUMNS} FROM native_db_profiles WHERE id=?1 AND engine=?2
          AND NOT EXISTS (SELECT 1 FROM project_archives WHERE project_id=native_db_profiles.project_id)"
     ), params![id, T::ENGINE], row).optional().map_err(db_error)?
         .ok_or("저장된 데이터베이스 연결을 찾을 수 없습니다.")?;
-    if stored.2 != revision {
-        return Err("데이터베이스 연결이 변경되었습니다. 다시 선택하세요.".into());
-    }
     decode(stored)
 }
 

@@ -1728,7 +1728,7 @@ function App() {
       <MysqlWorkspace key={`${mysqlProfile.id}:${mysqlProfile.revision}`} profile={mysqlProfile} editor={networkSqlEditor}
         onOpenTunnels={openTunnels} displayPath={displayPath} onFileBusy={busy => { localFileBusy.current = busy; }} />
     </div>}
-    {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile}
+    {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile} displayPath={displayPath}
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
@@ -2363,6 +2363,8 @@ const auditOperationNames: Record<string, string> = {
   "mongo.export.csv": "MongoDB 문서 CSV 내보내기",
   "mongo.export.json": "MongoDB 문서 JSON 내보내기",
   "mongo.archive.backup": "MongoDB 아카이브 백업",
+  "mongo.backup.schedule": "MongoDB 계획 백업", "mongo.backup.schedule.cancel": "MongoDB 계획 백업 취소",
+  "mongo.backup.schedule.timeout": "MongoDB 계획 백업 시간 초과", "mongo.backup.delete": "MongoDB 만료 백업 삭제",
   "mongo.archive.restore": "MongoDB 아카이브 복원",
   "mongo.archive.restore.database": "MongoDB 데이터베이스 복원",
   "mongo.archive.restore.unconfirmed": "MongoDB 아카이브 복원 결과 미확인",
@@ -2514,10 +2516,10 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
         const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
           event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.backup.schedule.cancel" ||
-          event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" ||
+          event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
         const timedOut = event.operation === "postgres.backup.schedule.timeout" || event.operation === "sqlite.backup.timeout" ||
-          event.operation === "redis.backup.schedule.timeout";
+          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout";
         const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;
         return <li key={event.id}>
           <div className="audit-row"><div><strong>{auditOperationNames[event.operation] ?? event.operation}</strong> <span className={`audit-outcome ${timedOut ? "failed" : outcome}`}>{auditOutcomeNames[outcome] ?? outcome}</span><p>{new Date(event.occurred_at).toLocaleString("ko-KR")} · 로컬 사용자{event.environment ? ` · ${event.environment}` : ""}{event.affected_count !== null ? ` · ${event.affected_count}개 항목` : ""}</p></div><details><summary>상세</summary><dl><dt>이벤트 ID</dt><dd>{event.id}</dd><dt>작업 ID</dt><dd>{event.correlation_id}</dd>{event.project_id && <><dt>프로젝트 ID</dt><dd>{event.project_id}</dd></>}{event.profile_id && <><dt>연결 ID</dt><dd>{event.profile_id}</dd></>}{event.object_name && <><dt>객체</dt><dd>{event.object_name}</dd></>}<dt>정책</dt><dd>{event.policy}</dd></dl></details></div>

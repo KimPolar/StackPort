@@ -219,6 +219,30 @@ impl Store {
         })
     }
 
+    pub fn validate_mongo_backup_plan(
+        &self,
+        profile_id: &str,
+        revision: i64,
+        confirmation: &str,
+        database: &str,
+        tools: &str,
+        input: &BackupPlanWrite,
+    ) -> BackupPlanValidation {
+        self.validate_backup_plan(profile_id, PlanEngine::Mongo, input, |report| {
+            let source = self.mongo_profile(profile_id, revision).and_then(|profile| {
+                super::mongo::confirm_backup(&profile, confirmation, database)?;
+                super::mongo::scheduled_source(self, &profile, database)
+            });
+            let (_, size) = report.check("source", source, |(version, _)| {
+                format!("MongoDB {version}의 {database} 데이터베이스와 용량 정보를 확인했습니다.")
+            })?;
+            report.check("tools", super::mongo::scheduled_tools(tools), |version| {
+                format!("mongodump와 mongorestore {version}을 확인했습니다.")
+            });
+            Some(size)
+        })
+    }
+
     fn validate_backup_plan(
         &self,
         profile_id: &str,
