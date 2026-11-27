@@ -392,8 +392,16 @@ async function startHost(host, identity, port = 0, terminal = false) {
       });
       session.on('sftp', (acceptSftp, rejectSftp) => {
         stats.subsystem++;
-        client._protocol.channelWindowAdjust(session._chanInfo.outgoing.id, 64 * 1024);
+        const outgoing = session._chanInfo.outgoing;
+        client._protocol.channelWindowAdjust(outgoing.id, 64 * 1024);
+        if (stats.stallSftp) {
+          session.once('close', () => { stats.stalledSftpClosed = true; });
+          return;
+        }
         if (stats.rejectSftp) return rejectSftp();
+        const diagnostic = Buffer.from('SFTP server startup notice\n');
+        outgoing.window -= diagnostic.length;
+        client._protocol.channelExtData(outgoing.id, diagnostic, 1);
         const channel = acceptSftp();
         if (stats.dropSftp) return channel.end();
         sftpChannel(channel, uploads);
@@ -728,7 +736,7 @@ async function main() {
       await verifyStandaloneAndLinkedSftp(page, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH share authentication with SFTP, recover from subsystem and protocol errors, and restore an open standalone SFTP connection. Keyboard-interactive password and the four-pane layout passed.');
+      console.log('Saved and direct SSH share authentication with SFTP, tolerate startup stderr, and recover from subsystem denial, timeout and protocol errors. Standalone restoration, keyboard-interactive password and four-pane layout passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1070,10 +1078,18 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   await retry.click();
   await workspace.getByRole('alert').getByText(/서브시스템은 승인되었지만 프로토콜을 시작하지 못했습니다/).waitFor();
   server.stats.dropSftp = false;
+  server.stats.stallSftp = true;
+  await retry.click();
+  await workspace.getByRole('alert').getByText(/서브시스템 승인 응답 시간이 초과되었습니다/).waitFor({ timeout: 26000 });
+  for (let attempts = 0; attempts < 40 && !server.stats.stalledSftpClosed; attempts++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(server.stats.stalledSftpClosed, true, 'The timed-out channel must close while the SSH shell remains connected.');
+  server.stats.stallSftp = false;
   await retry.click();
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   assert.equal(server.stats.passwords, 1);
-  assert.equal(server.stats.subsystem, 3);
+  assert.equal(server.stats.subsystem, 4);
 
   const name = '함께 연 파일.txt';
   const filePath = `/home/stackport/${name}`;

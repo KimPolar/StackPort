@@ -1199,15 +1199,14 @@ function App() {
   }
 
   function showTerminalFiles(reveal: boolean) {
-    const tools = paneTools(layout);
-    if (tools.includes("files") || !tools.includes("terminal")) return;
-    if (tools.length >= 4) {
-      if (reveal) applyLayout(replacePaneTool(layout, "terminal", "files"));
-      else setLoadedPages(current => current.has("files") ? current : new Set([...current, "files"]));
-      return;
-    }
+    setLoadedPages(current => current.has("files") ? current : new Set([...current, "files"]));
     const pane = splitPane(++nextSplit.current, "side", toolPane("files"), toolPane("terminal"));
-    applyLayout(editTool(layout, tool => tool === "terminal" ? { ...pane, size: 36 } : toolPane(tool)));
+    setLayout(current => {
+      const tools = paneTools(current);
+      if (tools.includes("files") || !tools.includes("terminal")) return current;
+      if (tools.length >= 4) return reveal ? replacePaneTool(current, "terminal", "files") : current;
+      return editTool(current, tool => tool === "terminal" ? { ...pane, size: 36 } : toolPane(tool));
+    });
   }
 
   function openTunnels() {
