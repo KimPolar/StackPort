@@ -782,13 +782,91 @@ async function main() {
     if (onlyBackup || backupDir) {
       assert.ok(backupDir);
       await verifyBackup(page, backupDir);
-      console.log('SQL Server Windows backup and restore E2E passed (server paths, limited roles, preserved media, checksum verification, restore conflicts, and restored data).');
+      console.log('SQL Server Windows backup and restore E2E passed (reviewed server paths, limited roles, scheduled and manual backups, checksum and size, restored data, and redacted audit events).');
     }
   }
   finally {
     await browser.close();
     for (const file of fs.readdirSync(exportFolder)) fs.unlinkSync(path.join(exportFolder, file));
     fs.rmdirSync(exportFolder);
+  }
+}
+
+async function verifyBackupPlan(page, workspace, command, profile, password, directory) {
+  const credential = { profileId: profile.id, revision: profile.revision };
+  const target = { profileId: profile.id, profileRevision: profile.revision, confirmation: 'PROD' };
+  const input = { directory, prefix: 'fixture', retention_days: 7, next_at: null, interval_minutes: null };
+  const readPlan = () => command('sql_server_backup_plan', { profileId: profile.id });
+  const save = { ...target, compression: true, input };
+  await assert.rejects(command('save_sql_server_backup_plan', { ...save, confirmation: '' }), /PROD/);
+  await assert.rejects(command('save_sql_server_backup_plan', save), /저장한 암호/);
+  const saved = await command('open_sql_server', { ...credential, password, rememberPassword: true, confirmation: 'PROD' });
+  assert.equal(saved.credential_warning, null);
+  await command('close_sql_server', { id: saved.id });
+  try {
+    await workspace.getByRole('button', { name: '백업 계획', exact: true }).click();
+    const plan = page.getByRole('dialog', { name: 'SQL Server 백업 계획', exact: true });
+    await plan.getByLabel('서버의 백업 폴더').fill(directory);
+    await plan.getByLabel('백업 압축', { exact: true }).check();
+    await plan.getByLabel('파일 이름 규칙').fill('{prefix}-{engine}-{trigger}');
+    await plan.getByRole('button', { name: '이름 미리보기', exact: true }).click();
+    await plan.getByText(/sql_server-backup-sqlserver-scheduled.*\.bak/).waitFor();
+    await plan.getByLabel('운영 백업 확인').fill('PROD');
+    await plan.getByRole('button', { name: '용량 확인', exact: true }).click();
+    await plan.getByRole('status').filter({ hasText: '원본 DB 할당량' }).waitFor();
+    await plan.getByRole('button', { name: '계획 검증', exact: true }).click();
+    const validation = plan.getByRole('region', { name: '백업 계획 검증 결과' });
+    await validation.getByText(/백업 및 검증 권한을 확인했습니다/).waitFor();
+    await validation.getByText('서버에서 지정한 백업 폴더를 확인했습니다.', { exact: true }).waitFor();
+    assert.equal((await readPlan()).plan, null);
+
+    const first = await page.evaluate(() => {
+      const time = new Date(Date.now() + 9000);
+      return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+    });
+    await plan.getByLabel('첫 실행 (이 장치 시각)', { exact: true }).fill(first);
+    await plan.getByRole('button', { name: '계획 저장', exact: true }).click();
+    await plan.getByText('백업 계획을 저장했습니다.', { exact: true }).waitFor();
+    const completed = plan.getByText(/^무결성 검사 통과 · 예약 실행/);
+    await completed.waitFor({ timeout: 32000 });
+    await completed.click();
+    const [run] = (await readPlan()).runs;
+    assert.equal(run.engine, 'SQL Server');
+    assert.equal(run.trigger_kind, 'scheduled');
+    assert.equal(run.scheduled_at, Date.parse(first) / 1000);
+    assert.equal(run.artifact, null);
+    assert.match(run.server_artifact.set_id, /^[0-9a-f-]{36}$/);
+    assert.ok(run.size_bytes > 0);
+    const separator = directory.startsWith('/') ? '/' : '\\';
+    assert.ok(run.path.startsWith(directory.replace(/[\\/]$/, '') + separator));
+    await plan.getByText(run.server_artifact.set_id, { exact: true }).waitFor();
+    await page.locator('#workspace-status').getByText('SQL Server 예약 백업 완료', { exact: true }).waitFor();
+    await plan.getByRole('button', { name: '예약 중지', exact: true }).click();
+    await plan.getByText('예약 실행을 중지했습니다.', { exact: true }).waitFor();
+    const paused = (await readPlan()).plan;
+    assert.equal(paused.next_at, null);
+    assert.equal(paused.sql_server_compression, true);
+    const runManual = () => command('run_sql_server_backup_plan', { ...target, revision: paused.revision });
+    const second = await runManual();
+    assert.equal(second.status, 'succeeded', second.message);
+    assert.notEqual(second.server_artifact.set_id, run.server_artifact.set_id);
+
+    await plan.getByRole('button', { name: '닫기', exact: true }).click();
+    await page.getByRole('button', { name: '작업 기록', exact: true }).click();
+    await page.getByRole('button', { name: '백업 실행', exact: true }).click();
+    const row = page.getByRole('region', { name: '백업 실행 기록', exact: true }).getByRole('listitem')
+      .filter({ hasText: 'SQL Server 디스크 백업 검증 · SQL Server · 예약 실행' });
+    await row.getByRole('button', { name: '백업 계획 열기' }).click();
+    assert.equal(await plan.getByLabel('서버의 백업 폴더').inputValue(), directory);
+    await plan.getByRole('button', { name: '닫기', exact: true }).click();
+    await page.getByRole('button', { name: '작업 공간으로', exact: true }).click();
+    await command('forget_sql_server_password', credential);
+    const unavailable = await runManual();
+    assert.equal(unavailable.status, 'failed');
+    assert.match(unavailable.message, /저장한 암호/);
+    return run;
+  } finally {
+    await command('forget_sql_server_password', credential).catch(() => {});
   }
 }
 
@@ -841,6 +919,10 @@ async function verifyBackup(page, directory) {
     await admin(execute => execute(`USE ${identify(database)}; ALTER ROLE [db_backupoperator] ADD MEMBER ${identify(account)};`));
     assert.equal((await command('sql_server_backup_capabilities', { id })).can_backup, true);
     await assert.rejects(preview({ directory: 'relative/path' }), /절대 경로/);
+    const separator = directory.startsWith('/') ? '/' : '\\';
+    const missing = directory.replace(/[\\/]$/, '') + separator + 'missing-' + randomUUID();
+    await assert.rejects(preview({ directory: missing }), /백업 폴더를 찾을 수 없습니다/);
+    await assert.rejects(preview({ verify_after_write: true }), /CREATE DATABASE/);
     const collision = await preview();
     await admin(execute => execute(`BACKUP DATABASE ${identify(database)} TO DISK = ${literal(collision.path)}
       WITH COPY_ONLY, CHECKSUM, NOFORMAT, NOINIT, NAME = N'fixture-existing-media';`));
@@ -853,6 +935,7 @@ async function verifyBackup(page, directory) {
       assert.equal(rows[0][0].value, 'fixture-existing-media');
     });
     const plan = await preview();
+    assert.ok(plan.estimated_bytes > 0);
     await assert.rejects(run(plan, { approved: false }), /서버 파일 경로/);
     await assert.rejects(run(plan, { confirmation: '' }), /PROD/);
     restrictedArchive = await run(plan);
@@ -879,18 +962,17 @@ async function verifyBackup(page, directory) {
   await dialog.getByRole('button', { name: '백업 미리보기', exact: true }).waitFor();
   await folder.fill(directory);
   await dialog.getByRole('checkbox', { name: '백업 압축', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: '저장 후 파일 검증', exact: true }).check();
   await dialog.getByRole('button', { name: '백업 미리보기', exact: true }).click();
   const start = dialog.getByRole('button', { name: '백업 실행', exact: true });
   assert.equal(await start.isDisabled(), true);
   await dialog.getByRole('checkbox', { name: '백업할 DB와 서버 파일 경로를 확인했습니다.' }).check();
   assert.equal(await start.isDisabled(), true);
   await dialog.getByLabel('운영 확인 문구 PROD').fill('PROD');
+  await dialog.getByText('원본 DB 할당량', { exact: true }).waitFor();
+  const archive = await dialog.locator('.restore-summary dd').nth(1).textContent();
   await start.click();
-  await dialog.getByRole('status').filter({ hasText: '서버에 백업을 저장했습니다.' }).waitFor();
-  await dialog.getByRole('button', { name: '이 백업 검증' }).click();
-  const archive = await dialog.getByLabel('서버의 백업 파일 경로').inputValue();
   assert.ok(archive.startsWith(directory.replace(/[\\/]$/, '') + (directory.startsWith('/') ? '/' : '\\')));
-  await dialog.getByRole('button', { name: '파일 검증', exact: true }).click();
   await dialog.getByRole('status').filter({ hasText: '백업 체크섬 검증 완료' }).waitFor();
   await dialog.getByText('1 · 전체 DB · COPY_ONLY', { exact: true }).waitFor();
   await dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
@@ -914,8 +996,12 @@ async function verifyBackup(page, directory) {
     assert.equal(readability.set.has_checksums, false);
   } finally { await command('close_sql_server', { id: adminId }); }
 
+  const scheduled = await verifyBackupPlan(page, workspace, command, saved, password, directory);
+  const [header] = await admin(execute => execute(`RESTORE HEADERONLY FROM DISK = ${literal(scheduled.path)};`));
+  const size = header.find(column => column.metadata.colName === 'CompressedBackupSize');
+  assert.equal(scheduled.size_bytes, Number(size.value));
   const { id: restoreId } = await open(saved, password);
-  const restoreOptions = { path: archive, position: 1, database: database + '_Review' };
+  const restoreOptions = { path: scheduled.path, position: 1, database: database + '_Review' };
   const previewRestore = (changes = {}) => command('preview_sql_server_restore', {
     id: restoreId, options: { ...restoreOptions, ...changes },
   });
@@ -929,6 +1015,7 @@ async function verifyBackup(page, directory) {
     const plan = await previewRestore();
     assert.equal(plan.set.database, database);
     assert.equal(plan.set.has_checksums, true);
+    assert.equal(plan.set.id, scheduled.server_artifact.set_id);
     assert.ok(plan.files.some(file => file.source.kind === 'D'));
     assert.ok(plan.files.some(file => file.source.kind === 'L'));
     assert.ok(plan.files.every(file => /^[1-9][0-9]*$/.test(file.source.size_bytes)));
@@ -1025,6 +1112,8 @@ async function verifyBackup(page, directory) {
   const actions = events.filter(event => event.operation.startsWith('sql_server.backup'));
   assert.ok(actions.some(event => event.operation === 'sql_server.backup' && event.outcome === 'succeeded'));
   assert.ok(actions.some(event => event.operation === 'sql_server.backup.verify' && event.outcome === 'succeeded'));
+  assert.ok(actions.some(event => event.correlation_id === scheduled.id && event.operation === 'sql_server.backup.schedule'
+    && event.outcome === 'succeeded' && event.policy === 'sql-server-scheduled-copy-only-checksum'));
   assert.doesNotMatch(JSON.stringify(actions), /\.bak|StackPortFixture_|fixture-existing-media/);
   const restores = events.filter(event => event.operation === 'sql_server.restore');
   assert.ok(restores.some(event => event.outcome === 'succeeded'));

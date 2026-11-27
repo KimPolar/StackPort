@@ -300,6 +300,7 @@ function App() {
   const [formError, setFormError] = useState("");
   const [backupReport, setBackupReport] = useState<BackupReport | null>(null);
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
+  const [sqlServerBackupPlan, setSqlServerBackupPlan] = useState<SqlServerProfile | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
@@ -361,7 +362,7 @@ function App() {
       if (!live) return;
       window.clearTimeout(timer);
       const outcome = status === "succeeded" ? "완료" : status === "cancelled" ? "취소" : status === "timed_out" ? "시간 초과" :
-        status === "skipped" ? "건너뜀" : "실패";
+        status === "skipped" ? "건너뜀" : status === "interrupted" ? "완료 확인 필요" : "실패";
       setBackupNotice(`${engine} 예약 백업 ${outcome}`);
       timer = window.setTimeout(() => setBackupNotice(""), 15000);
     });
@@ -1732,7 +1733,7 @@ function App() {
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
-      passwordless={sqlServerProfile.settings.authentication === "windows"} /></div>}
+      passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
     {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
       engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
       transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined} /></div>}
@@ -2228,6 +2229,10 @@ function App() {
       }} />}
     {restoreOpen && project && <SqliteRestoreDialog project={project} displayPath={displayPath} onClose={() => setRestoreOpen(false)} onRestored={report => { setRestoreReport(report); setRestoreOpen(false); }} />}
     {backupPlanOpen && profile && <BackupPlanDialog key={profile.id} profile={profile} displayPath={displayPath} onClose={() => setBackupPlanOpen(false)} />}
+    {sqlServerBackupPlan && <BackupPlanDialog key={sqlServerBackupPlan.id} sqlServer={sqlServerBackupPlan} displayPath={displayPath}
+      profile={{ id: sqlServerBackupPlan.id, name: sqlServerBackupPlan.settings.name, environment: sqlServerBackupPlan.settings.environment,
+        path: networkAddressText(sqlServerBackupPlan.settings) + " / " + sqlServerBackupPlan.settings.database }}
+      onFileBusy={busy => { localFileBusy.current = busy; }} onClose={() => setSqlServerBackupPlan(null)} />}
     {exportRequest && <ResultExportDialog profile={exportRequest.profile} query={exportRequest.query} onClose={() => setExportRequest(null)} onExported={report => { setExportReport(report); setExportRequest(null); }} />}
     {resultComparison && resultComparison.tabId === sqlDraft?.id && <React.Suspense fallback={null}>
       <SqlResultComparison sources={resultComparison.sources} initial={resultComparison.initial} onClose={() => setResultComparison(null)} />
@@ -2380,6 +2385,10 @@ const auditOperationNames: Record<string, string> = {
   "sql_server.backup": "SQL Server 디스크 백업",
   "sql_server.backup.unconfirmed": "SQL Server 백업 결과 미확인",
   "sql_server.backup.verify": "SQL Server 백업 파일 검증",
+  "sql_server.backup.schedule": "SQL Server 계획 백업",
+  "sql_server.backup.schedule.unconfirmed": "SQL Server 계획 백업 결과 미확인",
+  "sql_server.backup.schedule.cancel": "SQL Server 계획 백업 중단",
+  "sql_server.backup.schedule.timeout": "SQL Server 계획 백업 시간 초과",
   "sql_server.restore": "SQL Server 백업 복원",
   "sql_server.restore.unconfirmed": "SQL Server 복원 결과 미확인",
   "mongo.import.json": "MongoDB 문서 JSON 가져오기",
@@ -2517,9 +2526,10 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
           event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.backup.schedule.cancel" ||
           event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
+          event.operation === "sql_server.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
         const timedOut = event.operation === "postgres.backup.schedule.timeout" || event.operation === "sqlite.backup.timeout" ||
-          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout";
+          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" || event.operation === "sql_server.backup.schedule.timeout";
         const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;
         return <li key={event.id}>
           <div className="audit-row"><div><strong>{auditOperationNames[event.operation] ?? event.operation}</strong> <span className={`audit-outcome ${timedOut ? "failed" : outcome}`}>{auditOutcomeNames[outcome] ?? outcome}</span><p>{new Date(event.occurred_at).toLocaleString("ko-KR")} · 로컬 사용자{event.environment ? ` · ${event.environment}` : ""}{event.affected_count !== null ? ` · ${event.affected_count}개 항목` : ""}</p></div><details><summary>상세</summary><dl><dt>이벤트 ID</dt><dd>{event.id}</dd><dt>작업 ID</dt><dd>{event.correlation_id}</dd>{event.project_id && <><dt>프로젝트 ID</dt><dd>{event.project_id}</dd></>}{event.profile_id && <><dt>연결 ID</dt><dd>{event.profile_id}</dd></>}{event.object_name && <><dt>객체</dt><dd>{event.object_name}</dd></>}<dt>정책</dt><dd>{event.policy}</dd></dl></details></div>

@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod restore;
+pub(crate) mod schedule;
 pub use restore::{RestoreOptions, RestorePreview};
 
 const PREVIEW_TTL: Duration = Duration::from_secs(300);
@@ -33,7 +34,8 @@ const STANDARD_DEVELOPER_EDITION_ID: i64 = -1785266663;
 const CAPABILITIES: &str = "SELECT DB_NAME(), COALESCE(CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultBackupPath')), CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath'))),
     CONVERT(int, SERVERPROPERTY('EngineEdition')), d.database_id, d.state, d.source_database_id,
     CONVERT(bit, COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'BACKUP DATABASE'), 0)),
-    CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(bigint, SERVERPROPERTY('EditionID'))
+    CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(bigint, SERVERPROPERTY('EditionID')),
+    (SELECT SUM(CONVERT(bigint, size)) * 8192 FROM sys.database_files)
     FROM sys.databases AS d WHERE d.database_id = DB_ID()";
 
 const BACKUP: &str = "BACKUP DATABASE @P1 TO DISK = @P2
@@ -42,11 +44,20 @@ const BACKUP: &str = "BACKUP DATABASE @P1 TO DISK = @P2
 const PROGRESS: &str = "SELECT CONVERT(float, percent_complete) FROM sys.dm_exec_requests
     WHERE session_id = @P1 AND command LIKE @P2";
 
+const DESTINATION: &str = "SELECT file_exists, file_is_a_directory, parent_directory_exists FROM sys.dm_os_file_exists(@P1)";
+const CAN_VERIFY: &str = "EXEC [master].sys.sp_executesql N'SELECT CONVERT(bit, CASE
+    WHEN HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''CREATE DATABASE'') = 1
+        OR HAS_PERMS_BY_NAME(NULL, NULL, ''CREATE ANY DATABASE'') = 1 THEN 1 ELSE 0 END)'";
+const VERIFY_PERMISSION: &str = "백업 후 검증에는 SQL Server의 CREATE DATABASE 권한이 필요합니다.";
+const VERIFY_INCOMPLETE: &str = "서버에 백업 파일을 만들었지만 검증을 마치지 못했습니다. 서버 파일을 확인하세요.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupOptions {
     directory: String,
     compression: bool,
+    #[serde(default)]
+    verify_after_write: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -55,6 +66,8 @@ pub struct BackupPreview {
     database: String,
     path: String,
     compression: bool,
+    verify_after_write: bool,
+    estimated_bytes: Option<u64>,
     expires_seconds: u64,
 }
 
@@ -65,6 +78,7 @@ pub struct BackupCapabilities {
     disk_supported: bool,
     can_backup: bool,
     compression_supported: bool,
+    estimated_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +103,8 @@ struct BackupSet {
     snapshot: bool,
     has_checksums: bool,
     copy_only: bool,
+    #[serde(skip)]
+    written_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -224,20 +240,23 @@ impl Manager {
         if options.compression && !capability.compression_supported {
             return Err("현재 SQL Server 에디션에서 압축 백업을 만들 수 없습니다.".into());
         }
-        let directory = options.directory.trim();
-        let separator = disk_path(directory, true)?;
+        if options.verify_after_write && !exactly_one(self.rows(id, CAN_VERIFY, &[]).await?)?
+            .try_get::<bool, _>(0).map_err(query_error)?.unwrap_or(false)
+        {
+            return Err(VERIFY_PERMISSION.into());
+        }
         let token = Uuid::new_v4();
         let backup_name = format!("stackport-{}", Uuid::new_v4().simple());
-        let path = format!(
-            "{}{separator}{backup_name}.bak",
-            directory.trim_end_matches(separator)
-        );
-        disk_path(&path, false)?;
+        let path = backup_destination(options.directory.trim(), &format!("{backup_name}.bak"))?;
+        let destination = exactly_one(self.rows(id, DESTINATION, &[&path]).await?)?;
+        check_destination(&destination).map_err(|error| error.backup_message(false))?;
         let preview = BackupPreview {
             token: token.to_string(),
             database: capability.database,
             path,
             compression: options.compression,
+            verify_after_write: options.verify_after_write,
+            estimated_bytes: capability.estimated_bytes,
             expires_seconds: PREVIEW_TTL.as_secs(),
         };
         let mut state = session.backup.lock().map_err(|_| STATE)?;
@@ -465,15 +484,17 @@ impl Manager {
         };
         let phase = active.phase.load(Ordering::Acquire);
         let restoring = phase == Phase::Restoring as u8 || phase == Phase::Publishing as u8;
+        let awaiting_verification = matches!(&work, Work::Backup(_))
+            && (phase == Phase::Reading as u8 || phase == Phase::Verifying as u8);
         match result {
             Ok(Ok(set)) => outcome.set = set,
             Ok(Err(Failure::Input(message))) => {
-                outcome.status = Status::Failed;
-                outcome.message = Some(message.into());
+                outcome.status = if awaiting_verification { Status::Unconfirmed } else { Status::Failed };
+                outcome.message = Some(if awaiting_verification { format!("{VERIFY_INCOMPLETE} {message}") } else { message.into() });
             }
             Ok(Err(Failure::Server(error))) => {
                 let in_flight = restoring || phase == Phase::Writing as u8;
-                outcome.status = if in_flight && !matches!(error, Error::Server(_)) {
+                outcome.status = if awaiting_verification || (in_flight && !matches!(error, Error::Server(_))) {
                     Status::Unconfirmed
                 } else {
                     Status::Failed
@@ -482,6 +503,7 @@ impl Manager {
                 outcome.message = Some(
                     match &work {
                         Work::Restore(_) => restore::server_message(error.code()),
+                        _ if awaiting_verification => VERIFY_INCOMPLETE,
                         _ => server_message(error.code(), matches!(work, Work::Verify(_))),
                     }
                     .into(),
@@ -494,7 +516,7 @@ impl Manager {
                 );
                 outcome.attention_confirmed =
                     (phase != Phase::Preparing as u8).then_some(confirmed);
-                outcome.status = if phase == Phase::Publishing as u8
+                outcome.status = if awaiting_verification || phase == Phase::Publishing as u8
                     || ((restoring || phase == Phase::Writing as u8) && !confirmed)
                 {
                     Status::Unconfirmed
@@ -507,6 +529,8 @@ impl Manager {
                 outcome.message = Some(
                     if restoring {
                         "복원 중단 뒤 서버에서 대상 DB와 임시 DB의 상태를 확인하세요."
+                    } else if awaiting_verification {
+                        VERIFY_INCOMPLETE
                     } else if phase == Phase::Writing as u8 {
                         "백업 중단 뒤 서버의 .bak 파일 상태를 확인하세요."
                     } else {
@@ -549,15 +573,19 @@ fn begin(session: &Session, state: &mut State, request_id: Uuid) -> Result<Arc<A
     if state.active.is_some() {
         return Err("이 연결에서 백업 작업을 실행 중입니다.".into());
     }
-    let active = Arc::new(Active {
+    let active = Arc::new(new_active(request_id));
+    state.active = Some(active.clone());
+    Ok(active)
+}
+
+fn new_active(request_id: Uuid) -> Active {
+    Active {
         id: request_id,
         stop: CancellationToken::new(),
         server_session: AtomicI32::new(0),
         phase: AtomicU8::new(Phase::Preparing as u8),
         monitor: AsyncMutex::new(Monitor::New),
-    });
-    state.active = Some(active.clone());
-    Ok(active)
+    }
 }
 
 fn active_job(session: &Session, id: Uuid) -> Result<Option<Arc<Active>>> {
@@ -599,6 +627,24 @@ fn disk_path(path: &str, directory: bool) -> Result<char> {
     Ok(separator)
 }
 
+pub(crate) fn backup_destination(directory: &str, name: &str) -> Result<String> {
+    let separator = disk_path(directory, true)?;
+    let path = format!("{}{separator}{name}", directory.trim_end_matches(separator));
+    disk_path(&path, false)?;
+    Ok(path)
+}
+
+fn check_destination(row: &Row) -> std::result::Result<(), Failure> {
+    let flag = |index| row.try_get::<u8, _>(index).map(|value| value == Some(1));
+    if flag(0)? || flag(1)? {
+        return Err(Failure::Input("서버에 같은 이름의 파일이나 폴더가 있습니다. 백업을 다시 준비하세요."));
+    }
+    if !flag(2)? {
+        return Err(Failure::Input("SQL Server가 백업 폴더를 찾을 수 없습니다. 서버 경로와 서비스 계정 권한을 확인하세요."));
+    }
+    Ok(())
+}
+
 fn exactly_one(rows: Vec<Row>) -> Result<Row> {
     if rows.len() != 1 {
         return Err("SQL Server가 백업 정보를 한 건으로 반환하지 않았습니다.".into());
@@ -636,6 +682,8 @@ fn capabilities(row: &Row) -> Result<BackupCapabilities> {
                 edition_id,
                 Some(STANDARD_EDITION_ID | STANDARD_DEVELOPER_EDITION_ID)
             ),
+        estimated_bytes: row.try_get::<i64, _>(9).map_err(query_error)?
+            .and_then(|size| u64::try_from(size).ok()),
     })
 }
 
@@ -647,6 +695,15 @@ enum Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         Self::Server(error)
+    }
+}
+
+impl Failure {
+    fn backup_message(&self, verify: bool) -> &'static str {
+        match self {
+            Self::Input(message) => message,
+            Self::Server(error) => server_message(error.code(), verify),
+        }
     }
 }
 
@@ -673,32 +730,25 @@ async fn execute(
             if capability.database != plan.preview.database
                 || !capability.disk_supported
                 || !capability.can_backup
+                || (plan.preview.compression && !capability.compression_supported)
             {
                 return Err(Failure::Input(
                     "백업할 DB나 BACKUP DATABASE 권한이 바뀌었습니다. 다시 검토하세요.",
                 ));
             }
+            if plan.preview.verify_after_write && !can_verify(client).await? {
+                return Err(Failure::Input(VERIFY_PERMISSION));
+            }
             let path = &plan.preview.path;
             let row = client
-                .query(
-                    "SELECT file_exists, file_is_a_directory, parent_directory_exists FROM sys.dm_os_file_exists(@P1)",
-                    &[path],
-                )
+                .query(DESTINATION, &[path])
                 .await?
                 .into_row()
                 .await?
                 .ok_or(Failure::Input(
                     "SQL Server의 백업 경로를 확인할 수 없습니다.",
                 ))?;
-            let flag = |index| row.try_get::<u8, _>(index).map(|value| value == Some(1));
-            if flag(0)? || flag(1)? {
-                return Err(Failure::Input(
-                    "서버에 같은 이름의 파일이나 폴더가 있습니다. 백업을 다시 준비하세요.",
-                ));
-            }
-            if !flag(2)? {
-                return Err(Failure::Input("SQL Server가 백업 폴더를 찾을 수 없습니다. 서버 경로와 서비스 계정 권한을 확인하세요."));
-            }
+            check_destination(&row)?;
             let sql = if plan.preview.compression {
                 format!("{BACKUP}, COMPRESSION")
             } else {
@@ -710,35 +760,47 @@ async fn execute(
                 .await?
                 .into_results()
                 .await?;
+            if plan.preview.verify_after_write {
+                let input = VerifyInput { path: path.clone(), position: 1, expected_name: Some(plan.backup_name.clone()) };
+                return verify_set(client, active, &input, Some(&plan.preview.database)).await.map(Some);
+            }
             Ok(None)
         }
-        Work::Verify(input) => {
-            active.phase.store(Phase::Reading as u8, Ordering::Release);
-            let before = read_set(client, input).await?;
-            active
-                .phase
-                .store(Phase::Verifying as u8, Ordering::Release);
-            let base = "RESTORE VERIFYONLY FROM DISK = @P1 WITH FILE = @P2, STOP_ON_ERROR";
-            let sql = if before.has_checksums {
-                format!("{base}, CHECKSUM")
-            } else {
-                base.to_owned()
-            };
-            client
-                .query(sql, &[&input.path, &input.position])
-                .await?
-                .into_results()
-                .await?;
-            active.phase.store(Phase::Reading as u8, Ordering::Release);
-            if before != read_set(client, input).await? {
-                return Err(Failure::Input(
-                    "검증하는 동안 백업 세트가 변경되었습니다. 파일을 다시 선택하세요.",
-                ));
-            }
-            Ok(Some(before))
-        }
+        Work::Verify(input) => verify_set(client, active, input, None).await.map(Some),
         Work::Restore(plan) => Ok(Some(restore::execute(client, active, plan).await?)),
     }
+}
+
+async fn can_verify(client: &mut SqlClient) -> std::result::Result<bool, Failure> {
+    let row = client.simple_query(CAN_VERIFY).await?.into_row().await?.ok_or(Failure::Input(VERIFY_PERMISSION))?;
+    Ok(row.try_get::<bool, _>(0)?.unwrap_or(false))
+}
+
+async fn verify_set(
+    client: &mut SqlClient,
+    active: &Active,
+    input: &VerifyInput,
+    created_from: Option<&str>,
+) -> std::result::Result<BackupSet, Failure> {
+    active.phase.store(Phase::Reading as u8, Ordering::Release);
+    let before = read_set(client, input).await?;
+    if created_from.is_some_and(|database| {
+        before.database != database || before.backup_type != 1 || !before.copy_only || before.snapshot || !before.has_checksums
+    }) {
+        return Err(Failure::Input("파일의 백업 세트가 요청한 전체 COPY_ONLY 체크섬 백업과 일치하지 않습니다."));
+    }
+    active.phase.store(Phase::Verifying as u8, Ordering::Release);
+    let sql = if before.has_checksums {
+        "RESTORE VERIFYONLY FROM DISK = @P1 WITH FILE = @P2, STOP_ON_ERROR, CHECKSUM"
+    } else {
+        "RESTORE VERIFYONLY FROM DISK = @P1 WITH FILE = @P2, STOP_ON_ERROR"
+    };
+    client.query(sql, &[&input.path, &input.position]).await?.into_results().await?;
+    active.phase.store(Phase::Reading as u8, Ordering::Release);
+    if before != read_set(client, input).await? {
+        return Err(Failure::Input("검증하는 동안 백업 세트가 변경되었습니다. 파일을 다시 선택하세요."));
+    }
+    Ok(before)
 }
 
 async fn read_set(
@@ -812,6 +874,8 @@ async fn read_set(
         copy_only: row
             .try_get::<bool, _>("IsCopyOnly")?
             .ok_or_else(malformed)?,
+        written_bytes: row.try_get::<i64, _>("CompressedBackupSize")?
+            .and_then(|size| u64::try_from(size).ok()),
     })
 }
 
@@ -858,10 +922,13 @@ async fn audit(
 
 #[cfg(test)]
 mod tests {
-    use super::disk_path;
+    use super::{backup_destination, disk_path};
 
     #[test]
     fn validates_server_disk_paths_independently_of_the_client_platform() {
+        assert_eq!(backup_destination(r"D:\백업 폴더\", "archive.bak"), Ok(r"D:\백업 폴더\archive.bak".to_owned()));
+        assert_eq!(backup_destination("/var/opt/mssql/backup/", "archive.bak"), Ok("/var/opt/mssql/backup/archive.bak".to_owned()));
+        assert!(backup_destination("/var/opt/mssql/backup", "../archive.bak").is_err());
         assert_eq!(disk_path(r"D:\백업 폴더\", true), Ok('\\'));
         assert_eq!(disk_path("/var/opt/mssql/backup/", true), Ok('/'));
         assert_eq!(disk_path("/var/opt/mssql/o'Brien.bak", false), Ok('/'));

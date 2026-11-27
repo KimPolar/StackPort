@@ -172,7 +172,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 37;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -1010,6 +1010,9 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
             "sql-server-copy-only-disk-prod-reviewed",
         "sql_server.backup" | "sql_server.backup.unconfirmed" => "sql-server-copy-only-disk-reviewed",
         "sql_server.backup.verify" => "sql-server-verifyonly-backup-set",
+        "sql_server.backup.schedule" | "sql_server.backup.schedule.unconfirmed"
+        | "sql_server.backup.schedule.cancel" | "sql_server.backup.schedule.timeout" =>
+            "sql-server-scheduled-copy-only-checksum",
         "sql_server.restore" | "sql_server.restore.unconfirmed" if record.environment == Some("PROD") =>
             "sql-server-new-database-restore-reviewed-prod",
         "sql_server.restore" | "sql_server.restore.unconfirmed" => "sql-server-new-database-restore-reviewed",

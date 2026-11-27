@@ -5,6 +5,7 @@ import type { MongoProfile } from "./MongoProfileDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import type { RedisProfile } from "./RedisProfileDialog";
+import type { SqlServerProfile } from "./SqlServerProfileDialog";
 
 type Profile = { id: string; name: string; path: string; environment: string };
 type TunnelChoice = { id: string; name: string };
@@ -21,6 +22,8 @@ type Plan = {
   redis_use_saved_password: boolean | null;
   mongo_tools_directory: string | null;
   mongo_database: string | null;
+  sql_server_compression: boolean | null;
+  sql_server_review_required?: boolean;
   calendar: Calendar | null;
 };
 export type BackupRun = {
@@ -33,6 +36,7 @@ export type BackupRun = {
     sha256: string; engine_version: string; verified_at: number | null; removal_started_at: number | null;
     removed_at: number | null; owned_here: boolean; removal_supported: boolean;
   } | null;
+  server_artifact?: { set_id: string; set_name: string; engine_version: string } | null;
 };
 type ExecutionPolicy = { revision: number; max_concurrent: number; max_supported: number };
 type Snapshot = { plan: Plan | null; runs: BackupRun[]; execution_policy: ExecutionPolicy };
@@ -52,6 +56,7 @@ type Draft = {
   tunnel: TunnelChoice | BackupTunnel | null;
   redisUseSaved: boolean; redisApproved: boolean;
   mongoDatabase: string;
+  sqlServerCompression: boolean;
 };
 export const backupRunStatus = { running: "실행 중", succeeded: "무결성 검사 통과", failed: "실패", interrupted: "완료 확인 필요", cancelled: "취소됨", timed_out: "시간 초과", skipped: "건너뜀" };
 export const backupRunTrigger = { scheduled: "예약 실행", retry: "자동 재시도", manual: "수동 실행" };
@@ -91,6 +96,7 @@ function form(plan: Plan | null, displayPath: (value: string) => string, engine:
     redisUseSaved: plan?.redis_use_saved_password ?? true,
     redisApproved: Boolean(plan && !plan.requires_review && engine === "redis"),
     mongoDatabase: plan?.mongo_database ?? initialMongoDatabase,
+    sqlServerCompression: plan?.sql_server_compression ?? false,
   };
 }
 
@@ -125,9 +131,9 @@ function matchesTunnel(selected: TunnelChoice | BackupTunnel, running: BackupTun
     selected.profiles.every((item, index) => item.id === running.profiles[index].id && item.revision === running.profiles[index].revision);
 }
 
-export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displayPath, onClose, onFileBusy,
+export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlServer, displayPath, onClose, onFileBusy,
   preferredTunnel = null, initialMongoDatabase = "", onOpenTunnels }: {
-  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile;
+  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile; sqlServer?: SqlServerProfile;
   displayPath: (value: string) => string; onClose: () => void;
   onFileBusy?: (busy: boolean) => void;
   preferredTunnel?: TunnelChoice | null; initialMongoDatabase?: string; onOpenTunnels?: () => void;
@@ -150,27 +156,28 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
   const [tunnels, setTunnels] = useState<BackupTunnel[]>([]);
   const [confirmation, setConfirmation] = useState("");
   const profileId = profile.id;
-  const engine = mongo ? "mongo" : redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
-  const engineLabel = mongo ? "MongoDB" : redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
+  const engine = sqlServer ? "sql_server" : mongo ? "mongo" : redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
+  const engineLabel = sqlServer ? "SQL Server" : mongo ? "MongoDB" : redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
   const remote = engine !== "sqlite";
   const production = remote && profile.environment === "PROD";
-  const usesCredential = remote && (!redis || draft?.redisUseSaved !== false) && (!mongo || Boolean(mongo.settings.username));
+  const usesCredential = remote && (!redis || draft?.redisUseSaved !== false) && (!mongo || Boolean(mongo.settings.username)) &&
+    (!sqlServer || sqlServer.settings.authentication === "sql_login");
   const needsCredential = usesCredential && !credential?.usable;
   const needsDatabase = Boolean((mysql && !mysql.settings.database) || (mongo && !draft?.mongoDatabase.trim()));
   const approvalMissing = production && confirmation !== "PROD";
   const scopeMissing = Boolean(redis && !draft?.redisApproved);
-  const directProfile = mongo ?? redis ?? mysql;
+  const directProfile = sqlServer ?? mongo ?? redis ?? mysql;
   const directTarget = directProfile ? { profileId, profileRevision: directProfile.revision, confirmation } : null;
   const selectedTunnel = draft?.tunnel;
   const runningTunnel = tunnels.find(tunnel => tunnel.id === selectedTunnel?.id);
   const reviewedTunnel = selectedTunnel && runningTunnel && matchesTunnel(selectedTunnel, runningTunnel) ? runningTunnel : null;
   const routeUnavailable = Boolean(selectedTunnel && !reviewedTunnel);
-  const planTarget = directTarget ? { ...directTarget, tools: draft?.tools,
+  const planTarget = directTarget ? { ...directTarget, ...(sqlServer ? { compression: draft?.sqlServerCompression } : { tools: draft?.tools }),
     ...(redis && { useSavedPassword: draft?.redisUseSaved, includeAllDatabases: draft?.redisApproved }),
     ...(mongo && { database: draft?.mongoDatabase.trim() }),
   } : postgres ? { profile: postgres, confirmation, tunnel: reviewedTunnel } : { profileId };
   const capacityTarget = directTarget ? { ...directTarget, ...(redis && { useSavedPassword: draft?.redisUseSaved }),
-    ...(mongo && { database: draft?.mongoDatabase.trim() }) } :
+    ...(mongo && { database: draft?.mongoDatabase.trim() }), ...(sqlServer && { compression: draft?.sqlServerCompression }) } :
     postgres ? { profile: postgres, tunnel: reviewedTunnel } : { profileId };
 
   useEffect(() => {
@@ -213,7 +220,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
     setNotice("");
     setValidation(null);
     if (key === "prefix" || key === "fileNameTemplate" || key === "scheduled") setFileNameExample("");
-    if (key === "directory" || key === "tunnel" || key === "redisUseSaved" || key === "mongoDatabase") setCapacity(null);
+    if (key === "directory" || key === "tunnel" || key === "redisUseSaved" || key === "mongoDatabase" || key === "sqlServerCompression") setCapacity(null);
     if (key === "mode" || key === "expression" || key === "timeZone" || key === "excluded") setPreview([]);
   }
 
@@ -394,19 +401,24 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
         {usesCredential && credential && !credential.usable && <p className="form-note" role="status">{credential.supported
           ? `${engineLabel}에 연결할 때 Windows에 암호를 저장하면 이 계획을 사용할 수 있습니다.`
           : `${engineLabel} 계획 백업에는 Windows 자격 증명 관리자가 필요합니다.`}</p>}
-        <label className="field">저장 폴더<span className="file-input">
+        {sqlServer && <>
+          <p className="form-note">지정한 서버 폴더에 전체 COPY_ONLY 백업을 만들고 SQL Server에서 체크섬을 검증합니다. 서버에서 파일을 관리하세요.</p>
+          <label className="files-check"><input type="checkbox" checked={draft.sqlServerCompression} disabled={Boolean(busy)}
+            onChange={event => change("sqlServerCompression", event.target.checked)} /> 백업 압축</label>
+        </>}
+        <label className="field">{sqlServer ? "서버의 백업 폴더" : "저장 폴더"}<span className="file-input">
           <input required value={draft.directory} disabled={Boolean(busy)} onChange={event => change("directory", event.target.value)} />
-          <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void perform("folder", async () => {
+          {!sqlServer && <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void perform("folder", async () => {
             const path = await invoke<string | null>("choose_backup_directory");
             if (path) change("directory", path);
-          })}>폴더 선택</button>
+          })}>폴더 선택</button>}
         </span></label>
         <button type="button" className="secondary small" disabled={Boolean(busy) || !draft.directory.trim() || needsCredential || needsDatabase || routeUnavailable || Boolean(directTarget && approvalMissing)}
           onClick={() => void perform("capacity", async () => setCapacity(await invoke<Capacity>(`${engine}_backup_capacity`,
             { ...capacityTarget, directory: draft.directory })))}>
           용량 확인
         </button>
-        {capacity && <p className="form-note" role="status">{redis ? "Redis 사용 메모리" : remote ? "원본 크기" : "예상 크기"} {formatBackupSize(capacity.estimated_bytes)}
+        {capacity && <p className="form-note" role="status">{sqlServer ? "원본 DB 할당량" : redis ? "Redis 사용 메모리" : remote ? "원본 크기" : "예상 크기"} {formatBackupSize(capacity.estimated_bytes)}
           {capacity.available_bytes !== null && " · 사용 가능 " + formatBackupSize(capacity.available_bytes)}
           {capacity.available_bytes !== null && capacity.available_bytes < capacity.estimated_bytes && (remote ? " · 원본보다 여유 공간이 적습니다" : " · 공간 부족")}</p>}
         <div className="backup-plan-fields">
@@ -420,7 +432,8 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
             onChange={event => change("fileNameTemplate", event.target.value)} />
           <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void perform("name", async () => {
             setFileNameExample(await invoke<string>("preview_backup_file_name", {
-              prefix: draft.prefix, template: draft.fileNameTemplate, postgres: Boolean(postgres), mysql: Boolean(mysql), redis: Boolean(redis), mongo: Boolean(mongo), scheduled: draft.scheduled,
+              prefix: draft.prefix, template: draft.fileNameTemplate, postgres: Boolean(postgres), mysql: Boolean(mysql), redis: Boolean(redis),
+              mongo: Boolean(mongo), sqlServer: Boolean(sqlServer), scheduled: draft.scheduled,
             }));
           })}>이름 미리보기</button>
         </span></label>
@@ -484,7 +497,10 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
         {plan && <p className="form-note">다음 예약 {plan.requires_review ? "설정 검토 필요" : nextAt}
           {!plan.requires_review && plan.retry_at !== null && ` · ${plan.retry_attempt}차 재시도 ${plan.calendar
             ? calendarDate(plan.retry_at, plan.calendar.time_zone) : formatBackupTime(plan.retry_at)}`}</p>}
-        {plan?.requires_review && <p className="form-note" role="status">{remote ? "현재 연결 설정, 백업 위치와 일정을 검토한 뒤 계획을 다시 저장하세요." : "이 작업 공간의 백업 위치와 일정을 검토한 뒤 계획을 저장하세요."}</p>}
+        {plan?.requires_review && <p className="form-note" role="status">{plan.sql_server_review_required
+          ? "이전 SQL Server 백업의 서버 파일을 확인한 뒤 계획을 다시 저장하세요."
+          : remote ? "현재 연결 설정, 백업 위치와 일정을 검토한 뒤 계획을 다시 저장하세요."
+          : "이 작업 공간의 백업 위치와 일정을 검토한 뒤 계획을 저장하세요."}</p>}
         {awaitingExecution && <p className="form-note" role="status">예약 백업 실행 대기 중</p>}
         {stale && <p className="form-error" role="alert">다른 창에서 계획이 변경되었습니다. 설정을 새로고침하세요.</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -498,7 +514,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
           </li>)}</ul>
           {validation.next_at !== null && <p>다음 실행 {draft.mode === "calendar"
             ? calendarDate(validation.next_at, draft.timeZone) : formatBackupTime(validation.next_at)}</p>}
-          {validation.estimated_bytes !== null && <p>{redis ? "Redis 사용 메모리" : "원본 크기"} {formatBackupSize(validation.estimated_bytes)}
+          {validation.estimated_bytes !== null && <p>{sqlServer ? "원본 DB 할당량" : redis ? "Redis 사용 메모리" : "원본 크기"} {formatBackupSize(validation.estimated_bytes)}
             {validation.available_bytes !== null && ` · 사용 가능 ${formatBackupSize(validation.available_bytes)}`}</p>}
         </section>}
         <div className="dialog-actions">
@@ -522,12 +538,12 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
       </form>
       <section className="backup-run-history" aria-label="백업 실행 이력">
         <h3>실행 이력</h3>
-        <div className="backup-file-actions" aria-label="백업 목록 보기" role="group">
+        {!sqlServer && <div className="backup-file-actions" aria-label="백업 목록 보기" role="group">
           <button type="button" className="secondary small" aria-pressed={!expiredPage} disabled={Boolean(busy)}
             onClick={() => setExpiredPage(null)}>최근 실행</button>
           <button type="button" className="secondary small" aria-pressed={Boolean(expiredPage)} disabled={Boolean(busy)}
             onClick={() => browseExpired(null)}>만료 파일</button>
-        </div>
+        </div>}
         {fileFeedback && !fileFeedback.error && !runs.some(run => run.id === fileFeedback.runId) &&
           <p className="form-note" role="status">{fileFeedback.text}</p>}
         {runs.length ? runs.map(run => <details key={run.id}>
@@ -560,7 +576,12 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, displ
               </div>}
             </>}
           </>}
-          {run.status === "succeeded" && !run.artifact && <p>이 백업은 생성 시점의 파일 지문 기록이 없는 이전 형식입니다.</p>}
+          {run.server_artifact && <>
+            <p>SQL Server {run.server_artifact.engine_version} · 서버 체크섬 검증</p>
+            <p>백업 세트 ID <code>{run.server_artifact.set_id}</code></p>
+            {run.size_bytes === null && run.expires_at !== null && <p>보존 만료 {formatBackupTime(run.expires_at)}</p>}
+          </>}
+          {run.status === "succeeded" && !run.artifact && !run.server_artifact && <p>이 백업은 생성 시점의 파일 지문 기록이 없는 이전 형식입니다.</p>}
           {fileFeedback?.runId === run.id && <p className={fileFeedback.error ? "form-error" : "form-note"}
             role={fileFeedback.error ? "alert" : "status"}>{fileFeedback.text}</p>}
         </details>) : <p className="form-note">{expiredPage ? "정리할 만료 파일이 없습니다." : "실행 이력이 없습니다."}</p>}

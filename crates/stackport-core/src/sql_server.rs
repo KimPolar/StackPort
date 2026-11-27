@@ -12,6 +12,7 @@ pub use crate::result_export::{
 pub use catalog::{CatalogPage, Column, DataPage, Object};
 pub use crate::credential_store::CredentialStatus;
 pub use backup::{BackupCapabilities, BackupOptions, BackupOutcome, BackupPreview, BackupProgress, RestoreOptions, RestorePreview, VerifyInput};
+pub(crate) use backup::{backup_destination, schedule::{confirm_plan, inspect_plan_source, VerifiedServerBackup}};
 pub use profiles::{Authentication, Encryption, Profile, ProfileSettings};
 pub use query::{QueryInput, QueryOutcome};
 pub use structure::{Structure, StructureSection};

@@ -243,6 +243,24 @@ impl Store {
         })
     }
 
+    pub fn validate_sql_server_backup_plan(
+        &self, profile_id: &str, revision: i64, confirmation: &str, compression: bool, input: &BackupPlanWrite,
+    ) -> BackupPlanValidation {
+        self.validate_backup_plan(profile_id, PlanEngine::SqlServer, input, |report| {
+            let checked = self.sql_server_profile(profile_id, revision).and_then(|profile| {
+                super::sql_server::confirm_plan(&profile, confirmation)?;
+                super::sql_server::inspect_plan_source(self, &profile, input.directory.trim(), compression)
+                    .map(|size| (profile.settings.database, size))
+            });
+            let (_, bytes) = report.check("source", checked, |(database, _)| {
+                format!("{database}의 백업 및 검증 권한을 확인했습니다.")
+            })?;
+            report.push("folder", "passed", "서버에서 지정한 백업 폴더를 확인했습니다.");
+            report.push("space", "warning", "원본 DB 할당량을 표시합니다. 서버 폴더의 여유 공간을 확인하세요.");
+            Some(bytes)
+        })
+    }
+
     fn validate_backup_plan(
         &self,
         profile_id: &str,
@@ -263,10 +281,12 @@ impl Store {
                     "다른 창에서 백업 계획을 수정했습니다. 새로고침하고 다시 검증하세요.".into(),
                 );
             }
-            file_name::validate_template(
-                effective_file_name_template(input, previous.as_ref()),
-                settings.prefix,
-            )?;
+            let template = effective_file_name_template(input, previous.as_ref());
+            file_name::validate_template(template, settings.prefix)?;
+            if engine == PlanEngine::SqlServer {
+                let name = file_name::preview_sql_server_backup_file_name(settings.prefix, template, true)?;
+                super::sql_server::backup_destination(input.directory.trim(), &name)?;
+            }
             Ok(settings)
         })();
         let Some(settings) = report.check("settings", settings, |_| {
@@ -276,9 +296,13 @@ impl Store {
         };
         report.next_at = settings.next_at;
 
-        let folder = report.check("folder", probe_backup_directory(&input.directory), |_| {
-            "저장 폴더에서 임시 파일을 만들고 지웠습니다.".into()
-        });
+        let folder = if engine != PlanEngine::SqlServer {
+            report.check("folder", probe_backup_directory(&input.directory), |_| {
+                "저장 폴더에서 임시 파일을 만들고 지웠습니다.".into()
+            })
+        } else {
+            None
+        };
         report.estimated_bytes = read_source(&mut report);
         if let Some(folder) = folder {
             match free_space(&folder) {

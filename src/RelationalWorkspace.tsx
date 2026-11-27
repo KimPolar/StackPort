@@ -36,8 +36,9 @@ type DataPage = {
 type Adapter = { engine: string; prefix: "sql_server" | "oracle" | "snowflake" };
 type Profile = { id: string; project_id: string; revision: number; settings: { name: string; host: string; port?: number; environment: string } };
 
-export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel }: Adapter & {
+export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan }: Adapter & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
+  onBackupPlan?: () => void;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -101,6 +102,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
       </div>
       <div className="header-actions">
         <span className="readonly"><ShieldCheck size={14} aria-hidden /> 계정 권한 적용</span>
+        {onBackupPlan && <button type="button" className="secondary" aria-haspopup="dialog" onClick={onBackupPlan}>백업 계획</button>}
         {session ? <>
           {prefix === "sql_server" && <>
             <button type="button" className="secondary" onClick={() => setBackupTool("backup")}><Archive size={15} aria-hidden /> DB 백업</button>

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { formatBackupSize } from "./BackupPlanDialog";
 
 type Capabilities = { database: string; directory: string | null; disk_supported: boolean; can_backup: boolean; compression_supported: boolean };
-type Preview = { token: string; database: string; path: string; compression: boolean; expires_seconds: number };
+type Preview = { token: string; database: string; path: string; compression: boolean; verify_after_write: boolean;
+  estimated_bytes: number | null; expires_seconds: number };
 type BackupSet = { id: string; database: string; name: string | null; position: number; backup_type: number;
   source_version: string; has_checksums: boolean; copy_only: boolean };
 type Outcome = {
@@ -33,6 +35,7 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
   const [capabilityError, setCapabilityError] = useState("");
   const [directory, setDirectory] = useState("");
   const [compression, setCompression] = useState(false);
+  const [verifyAfterWrite, setVerifyAfterWrite] = useState(false);
   const [archive, setArchive] = useState("");
   const [position, setPosition] = useState("1");
   const [expectedName, setExpectedName] = useState<string | null>(null);
@@ -94,7 +97,9 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
     working.current = true; setBusy(true); setError(""); setReport(undefined); setProgress(undefined);
     try {
       if (mode === "backup" && !preview) {
-        setPreview(await invoke<Preview>("preview_sql_server_backup", { id, options: { directory, compression } }));
+        setPreview(await invoke<Preview>("preview_sql_server_backup", {
+          id, options: { directory, compression, verify_after_write: verifyAfterWrite },
+        }));
       } else {
         const requestId = crypto.randomUUID();
         setJob(requestId);
@@ -136,6 +141,8 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
           <dt>원본 DB</dt><dd>{preview.database}</dd>
           <dt>서버 파일</dt><dd>{preview.path}</dd>
           <dt>백업 방식</dt><dd>전체 DB · COPY_ONLY · 체크섬{preview.compression ? " · 압축" : ""}</dd>
+          {preview.estimated_bytes !== null && <><dt>원본 DB 할당량</dt><dd>{formatBackupSize(preview.estimated_bytes)}</dd></>}
+          {preview.verify_after_write && <><dt>저장 후 검사</dt><dd>백업 세트 및 체크섬 검증</dd></>}
         </dl>
         <p className="form-note">SQL Server가 이 경로에 새 파일을 만듭니다. 미리보기는 {preview.expires_seconds / 60}분간 유효합니다.</p>
         <label className="restore-trust"><input type="checkbox" disabled={busy} checked={approved}
@@ -147,6 +154,8 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
           onChange={event => { setDirectory(event.target.value); setReport(undefined); }} /></label>
         {capabilities?.compression_supported && <label className="restore-trust"><input type="checkbox" disabled={busy || backupBlocked}
           checked={compression} onChange={event => setCompression(event.target.checked)} /> 백업 압축</label>}
+        <label className="restore-trust"><input type="checkbox" disabled={busy || backupBlocked}
+          checked={verifyAfterWrite} onChange={event => setVerifyAfterWrite(event.target.checked)} /> 저장 후 파일 검증</label>
         <p className="form-note">SQL Server가 서비스 계정으로 서버의 로컬 디스크에 .bak 파일을 만듭니다.</p>
         {capabilityError && <p className="form-error" role="alert">{capabilityError}</p>}
         {!capabilities && !capabilityError && <p className="form-note" role="status">백업 권한과 기본 서버 경로를 확인하는 중…</p>}
@@ -167,7 +176,7 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
             <dt>백업 세트</dt><dd>{report.set.position} · {backupTypes[report.set.backup_type] ?? report.set.backup_type}
               {report.set.copy_only && " · COPY_ONLY"}</dd><dt>세트 ID</dt><dd><code>{report.set.id}</code></dd></>}
         </dl>
-        {report.status === "succeeded" && report.backup_name && <button type="button" className="secondary"
+        {report.status === "succeeded" && report.backup_name && !report.set && <button type="button" className="secondary"
           onClick={() => inspectGenerated(report)}>이 백업 검증</button>}
         {report.audit_warning && <p className="form-error" role="alert">작업 결과를 감사 기록에 저장할 수 없습니다.</p>}
       </div>}

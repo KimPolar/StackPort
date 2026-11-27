@@ -96,7 +96,11 @@ SQL Server 작업 공간은 접속한 데이터베이스에서 계정에 공개�
 
 SQL Server 작업 공간의 **DB 백업**에서 SQL Server 2017 이상에 연결된 온라인 사용자 DB의 전체 `COPY_ONLY` 백업을 만들 수 있습니다. Windows 드라이브 또는 Linux의 서버 로컬 디스크 절대 경로를 입력하면 새 `.bak` 경로를 제안합니다. 미리보기에서 대상 DB·파일·압축 옵션을 확인합니다. `PROD` 연결에서는 `PROD` 입력이 필요합니다. SQL 계정에는 `BACKUP DATABASE`, 서버 서비스 계정에는 폴더의 읽기·쓰기 권한이 필요합니다. 실행 직전에 같은 이름의 파일이나 폴더와 부모 폴더를 확인한 뒤 `CHECKSUM`, `NOFORMAT`, `NOINIT`을 적용합니다. [SQL Server 전체 백업](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/create-a-full-database-backup-sql-server) · [BACKUP](https://learn.microsoft.com/en-us/sql/t-sql/statements/backup-transact-sql)
 
-**파일 검증**은 서버의 파일 경로와 백업 세트 위치를 입력받습니다. SQL 계정에 `CREATE DATABASE` 권한이 필요합니다. `RESTORE HEADERONLY`로 원본 DB·서버 버전·세트 ID를 읽고 `RESTORE VERIFYONLY`로 백업을 검사합니다. 체크섬이 있는 세트는 체크섬까지 검증하며, 없는 세트는 판독 결과를 표시합니다. 백업과 검증은 별도 TLS 연결에서 실행되며 서버가 진행률을 공개하면 현재 작업의 퍼센트를 표시합니다. 작업당 최대 30분이며 중단 요청에 대한 서버 응답을 표시합니다. 작업 기록에는 연결과 작업 ID·결과를 남깁니다. [백업 헤더](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/backup-history-and-header-information-sql-server) · [RESTORE VERIFYONLY](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-verifyonly-transact-sql) · [백업 진행률](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/backup-restore/backup-restore-operations)
+**파일 검증**은 서버의 파일 경로와 백업 세트 위치를 입력받습니다. SQL 계정에 `CREATE DATABASE` 권한이 필요합니다. `RESTORE HEADERONLY`로 원본 DB·서버 버전·세트 ID를 읽고 `RESTORE VERIFYONLY`로 백업을 검사합니다. 체크섬이 있는 세트는 체크섬까지 검증하며, 없는 세트는 판독 결과를 표시합니다. 백업과 검증은 작업 공간 세션과 별도의 TLS 연결에서 실행되며 서버가 진행률을 공개하면 현재 작업의 퍼센트를 표시합니다. 작업당 최대 30분이며 중단 요청에 대한 서버 응답을 표시합니다. 작업 기록에는 연결과 작업 ID·결과를 남깁니다. [백업 헤더](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/backup-history-and-header-information-sql-server) · [RESTORE VERIFYONLY](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-verifyonly-transact-sql) · [백업 진행률](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/backup-restore/backup-restore-operations)
+
+**백업 계획**에서 서버의 폴더, 파일 이름 규칙, 압축, 실행 일정과 보존 기간을 지정합니다. SQL Server 로그인은 Windows에 저장된 암호를 사용하며 Windows 통합 인증은 앱을 실행한 계정으로 접속합니다. 계획을 검증하면 서버 폴더, 온라인 사용자 DB, 백업과 검사 권한 및 원본 DB 할당량을 확인합니다. 서버 볼륨의 남은 용량은 서버에서 별도로 확인합니다.
+
+예약과 **지금 백업**은 전체 `COPY_ONLY` 백업의 체크섬을 검사하고 이력에 서버 경로, 백업 세트 ID 및 세트 크기를 기록합니다. 수동 **DB 백업**에서도 **저장 후 파일 검증**를 선택할 수 있습니다. 서버에서 쓰기나 검증 결과를 확인하지 못하면 예약을 멈추고 해당 경로를 이력에 남깁니다. 서버에서 결과를 확인한 뒤 계획을 다시 저장할 수 있습니다. 이력은 파일의 보존 만료일을 표시하며 서버의 파일 정리는 서버 관리 정책으로 수행합니다.
 
 SQL Server 작업 공간의 **DB 복원**에서 서버 로컬 디스크의 일반 전체 DB 백업 세트 하나를 SQL Server 2017 이상의 새 DB에 복원합니다. 미리보기는 원본 DB와 버전, 백업 세트와 체크섬, 논리 파일·원래 경로·크기 및 새 서버 경로를 보여줍니다. 서버의 기본 데이터·로그 폴더를 사용하거나 각각 지정할 수 있습니다. 한 세트의 파일은 최대 1,000개까지 검토합니다. 전환까지 수행하려면 SQL 계정에 DB 생성 및 `ALTER ANY DATABASE`·`CONNECT ANY DATABASE` 권한이 필요합니다. SQL Server 서비스 계정에는 백업 읽기와 대상 폴더 쓰기 권한이 필요합니다. 서버 로그인과 SQL Server Agent 작업은 별도로 구성합니다. [FILELISTONLY](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-filelistonly-transact-sql) · [새 위치로 복원](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-database-to-a-new-location-sql-server)
 
@@ -762,7 +766,7 @@ SQL Server 검사는 `tests/sql-server-smoke.cjs`를 사용합니다. `STACKPORT
 
 서버가 TDS 8.0을 제공하면 `STACKPORT_SQL_SERVER_TEST_STRICT=1`을 지정해 엄격한 TLS 연결도 검사합니다.
 
-격리 서버의 쓰기 가능한 백업 폴더를 `STACKPORT_SQL_SERVER_BACKUP_DIR`로 지정하면 백업·검증·앱 복원을 검사합니다. `STACKPORT_SQL_SERVER_BACKUP_ONLY=1`은 이 흐름만 실행합니다. 제한 계정의 권한, 기존 백업 세트 보존, 운영 확인, 체크섬 및 판독 검증, 검토 이후 생긴 DB·파일 이름 충돌을 확인합니다. Windows 앱에서 새 DB로 복원한 뒤 온라인 상태와 파일 경로, 행 수·큰 정수·바이너리를 비교합니다.
+격리 서버의 쓰기 가능한 백업 폴더를 `STACKPORT_SQL_SERVER_BACKUP_DIR`로 지정하면 백업·검증·앱 복원을 검사합니다. `STACKPORT_SQL_SERVER_BACKUP_ONLY=1`은 이 흐름만 실행합니다. 제한 계정의 권한, 기존 백업 세트 보존, 운영 확인, 체크섬 및 판독 검증, 검토 이후 생긴 DB·파일 이름 충돌을 확인합니다. Windows 저장 암호로 예약과 즉시 실행을 검증하고, 예약 파일을 새 DB로 복원한 뒤 온라인 상태와 파일 경로, 행 수·큰 정수·바이너리를 비교합니다.
 
 SQL Server 2022 CU28과 2025 CU11에서 Windows 앱의 SQL 로그인, 필수 TLS와 인증서·호스트 이름 검증, 제한 계정의 스키마·테이블·뷰, 열 타입, 복합 기본 키 페이징, 큰 정수·소수·HEX·유니코드 보존을 확인했습니다. 2025 CU11에서는 TDS 8.0 엄격한 TLS 연결과 미등록 CA 차단도 확인했습니다. Windows 통합 인증은 도메인 환경에서의 실서버 확인이 남았습니다.
 
