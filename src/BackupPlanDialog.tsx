@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import type { MongoProfile } from "./MongoProfileDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
+import type { OracleProfile } from "./OracleProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import type { RedisProfile } from "./RedisProfileDialog";
 import type { SqlServerProfile } from "./SqlServerProfileDialog";
@@ -12,6 +13,7 @@ type TunnelChoice = { id: string; name: string };
 type BackupTunnel = TunnelChoice & { revision: number; profiles: (TunnelChoice & { revision: number })[] };
 type Calendar = { expression: string; time_zone: string; excluded_dates: string[] };
 type Occurrence = { at: number; local_time: string };
+type OracleScope = { schema: string; name: string; path: string };
 type Plan = {
   revision: number; directory: string; prefix: string; file_name_template: string; interval_minutes: number | null;
   retention_days: number; retry_limit: number; retry_delay_minutes: number; retry_attempt: number | null; timeout_seconds: number;
@@ -23,7 +25,8 @@ type Plan = {
   mongo_tools_directory: string | null;
   mongo_database: string | null;
   sql_server_compression: boolean | null;
-  sql_server_review_required?: boolean;
+  server_review_required?: boolean;
+  oracle_scope?: OracleScope | null;
   calendar: Calendar | null;
 };
 export type BackupRun = {
@@ -45,6 +48,7 @@ type Capacity = { directory: string; estimated_bytes: number; available_bytes: n
 type Validation = {
   checks: { step: keyof typeof validationSteps; status: "passed" | "warning" | "failed"; message: string }[];
   next_at: number | null; estimated_bytes: number | null; available_bytes: number | null;
+  oracle_scope?: OracleScope;
 };
 type RemovalPreview = { token: string; path: string; size_bytes: number; sha256: string; expires_at: number };
 type CredentialStatus = { supported: boolean; usable: boolean };
@@ -76,7 +80,7 @@ function form(plan: Plan | null, displayPath: (value: string) => string, engine:
   const tools = plan?.mysql_tools_directory ?? plan?.redis_tools_directory ?? plan?.mongo_tools_directory;
   return {
     revision: plan?.revision ?? null,
-    directory: plan ? displayPath(plan.directory) : "",
+    directory: plan?.oracle_scope?.name ?? (plan ? displayPath(plan.directory) : ""),
     tools: tools ? displayPath(tools) : "",
     prefix: plan?.prefix ?? `${engine}-backup`,
     fileNameTemplate: plan?.file_name_template ?? "{prefix}-{utc}",
@@ -131,9 +135,9 @@ function matchesTunnel(selected: TunnelChoice | BackupTunnel, running: BackupTun
     selected.profiles.every((item, index) => item.id === running.profiles[index].id && item.revision === running.profiles[index].revision);
 }
 
-export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlServer, displayPath, onClose, onFileBusy,
+export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlServer, oracle, displayPath, onClose, onFileBusy,
   preferredTunnel = null, initialMongoDatabase = "", onOpenTunnels }: {
-  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile; sqlServer?: SqlServerProfile;
+  profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile; sqlServer?: SqlServerProfile; oracle?: OracleProfile;
   displayPath: (value: string) => string; onClose: () => void;
   onFileBusy?: (busy: boolean) => void;
   preferredTunnel?: TunnelChoice | null; initialMongoDatabase?: string; onOpenTunnels?: () => void;
@@ -155,9 +159,12 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
   const [credential, setCredential] = useState<CredentialStatus | null>(null);
   const [tunnels, setTunnels] = useState<BackupTunnel[]>([]);
   const [confirmation, setConfirmation] = useState("");
+  const [oracleScope, setOracleScope] = useState<OracleScope | null>(null);
   const profileId = profile.id;
-  const engine = sqlServer ? "sql_server" : mongo ? "mongo" : redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
-  const engineLabel = sqlServer ? "SQL Server" : mongo ? "MongoDB" : redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
+  const engine = oracle ? "oracle" : sqlServer ? "sql_server" : mongo ? "mongo" : redis ? "redis" : mysql ? "mysql" : postgres ? "postgres" : "sqlite";
+  const engineLabel = oracle ? "Oracle" : sqlServer ? "SQL Server" : mongo ? "MongoDB" : redis ? "Redis" : mysql ? "MySQL · MariaDB" : postgres ? "PostgreSQL" : "SQLite";
+  const serverFile = Boolean(sqlServer || oracle);
+  const sizeLabel = oracle ? "원본 스키마 할당량" : sqlServer ? "원본 DB 할당량" : redis ? "Redis 사용 메모리" : "원본 크기";
   const remote = engine !== "sqlite";
   const production = remote && profile.environment === "PROD";
   const usesCredential = remote && (!redis || draft?.redisUseSaved !== false) && (!mongo || Boolean(mongo.settings.username)) &&
@@ -165,14 +172,14 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
   const needsCredential = usesCredential && !credential?.usable;
   const needsDatabase = Boolean((mysql && !mysql.settings.database) || (mongo && !draft?.mongoDatabase.trim()));
   const approvalMissing = production && confirmation !== "PROD";
-  const scopeMissing = Boolean(redis && !draft?.redisApproved);
-  const directProfile = sqlServer ?? mongo ?? redis ?? mysql;
+  const scopeMissing = Boolean((redis && !draft?.redisApproved) || (oracle && !oracleScope));
+  const directProfile = oracle ?? sqlServer ?? mongo ?? redis ?? mysql;
   const directTarget = directProfile ? { profileId, profileRevision: directProfile.revision, confirmation } : null;
   const selectedTunnel = draft?.tunnel;
   const runningTunnel = tunnels.find(tunnel => tunnel.id === selectedTunnel?.id);
   const reviewedTunnel = selectedTunnel && runningTunnel && matchesTunnel(selectedTunnel, runningTunnel) ? runningTunnel : null;
   const routeUnavailable = Boolean(selectedTunnel && !reviewedTunnel);
-  const planTarget = directTarget ? { ...directTarget, ...(sqlServer ? { compression: draft?.sqlServerCompression } : { tools: draft?.tools }),
+  const planTarget = directTarget ? { ...directTarget, ...(sqlServer ? { compression: draft?.sqlServerCompression } : !oracle && { tools: draft?.tools }),
     ...(redis && { useSavedPassword: draft?.redisUseSaved, includeAllDatabases: draft?.redisApproved }),
     ...(mongo && { database: draft?.mongoDatabase.trim() }),
   } : postgres ? { profile: postgres, confirmation, tunnel: reviewedTunnel } : { profileId };
@@ -221,6 +228,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
     setValidation(null);
     if (key === "prefix" || key === "fileNameTemplate" || key === "scheduled") setFileNameExample("");
     if (key === "directory" || key === "tunnel" || key === "redisUseSaved" || key === "mongoDatabase" || key === "sqlServerCompression") setCapacity(null);
+    if (key === "directory") setOracleScope(null);
     if (key === "mode" || key === "expression" || key === "timeZone" || key === "excluded") setPreview([]);
   }
 
@@ -241,6 +249,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
     setFileNameExample("");
     setValidation(null);
     setDirty(false);
+    setOracleScope(null);
   }
 
   function changeConcurrency(maxConcurrent: number) {
@@ -262,7 +271,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
       if (input.next_at !== null && input.next_at <= Date.now() / 1000) {
         throw new Error("첫 실행 시각을 현재보다 늦게 지정하세요.");
       }
-      apply(await invoke<Snapshot>(`save_${engine}_backup_plan`, { ...planTarget, input }));
+      apply(await invoke<Snapshot>(`save_${engine}_backup_plan`, { ...planTarget, input, ...(oracle && { reviewed: oracleScope }) }));
       setConfirmation("");
       setNotice("백업 계획을 저장했습니다.");
     });
@@ -272,7 +281,23 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
     if (!draft || routeUnavailable) return;
     void perform("validate", async () => {
       setValidation(null);
-      setValidation(await invoke<Validation>(`validate_${engine}_backup_plan`, { ...planTarget, input: planInput(draft) }));
+      const result = await invoke<Validation>(`validate_${engine}_backup_plan`, { ...planTarget, input: planInput(draft) });
+      setValidation(result);
+      if (oracle) setOracleScope(result.oracle_scope ?? null);
+    });
+  }
+
+  function checkCapacity() {
+    if (!draft) return;
+    void perform("capacity", async () => {
+      const args = { ...capacityTarget, directory: draft.directory };
+      if (oracle) {
+        const source = await invoke<{ scope: OracleScope; estimated_bytes: number }>("oracle_backup_source", args);
+        setOracleScope(source.scope);
+        setCapacity({ directory: source.scope.path, estimated_bytes: source.estimated_bytes, available_bytes: null });
+      } else {
+        setCapacity(await invoke<Capacity>(`${engine}_backup_capacity`, args));
+      }
     });
   }
 
@@ -328,6 +353,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
   }
 
   const plan = snapshot?.plan;
+  const displayedOracleScope = oracleScope ?? (plan?.oracle_scope?.name === draft?.directory ? plan?.oracle_scope : null);
   const policy = snapshot?.execution_policy;
   const stale = draft && draft.revision !== (plan?.revision ?? null);
   const nextAt = plan?.next_at ? (plan.calendar ? calendarDate(plan.next_at, plan.calendar.time_zone) : formatBackupTime(plan.next_at)) : "예약 없음";
@@ -406,19 +432,20 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
           <label className="files-check"><input type="checkbox" checked={draft.sqlServerCompression} disabled={Boolean(busy)}
             onChange={event => change("sqlServerCompression", event.target.checked)} /> 백업 압축</label>
         </>}
-        <label className="field">{sqlServer ? "서버의 백업 폴더" : "저장 폴더"}<span className="file-input">
+        {oracle && <p className="form-note">저장한 암호로 연결한 스키마의 구조와 데이터를 서버에 쓰고 SHA-256을 검증합니다.</p>}
+        <label className="field">{oracle ? "Oracle 디렉터리 이름" : sqlServer ? "서버의 백업 폴더" : "저장 폴더"}<span className="file-input">
           <input required value={draft.directory} disabled={Boolean(busy)} onChange={event => change("directory", event.target.value)} />
-          {!sqlServer && <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void perform("folder", async () => {
+          {!serverFile && <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void perform("folder", async () => {
             const path = await invoke<string | null>("choose_backup_directory");
             if (path) change("directory", path);
           })}>폴더 선택</button>}
         </span></label>
+        {displayedOracleScope && <p className="form-note">스키마 <strong>{displayedOracleScope.schema}</strong> · 서버 경로 <code>{displayedOracleScope.path}</code></p>}
         <button type="button" className="secondary small" disabled={Boolean(busy) || !draft.directory.trim() || needsCredential || needsDatabase || routeUnavailable || Boolean(directTarget && approvalMissing)}
-          onClick={() => void perform("capacity", async () => setCapacity(await invoke<Capacity>(`${engine}_backup_capacity`,
-            { ...capacityTarget, directory: draft.directory })))}>
-          용량 확인
+          onClick={checkCapacity}>
+          {oracle ? "대상과 용량 확인" : "용량 확인"}
         </button>
-        {capacity && <p className="form-note" role="status">{sqlServer ? "원본 DB 할당량" : redis ? "Redis 사용 메모리" : remote ? "원본 크기" : "예상 크기"} {formatBackupSize(capacity.estimated_bytes)}
+        {capacity && <p className="form-note" role="status">{remote ? sizeLabel : "예상 크기"} {formatBackupSize(capacity.estimated_bytes)}
           {capacity.available_bytes !== null && " · 사용 가능 " + formatBackupSize(capacity.available_bytes)}
           {capacity.available_bytes !== null && capacity.available_bytes < capacity.estimated_bytes && (remote ? " · 원본보다 여유 공간이 적습니다" : " · 공간 부족")}</p>}
         <div className="backup-plan-fields">
@@ -433,7 +460,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
           <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void perform("name", async () => {
             setFileNameExample(await invoke<string>("preview_backup_file_name", {
               prefix: draft.prefix, template: draft.fileNameTemplate, postgres: Boolean(postgres), mysql: Boolean(mysql), redis: Boolean(redis),
-              mongo: Boolean(mongo), sqlServer: Boolean(sqlServer), scheduled: draft.scheduled,
+              mongo: Boolean(mongo), sqlServer: Boolean(sqlServer), oracle: Boolean(oracle), scheduled: draft.scheduled,
             }));
           })}>이름 미리보기</button>
         </span></label>
@@ -497,8 +524,8 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
         {plan && <p className="form-note">다음 예약 {plan.requires_review ? "설정 검토 필요" : nextAt}
           {!plan.requires_review && plan.retry_at !== null && ` · ${plan.retry_attempt}차 재시도 ${plan.calendar
             ? calendarDate(plan.retry_at, plan.calendar.time_zone) : formatBackupTime(plan.retry_at)}`}</p>}
-        {plan?.requires_review && <p className="form-note" role="status">{plan.sql_server_review_required
-          ? "이전 SQL Server 백업의 서버 파일을 확인한 뒤 계획을 다시 저장하세요."
+        {plan?.requires_review && <p className="form-note" role="status">{plan.server_review_required
+          ? "이전 백업의 서버 파일을 확인한 뒤 계획을 다시 저장하세요."
           : remote ? "현재 연결 설정, 백업 위치와 일정을 검토한 뒤 계획을 다시 저장하세요."
           : "이 작업 공간의 백업 위치와 일정을 검토한 뒤 계획을 저장하세요."}</p>}
         {awaitingExecution && <p className="form-note" role="status">예약 백업 실행 대기 중</p>}
@@ -514,7 +541,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
           </li>)}</ul>
           {validation.next_at !== null && <p>다음 실행 {draft.mode === "calendar"
             ? calendarDate(validation.next_at, draft.timeZone) : formatBackupTime(validation.next_at)}</p>}
-          {validation.estimated_bytes !== null && <p>{sqlServer ? "원본 DB 할당량" : redis ? "Redis 사용 메모리" : "원본 크기"} {formatBackupSize(validation.estimated_bytes)}
+          {validation.estimated_bytes !== null && <p>{sizeLabel} {formatBackupSize(validation.estimated_bytes)}
             {validation.available_bytes !== null && ` · 사용 가능 ${formatBackupSize(validation.available_bytes)}`}</p>}
         </section>}
         <div className="dialog-actions">
@@ -538,7 +565,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
       </form>
       <section className="backup-run-history" aria-label="백업 실행 이력">
         <h3>실행 이력</h3>
-        {!sqlServer && <div className="backup-file-actions" aria-label="백업 목록 보기" role="group">
+        {!serverFile && <div className="backup-file-actions" aria-label="백업 목록 보기" role="group">
           <button type="button" className="secondary small" aria-pressed={!expiredPage} disabled={Boolean(busy)}
             onClick={() => setExpiredPage(null)}>최근 실행</button>
           <button type="button" className="secondary small" aria-pressed={Boolean(expiredPage)} disabled={Boolean(busy)}
@@ -577,7 +604,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
             </>}
           </>}
           {run.server_artifact && <>
-            <p>SQL Server {run.server_artifact.engine_version} · 서버 체크섬 검증</p>
+            <p>{engineLabel} {run.server_artifact.engine_version} · {oracle ? "서버 SHA-256 검증" : "서버 체크섬 검증"}</p>
             <p>백업 세트 ID <code>{run.server_artifact.set_id}</code></p>
             {run.size_bytes === null && run.expires_at !== null && <p>보존 만료 {formatBackupTime(run.expires_at)}</p>}
           </>}

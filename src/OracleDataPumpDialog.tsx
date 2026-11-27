@@ -3,10 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 
 type Directory = { name: string; path: string; readable: boolean; writable: boolean };
-type Capabilities = { schema: string; create_table: boolean; directories: Directory[] };
+type Capabilities = { schema: string; create_table: boolean; directories: Directory[]; checksum_supported: boolean };
 type Content = "all" | "metadata" | "data";
 type ExportPreview = {
-  token: string; schema: string; directory: Directory; filename: string; job: string; content: Content; expires_seconds: number;
+  token: string; schema: string; directory: Directory; filename: string; job: string; content: Content;
+  verify_checksum: boolean; expires_seconds: number;
 };
 type ImportPreview = { token: string; source: string; target: string; target_version: string; tablespace: string; dump: Header;
   content: Content; tables: string[]; expires_seconds: number };
@@ -15,6 +16,7 @@ type Outcome = {
   directory: Directory; filename: string; job: string;
   error_code: number | null; error_count: number; message: string | null; audit_warning: boolean;
   target?: string; changes_possible?: boolean; verification?: { objects: number; tables: number; invalid: number } | null;
+  verified_dump?: Header;
 };
 type Header = {
   directory: Directory; filename: string; size_bytes: string; guid: string;
@@ -45,6 +47,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
   const [capabilities, setCapabilities] = useState<Capabilities>();
   const [directory, setDirectory] = useState("");
   const [content, setContent] = useState<Content>("all");
+  const [verifyChecksum, setVerifyChecksum] = useState(false);
   const [filename, setFilename] = useState("");
   const [source, setSource] = useState("");
   const [expectedJob, setExpectedJob] = useState<string>();
@@ -55,6 +58,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
   const [busy, setBusy] = useState(false);
   const [request, setRequest] = useState<string>();
   const [started, setStarted] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [report, setReport] = useState<Outcome>();
@@ -67,6 +71,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
   const restore = preview && "target" in preview ? preview : undefined;
   const eligible = capabilities?.directories.filter(item => mode === "export" ? item.writable : item.readable) ?? [];
   const selected = eligible.find(item => item.name === directory);
+  const canVerifyChecksum = Boolean(capabilities?.checksum_supported && selected?.readable);
   const ready = mode === "inspect" ? selected && filename.trim()
     : capabilities?.create_table && selected && (preview
       ? approved && (!production || confirmation === "PROD") && (!restore || confirmedTarget === restore.target)
@@ -89,8 +94,8 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
     let timer: number | undefined;
     async function poll() {
       try {
-        const state = await invoke<{ started: boolean; percent: number | null } | null>("oracle_pump_progress", { id, requestId: request });
-        if (active && state) { setStarted(state.started); setPercent(state.percent); }
+        const state = await invoke<{ started: boolean; verifying: boolean; percent: number | null } | null>("oracle_pump_progress", { id, requestId: request });
+        if (active && state) { setStarted(state.started); setVerifying(state.verifying); setPercent(state.percent); }
       } catch { /* The worker returns its own result. */ }
       if (active) timer = window.setTimeout(() => void poll(), 800);
     }
@@ -113,14 +118,15 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (submitting.current || !ready) return;
-    submitting.current = true; setBusy(true); setError(""); setReport(undefined); setFile(undefined); setStarted(false); setPercent(null);
+    submitting.current = true; setBusy(true); setError(""); setReport(undefined); setFile(undefined);
+    setStarted(false); setVerifying(false); setPercent(null);
     try {
       if (mode === "inspect") {
         setFile(await invoke<Header>("inspect_oracle_pump_dump", { id, directory, filename: filename.trim(), expectedJob }));
       } else if (!preview) {
         setPreview(importing
           ? await invoke<ImportPreview>("preview_oracle_pump_import", { id, options: { directory, filename: filename.trim(), source, content } })
-          : await invoke<ExportPreview>("preview_oracle_pump_export", { id, options: { directory, content } }));
+          : await invoke<ExportPreview>("preview_oracle_pump_export", { id, options: { directory, content, verify_checksum: verifyChecksum && canVerifyChecksum } }));
       } else {
         const requestId = crypto.randomUUID();
         setRequest(requestId);
@@ -185,6 +191,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
           <dt>Oracle 디렉터리</dt><dd>{preview.directory.name} · {preview.directory.path}</dd>
           <dt>서버 파일</dt><dd>{preview.filename}</dd>
           <dt>백업 내용</dt><dd>{contentNames[preview.content]}</dd>
+          {preview.verify_checksum && <><dt>파일 검증</dt><dd>SHA-256</dd></>}
           <dt>서버 작업</dt><dd>{preview.job}</dd>
         </dl>}
         <p className="form-note">미리보기는 {preview.expires_seconds / 60}분간 유효합니다.</p>
@@ -211,6 +218,12 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
           <select disabled={busy} value={content} onChange={event => setContent(event.target.value as Content)}>
             {Object.entries(contentNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>}
+        {mode === "export" && capabilities?.checksum_supported && <label className="files-check">
+          <input type="checkbox" disabled={busy || !canVerifyChecksum} checked={verifyChecksum && canVerifyChecksum}
+            onChange={event => setVerifyChecksum(event.target.checked)} /> 저장 후 SHA-256 검증
+        </label>}
+        {mode === "export" && capabilities?.checksum_supported && selected && !selected.readable &&
+          <p className="form-note">체크섬 검증에는 이 디렉터리의 READ 권한이 필요합니다.</p>}
         <p className="form-note">{mode === "export"
           ? "Oracle 서버가 파일을 씁니다. 디렉터리 WRITE 권한과 CREATE TABLE 권한, 기본 테이블스페이스 할당량이 필요합니다."
           : importing
@@ -223,15 +236,18 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
       </>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {busy && <p className="form-note" role="status">{cancelling ? "중단 요청 중…"
+        : verifying ? "Oracle 서버에서 SHA-256을 검증하는 중…"
         : request && !started ? "Oracle Data Pump 작업을 준비하는 중…" : "Oracle 서버에서 작업 중…"}
-        {percent != null && ` · 데이터 진행률 ${percent}%`}</p>}
+        {!verifying && percent != null && ` · 데이터 진행률 ${percent}%`}</p>}
       {report && <div className="form-note">
         <p className={report.status === "succeeded" ? "success-banner" : "form-error"} role={report.status === "succeeded" ? "status" : "alert"}>
-          {(report.target ? importOutcomeText : outcomeText)[report.status]}</p>
+          {(report.target ? importOutcomeText : outcomeText)[report.status]}{report.verified_dump && " SHA-256 검증을 통과했습니다."}</p>
         <dl className="restore-summary">
           <dt>서버 파일</dt><dd>{report.directory.name} · {report.filename}</dd>
           <dt>서버 작업</dt><dd>{report.job}</dd>
           {report.target && <><dt>대상 스키마</dt><dd>{report.target}</dd></>}
+          {report.verified_dump && <><dt>검증한 덤프 세트 ID</dt><dd>{report.verified_dump.guid}</dd>
+            <dt>파일 크기</dt><dd>{bytes.format(BigInt(report.verified_dump.size_bytes))} B</dd></>}
           {report.verification && <><dt>대상 객체</dt><dd>{report.verification.objects}개 · 테이블 {report.verification.tables}개
             {report.verification.invalid > 0 && ` · 유효하지 않은 객체 ${report.verification.invalid}개`}</dd></>}
         </dl>

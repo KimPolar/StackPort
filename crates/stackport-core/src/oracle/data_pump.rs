@@ -13,7 +13,11 @@ use std::{
 use uuid::Uuid;
 
 mod import;
+mod schedule;
+mod verification;
 pub use import::{PumpImportOptions, PumpImportOutcome, PumpImportPreview};
+pub use schedule::{BackupScope, BackupSource};
+pub(crate) use schedule::{confirm_backup_plan, inspect_backup_source};
 
 const STATE: &str = "Oracle Data Pump 작업 상태를 읽을 수 없습니다.";
 const REVIEW: &str = "Oracle 백업 미리보기를 다시 확인하세요.";
@@ -40,6 +44,10 @@ BEGIN
     SYS.DBMS_DATAPUMP.ADD_FILE(h,:file_name,:directory_name,
         filetype=>SYS.DBMS_DATAPUMP.KU$_FILE_TYPE_DUMP_FILE,reusefile=>0);
     SYS.DBMS_DATAPUMP.METADATA_FILTER(h,'SCHEMA_EXPR',:schema_filter);
+    IF :checksum = 1 THEN
+        SYS.DBMS_DATAPUMP.SET_PARAMETER(h,'CHECKSUM',1);
+        SYS.DBMS_DATAPUMP.SET_PARAMETER(h,'CHECKSUM_ALGORITHM','SHA256');
+    END IF;
     IF :include_metadata = 0 THEN
         SYS.DBMS_DATAPUMP.SET_PARAMETER(h,'INCLUDE_METADATA',0);
     END IF;
@@ -139,6 +147,7 @@ pub struct PumpCapabilities {
     schema: String,
     create_table: bool,
     directories: Vec<Directory>,
+    checksum_supported: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -154,6 +163,8 @@ enum PumpContent {
 pub struct PumpExportOptions {
     directory: String,
     content: PumpContent,
+    #[serde(default)]
+    verify_checksum: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -164,6 +175,7 @@ pub struct PumpPreview {
     filename: String,
     job: String,
     content: PumpContent,
+    verify_checksum: bool,
     expires_seconds: u64,
 }
 
@@ -180,6 +192,14 @@ pub struct DumpHeader {
     master_pieces: Option<String>,
     file_number: Option<String>,
     master_present: Option<String>,
+}
+
+impl DumpHeader {
+    fn has_single_file_master(&self) -> bool {
+        self.file_number.as_deref() == Some("1")
+            && self.master_present.as_deref() == Some("1")
+            && self.master_pieces.as_deref().is_none_or(|count| count == "1")
+    }
 }
 
 #[derive(Serialize)]
@@ -203,6 +223,8 @@ pub struct PumpOutcome {
     error_count: i32,
     message: Option<&'static str>,
     audit_warning: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_dump: Option<DumpHeader>,
 }
 
 impl PumpOutcome {
@@ -216,6 +238,7 @@ impl PumpOutcome {
             error_count: 0,
             message: None,
             audit_warning: false,
+            verified_dump: None,
         }
     }
 }
@@ -236,7 +259,10 @@ struct Job {
     id: Uuid,
     stop: AtomicBool,
     started: AtomicBool,
+    verifying: AtomicBool,
     percent: AtomicI32,
+    deadline: Option<Instant>,
+    control: Option<crate::backup_schedule::RunControl>,
 }
 
 impl Job {
@@ -245,14 +271,33 @@ impl Job {
             id: request_id(request)?,
             stop: AtomicBool::new(false),
             started: AtomicBool::new(false),
+            verifying: AtomicBool::new(false),
             percent: AtomicI32::new(-1),
+            deadline: Some(Instant::now() + JOB_TIME),
+            control: None,
         }))
+    }
+
+    fn stop_status(&self) -> Option<Status> {
+        if self.stop.load(Ordering::Acquire) {
+            Some(Status::Cancelled)
+        } else if let Some(reason) = self.control.as_ref().and_then(|control| control.stopped()) {
+            Some(match reason {
+                crate::backup_schedule::Stop::Cancelled => Status::Cancelled,
+                crate::backup_schedule::Stop::TimedOut => Status::TimedOut,
+            })
+        } else if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Some(Status::TimedOut)
+        } else {
+            None
+        }
     }
 }
 
 #[derive(Serialize)]
 pub struct PumpProgress {
     started: bool,
+    verifying: bool,
     percent: Option<i32>,
 }
 
@@ -283,6 +328,7 @@ impl Manager {
                 schema,
                 create_table,
                 directories: directories(connection, None)?,
+                checksum_supported: verification::supported(connection).unwrap_or(false),
             })
         })
         .await
@@ -296,7 +342,11 @@ impl Manager {
         let session = self.session(id)?;
         let (schema, directory) = self
             .read(id, move |connection| {
-                export_scope(connection, &options.directory)
+                let (schema, directory) = export_scope(connection, &options.directory)?;
+                if options.verify_checksum {
+                    verification::check_scope(connection, &directory)?;
+                }
+                Ok((schema, directory))
             })
             .await?;
         let name = Uuid::new_v4().simple().to_string();
@@ -307,6 +357,7 @@ impl Manager {
             filename: format!("stackport-{name}.dmp"),
             job: format!("SP_EXP_{}", &name[..22]).to_ascii_uppercase(),
             content: options.content,
+            verify_checksum: options.verify_checksum,
             expires_seconds: REVIEW_TIME.as_secs(),
         };
         let mut state = session.data_pump.lock().map_err(|_| STATE)?;
@@ -383,6 +434,9 @@ impl Manager {
                     "Oracle 스키마 또는 디렉터리 경로가 변경되었습니다. 다시 검토하세요.".into(),
                 );
             }
+            if preview.verify_checksum {
+                verification::check_scope(&connection, &directory)?;
+            }
             let id = job.id.to_string();
             audit(&store, profile, &id, "oracle.pump.export", "started")?;
             let mut outcome = run_export(&connection, preview, &job);
@@ -403,6 +457,7 @@ impl Manager {
             let value = job.percent.load(Ordering::Acquire);
             PumpProgress {
                 started: job.started.load(Ordering::Acquire),
+                verifying: job.verifying.load(Ordering::Acquire),
                 percent: (0..=100).contains(&value).then_some(value),
             }
         }))
@@ -523,7 +578,8 @@ fn run_export(connection: &Connection, preview: PumpPreview, job: &Job) -> PumpO
     let schema_filter = schema_filter(&preview.schema);
     let metadata = i32::from(preview.content != PumpContent::Data);
     let rows = i32::from(preview.content != PumpContent::Metadata);
-    run_job(connection, job, outcome, |outcome| {
+    let checksum = i32::from(preview.verify_checksum);
+    let mut outcome = run_job(connection, job, outcome, |outcome| {
         let mut result = connection.execute_named(
             START,
             &[
@@ -531,13 +587,19 @@ fn run_export(connection: &Connection, preview: PumpPreview, job: &Job) -> PumpO
                 ("file_name", &outcome.filename),
                 ("directory_name", &outcome.directory.name),
                 ("schema_filter", &schema_filter),
+                ("checksum", &checksum),
                 ("include_metadata", &metadata),
                 ("include_rows", &rows),
                 ("job_handle", &DB_TYPE_NUMBER),
             ],
         )?;
         result.out_bind_data().get::<i32>("job_handle")
-    })
+    });
+    if preview.verify_checksum && matches!(outcome.status, Status::Succeeded) {
+        job.verifying.store(true, Ordering::Release);
+        verification::verify_created_dump(connection, job, &mut outcome);
+    }
+    outcome
 }
 
 fn schema_filter(schema: &str) -> String {
@@ -550,8 +612,8 @@ fn run_job(
     mut outcome: PumpOutcome,
     start: impl FnOnce(&PumpOutcome) -> std::result::Result<i32, Error>,
 ) -> PumpOutcome {
-    if job.stop.load(Ordering::Acquire) {
-        outcome.status = Status::Cancelled;
+    if let Some(status) = job.stop_status() {
+        outcome.status = status;
         return outcome;
     }
     let started = connection
@@ -571,21 +633,13 @@ fn run_job(
         }
     };
     job.started.store(true, Ordering::Release);
-    let deadline = Instant::now() + JOB_TIME;
     loop {
-        let cancelled = job.stop.load(Ordering::Acquire);
-        if cancelled || Instant::now() >= deadline {
+        if let Some(status) = job.stop_status() {
             match connection.execute(
                 "BEGIN SYS.DBMS_DATAPUMP.STOP_JOB(:1,1,0,0); END;",
                 &[&handle],
             ) {
-                Ok(_) => {
-                    outcome.status = if cancelled {
-                        Status::Cancelled
-                    } else {
-                        Status::TimedOut
-                    }
-                }
+                Ok(_) => outcome.status = status,
                 Err(error) => {
                     outcome.status = Status::Unconfirmed;
                     outcome.error_code = error.db_error_code();

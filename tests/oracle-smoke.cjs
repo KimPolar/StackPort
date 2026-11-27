@@ -614,6 +614,78 @@ async function verifyExports(command, id, profile, folder, catalog, hiddenObject
   assert.equal((await save(wide, 'after-cancel.json')).report.rows, 121);
 }
 
+async function verifyPumpSchedule(page, workspace, call, profile, secret, directory, serverPath) {
+  const credential = { profileId: profile.id, revision: profile.revision };
+  const target = { profileId: profile.id, profileRevision: profile.revision, confirmation: 'PROD' };
+  const readPlan = () => call('oracle_backup_plan', { profileId: profile.id });
+  const inspect = confirmation => call('oracle_backup_source', { ...target, confirmation, directory });
+  await assert.rejects(inspect(''), /PROD/);
+  await assert.rejects(inspect('PROD'), /저장한 암호/);
+  const saved = await call('open_oracle', { ...credential, password: secret, rememberPassword: true, confirmation: 'PROD' });
+  assert.equal(saved.credential_warning, null);
+  await call('close_oracle', { id: saved.id });
+  try {
+    const checked = await inspect('PROD');
+    assert.equal(checked.scope.name, directory);
+    assert.equal(checked.scope.path, serverPath);
+    assert.ok(checked.estimated_bytes > 0);
+    const input = { directory, prefix: 'fixture', retention_days: 7, next_at: null };
+    await assert.rejects(call('save_oracle_backup_plan', { ...target, input, reviewed: { ...checked.scope, path: '/unreviewed' } }), /변경/);
+
+    await workspace.getByRole('button', { name: '백업 계획', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Oracle 백업 계획', exact: true });
+    await form.getByLabel('Oracle 디렉터리 이름').fill(directory);
+    await form.getByLabel('운영 백업 확인').fill('PROD');
+    const save = form.getByRole('button', { name: '계획 저장', exact: true });
+    assert.equal(await save.isDisabled(), true);
+    await form.getByRole('button', { name: '계획 검증', exact: true }).click();
+    const validation = form.getByRole('region', { name: '백업 계획 검증 결과' });
+    await validation.getByText(/내보내기와 체크섬 검증 권한/).waitFor();
+    await validation.getByText(`${directory} · ${serverPath}`, { exact: true }).waitFor();
+    assert.equal((await readPlan()).plan, null);
+    const first = await page.evaluate(() => {
+      const time = new Date(Date.now() + 9000);
+      return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+    });
+    await form.getByLabel('첫 실행 (이 장치 시각)', { exact: true }).fill(first);
+    await save.click();
+    await form.getByText('백업 계획을 저장했습니다.', { exact: true }).waitFor();
+    const completed = form.getByText(/^무결성 검사 통과 · 예약 실행/);
+    const settled = form.getByText(/^(무결성 검사 통과|실패|완료 확인 필요|취소됨|시간 초과|건너뜀) · 예약 실행/);
+    await settled.first().waitFor({ timeout: 240_000 });
+    assert.ok(await completed.isVisible(), await form.innerText());
+    await completed.click();
+    const snapshot = await readPlan();
+    assert.deepEqual(snapshot.plan.oracle_scope, checked.scope);
+    const [run] = snapshot.runs;
+    assert.equal(run.engine, 'Oracle');
+    assert.equal(run.trigger_kind, 'scheduled');
+    assert.equal(run.scheduled_at, Date.parse(first) / 1000);
+    assert.equal(run.artifact, null);
+    assert.ok(run.size_bytes > 0);
+    assert.match(run.path, /oracle-backup-.*\.dmp$/);
+    await form.getByText(run.server_artifact.set_id, { exact: true }).waitFor();
+    await form.getByText(/서버 SHA-256 검증/).waitFor();
+    await form.getByRole('button', { name: '예약 중지', exact: true }).click();
+    await form.getByText('예약 실행을 중지했습니다.', { exact: true }).waitFor();
+    const paused = (await readPlan()).plan;
+    assert.equal(paused.next_at, null);
+    const manual = await call('run_oracle_backup_plan', { ...target, revision: paused.revision });
+    assert.equal(manual.status, 'succeeded', manual.message);
+    assert.notEqual(manual.server_artifact.set_id, run.server_artifact.set_id);
+    await form.getByRole('button', { name: '닫기', exact: true }).click();
+    const history = await call('list_backup_history', { filter: { project_id: profile.project_id, trigger_kind: 'scheduled' }, before: null });
+    assert.equal(history.entries[0].server_artifact.set_id, run.server_artifact.set_id);
+    await call('forget_oracle_password', credential);
+    const unavailable = await call('run_oracle_backup_plan', { ...target, revision: paused.revision });
+    assert.equal(unavailable.status, 'failed');
+    assert.match(unavailable.message, /저장한 암호/);
+    return run;
+  } finally {
+    await call('forget_oracle_password', credential).catch(() => {});
+  }
+}
+
 async function verifyPump(page, python) {
   page.setDefaultTimeout(20_000);
   const call = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
@@ -624,6 +696,7 @@ async function verifyPump(page, python) {
   const source = 'SP_PUMP_' + run;
   const directory = 'SP_DUMP_' + run;
   const readonly = 'SP_DUMP_READ_' + run;
+  const writeonly = 'SP_DUMP_WRITE_' + run;
   const secret = 'StackPortPump89Qa';
   const project = await call('create_project', { name: 'Oracle Data Pump 실서버 검증' });
   await page.reload();
@@ -646,11 +719,14 @@ async function verifyPump(page, python) {
   });
   const open = profile => call('open_oracle', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
   const inspect = (id, filename, name = directory, expectedJob = null) => call('inspect_oracle_pump_dump', { id, directory: name, filename, expectedJob });
-  const preview = (id, content, name = directory) => call('preview_oracle_pump_export', { id, options: { directory: name, content } });
+  const preview = (id, content, name = directory, verify_checksum = false) => call('preview_oracle_pump_export', {
+    id, options: { directory: name, content, verify_checksum },
+  });
   const apply = (id, token, changes = {}) => call('run_oracle_pump_export', {
     id, requestId: randomUUID(), token, approved: true, confirmation: 'PROD', ...changes,
   });
   const dumps = {};
+  let checksumSupported = false;
   const { id: readerId } = await open(limited);
   try {
     const caps = await call('oracle_pump_capabilities', { id: readerId });
@@ -664,8 +740,11 @@ async function verifyPump(page, python) {
     const caps = await call('oracle_pump_capabilities', { id });
     assert.equal(caps.schema, source);
     assert.equal(caps.create_table, true);
+    checksumSupported = caps.checksum_supported;
+    if (process.env.STACKPORT_ORACLE_TEST_CHECKSUM === '1') assert.equal(checksumSupported, true);
     assert.ok(caps.directories.some(item => item.name === directory && item.readable && item.writable));
     await assert.rejects(preview(id, 'all', readonly), /WRITE/);
+    await assert.rejects(preview(id, 'all', writeonly, true), /READ/);
     await assert.rejects(inspect(id, '../archive.dmp'), /파일 이름/);
     const conflict = await preview(id, 'all');
     assert.equal(conflict.schema, source);
@@ -711,6 +790,7 @@ async function verifyPump(page, python) {
   await workspace.getByRole('button', { name: 'Data Pump', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Oracle Data Pump', exact: true });
   await dialog.getByLabel('Oracle 디렉터리').selectOption(directory);
+  if (checksumSupported) await dialog.getByRole('checkbox', { name: '저장 후 SHA-256 검증', exact: true }).check();
   await dialog.getByRole('button', { name: '백업 미리보기', exact: true }).click();
   const start = dialog.getByRole('button', { name: '백업 실행', exact: true });
   await start.waitFor();
@@ -721,8 +801,13 @@ async function verifyPump(page, python) {
   await dialog.getByLabel('운영 확인 문구 PROD').fill('PROD');
   await start.click();
   const success = dialog.getByRole('status').filter({ hasText: 'Oracle 서버에 덤프를 저장했습니다.' });
-  await success.or(dialog.getByRole('alert')).first().waitFor({ timeout: 90_000 });
+  await success.or(dialog.getByRole('alert')).first().waitFor({ timeout: 180_000 });
   assert.ok(await success.isVisible(), await dialog.innerText());
+  let verifiedGuid;
+  if (checksumSupported) {
+    assert.match(await success.textContent(), /SHA-256 검증을 통과/);
+    verifiedGuid = await dialog.getByText('검증한 덤프 세트 ID', { exact: true }).locator('xpath=following-sibling::dd[1]').textContent();
+  }
   await dialog.getByRole('button', { name: '이 덤프의 헤더 확인' }).click();
   assert.equal(await dialog.getByLabel('덤프 파일 이름').inputValue(), file);
   await dialog.getByRole('button', { name: '헤더 읽기', exact: true }).click();
@@ -730,17 +815,30 @@ async function verifyPump(page, python) {
   await inspected.or(dialog.getByRole('alert')).first().waitFor({ timeout: 25_000 });
   assert.ok(await inspected.isVisible(), await dialog.innerText());
   await dialog.getByText('덤프 세트 ID', { exact: true }).waitFor();
-  dumps.all = file;
-
   const { id: verifier } = await open(profile);
   try {
     const header = await inspect(verifier, file, readonly);
+    if (checksumSupported) assert.equal(verifiedGuid, header.guid);
     assert.match(header.guid, /^[a-f0-9-]{32,36}$/i);
     assert.equal(header.job, `"${source}"."SP_EXP_${file.slice(10, 32).toUpperCase()}"`);
     assert.match(header.source_version, /^\d+(?:\.\d+)*/);
     assert.ok(BigInt(header.size_bytes) > 0);
     await assert.rejects(inspect(verifier, file, readonly, 'SP_DIFFERENT_JOB'), /일치하지/);
   } finally { await call('close_oracle', { id: verifier }); }
+
+  await dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
+  dumps.all = file;
+  let scheduled;
+  if (checksumSupported) {
+    scheduled = await verifyPumpSchedule(page, workspace, call, profile, secret, directory, process.env.STACKPORT_ORACLE_PUMP_DIRECTORY_PATH);
+    dumps.all = path.basename(scheduled.path);
+    const { id: scheduleVerifier } = await open(profile);
+    try {
+      const header = await inspect(scheduleVerifier, dumps.all, readonly, scheduled.server_artifact.set_name);
+      assert.equal(header.guid.replaceAll('-', '').toLowerCase(), scheduled.server_artifact.set_id.replaceAll('-', ''));
+      assert.equal(Number(header.size_bytes), scheduled.size_bytes);
+    } finally { await call('close_oracle', { id: scheduleVerifier }); }
+  }
 
   const restores = {};
   for (const kind of ['metadata', 'data', 'all']) {
@@ -799,7 +897,6 @@ async function verifyPump(page, python) {
     fixture('check-import', 'data');
   } finally { await call('close_oracle', { id: dataId }); }
 
-  await dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
   await workspace.getByRole('button', { name: engine + ' 연결 끊기', exact: true }).click();
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
@@ -825,7 +922,7 @@ async function verifyPump(page, python) {
   await dialog.getByLabel('운영 확인 문구 PROD').fill('PROD');
   await applyRestore.click();
   const imported = dialog.getByRole('status').filter({ hasText: '대상 스키마에 가져왔습니다.' });
-  await imported.or(dialog.getByRole('alert')).first().waitFor({ timeout: 90_000 });
+  await imported.or(dialog.getByRole('alert')).first().waitFor({ timeout: 180_000 });
   assert.ok(await imported.isVisible(), await dialog.innerText());
   await dialog.getByText('대상 객체', { exact: true }).waitFor();
   fixture('check-import', 'all');
@@ -835,6 +932,9 @@ async function verifyPump(page, python) {
   assert.ok(audit.some(event => event.outcome === 'succeeded'));
   assert.ok(audit.some(event => event.outcome === 'failed'));
   assert.doesNotMatch(JSON.stringify(audit), /\.dmp|SP_PUMP_|SP_DUMP_|StackPortPump89Qa/);
+  const schedules = events.filter(event => event.operation === 'oracle.backup.schedule');
+  if (scheduled) assert.ok(schedules.some(event => event.correlation_id === scheduled.id && event.outcome === 'succeeded'));
+  assert.doesNotMatch(JSON.stringify(schedules), /\.dmp|SP_PUMP_|SP_DUMP_|StackPortPump89Qa/);
   const imports = events.filter(event => event.operation === 'oracle.pump.import');
   assert.equal(imports.filter(event => event.outcome === 'succeeded').length, 3);
   assert.doesNotMatch(JSON.stringify(imports), /\.dmp|SP_METADATA_|SP_DATA_|SP_ALL_|StackPortPump89Qa/);

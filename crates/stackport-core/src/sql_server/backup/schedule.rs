@@ -3,7 +3,7 @@ use super::{
     ATTENTION_TIME, CAPABILITIES, DESTINATION, VERIFY_INCOMPLETE, VERIFY_PERMISSION,
 };
 use crate::{
-    backup_schedule::{BackupRunFailure, RunControl, ServerArtifact, Stop},
+    backup_schedule::{BackupRunFailure, RunControl, ServerArtifact, Stop, VerifiedServerBackup},
     db_profiles, insert_audit, sql_server::{authentication, connect, query_error, Authentication, Password, Profile, ProfileSettings, SqlClient, TIMEOUT},
     AuditRecord, Result, Store,
 };
@@ -11,12 +11,6 @@ use std::sync::atomic::Ordering;
 use tokio::time::{timeout, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
-
-pub(crate) struct VerifiedServerBackup {
-    pub(crate) artifact: ServerArtifact,
-    pub(crate) bytes: Option<u64>,
-    pub(crate) warning: Option<String>,
-}
 
 pub(crate) fn confirm_plan(profile: &Profile, confirmation: &str) -> Result<()> {
     if profile.settings.environment == "PROD" && confirmation != "PROD" {

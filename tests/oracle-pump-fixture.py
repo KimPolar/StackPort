@@ -14,6 +14,7 @@ limited = f'SP_READ_{run}'
 targets = {kind: f'SP_{kind.upper()}_{run}' for kind in ('all', 'metadata', 'data')}
 directory = f'SP_DUMP_{run}'
 readonly = f'SP_DUMP_READ_{run}'
+writeonly = f'SP_DUMP_WRITE_{run}'
 password = 'StackPortPump89Qa'
 params = oracledb.ConnectParams(host='127.0.0.1', port=port, service_name=service, tcp_connect_timeout=4)
 table = """CREATE TABLE proof (id NUMBER(38) PRIMARY KEY, raw_value RAW(3), title NVARCHAR2(5))"""
@@ -49,9 +50,11 @@ def setup():
                 cursor.execute(f'GRANT CREATE TABLE, CREATE VIEW TO {name}')
         cursor.execute(f"CREATE DIRECTORY {directory} AS '{folder}'")
         cursor.execute(f"CREATE DIRECTORY {readonly} AS '{folder}'")
+        cursor.execute(f"CREATE DIRECTORY {writeonly} AS '{folder}'")
         cursor.execute(f'GRANT READ, WRITE ON DIRECTORY {directory} TO {owner}')
         cursor.execute(f'GRANT READ ON DIRECTORY {directory} TO {", ".join(targets.values())}')
         cursor.execute(f'GRANT READ ON DIRECTORY {readonly} TO {owner}, {limited}')
+        cursor.execute(f'GRANT WRITE ON DIRECTORY {writeonly} TO {owner}')
 
     with connection(owner) as db, db.cursor() as cursor:
         cursor.execute(table)

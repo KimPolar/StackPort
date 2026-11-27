@@ -172,7 +172,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 37;
+const SCHEMA_VERSION: i64 = 38;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -1019,6 +1019,9 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "oracle.pump.export" | "oracle.pump.export.unconfirmed" if record.environment == Some("PROD") =>
             "oracle-datapump-schema-export-reviewed-prod",
         "oracle.pump.export" | "oracle.pump.export.unconfirmed" => "oracle-datapump-schema-export-reviewed",
+        "oracle.backup.schedule" | "oracle.backup.schedule.unconfirmed"
+        | "oracle.backup.schedule.cancel" | "oracle.backup.schedule.timeout" =>
+            "oracle-scheduled-datapump-sha256",
         "oracle.pump.import" | "oracle.pump.import.unconfirmed" if record.environment == Some("PROD") =>
             "oracle-datapump-schema-import-reviewed-prod",
         "oracle.pump.import" | "oracle.pump.import.unconfirmed" => "oracle-datapump-schema-import-reviewed",

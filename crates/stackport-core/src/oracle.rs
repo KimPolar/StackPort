@@ -10,9 +10,10 @@ pub use crate::result_export::{
 pub use catalog::{CatalogPage, Column, DataPage, Object};
 pub use crate::credential_store::CredentialStatus;
 pub use data_pump::{
-    DumpHeader, PumpCapabilities, PumpExportOptions, PumpImportOptions, PumpImportOutcome,
+    BackupScope, BackupSource, DumpHeader, PumpCapabilities, PumpExportOptions, PumpImportOptions, PumpImportOutcome,
     PumpImportPreview, PumpOutcome, PumpPreview, PumpProgress,
 };
+pub(crate) use data_pump::{confirm_backup_plan, inspect_backup_source};
 pub use profiles::{Profile, ProfileSettings, Target, Transport};
 pub use query::{QueryInput, QueryOutcome, QuerySource};
 

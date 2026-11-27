@@ -6,7 +6,7 @@ mod history;
 mod validation;
 
 pub use calendar::{preview_backup_calendar, BackupCalendar, CalendarOccurrence};
-pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
+pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_oracle_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
 pub(crate) use execution::{Execution, RunControl, Stop};
 pub use history::{BackupHistoryCursor, BackupHistoryFilter, BackupHistoryPage};
 pub use validation::BackupPlanValidation;
@@ -14,7 +14,7 @@ use validation::{validate_settings, ValidatedSettings};
 use calendar::CalendarSchedule;
 use crate::{
     backup_artifact::{self, ArtifactSummary},
-    db_error, db_profiles, mongo, mysql, open_user_db, postgres, redis, sql_server, BackupTunnelRoute,
+    db_error, db_profiles, mongo, mysql, open_user_db, oracle, postgres, redis, sql_server, BackupTunnelRoute,
     MongoProfile, MongoSettings, MysqlProfile, PostgresProfile, RedisProfile, Result, SshTunnelManager, Store,
 };
 use rusqlite::hooks::{AuthContext, Authorization};
@@ -36,24 +36,24 @@ const LATEST_START: i64 = 4_102_444_800; // 2100-01-01 UTC
 const NO_CALENDAR_OCCURRENCE: &str = "2100년까지 실행할 수 있는 달력 일정이 없습니다.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanEngine { Sqlite, Postgres, Mysql, Redis, Mongo, SqlServer }
+pub(crate) enum PlanEngine { Sqlite, Postgres, Mysql, Redis, Mongo, SqlServer, Oracle }
 
 impl PlanEngine {
     fn label(self) -> &'static str {
-        match self { Self::Sqlite => "SQLite", Self::Postgres => "PostgreSQL", Self::Mysql => "MySQL · MariaDB", Self::Redis => "Redis", Self::Mongo => "MongoDB", Self::SqlServer => "SQL Server" }
+        match self { Self::Sqlite => "SQLite", Self::Postgres => "PostgreSQL", Self::Mysql => "MySQL · MariaDB", Self::Redis => "Redis", Self::Mongo => "MongoDB", Self::SqlServer => "SQL Server", Self::Oracle => "Oracle" }
     }
 }
 
 #[derive(Clone, Copy)]
-enum PlanTarget<'a> { Sqlite, Postgres(&'a PostgresProfile), Mysql(&'a MysqlProfile), Redis(&'a RedisProfile), Mongo(&'a MongoProfile), SqlServer(&'a sql_server::Profile, bool) }
+enum PlanTarget<'a> { Sqlite, Postgres(&'a PostgresProfile), Mysql(&'a MysqlProfile), Redis(&'a RedisProfile), Mongo(&'a MongoProfile), SqlServer(&'a sql_server::Profile, bool), Oracle(&'a oracle::Profile, Option<&'a oracle::BackupScope>) }
 
 impl PlanTarget<'_> {
     fn engine(self) -> PlanEngine {
-        match self { Self::Sqlite => PlanEngine::Sqlite, Self::Postgres(_) => PlanEngine::Postgres, Self::Mysql(_) => PlanEngine::Mysql, Self::Redis(_) => PlanEngine::Redis, Self::Mongo(_) => PlanEngine::Mongo, Self::SqlServer(..) => PlanEngine::SqlServer }
+        match self { Self::Sqlite => PlanEngine::Sqlite, Self::Postgres(_) => PlanEngine::Postgres, Self::Mysql(_) => PlanEngine::Mysql, Self::Redis(_) => PlanEngine::Redis, Self::Mongo(_) => PlanEngine::Mongo, Self::SqlServer(..) => PlanEngine::SqlServer, Self::Oracle(..) => PlanEngine::Oracle }
     }
 
     fn revision(self) -> Option<i64> {
-        match self { Self::Sqlite => None, Self::Postgres(profile) => Some(profile.revision), Self::Mysql(profile) => Some(profile.revision), Self::Redis(profile) => Some(profile.revision), Self::Mongo(profile) => Some(profile.revision), Self::SqlServer(profile, _) => Some(profile.revision) }
+        match self { Self::Sqlite => None, Self::Postgres(profile) => Some(profile.revision), Self::Mysql(profile) => Some(profile.revision), Self::Redis(profile) => Some(profile.revision), Self::Mongo(profile) => Some(profile.revision), Self::SqlServer(profile, _) => Some(profile.revision), Self::Oracle(profile, _) => Some(profile.revision) }
     }
 }
 
@@ -85,7 +85,10 @@ pub(crate) const SCHEMA: &str = "
         sql_server_profile_id TEXT REFERENCES native_db_profiles(id) ON DELETE CASCADE,
         sql_server_revision INTEGER CHECK (sql_server_revision IS NULL OR sql_server_revision>0),
         sql_server_compression INTEGER CHECK (sql_server_compression IN (0,1)),
-        sql_server_review_required INTEGER NOT NULL DEFAULT 0 CHECK (sql_server_review_required IN (0,1)),
+        oracle_profile_id TEXT REFERENCES native_db_profiles(id) ON DELETE CASCADE,
+        oracle_revision INTEGER CHECK (oracle_revision IS NULL OR oracle_revision>0),
+        oracle_scope TEXT,
+        server_review_required INTEGER NOT NULL DEFAULT 0 CHECK (server_review_required IN (0,1)),
         revision INTEGER NOT NULL,
         workspace_path TEXT NOT NULL,
         directory TEXT NOT NULL,
@@ -102,12 +105,13 @@ pub(crate) const SCHEMA: &str = "
         next_excluded_at INTEGER,
         retry_at INTEGER,
         CHECK (
-            (sqlite_profile_id IS NOT NULL AND sqlite_profile_id=profile_id AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL)
-            OR (postgres_profile_id IS NOT NULL AND postgres_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_revision IS NOT NULL AND postgres_revision>0 AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL)
-            OR (mysql_profile_id IS NOT NULL AND mysql_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL)
-            OR (redis_profile_id IS NOT NULL AND redis_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL)
-            OR (mongo_profile_id IS NOT NULL AND mongo_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND sql_server_profile_id IS NULL)
-            OR (sql_server_profile_id IS NOT NULL AND sql_server_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL)
+            (sqlite_profile_id IS NOT NULL AND sqlite_profile_id=profile_id AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (postgres_profile_id IS NOT NULL AND postgres_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_revision IS NOT NULL AND postgres_revision>0 AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (mysql_profile_id IS NOT NULL AND mysql_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (redis_profile_id IS NOT NULL AND redis_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (mongo_profile_id IS NOT NULL AND mongo_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND sql_server_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (sql_server_profile_id IS NOT NULL AND sql_server_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND oracle_profile_id IS NULL)
+            OR (oracle_profile_id IS NOT NULL AND oracle_profile_id=profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND postgres_revision IS NULL AND mysql_profile_id IS NULL AND redis_profile_id IS NULL AND mongo_profile_id IS NULL AND sql_server_profile_id IS NULL)
         ),
         CHECK ((mysql_profile_id IS NULL AND mysql_revision IS NULL AND mysql_tools_directory IS NULL)
             OR (mysql_profile_id IS NOT NULL AND mysql_revision IS NOT NULL AND mysql_tools_directory IS NOT NULL)),
@@ -116,7 +120,9 @@ pub(crate) const SCHEMA: &str = "
         CHECK ((mongo_profile_id IS NULL AND mongo_revision IS NULL AND mongo_tools_directory IS NULL AND mongo_database IS NULL)
             OR (mongo_profile_id IS NOT NULL AND mongo_revision IS NOT NULL AND mongo_tools_directory IS NOT NULL AND mongo_database IS NOT NULL)),
         CHECK ((sql_server_profile_id IS NULL AND sql_server_revision IS NULL AND sql_server_compression IS NULL)
-            OR (sql_server_profile_id IS NOT NULL AND sql_server_revision IS NOT NULL AND sql_server_compression IS NOT NULL))
+            OR (sql_server_profile_id IS NOT NULL AND sql_server_revision IS NOT NULL AND sql_server_compression IS NOT NULL)),
+        CHECK ((oracle_profile_id IS NULL AND oracle_revision IS NULL AND oracle_scope IS NULL)
+            OR (oracle_profile_id IS NOT NULL AND oracle_revision IS NOT NULL AND oracle_scope IS NOT NULL))
     );
     CREATE TABLE IF NOT EXISTS backup_runs (
         id TEXT PRIMARY KEY NOT NULL,
@@ -230,9 +236,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
             DROP TABLE previous_backup_artifacts;
             DROP TABLE previous_backup_runs;").map_err(db_error)?;
     }
-    if !has_column("backup_plans", "sql_server_profile_id")? {
+    if !has_column("backup_plans", "oracle_profile_id")? {
         migrate_extended_plans(db, has_column("backup_plans", "mysql_profile_id")?, has_column("backup_plans", "redis_profile_id")?,
-            has_column("backup_plans", "mongo_profile_id")?, has_column("backup_runs", "server_artifact")?)?;
+            has_column("backup_plans", "mongo_profile_id")?, has_column("backup_plans", "sql_server_profile_id")?,
+            has_column("backup_runs", "server_artifact")?)?;
     }
     db.execute_batch("
         CREATE UNIQUE INDEX IF NOT EXISTS backup_running_profile ON backup_runs(workspace_path, profile_id)
@@ -243,7 +250,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn migrate_extended_plans(db: &Connection, has_mysql: bool, has_redis: bool, has_mongo: bool, has_server_artifact: bool) -> Result<()> {
+fn migrate_extended_plans(db: &Connection, has_mysql: bool, has_redis: bool, has_mongo: bool, has_sql_server: bool, has_server_artifact: bool) -> Result<()> {
     db.execute_batch("ALTER TABLE backup_artifacts RENAME TO previous_backup_artifacts;
         ALTER TABLE backup_runs RENAME TO previous_backup_runs;
         ALTER TABLE backup_plans RENAME TO previous_backup_plans;
@@ -255,15 +262,18 @@ fn migrate_extended_plans(db: &Connection, has_mysql: bool, has_redis: bool, has
     let mysql = if has_mysql { ", mysql_profile_id, mysql_revision, mysql_tools_directory" } else { "" };
     let redis = if has_redis { ", redis_profile_id, redis_revision, redis_tools_directory, redis_use_saved_password" } else { "" };
     let mongo = if has_mongo { ", mongo_profile_id, mongo_revision, mongo_tools_directory, mongo_database" } else { "" };
+    let sql_server = if has_sql_server { ", sql_server_profile_id, sql_server_revision, sql_server_compression" } else { "" };
+    let review_column = if has_sql_server { ", server_review_required" } else { "" };
+    let previous_review = if has_sql_server { ", sql_server_review_required" } else { "" };
     let server = if has_server_artifact { ", server_artifact" } else { "" };
     db.execute_batch(&format!("INSERT INTO backup_plans (profile_id, sqlite_profile_id, postgres_profile_id,
             postgres_revision, postgres_tunnel, revision, workspace_path, directory, prefix, file_name_template,
             interval_minutes, calendar, retention_days, retry_limit, retry_delay_minutes, retry_attempt,
-            timeout_seconds, next_at, next_excluded_at, retry_at{mysql}{redis}{mongo})
+            timeout_seconds, next_at, next_excluded_at, retry_at{mysql}{redis}{mongo}{sql_server}{review_column})
         SELECT profile_id, sqlite_profile_id, postgres_profile_id, postgres_revision, postgres_tunnel,
             revision, workspace_path, directory, prefix, file_name_template, interval_minutes, calendar,
             retention_days, retry_limit, retry_delay_minutes, retry_attempt, timeout_seconds, next_at,
-            next_excluded_at, retry_at{mysql}{redis}{mongo} FROM previous_backup_plans;
+            next_excluded_at, retry_at{mysql}{redis}{mongo}{sql_server}{previous_review} FROM previous_backup_plans;
         INSERT INTO backup_runs (rowid, id, profile_id, workspace_path, trigger_kind, retry_attempt,
             status, worker_slot, started_at, finished_at, expires_at, path, size_bytes, message, scheduled_at{server})
         SELECT rowid, id, profile_id, workspace_path, trigger_kind, retry_attempt, status, worker_slot,
@@ -329,7 +339,10 @@ pub struct BackupPlan {
     #[serde(skip)]
     sql_server_revision: Option<i64>,
     sql_server_compression: Option<bool>,
-    sql_server_review_required: bool,
+    server_review_required: bool,
+    #[serde(skip)]
+    oracle_revision: Option<i64>,
+    oracle_scope: Option<oracle::BackupScope>,
     tunnel: Option<BackupTunnelRoute>,
     #[serde(skip)]
     workspace_path: String,
@@ -352,7 +365,8 @@ pub struct BackupPlan {
 
 impl BackupPlan {
     fn engine(&self) -> PlanEngine {
-        if self.sql_server_revision.is_some() { PlanEngine::SqlServer }
+        if self.oracle_revision.is_some() { PlanEngine::Oracle }
+        else if self.sql_server_revision.is_some() { PlanEngine::SqlServer }
         else if self.mongo_revision.is_some() { PlanEngine::Mongo }
         else if self.redis_revision.is_some() { PlanEngine::Redis }
         else if self.mysql_revision.is_some() { PlanEngine::Mysql }
@@ -361,7 +375,7 @@ impl BackupPlan {
     }
 
     fn source_revision(&self) -> Option<i64> {
-        self.postgres_revision.or(self.mysql_revision).or(self.redis_revision).or(self.mongo_revision).or(self.sql_server_revision)
+        self.postgres_revision.or(self.mysql_revision).or(self.redis_revision).or(self.mongo_revision).or(self.sql_server_revision).or(self.oracle_revision)
     }
 }
 
@@ -394,7 +408,13 @@ pub(crate) struct ServerArtifact {
 
 enum CompletedBackup {
     Local(u64, backup_artifact::Evidence, String, Option<String>),
-    Server(sql_server::VerifiedServerBackup),
+    Server(VerifiedServerBackup),
+}
+
+pub(crate) struct VerifiedServerBackup {
+    pub(crate) artifact: ServerArtifact,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) warning: Option<String>,
 }
 
 pub(crate) struct BackupRunFailure {
@@ -487,6 +507,17 @@ impl Store {
         self.backup_plan(profile_id, PlanTarget::SqlServer(&profile, false))
     }
 
+    pub fn oracle_backup_plan(&self, profile_id: &str) -> Result<BackupPlanState> {
+        let profile = db_profiles::find::<oracle::ProfileSettings>(&self.connect()?, profile_id)?;
+        self.backup_plan(profile_id, PlanTarget::Oracle(&profile, None))
+    }
+
+    pub fn oracle_backup_source(&self, profile_id: &str, revision: i64, confirmation: &str, directory: &str) -> Result<oracle::BackupSource> {
+        let profile = self.oracle_profile(profile_id, revision)?;
+        oracle::confirm_backup_plan(&profile, confirmation)?;
+        oracle::inspect_backup_source(self, &profile, directory.trim())
+    }
+
     pub fn sql_server_backup_capacity(&self, profile_id: &str, revision: i64, confirmation: &str, compression: bool, directory: &str) -> Result<BackupCapacity> {
         let profile = self.sql_server_profile(profile_id, revision)?;
         sql_server::confirm_plan(&profile, confirmation)?;
@@ -527,7 +558,7 @@ impl Store {
             plan.requires_review = plan.workspace_path != workspace_path
                 || plan.engine() != target.engine()
                 || plan.source_revision() != target.revision()
-                || plan.sql_server_review_required
+                || plan.server_review_required
                 || plan.tunnel.as_ref().is_some_and(|route| match target {
                     PlanTarget::Postgres(profile) => route.verify_saved(&db, &profile.project_id, &profile.settings.host, profile.settings.port).is_err(),
                     _ => true,
@@ -652,12 +683,25 @@ impl Store {
         self.save_backup_plan(profile_id, PlanTarget::SqlServer(&profile, compression), None, None, None, None, input)
     }
 
+    pub fn save_oracle_backup_plan(&self, profile_id: &str, profile_revision: i64, confirmation: &str, reviewed: &oracle::BackupScope, mut input: BackupPlanWrite) -> Result<BackupPlanState> {
+        let profile = self.oracle_profile(profile_id, profile_revision)?;
+        oracle::confirm_backup_plan(&profile, confirmation)?;
+        let actual = oracle::inspect_backup_source(self, &profile, input.directory.trim())?;
+        if &actual.scope != reviewed {
+            return Err("Oracle 스키마 또는 디렉터리 경로가 변경되었습니다. 백업 대상을 다시 확인하세요.".into());
+        }
+        input.directory = actual.scope.path.clone();
+        self.save_backup_plan(profile_id, PlanTarget::Oracle(&profile, Some(&actual.scope)), None, None, None, None, input)
+    }
+
     fn save_backup_plan(&self, profile_id: &str, target: PlanTarget<'_>, route: Option<&BackupTunnelRoute>, tools: Option<&str>, redis_use_saved: Option<bool>, mongo_database: Option<&str>, input: BackupPlanWrite) -> Result<BackupPlanState> {
         let engine = target.engine();
         let now = unix_now()?;
         let ValidatedSettings { prefix, retry_limit, retry_delay_minutes, next_at, next_excluded_at } =
             validate_settings(&input, now)?;
-        let directory = if engine == PlanEngine::SqlServer {
+        let directory = if engine == PlanEngine::Oracle {
+            input.directory.clone()
+        } else if engine == PlanEngine::SqlServer {
             input.directory.trim().to_owned()
         } else if engine != PlanEngine::Sqlite {
             backup_directory(&input.directory)?.to_string_lossy().into_owned()
@@ -692,6 +736,9 @@ impl Store {
         if let PlanTarget::SqlServer(expected, _) = target {
             db_profiles::current::<sql_server::ProfileSettings>(&tx, profile_id, expected.revision)?;
         }
+        if let PlanTarget::Oracle(expected, _) = target {
+            db_profiles::current::<oracle::ProfileSettings>(&tx, profile_id, expected.revision)?;
+        }
         if !active_profile(&tx, profile_id, engine)? {
             return Err("활성 프로젝트의 연결을 선택하세요.".into());
         }
@@ -708,6 +755,10 @@ impl Store {
             let name = file_name::preview_sql_server_backup_file_name(prefix, template, true)?;
             sql_server::backup_destination(&directory, &name)?;
         }
+        let oracle_scope = if let PlanTarget::Oracle(_, Some(scope)) = target {
+            scope.destination(&file_name::preview_oracle_backup_file_name(prefix, template, true)?)?;
+            Some(serde_json::to_string(scope).map_err(|_| "Oracle 백업 대상을 저장할 수 없습니다.")?)
+        } else { None };
         let tunnel = route.map(serde_json::to_string).transpose()
             .map_err(|_| "백업 계획의 SSH 터널을 저장할 수 없습니다.")?;
         let calendar = input.calendar.as_ref().map(serde_json::to_string).transpose()
@@ -725,9 +776,9 @@ impl Store {
               sqlite_profile_id, postgres_profile_id, postgres_revision, postgres_tunnel, calendar, retry_delay_minutes, timeout_seconds, next_excluded_at, file_name_template,
               mysql_profile_id, mysql_revision, mysql_tools_directory, redis_profile_id, redis_revision, redis_tools_directory, redis_use_saved_password,
               mongo_profile_id, mongo_revision, mongo_tools_directory, mongo_database,
-              sql_server_profile_id, sql_server_revision, sql_server_compression)
+              sql_server_profile_id, sql_server_revision, sql_server_compression, oracle_profile_id, oracle_revision, oracle_scope)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25,
-              ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+              ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
              ON CONFLICT(profile_id) DO UPDATE SET revision=excluded.revision, workspace_path=excluded.workspace_path,
              directory=excluded.directory, prefix=excluded.prefix, interval_minutes=excluded.interval_minutes,
              retention_days=excluded.retention_days, retry_limit=excluded.retry_limit, retry_delay_minutes=excluded.retry_delay_minutes,
@@ -736,7 +787,8 @@ impl Store {
              file_name_template=excluded.file_name_template, mysql_revision=excluded.mysql_revision, mysql_tools_directory=excluded.mysql_tools_directory,
              redis_revision=excluded.redis_revision, redis_tools_directory=excluded.redis_tools_directory, redis_use_saved_password=excluded.redis_use_saved_password,
              mongo_revision=excluded.mongo_revision, mongo_tools_directory=excluded.mongo_tools_directory, mongo_database=excluded.mongo_database,
-             sql_server_revision=excluded.sql_server_revision, sql_server_compression=excluded.sql_server_compression, sql_server_review_required=0",
+             sql_server_revision=excluded.sql_server_revision, sql_server_compression=excluded.sql_server_compression,
+             oracle_revision=excluded.oracle_revision, oracle_scope=excluded.oracle_scope, server_review_required=0",
             params![profile_id, revision.unwrap_or(0) + 1, self.backup_workspace_path()?, directory,
                 prefix, input.interval_minutes, input.retention_days, retry_limit, next_at,
                 (engine == PlanEngine::Sqlite).then_some(profile_id), (engine == PlanEngine::Postgres).then_some(profile_id),
@@ -750,7 +802,9 @@ impl Store {
                 if let PlanTarget::Mongo(profile) = target { Some(profile.revision) } else { None }, tools.filter(|_| engine == PlanEngine::Mongo), mongo_database,
                 (engine == PlanEngine::SqlServer).then_some(profile_id),
                 if let PlanTarget::SqlServer(profile, _) = target { Some(profile.revision) } else { None },
-                if let PlanTarget::SqlServer(_, compression) = target { Some(compression) } else { None }],
+                if let PlanTarget::SqlServer(_, compression) = target { Some(compression) } else { None },
+                (engine == PlanEngine::Oracle).then_some(profile_id),
+                if let PlanTarget::Oracle(profile, _) = target { Some(profile.revision) } else { None }, oracle_scope],
         ).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         self.backup_plan(profile_id, target)
@@ -793,6 +847,12 @@ impl Store {
         self.run_backup_plan(profile_id, revision, Some((PlanEngine::SqlServer, profile_revision)), None)
     }
 
+    pub fn run_oracle_backup_plan(&self, profile_id: &str, profile_revision: i64, revision: i64, confirmation: &str) -> Result<BackupRun> {
+        let profile = self.oracle_profile(profile_id, profile_revision)?;
+        oracle::confirm_backup_plan(&profile, confirmation)?;
+        self.run_backup_plan(profile_id, revision, Some((PlanEngine::Oracle, profile_revision)), None)
+    }
+
     fn run_backup_plan(&self, profile_id: &str, revision: i64, source_revision: Option<(PlanEngine, i64)>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
         self.process_backup(Some((profile_id, revision, source_revision)), unix_now()?, tunnels)?
             .ok_or_else(|| "작업 공간의 동시 백업 실행 한도에 도달했습니다. 완료된 뒤 다시 시도하세요.".into())
@@ -830,6 +890,11 @@ impl Store {
     pub fn pause_sql_server_backup_plan(&self, profile_id: &str, revision: i64) -> Result<BackupPlanState> {
         let profile = db_profiles::find::<sql_server::ProfileSettings>(&self.connect()?, profile_id)?;
         self.pause_backup_plan(profile_id, revision, PlanTarget::SqlServer(&profile, false))
+    }
+
+    pub fn pause_oracle_backup_plan(&self, profile_id: &str, revision: i64) -> Result<BackupPlanState> {
+        let profile = db_profiles::find::<oracle::ProfileSettings>(&self.connect()?, profile_id)?;
+        self.pause_backup_plan(profile_id, revision, PlanTarget::Oracle(&profile, None))
     }
 
     fn pause_backup_plan(&self, profile_id: &str, revision: i64, target: PlanTarget<'_>) -> Result<BackupPlanState> {
@@ -904,8 +969,8 @@ impl Store {
         let plan = read_plan(&tx, &profile_id)?.ok_or("백업 계획을 저장하세요.")?;
         let engine = plan.engine();
         let planned_source = plan.source_revision().map(|revision| (engine, revision));
-        if plan.sql_server_review_required {
-            return Err("이전 SQL Server 백업의 서버 파일을 확인한 뒤 계획을 다시 저장하세요.".into());
+        if plan.server_review_required {
+            return Err("이전 백업의 서버 파일을 확인한 뒤 계획을 다시 저장하세요.".into());
         }
         if !active_profile(&tx, &profile_id, engine)?
             || plan.workspace_path != workspace
@@ -978,10 +1043,12 @@ impl Store {
             &plan.file_name_template, &plan.prefix, now, engine, trigger_kind, run_id,
         )?;
         let id = run_id.to_string();
-        let destination = if engine == PlanEngine::SqlServer {
+        let destination = if let Some(scope) = &plan.oracle_scope {
+            PathBuf::from(scope.destination(&file_name)?)
+        } else if engine == PlanEngine::SqlServer {
             PathBuf::from(sql_server::backup_destination(&plan.directory, &file_name)?)
         } else {
-            Path::new(&plan.directory).join(file_name)
+            Path::new(&plan.directory).join(&file_name)
         };
         let path = destination.to_string_lossy();
         tx.execute(
@@ -993,7 +1060,9 @@ impl Store {
         let control = &registration.control;
         tx.commit().map_err(db_error)?;
 
-        let result = if let (Some(revision), Some(compression)) = (plan.sql_server_revision, plan.sql_server_compression) {
+        let result = if let (Some(revision), Some(scope)) = (plan.oracle_revision, &plan.oracle_scope) {
+            self.execute_oracle_backup(&profile_id, revision, scope, file_name, run_id, control).map(CompletedBackup::Server)
+        } else if let (Some(revision), Some(compression)) = (plan.sql_server_revision, plan.sql_server_compression) {
             self.execute_sql_server_backup(&profile_id, revision, &path, compression, run_id, control).map(CompletedBackup::Server)
         } else {
             let local = if let Some(revision) = plan.postgres_revision {
@@ -1092,8 +1161,8 @@ impl Store {
         };
         let server_json = server_artifact.as_ref().map(serde_json::to_string).transpose()
             .map_err(|_| "서버가 검증한 백업 세트를 기록할 수 없습니다.")?;
-        if engine == PlanEngine::SqlServer && status == "interrupted" {
-            mark_sql_server_backup_for_review(&tx, &profile_id)?;
+        if matches!(engine, PlanEngine::SqlServer | PlanEngine::Oracle) && status == "interrupted" {
+            mark_server_backup_for_review(&tx, &profile_id)?;
         }
         let updated = tx.execute(
             "UPDATE backup_runs SET status=?2, finished_at=?3, expires_at=?4, size_bytes=?5, message=?6, server_artifact=?7 WHERE id=?1",
@@ -1207,7 +1276,7 @@ const RUN_COLUMNS: &str =
     "r.id, r.profile_id, r.status, r.trigger_kind, r.started_at, r.finished_at,
     r.expires_at, r.path, r.size_bytes, r.message, a.sha256, a.engine_version, a.verified_at,
     a.removal_started_at, a.removed_at, r.workspace_path = ?2, a.file_id IS NOT NULL, r.rowid,
-    CASE WHEN p.sql_server_profile_id IS NOT NULL THEN 'SQL Server' WHEN p.mongo_profile_id IS NOT NULL THEN 'MongoDB' WHEN p.redis_profile_id IS NOT NULL THEN 'Redis' WHEN p.mysql_profile_id IS NOT NULL THEN 'MySQL · MariaDB' WHEN p.postgres_profile_id IS NOT NULL THEN 'PostgreSQL' ELSE 'SQLite' END,
+    CASE WHEN p.oracle_profile_id IS NOT NULL THEN 'Oracle' WHEN p.sql_server_profile_id IS NOT NULL THEN 'SQL Server' WHEN p.mongo_profile_id IS NOT NULL THEN 'MongoDB' WHEN p.redis_profile_id IS NOT NULL THEN 'Redis' WHEN p.mysql_profile_id IS NOT NULL THEN 'MySQL · MariaDB' WHEN p.postgres_profile_id IS NOT NULL THEN 'PostgreSQL' ELSE 'SQLite' END,
     CASE WHEN r.trigger_kind='retry' THEN r.retry_attempt END, r.scheduled_at, r.server_artifact";
 
 const RUN_TABLES: &str =
@@ -1223,6 +1292,7 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<BackupRun> {
             "Redis" => PlanEngine::Redis.label(),
             "MongoDB" => PlanEngine::Mongo.label(),
             "SQL Server" => PlanEngine::SqlServer.label(),
+            "Oracle" => PlanEngine::Oracle.label(),
             "PostgreSQL" => PlanEngine::Postgres.label(),
             _ => PlanEngine::Sqlite.label(),
         },
@@ -1247,7 +1317,8 @@ fn read_plan(db: &Connection, profile_id: &str) -> Result<Option<BackupPlan>> {
         "SELECT revision, workspace_path, directory, prefix, interval_minutes, retention_days, retry_limit, next_at,
                 retry_at, postgres_revision, postgres_tunnel, calendar, retry_delay_minutes, CASE WHEN retry_at IS NOT NULL THEN retry_attempt END, timeout_seconds, next_excluded_at, file_name_template,
                 mysql_revision, mysql_tools_directory, redis_revision, redis_tools_directory, redis_use_saved_password,
-                mongo_revision, mongo_tools_directory, mongo_database, sql_server_revision, sql_server_compression, sql_server_review_required
+                mongo_revision, mongo_tools_directory, mongo_database, sql_server_revision, sql_server_compression, server_review_required,
+                oracle_revision, oracle_scope
          FROM backup_plans WHERE profile_id=?1",
         [profile_id], |row| Ok(BackupPlan {
             revision: row.get(0)?, workspace_path: row.get(1)?, directory: row.get(2)?, prefix: row.get(3)?,
@@ -1258,7 +1329,9 @@ fn read_plan(db: &Connection, profile_id: &str) -> Result<Option<BackupPlan>> {
             mysql_tools_directory: row.get(18)?, redis_revision: row.get(19)?, redis_tools_directory: row.get(20)?,
             redis_use_saved_password: row.get(21)?, mongo_revision: row.get(22)?, mongo_tools_directory: row.get(23)?,
             mongo_database: row.get(24)?, sql_server_revision: row.get(25)?, sql_server_compression: row.get(26)?,
-            sql_server_review_required: row.get(27)?, requires_review: false,
+            server_review_required: row.get(27)?, oracle_revision: row.get(28)?, requires_review: false,
+            oracle_scope: row.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json)
+                .map_err(|error| rusqlite::Error::FromSqlConversionFailure(29, rusqlite::types::Type::Text, Box::new(error)))).transpose()?,
             tunnel: row.get::<_, Option<String>>(10)?.map(|json| serde_json::from_str(&json)
                 .map_err(|error| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(error)))).transpose()?,
             calendar: row.get::<_, Option<String>>(11)?.map(|json| serde_json::from_str(&json)
@@ -1279,11 +1352,12 @@ pub(crate) fn active_profile(db: &Connection, profile_id: &str, engine: PlanEngi
         PlanEngine::Postgres => "postgres_profiles",
         PlanEngine::Mysql => "mysql_profiles",
         PlanEngine::Redis => "redis_profiles",
-        PlanEngine::Mongo | PlanEngine::SqlServer => "native_db_profiles",
+        PlanEngine::Mongo | PlanEngine::SqlServer | PlanEngine::Oracle => "native_db_profiles",
     };
     let engine_filter = match engine {
         PlanEngine::Mongo => "AND p.engine='mongodb'",
         PlanEngine::SqlServer => "AND p.engine='sql_server'",
+        PlanEngine::Oracle => "AND p.engine='oracle'",
         _ => "",
     };
     db.query_row(
@@ -1303,8 +1377,9 @@ fn due_profile(db: &Connection, workspace: &str, now: i64) -> Result<Option<Stri
          LEFT JOIN redis_profiles rd ON rd.id=b.redis_profile_id
          LEFT JOIN native_db_profiles mo ON mo.id=b.mongo_profile_id AND mo.engine='mongodb'
          LEFT JOIN native_db_profiles ss ON ss.id=b.sql_server_profile_id AND ss.engine='sql_server'
+         LEFT JOIN native_db_profiles ora ON ora.id=b.oracle_profile_id AND ora.engine='oracle'
          WHERE b.workspace_path=?1 AND (b.next_at<=?2 OR b.retry_at<=?2 OR b.next_excluded_at<=?2)
-         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=coalesce(p.project_id, pg.project_id, my.project_id, rd.project_id, mo.project_id, ss.project_id))
+         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=coalesce(p.project_id, pg.project_id, my.project_id, rd.project_id, mo.project_id, ss.project_id, ora.project_id))
          AND NOT EXISTS(SELECT 1 FROM backup_runs r WHERE r.profile_id=b.profile_id AND r.workspace_path=?1 AND r.status='running')
          ORDER BY min(coalesce(b.next_at, 9223372036854775807), coalesce(b.retry_at, 9223372036854775807),
             coalesce(b.next_excluded_at, 9223372036854775807)), b.profile_id LIMIT 1",
@@ -1393,15 +1468,15 @@ fn recover_backup_runs(db: &Connection, workspace: &str, now: i64, slots: &[Opti
             db.execute("UPDATE backup_runs SET status='interrupted', finished_at=?1,
                 message='이전 앱이 백업을 완료하기 전에 종료되었습니다. 생성된 파일이 있으면 별도로 검증하세요.' WHERE id=?2",
                 params![now, id]).map_err(db_error)?;
-            mark_sql_server_backup_for_review(db, &profile_id)?;
+            mark_server_backup_for_review(db, &profile_id)?;
         }
     }
     Ok(())
 }
 
-fn mark_sql_server_backup_for_review(db: &Connection, profile_id: &str) -> Result<()> {
-    db.execute("UPDATE backup_plans SET sql_server_review_required=1, next_at=NULL, next_excluded_at=NULL, retry_at=NULL, retry_attempt=1
-        WHERE sql_server_profile_id=?1", [profile_id]).map_err(db_error)?;
+fn mark_server_backup_for_review(db: &Connection, profile_id: &str) -> Result<()> {
+    db.execute("UPDATE backup_plans SET revision=revision+1, server_review_required=1, next_at=NULL, next_excluded_at=NULL, retry_at=NULL, retry_attempt=1
+        WHERE (sql_server_profile_id=?1 OR oracle_profile_id=?1) AND server_review_required=0", [profile_id]).map_err(db_error)?;
     Ok(())
 }
 
@@ -1660,9 +1735,54 @@ mod tests {
         let state = f.store.sql_server_backup_plan(&server.id).unwrap();
         let plan = state.plan.unwrap();
         assert!(plan.requires_review);
+        assert_eq!(plan.revision, 2);
         assert!(plan.next_at.is_none() && plan.retry_at.is_none());
         assert_eq!(state.runs[0].status, "interrupted");
         assert!(f.store.run_sql_server_backup_plan(&server.id, server.revision, plan.revision, "").err().unwrap().contains("다시 저장"));
+    }
+
+    #[test]
+    fn v37_migration_preserves_sql_server_plan_review_and_artifact() {
+        let f = Fixture::new();
+        let server = f.store.create_sql_server_profile(&f.project_id, sql_server::ProfileSettings {
+            name: "SQL Server 원본".into(), host: "localhost".into(), port: 1433, database: "fixture".into(),
+            authentication: sql_server::Authentication::SqlLogin, username: Some("backup".into()),
+            encryption: sql_server::Encryption::Required, ca_path: None, environment: "DEV".into(),
+        }).unwrap();
+        let workspace = f.store.backup_workspace_path().unwrap();
+        let set_id = Uuid::new_v4();
+        let artifact = serde_json::to_string(&ServerArtifact { set_id, set_name: "scheduled".into(), engine_version: "16.0".into() }).unwrap();
+        {
+            let db = f.store.connect().unwrap();
+            db.execute("INSERT INTO backup_plans (profile_id, sql_server_profile_id, sql_server_revision, sql_server_compression,
+                    revision, workspace_path, directory, prefix, retention_days, retry_limit, server_review_required)
+                VALUES (?1, ?1, ?2, 1, 3, ?3, '/var/backup', 'server', 7, 0, 1)",
+                params![server.id, server.revision, workspace]).unwrap();
+            db.execute("INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, started_at, path, size_bytes, server_artifact)
+                VALUES ('verified-server', ?1, ?2, 'scheduled', 'succeeded', 1, '/var/backup/verified.bak', 100, ?3)",
+                params![server.id, workspace, artifact]).unwrap();
+            db.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
+                ALTER TABLE backup_plans RENAME TO fresh_backup_plans;
+                CREATE TABLE backup_plans AS SELECT profile_id, sqlite_profile_id, postgres_profile_id,
+                    postgres_revision, postgres_tunnel, mysql_profile_id, mysql_revision, mysql_tools_directory,
+                    redis_profile_id, redis_revision, redis_tools_directory, redis_use_saved_password,
+                    mongo_profile_id, mongo_revision, mongo_tools_directory, mongo_database,
+                    sql_server_profile_id, sql_server_revision, sql_server_compression, server_review_required AS sql_server_review_required,
+                    revision, workspace_path, directory, prefix, file_name_template, interval_minutes, calendar,
+                    retention_days, retry_limit, retry_delay_minutes, retry_attempt, timeout_seconds, next_at,
+                    next_excluded_at, retry_at FROM fresh_backup_plans;
+                DROP TABLE fresh_backup_plans;
+                PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON; PRAGMA user_version=37;").unwrap();
+        }
+        let migrated = Store::open(&f.workspace).unwrap();
+        let state = migrated.sql_server_backup_plan(&server.id).unwrap();
+        let plan = state.plan.unwrap();
+        assert_eq!(plan.revision, 3);
+        assert_eq!(plan.sql_server_revision, Some(server.revision));
+        assert_eq!(plan.sql_server_compression, Some(true));
+        assert!(plan.requires_review);
+        assert_eq!(state.runs[0].server_artifact.as_ref().unwrap().set_id, set_id);
+        assert_eq!(state.runs[0].size_bytes, Some(100));
     }
 
     #[test]

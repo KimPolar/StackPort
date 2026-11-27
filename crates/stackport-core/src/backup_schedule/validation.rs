@@ -89,6 +89,8 @@ pub struct BackupPlanValidation {
     next_at: Option<i64>,
     estimated_bytes: Option<u64>,
     available_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oracle_scope: Option<super::oracle::BackupScope>,
 }
 
 #[derive(Serialize)]
@@ -261,6 +263,20 @@ impl Store {
         })
     }
 
+    pub fn validate_oracle_backup_plan(
+        &self, profile_id: &str, revision: i64, confirmation: &str, input: &BackupPlanWrite,
+    ) -> BackupPlanValidation {
+        self.validate_backup_plan(profile_id, PlanEngine::Oracle, input, |report| {
+            let source = report.check("source", self.oracle_backup_source(profile_id, revision, confirmation, &input.directory), |source| {
+                format!("{} 스키마의 내보내기와 체크섬 검증 권한을 확인했습니다.", source.scope.schema)
+            })?;
+            report.push("folder", "passed", format!("{} · {}", source.scope.name, source.scope.path));
+            report.push("space", "warning", "원본 스키마 할당량을 표시합니다. 서버 폴더의 여유 공간을 확인하세요.");
+            report.oracle_scope = Some(source.scope);
+            Some(source.estimated_bytes)
+        })
+    }
+
     fn validate_backup_plan(
         &self,
         profile_id: &str,
@@ -296,7 +312,7 @@ impl Store {
         };
         report.next_at = settings.next_at;
 
-        let folder = if engine != PlanEngine::SqlServer {
+        let folder = if !matches!(engine, PlanEngine::SqlServer | PlanEngine::Oracle) {
             report.check("folder", probe_backup_directory(&input.directory), |_| {
                 "저장 폴더에서 임시 파일을 만들고 지웠습니다.".into()
             })

@@ -124,6 +124,10 @@ Oracle 작업 공간은 접속한 서비스에서 계정에 공개된 스키마�
 
 Oracle 작업 공간의 **Data Pump**에서 로그인한 계정의 스키마를 서버의 `.dmp` 파일로 내보냅니다. 구조와 데이터, 구조만, 데이터만을 선택할 수 있습니다. 데이터는 `FLASHBACK_TIME`으로 같은 시점을 읽습니다. Oracle 디렉터리 객체와 실제 서버 경로, 새 파일과 작업 이름을 미리 보고 실행합니다. 계정에 디렉터리 `WRITE`와 `CREATE TABLE`, 기본 테이블스페이스 할당량이 필요합니다. 운영 환경에서는 `PROD`를 입력합니다. 실행 직전에 계정과 경로를 다시 확인하며 Oracle이 같은 이름의 파일을 보존하도록 설정합니다. 작업별 한도는 30분입니다. 데이터 진행률, 서버 오류 및 중단 결과를 표시하며 작업 기록에 연결과 결과를 남깁니다. [Oracle Data Pump API와 권한](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/DBMS_DATAPUMP.html) · [Oracle 디렉터리 개체](https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/ALL_DIRECTORIES.html)
 
+**저장 후 SHA-256 검증**을 선택하면 Oracle이 체크섬을 포함한 덤프를 만들고 `VERIFY_ONLY`로 파일을 검사합니다. `COMPATIBLE` 20.0 이상과 선택한 디렉터리의 `READ` 권한이 필요합니다. 검증이 통과하면 덤프 세트 ID와 크기를 표시합니다. 뒤이어 검증을 마치지 못하면 이미 생성한 서버 파일과 작업 이름을 결과에 남깁니다. [Oracle Data Pump 체크섬 생성](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/parameters-available-command-line-mode-export-oracle-data-pump.html) · [Oracle Data Pump 파일 검증](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/parameters-available-command-line-mode-import-oracle-data-pump.html)
+
+Oracle 연결의 **백업 계획**은 Windows에 저장한 암호로 접속한 계정의 스키마 전체를 예약 또는 즉시 내보냅니다. Oracle 디렉터리 이름을 입력하고 실제 서버 경로와 스키마를 확인한 뒤 계획을 저장합니다. 실행 직전에 같은 경로와 원본을 다시 확인하고 SHA-256을 검증합니다. 실행 이력에는 파일 경로·덤프 세트 ID·크기·보존 만료일이 남습니다. 결과가 미확인이면 서버 파일을 검토할 때까지 계획을 중지합니다. 서버 볼륨의 여유 공간과 만료 파일 정리는 서버에서 관리합니다.
+
 **덤프 헤더 확인**은 `READ` 권한이 있는 Oracle 디렉터리 안의 파일을 읽습니다. 파일 크기, 덤프 세트 ID, 작업·파일 형식 버전과 생성 정보를 표시합니다. 방금 만든 파일을 선택하면 헤더의 작업 이름을 대조합니다. 헤더 확인 결과와 내보내기 결과는 각각 표시됩니다. Data Pump를 제공하는 Oracle 설치가 필요하며 Oracle Free 컨테이너는 Full 이미지를 사용합니다. [Oracle GET_DUMPFILE_INFO](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/DBMS_DATAPUMP.html) · [Oracle Free 이미지 비교](https://container-registry.oracle.com/ords/ocr/ba/database/free)
 
 **덤프 가져오기**는 로그인한 Oracle 사용자 스키마에 마스터 정보가 포함된 단일 덤프를 적용합니다. 미리보기는 입력한 원본 스키마, 서버 파일과 덤프 세트, 원본 작업 버전, 대상 Oracle 버전과 기본 테이블스페이스를 표시합니다. 대상 계정은 디렉터리 `READ`, `CREATE TABLE`, 저장 할당량과 객체별 생성 권한이 필요합니다. 실행 때 덤프 헤더, 파일 크기, 디렉터리 경로와 대상 스키마를 다시 확인합니다. 대상 이름을 그대로 입력하고, 운영 연결에서는 `PROD`도 입력합니다. [Oracle Data Pump 가져오기와 REMAP_SCHEMA](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/parameters-available-command-line-mode-import-oracle-data-pump.html)
@@ -786,7 +790,7 @@ Oracle AI Database 26ai Free 23.26.4.0.0에서 Windows 앱의 서비스 이름·
 
 시험용 CDB에 SID로 연결할 수 있으면 `STACKPORT_ORACLE_TEST_SID`를 지정해 SID 로그인도 확인합니다. TCP로 필터·정렬 등 데이터 탐색만 검증하는 환경에서는 `STACKPORT_ORACLE_TEST_TCP_ONLY=1`로 TCPS 검사를 생략할 수 있습니다.
 
-격리 Oracle 서버가 쓸 수 있는 폴더를 `STACKPORT_ORACLE_PUMP_DIRECTORY_PATH`에 지정하면 Data Pump 검사를 실행합니다. 테스트는 권한이 다른 계정과 Oracle 디렉터리를 생성해 운영 확인, 기존 파일 보존, 진행 중인 서버 작업의 중단, 세 가지 백업과 가져오기 방식을 검사합니다. 앱에서 생성한 덤프를 읽기 전용 디렉터리 권한으로 별도 테스트 스키마에 적용합니다. 검토 후 변경한 원본 덤프와 대상 객체를 차단하고, 기존 행의 보존과 새 객체의 테이블스페이스·행 수·38자리 숫자·RAW·유니코드를 대조합니다.
+격리 Oracle 서버가 쓸 수 있는 폴더를 `STACKPORT_ORACLE_PUMP_DIRECTORY_PATH`에 지정하면 Data Pump 검사를 실행합니다. 테스트는 권한이 다른 계정과 Oracle 디렉터리를 생성해 운영 확인, 기존 파일 보존, 진행 중인 서버 작업의 중단, 세 가지 백업과 가져오기 방식을 검사합니다. 서버가 체크섬을 지원하면 예약·즉시 백업과 검증을 거친 덤프를 별도 스키마로 복원합니다. `STACKPORT_ORACLE_TEST_CHECKSUM=1`을 지정하면 이 경로를 필수로 검사합니다. 검토 후 변경한 원본 덤프와 대상 객체를 차단하고, 기존 행의 보존과 새 객체의 테이블스페이스·행 수·38자리 숫자·RAW·유니코드를 대조합니다.
 
 Snowflake는 격리된 HTTPS 서버에서 인증 헤더, 인증서 검증, 상태 확인, gzip 분할 응답, 진행 중 조회 취소, 완전한 객체 경로가 지정된 정의 SQL 응답과 크기 제한을 검증합니다. 코어 테스트에서 정밀 소수와 문자열 필터의 바인딩, 정렬과 행 제한의 적용 순서, 스키마·객체·열 검색 SQL과 값 바인딩을 확인합니다. Windows 공통 탐색기 검사에서는 연결 등록과 검색, PAT·OAuth 입력 화면을 확인합니다.
 

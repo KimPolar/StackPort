@@ -301,6 +301,7 @@ function App() {
   const [backupReport, setBackupReport] = useState<BackupReport | null>(null);
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
   const [sqlServerBackupPlan, setSqlServerBackupPlan] = useState<SqlServerProfile | null>(null);
+  const [oracleBackupPlan, setOracleBackupPlan] = useState<OracleProfile | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
@@ -1736,7 +1737,8 @@ function App() {
       passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
     {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
       engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
-      transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined} /></div>}
+      transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined}
+      onBackupPlan={() => setOracleBackupPlan(oracleProfile)} /></div>}
     {snowflakeProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${snowflakeProfile.id}:${snowflakeProfile.revision}`} editor={networkSqlEditor}
       engine="Snowflake" prefix="snowflake" profile={snowflakeProfile} database={snowflakeProfile.settings.database}
       tokenLabel={snowflakeProfile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} /></div>}
@@ -2233,6 +2235,10 @@ function App() {
       profile={{ id: sqlServerBackupPlan.id, name: sqlServerBackupPlan.settings.name, environment: sqlServerBackupPlan.settings.environment,
         path: networkAddressText(sqlServerBackupPlan.settings) + " / " + sqlServerBackupPlan.settings.database }}
       onFileBusy={busy => { localFileBusy.current = busy; }} onClose={() => setSqlServerBackupPlan(null)} />}
+    {oracleBackupPlan && <BackupPlanDialog key={oracleBackupPlan.id} oracle={oracleBackupPlan} displayPath={displayPath}
+      profile={{ id: oracleBackupPlan.id, name: oracleBackupPlan.settings.name, environment: oracleBackupPlan.settings.environment,
+        path: networkAddressText(oracleBackupPlan.settings) + " / " + oracleBackupPlan.settings.service }}
+      onFileBusy={busy => { localFileBusy.current = busy; }} onClose={() => setOracleBackupPlan(null)} />}
     {exportRequest && <ResultExportDialog profile={exportRequest.profile} query={exportRequest.query} onClose={() => setExportRequest(null)} onExported={report => { setExportReport(report); setExportRequest(null); }} />}
     {resultComparison && resultComparison.tabId === sqlDraft?.id && <React.Suspense fallback={null}>
       <SqlResultComparison sources={resultComparison.sources} initial={resultComparison.initial} onClose={() => setResultComparison(null)} />
@@ -2423,6 +2429,10 @@ const auditOperationNames: Record<string, string> = {
   "postgres.credential.save": "PostgreSQL 암호 저장", "postgres.credential.delete": "저장한 PostgreSQL 암호 삭제",
   "sql_server.credential.save": "SQL Server 암호 저장", "sql_server.credential.delete": "저장한 SQL Server 암호 삭제",
   "oracle.credential.save": "Oracle 암호 저장", "oracle.credential.delete": "저장한 Oracle 암호 삭제",
+  "oracle.backup.schedule": "Oracle 계획 백업",
+  "oracle.backup.schedule.unconfirmed": "Oracle 계획 백업 결과 미확인",
+  "oracle.backup.schedule.cancel": "Oracle 계획 백업 중단",
+  "oracle.backup.schedule.timeout": "Oracle 계획 백업 시간 초과",
   "snowflake.credential.save": "Snowflake 토큰 저장", "snowflake.credential.delete": "저장한 Snowflake 토큰 삭제",
   "redis_profile.create": "Redis 연결 추가", "redis_profile.update": "Redis 연결 수정", "redis_profile.delete": "Redis 연결 삭제",
   "mysql_profile.create": "MySQL 계열 연결 추가", "mysql_profile.update": "MySQL 계열 연결 수정", "mysql_profile.delete": "MySQL 계열 연결 삭제",
@@ -2526,10 +2536,11 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
           event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.backup.schedule.cancel" ||
           event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
-          event.operation === "sql_server.backup.schedule.cancel" ||
+          event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
         const timedOut = event.operation === "postgres.backup.schedule.timeout" || event.operation === "sqlite.backup.timeout" ||
-          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" || event.operation === "sql_server.backup.schedule.timeout";
+          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
+          event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";
         const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;
         return <li key={event.id}>
           <div className="audit-row"><div><strong>{auditOperationNames[event.operation] ?? event.operation}</strong> <span className={`audit-outcome ${timedOut ? "failed" : outcome}`}>{auditOutcomeNames[outcome] ?? outcome}</span><p>{new Date(event.occurred_at).toLocaleString("ko-KR")} · 로컬 사용자{event.environment ? ` · ${event.environment}` : ""}{event.affected_count !== null ? ` · ${event.affected_count}개 항목` : ""}</p></div><details><summary>상세</summary><dl><dt>이벤트 ID</dt><dd>{event.id}</dd><dt>작업 ID</dt><dd>{event.correlation_id}</dd>{event.project_id && <><dt>프로젝트 ID</dt><dd>{event.project_id}</dd></>}{event.profile_id && <><dt>연결 ID</dt><dd>{event.profile_id}</dd></>}{event.object_name && <><dt>객체</dt><dd>{event.object_name}</dd></>}<dt>정책</dt><dd>{event.policy}</dd></dl></details></div>

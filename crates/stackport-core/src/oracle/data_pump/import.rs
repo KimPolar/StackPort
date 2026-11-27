@@ -137,13 +137,7 @@ impl Manager {
                 let (target, tables) = scope(connection, options.content)?;
                 let directory = readable_directory(connection, &options.directory)?;
                 let dump = inspect(connection, directory, options.filename, None)?;
-                if dump.file_number.as_deref() != Some("1")
-                    || dump.master_present.as_deref() != Some("1")
-                    || dump
-                        .master_pieces
-                        .as_deref()
-                        .is_some_and(|count| count != "1")
-                {
+                if !dump.has_single_file_master() {
                     return Err(
                         "마스터 정보가 포함된 단일 Data Pump 덤프 파일을 선택하세요.".into(),
                     );
