@@ -355,8 +355,9 @@ pub(crate) async fn run_sqlite_backup_plan(
 }
 
 #[tauri::command]
-pub(crate) fn cancel_backup_plan_run(store: State<'_, Store>, profile_id: String, run_id: String) -> bool {
-    store.cancel_backup_plan_run(&profile_id, &run_id)
+pub(crate) async fn cancel_backup_plan_run(store: State<'_, Store>, profile_id: String, run_id: String) -> Result<bool, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.cancel_backup_plan_run(&profile_id, &run_id)).await
 }
 
 #[tauri::command]

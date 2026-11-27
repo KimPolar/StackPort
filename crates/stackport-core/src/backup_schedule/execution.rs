@@ -1,10 +1,11 @@
-use crate::Result;
+use crate::{db_error, Result};
+use rusqlite::{Connection, TransactionBehavior};
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::sync::Notify;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
@@ -21,69 +22,19 @@ impl Stop {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Execution(Mutex<HashMap<String, Active>>);
-
-struct Active {
-    profile_id: String,
-    control: RunControl,
-}
-
-impl Execution {
-    fn active(&self) -> MutexGuard<'_, HashMap<String, Active>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn start(
-        &self,
-        profile_id: &str,
-        run_id: &str,
-        timeout_seconds: u32,
-    ) -> Registration<'_> {
-        let deadline = (timeout_seconds > 0)
-            .then(|| Instant::now() + Duration::from_secs(u64::from(timeout_seconds)));
-        let control = RunControl::new(deadline);
-        self.active().insert(
-            run_id.into(),
-            Active {
-                profile_id: profile_id.into(),
-                control: control.clone(),
-            },
-        );
-        Registration {
-            execution: self,
-            run_id: run_id.into(),
-            control,
-        }
-    }
-
-    pub(super) fn for_run(&self, profile_id: &str, run_id: &str) -> Option<RunControl> {
-        self.active()
-            .get(run_id)
-            .filter(|run| run.profile_id == profile_id)
-            .map(|run| run.control.clone())
-    }
-}
-
-pub(super) struct Registration<'a> {
-    execution: &'a Execution,
-    run_id: String,
-    pub(super) control: RunControl,
-}
-
-impl Drop for Registration<'_> {
-    fn drop(&mut self) {
-        self.execution.active().remove(&self.run_id);
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct RunControl(Arc<RunState>);
 
 struct RunState {
-    phase: Mutex<Phase>,
+    execution: Mutex<Execution>,
+    id: String,
     deadline: Option<Instant>,
-    cancelled: Notify,
+}
+
+struct Execution {
+    db: Connection,
+    phase: Phase,
+    next_poll: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -94,46 +45,86 @@ enum Phase {
 }
 
 impl RunControl {
-    fn new(deadline: Option<Instant>) -> Self {
-        Self(Arc::new(RunState {
-            phase: Mutex::new(Phase::Running),
+    pub(super) fn new(db: Connection, id: String, timeout_seconds: u32) -> Result<Self> {
+        // Progress callbacks and async workers must not wait on a workspace writer to poll.
+        db.busy_timeout(Duration::ZERO).map_err(db_error)?;
+        let now = Instant::now();
+        let deadline =
+            (timeout_seconds > 0).then(|| now + Duration::from_secs(u64::from(timeout_seconds)));
+        Ok(Self(Arc::new(RunState {
+            execution: Mutex::new(Execution {
+                db,
+                phase: Phase::Running,
+                next_poll: now,
+            }),
+            id,
             deadline,
-            cancelled: Notify::new(),
-        }))
+        })))
     }
 
-    // Observe the deadline and any phase change under the same lock.
-    fn advance(&self, next: Phase) -> Phase {
-        let mut phase = self.0.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.0.deadline.is_some_and(|at| Instant::now() >= at)
-            && matches!(*phase, Phase::Running)
-        {
-            *phase = Phase::Stopped(Stop::TimedOut);
-        }
-        let current = *phase;
-        if matches!(current, Phase::Running) {
-            *phase = next;
-        }
-        current
+    fn execution(&self) -> MutexGuard<'_, Execution> {
+        self.0
+            .execution
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn can_cancel(&self) -> bool {
-        matches!(self.advance(Phase::Running), Phase::Running)
+    fn expired(&self) -> bool {
+        self.0.deadline.is_some_and(|at| Instant::now() >= at)
     }
 
-    pub(super) fn request_cancel(&self) -> bool {
-        if matches!(
-            self.advance(Phase::Stopped(Stop::Cancelled)),
-            Phase::Running
-        ) {
-            self.0.cancelled.notify_one();
-            return true;
-        }
-        false
+    fn freeze(&self, execution: &mut Execution) -> Result<()> {
+        // This write competes with the cancellation request in SQLite across all app processes.
+        execution
+            .db
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(db_error)?;
+        let requested = (|| {
+            let tx = execution
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let requested = tx.query_row(
+                "UPDATE backup_runs SET control_phase=CASE control_phase WHEN 'open' THEN 'finishing' ELSE control_phase END
+                 WHERE id=?1 AND status='running' AND control_phase IS NOT NULL RETURNING control_phase='requested'",
+                [&self.0.id], |row| row.get::<_, bool>(0),
+            )?;
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(requested)
+        })();
+        execution
+            .db
+            .busy_timeout(Duration::ZERO)
+            .map_err(db_error)?;
+        execution.phase = if requested.map_err(db_error)? {
+            Phase::Stopped(Stop::Cancelled)
+        } else if self.expired() {
+            Phase::Stopped(Stop::TimedOut)
+        } else {
+            Phase::Finishing
+        };
+        Ok(())
     }
 
     pub(crate) fn stopped(&self) -> Option<Stop> {
-        match self.advance(Phase::Running) {
+        let mut execution = self.execution();
+        if matches!(execution.phase, Phase::Running) {
+            let now = Instant::now();
+            if self.expired() {
+                if self.freeze(&mut execution).is_err() {
+                    execution.phase = Phase::Stopped(Stop::TimedOut);
+                }
+            } else if now >= execution.next_poll {
+                execution.next_poll = now + POLL_INTERVAL;
+                let requested = execution.db.query_row(
+                    "SELECT control_phase='requested' FROM backup_runs WHERE id=?1 AND status='running'",
+                    [&self.0.id], |row| row.get::<_, bool>(0),
+                );
+                if matches!(requested, Ok(true)) {
+                    execution.phase = Phase::Stopped(Stop::Cancelled);
+                }
+            }
+        }
+        match execution.phase {
             Phase::Stopped(reason) => Some(reason),
             _ => None,
         }
@@ -141,7 +132,7 @@ impl RunControl {
 
     pub(crate) fn bounded_wait(&self, max: Duration) -> Duration {
         self.0.deadline.map_or(max, |at| {
-            // SQLite accepts whole milliseconds. Rounding up keeps a deadline-bound wait from ending early.
+            // SQLite accepts whole milliseconds. Round up to avoid ending a deadline-bound wait early.
             max.min(at.saturating_duration_since(Instant::now()) + Duration::from_millis(1))
         })
     }
@@ -154,27 +145,20 @@ impl RunControl {
     }
 
     pub(crate) async fn wait_stopped(&self) -> Stop {
-        if let Some(reason) = self.stopped() {
-            return reason;
-        }
-        let deadline = async {
-            match self.0.deadline {
-                Some(at) => tokio::time::sleep_until(at.into()).await,
-                None => std::future::pending().await,
+        loop {
+            if let Some(reason) = self.stopped() {
+                return reason;
             }
-        };
-        tokio::select! {
-            _ = self.0.cancelled.notified() => Stop::Cancelled,
-            _ = deadline => match self.stopped() {
-                Some(reason) => reason,
-                None => std::future::pending().await,
-            },
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 
     pub(crate) fn finish(&self) -> Result<()> {
-        // Freeze the result immediately before publication or on an earlier failure.
-        match self.advance(Phase::Finishing) {
+        let mut execution = self.execution();
+        if matches!(execution.phase, Phase::Running) {
+            self.freeze(&mut execution)?;
+        }
+        match execution.phase {
             Phase::Stopped(reason) => Err(reason.message().into()),
             _ => Ok(()),
         }
@@ -185,24 +169,45 @@ impl RunControl {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cancellation_and_publication_are_mutually_exclusive() {
-        let cancelled = RunControl::new(None);
-        assert!(cancelled.request_cancel());
-        assert!(!cancelled.request_cancel());
-        assert!(cancelled.finish().is_err());
-
-        let finishing = RunControl::new(None);
-        finishing.finish().unwrap();
-        assert!(!finishing.request_cancel());
-        assert!(finishing.finish().is_ok());
+    fn control(phase: &str) -> RunControl {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE backup_runs (id TEXT PRIMARY KEY, status TEXT, control_phase TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO backup_runs VALUES ('run', 'running', ?1)",
+            [phase],
+        )
+        .unwrap();
+        RunControl::new(db, "run".into(), 0).unwrap()
     }
 
     #[test]
-    fn an_expired_deadline_beats_a_late_cancel_or_publication() {
-        let expired = RunControl::new(Some(Instant::now()));
-        assert!(!expired.request_cancel());
-        assert!(expired.finish().is_err());
-        assert_eq!(expired.stopped(), Some(Stop::TimedOut));
+    fn publication_rechecks_cancellation_without_waiting_for_the_next_poll() {
+        let control = control("open");
+        assert_eq!(control.stopped(), None);
+        control
+            .execution()
+            .db
+            .execute("UPDATE backup_runs SET control_phase='requested'", [])
+            .unwrap();
+        assert_eq!(control.finish().unwrap_err(), Stop::Cancelled.message());
+    }
+
+    #[test]
+    fn an_expired_deadline_closes_the_request_gate_and_prevents_publication() {
+        let mut control = control("open");
+        Arc::get_mut(&mut control.0).unwrap().deadline = Some(Instant::now());
+        assert_eq!(control.stopped(), Some(Stop::TimedOut));
+        let phase: String = control
+            .execution()
+            .db
+            .query_row("SELECT control_phase FROM backup_runs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(phase, "finishing");
+        assert!(control.finish().is_err());
     }
 }

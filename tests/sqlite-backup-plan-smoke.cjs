@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { chooseDatabase } = require('./database-picker.cjs');
 const { withSecondDesktopInstance } = require('./desktop-instance.cjs');
 
@@ -472,7 +473,15 @@ async function verifyCancellation(db, dialog, history, instance, state, due) {
   assert.equal(active.status, 'running');
   assert.equal(active.can_cancel, true);
   assert.ok(fs.readdirSync(output).some(name => name.startsWith('.stackport-backup-')));
-  await cancel.click();
+  const cli = process.env.STACKPORT_TEST_BACKUP_CLI_EXE;
+  if (cli) {
+    const directory = process.env.STACKPORT_DATA_DIR;
+    assert.ok(directory && path.resolve(directory).startsWith(path.resolve(root) + path.sep));
+    const output = execFileSync(cli, ['--data-dir', directory, 'backup', 'cancel', active.profile_id, active.id], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(output), { run_id: active.id, requested: true });
+  } else {
+    await cancel.click();
+  }
   await history.getByText(/취소됨 · 예약 실행/).waitFor();
   await instance.getByText('SQLite 예약 백업 취소', { exact: true }).waitFor();
   const finished = await state();
@@ -485,7 +494,7 @@ async function verifyCancellation(db, dialog, history, instance, state, due) {
   assert.equal(finished.plan.next_at, due + 1200);
   assert.deepEqual(fs.readdirSync(output), []);
   assert.equal(db.prepare('SELECT count(*) AS n FROM large_snapshot').get().n, 256);
-  console.log('Cancelled an in-flight SQLite snapshot from the desktop, cleaned staging, and kept the next scheduled run without a retry.');
+  console.log(`Cancelled an in-flight SQLite snapshot ${cli ? 'from the CLI' : 'from the desktop'}, cleaned staging, and kept the next scheduled run without a retry.`);
 }
 
 async function verifyTimeout(db, dialog, history, instance, state, due) {

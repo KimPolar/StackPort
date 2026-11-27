@@ -1,9 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod data_location;
 mod backup_schedule;
 mod database_folders;
-use data_location::{DataLocation, DataMode, RuntimeInfo};
+use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};

@@ -1,13 +1,15 @@
 //! Workspace scheduler for verified database backups.
+mod automation;
 mod calendar;
 mod execution;
 mod file_name;
 mod history;
 mod validation;
 
+pub use automation::AutomationBackupPlan;
 pub use calendar::{preview_backup_calendar, BackupCalendar, CalendarOccurrence};
 pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_oracle_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
-pub(crate) use execution::{Execution, RunControl, Stop};
+pub(crate) use execution::{RunControl, Stop};
 pub use history::{BackupHistoryCursor, BackupHistoryFilter, BackupHistoryPage};
 pub use validation::BackupPlanValidation;
 use validation::{validate_settings, ValidatedSettings};
@@ -139,7 +141,8 @@ pub(crate) const SCHEMA: &str = "
         size_bytes INTEGER,
         message TEXT,
         scheduled_at INTEGER,
-        server_artifact TEXT
+        server_artifact TEXT,
+        control_phase TEXT CHECK(control_phase IN ('open', 'requested', 'finishing'))
     );
     CREATE INDEX IF NOT EXISTS backup_runs_recent ON backup_runs(profile_id, started_at DESC);
 ";
@@ -240,6 +243,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         migrate_extended_plans(db, has_column("backup_plans", "mysql_profile_id")?, has_column("backup_plans", "redis_profile_id")?,
             has_column("backup_plans", "mongo_profile_id")?, has_column("backup_plans", "sql_server_profile_id")?,
             has_column("backup_runs", "server_artifact")?)?;
+    }
+    if !has_column("backup_runs", "control_phase")? {
+        db.execute_batch("ALTER TABLE backup_runs ADD COLUMN control_phase TEXT
+            CHECK(control_phase IN ('open', 'requested', 'finishing'));").map_err(db_error)?;
     }
     db.execute_batch("
         CREATE UNIQUE INDEX IF NOT EXISTS backup_running_profile ON backup_runs(workspace_path, profile_id)
@@ -386,6 +393,7 @@ pub struct BackupRun {
     pub status: String,
     pub engine: &'static str,
     can_cancel: bool,
+    cancel_requested: bool,
     trigger_kind: String,
     retry_attempt: Option<u8>,
     scheduled_at: Option<i64>,
@@ -569,14 +577,11 @@ impl Store {
                 "SELECT {RUN_COLUMNS} {RUN_TABLES} WHERE r.profile_id = ?1 ORDER BY r.started_at DESC, r.rowid DESC LIMIT 40"
             ))
             .map_err(db_error)?;
-        let mut runs = statement
+        let runs = statement
             .query_map(params![profile_id, workspace_path], run_from_row)
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;
-        for run in runs.iter_mut().filter(|run| run.status == "running") {
-            run.can_cancel = self.backup_execution.for_run(profile_id, &run.id).is_some_and(|control| control.can_cancel());
-        }
         let execution_policy = execution_policy(&db)?;
         Ok(BackupPlanState { plan, runs, execution_policy })
     }
@@ -593,8 +598,22 @@ impl Store {
             .ok_or_else(|| "다른 창에서 동시 실행 한도를 변경했습니다. 값을 확인하고 다시 선택하세요.".into())
     }
 
-    pub fn cancel_backup_plan_run(&self, profile_id: &str, run_id: &str) -> bool {
-        self.backup_execution.for_run(profile_id, run_id).is_some_and(|control| control.request_cancel())
+    pub fn cancel_backup_plan_run(&self, profile_id: &str, run_id: &str) -> Result<bool> {
+        let workspace = self.backup_workspace_path()?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let slot = tx.query_row(
+            "SELECT worker_slot FROM backup_runs WHERE id=?1 AND profile_id=?2 AND workspace_path=?3
+                AND status='running' AND worker_slot IS NOT NULL AND control_phase='open'",
+            params![run_id, profile_id, workspace], |row| row.get::<_, u8>(0),
+        ).optional().map_err(db_error)?;
+        let Some(slot) = slot else { return Ok(false); };
+        if backup_lock(&worker_lock_path(Path::new(&workspace), slot), false)?.is_some() {
+            return Ok(false);
+        }
+        tx.execute("UPDATE backup_runs SET control_phase='requested' WHERE id=?1", [run_id]).map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(true)
     }
 
     pub fn expired_sqlite_backups(
@@ -925,11 +944,7 @@ impl Store {
         let workspace = self.backup_workspace_path()?;
         let mut db = self.connect()?;
         if manual.is_none() && due_profile(&db, &workspace, now)?.is_none() {
-            let recovery: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM backup_runs WHERE workspace_path=?1 AND status='running')",
-                [&workspace], |row| row.get(0),
-            ).map_err(db_error)?;
-            if !recovery {
+            if !has_running_backups(&db, &workspace)? {
                 return Ok(None);
             }
         }
@@ -941,9 +956,7 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let slots = (1..=MAX_CONCURRENT_BACKUPS)
-            .map(|slot| backup_lock(&worker_lock_path(Path::new(&workspace), slot), false))
-            .collect::<Result<Vec<_>>>()?;
+        let slots = lock_backup_slots(&workspace)?;
         recover_backup_runs(&tx, &workspace, now, &slots)?;
         let occupied = slots.iter().filter(|slot| slot.is_none()).count();
         let profile_id = match manual {
@@ -1051,14 +1064,14 @@ impl Store {
             Path::new(&plan.directory).join(&file_name)
         };
         let path = destination.to_string_lossy();
+        let control = RunControl::new(self.connect()?, id.clone(), plan.timeout_seconds)?;
         tx.execute(
-            "INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, started_at, path, retry_attempt, worker_slot, scheduled_at)
-             VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, started_at, path, retry_attempt, worker_slot, scheduled_at, control_phase)
+             VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, 'open')",
             params![id, profile_id, workspace, trigger_kind, now, path, retry_attempt.unwrap_or(1), worker_slot, trigger.at],
         ).map_err(db_error)?;
-        let registration = self.backup_execution.start(&profile_id, &id, plan.timeout_seconds);
-        let control = &registration.control;
         tx.commit().map_err(db_error)?;
+        let control = &control;
 
         let result = if let (Some(revision), Some(scope)) = (plan.oracle_revision, &plan.oracle_scope) {
             self.execute_oracle_backup(&profile_id, revision, scope, file_name, run_id, control).map(CompletedBackup::Server)
@@ -1181,6 +1194,7 @@ impl Store {
             status: status.into(),
             engine: engine.label(),
             can_cancel: false,
+            cancel_requested: false,
             trigger_kind: trigger_kind.into(),
             retry_attempt,
             scheduled_at: trigger.at,
@@ -1277,7 +1291,9 @@ const RUN_COLUMNS: &str =
     r.expires_at, r.path, r.size_bytes, r.message, a.sha256, a.engine_version, a.verified_at,
     a.removal_started_at, a.removed_at, r.workspace_path = ?2, a.file_id IS NOT NULL, r.rowid,
     CASE WHEN p.oracle_profile_id IS NOT NULL THEN 'Oracle' WHEN p.sql_server_profile_id IS NOT NULL THEN 'SQL Server' WHEN p.mongo_profile_id IS NOT NULL THEN 'MongoDB' WHEN p.redis_profile_id IS NOT NULL THEN 'Redis' WHEN p.mysql_profile_id IS NOT NULL THEN 'MySQL · MariaDB' WHEN p.postgres_profile_id IS NOT NULL THEN 'PostgreSQL' ELSE 'SQLite' END,
-    CASE WHEN r.trigger_kind='retry' THEN r.retry_attempt END, r.scheduled_at, r.server_artifact";
+    CASE WHEN r.trigger_kind='retry' THEN r.retry_attempt END, r.scheduled_at, r.server_artifact,
+    r.status='running' AND r.workspace_path=?2 AND r.worker_slot IS NOT NULL AND r.control_phase IS 'open',
+    r.status='running' AND r.workspace_path=?2 AND r.control_phase IS 'requested'";
 
 const RUN_TABLES: &str =
     "FROM backup_runs r JOIN backup_plans p ON p.profile_id=r.profile_id LEFT JOIN backup_artifacts a ON a.run_id = r.id";
@@ -1296,7 +1312,8 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<BackupRun> {
             "PostgreSQL" => PlanEngine::Postgres.label(),
             _ => PlanEngine::Sqlite.label(),
         },
-        can_cancel: false,
+        can_cancel: row.get(22)?,
+        cancel_requested: row.get(23)?,
         trigger_kind: row.get(3)?,
         retry_attempt: row.get(19)?,
         scheduled_at: row.get(20)?,
@@ -1454,6 +1471,19 @@ fn execution_policy(db: &Connection) -> Result<BackupExecutionPolicy> {
 
 fn execution_policy_from_row(row: &Row<'_>) -> rusqlite::Result<BackupExecutionPolicy> {
     Ok(BackupExecutionPolicy { revision: row.get(0)?, max_concurrent: row.get(1)?, max_supported: MAX_CONCURRENT_BACKUPS })
+}
+
+fn has_running_backups(db: &Connection, workspace: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM backup_runs WHERE workspace_path=?1 AND status='running')",
+        [workspace], |row| row.get(0),
+    ).map_err(db_error)
+}
+
+fn lock_backup_slots(workspace: &str) -> Result<Vec<Option<File>>> {
+    (1..=MAX_CONCURRENT_BACKUPS)
+        .map(|slot| backup_lock(&worker_lock_path(Path::new(workspace), slot), false))
+        .collect()
 }
 
 fn recover_backup_runs(db: &Connection, workspace: &str, now: i64, slots: &[Option<File>]) -> Result<()> {
@@ -2059,7 +2089,7 @@ mod tests {
         let second_task = std::thread::spawn(move || work.process_backup(None, first + 2, None).unwrap().unwrap());
         let second_run = wait_for_active(&f.store, &second);
         assert!(f.current().runs[0].can_cancel);
-        assert!(!other.sqlite_backup_plan(&second).unwrap().runs[0].can_cancel);
+        assert!(other.sqlite_backup_plan(&second).unwrap().runs[0].can_cancel);
         assert!(other.run_sqlite_backup_plan(&f.profile_id, 1).err().unwrap().contains("이미 실행 중"));
         assert!(other.run_sqlite_backup_plan(&third, 1).err().unwrap().contains("실행 한도"));
 
@@ -2077,15 +2107,37 @@ mod tests {
         assert_eq!(other.sqlite_backup_plan(&second).unwrap().runs[0].status, "running");
 
         other.set_backup_concurrency(enabled.revision, 1).unwrap();
-        assert!(f.store.cancel_backup_plan_run(&f.profile_id, &first_run.id));
+        assert!(other.cancel_backup_plan_run(&f.profile_id, &first_run.id).unwrap());
         f._source.execute_batch("ROLLBACK").unwrap();
         assert_eq!(first_task.join().unwrap().status, "cancelled");
         assert!(other.process_backup(None, first + 2, None).unwrap().is_none());
-        assert!(f.store.cancel_backup_plan_run(&second, &second_run.id));
+        assert!(f.store.cancel_backup_plan_run(&second, &second_run.id).unwrap());
         second_source.execute_batch("ROLLBACK").unwrap();
         assert_eq!(second_task.join().unwrap().status, "cancelled");
         let third_run = other.process_backup(None, first + 2, None).unwrap().unwrap();
         assert_eq!((third_run.profile_id, third_run.status.as_str()), (third, "succeeded"));
+    }
+
+    #[test]
+    fn migration_preserves_v38_runs_without_enabling_unobserved_cancellation() {
+        let f = Fixture::new();
+        let now = unix_now().unwrap();
+        f.plan(now + 120, None);
+        let workspace = f.store.backup_workspace_path().unwrap();
+        let lock = backup_lock(&worker_lock_path(Path::new(&workspace), 1), false).unwrap().unwrap();
+        let db = f.store.connect().unwrap();
+        db.execute_batch("ALTER TABLE backup_runs DROP COLUMN control_phase; PRAGMA user_version=38;").unwrap();
+        db.execute("INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, worker_slot, started_at, path)
+            VALUES ('old-worker', ?1, ?2, 'manual', 'running', 1, ?3, 'legacy.sqlite')", params![f.profile_id, workspace, now]).unwrap();
+        drop(db);
+        let migrated = Store::open_existing(&f.workspace).unwrap();
+        let active = migrated.automation_backup_status("old-worker").unwrap();
+        assert_eq!(active.status, "running");
+        assert!(!active.can_cancel);
+        assert!(!migrated.cancel_backup_plan_run(&f.profile_id, "old-worker").unwrap());
+        drop(lock);
+        migrated.recover_automation_backup_runs().unwrap();
+        assert_eq!(migrated.automation_backup_status("old-worker").unwrap().status, "interrupted");
     }
 
     #[test]
@@ -2098,11 +2150,10 @@ mod tests {
         let task = std::thread::spawn(move || worker.process_backup(None, first, None).unwrap().unwrap());
         let active = wait_for_active(&f.store, &f.profile_id);
         let another_instance = Store::open(&f.workspace).unwrap();
-        assert!(!another_instance.sqlite_backup_plan(&f.profile_id).unwrap().runs[0].can_cancel);
-        assert!(!another_instance.cancel_backup_plan_run(&f.profile_id, &active.id));
-        assert!(!f.store.cancel_backup_plan_run("other-profile", &active.id));
-        assert!(f.store.cancel_backup_plan_run(&f.profile_id, &active.id));
-        assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &active.id));
+        assert!(another_instance.sqlite_backup_plan(&f.profile_id).unwrap().runs[0].can_cancel);
+        assert!(!f.store.cancel_backup_plan_run("other-profile", &active.id).unwrap());
+        assert!(another_instance.cancel_backup_plan_run(&f.profile_id, &active.id).unwrap());
+        assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &active.id).unwrap());
         f._source.execute_batch("ROLLBACK").unwrap();
         let run = task.join().unwrap();
         assert_eq!(run.id, active.id);
@@ -2140,7 +2191,7 @@ mod tests {
         assert!(run.message.unwrap().contains("(1초)"));
         assert!(run.artifact.is_none());
         assert_eq!(fs::read_dir(&f.output).unwrap().count(), 0);
-        assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &run.id));
+        assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &run.id).unwrap());
 
         let reopened = Store::open(&f.workspace).unwrap();
         let state = reopened.sqlite_backup_plan(&f.profile_id).unwrap();

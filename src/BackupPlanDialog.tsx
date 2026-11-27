@@ -32,6 +32,7 @@ type Plan = {
 export type BackupRun = {
   id: string; status: "running" | "succeeded" | "failed" | "interrupted" | "cancelled" | "timed_out" | "skipped"; trigger_kind: "scheduled" | "retry" | "manual";
   can_cancel: boolean;
+  cancel_requested: boolean;
   retry_attempt: number | null;
   scheduled_at: number | null; started_at: number; finished_at: number | null; expires_at: number | null;
   path: string; size_bytes: number | null; message: string | null;
@@ -360,7 +361,8 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
   const running = snapshot?.runs.some(run => run.status === "running");
   const awaitingExecution = plan && !plan.requires_review && !running &&
     [plan.next_at, plan.retry_at].some(at => at !== null && at <= Date.now() / 1000);
-  const cancellable = snapshot?.runs.find(run => run.status === "running" && (run.can_cancel || run.id === cancelRequested));
+  const cancellable = snapshot?.runs.find(run => run.status === "running" && (run.can_cancel || run.cancel_requested || run.id === cancelRequested));
+  const cancelling = cancellable?.cancel_requested || cancellable?.id === cancelRequested;
   const runs = expiredPage?.runs ?? snapshot?.runs ?? [];
 
   return <Dialog title={`${engineLabel} 백업 계획`} className="sqlite-backup-plan" onClose={onClose} busy={Boolean(busy)}>
@@ -555,8 +557,8 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
             })}>예약 중지</button>}
           <button type="button" className="secondary" disabled={Boolean(busy || !plan || plan.requires_review || dirty || stale || running || needsCredential || approvalMissing || routeUnavailable)}
             onClick={runNow}>{busy === "run" ? "백업 중…" : "지금 백업"}</button>
-          {cancellable && <button type="button" className="secondary" disabled={cancellable.id === cancelRequested}
-            onClick={() => void cancelRun(cancellable.id)}>{cancellable.id === cancelRequested ? "취소 처리 중…" : "백업 취소"}</button>}
+          {cancellable && <button type="button" className="secondary" disabled={Boolean(cancelling)}
+            onClick={() => void cancelRun(cancellable.id)}>{cancelling ? "취소 처리 중…" : "백업 취소"}</button>}
           <button type="button" className="secondary" disabled={Boolean(busy || stale || routeUnavailable)}
             onClick={event => { if (event.currentTarget.form?.reportValidity()) validate(); }}>
             {busy === "validate" ? "검증 중…" : "계획 검증"}</button>

@@ -601,6 +601,25 @@ PostgreSQL 작업 공간의 **백업 계획**은 Windows에 저장한 자격 증
 
 **작업 기록 → 백업 실행**에서 작업 공간 전체의 SQLite·PostgreSQL 백업 계획 실행을 최신순으로 확인합니다. 프로젝트, 실행 상태, 예약·수동·재시도로 필터링할 수 있습니다. 첫 페이지는 자동으로 갱신되며 이전 실행은 40건씩 조회합니다. 보관된 프로젝트의 기록에는 보관 상태가 표시됩니다. 활성 프로젝트의 기록에서 **백업 계획 열기**를 선택하면 해당 연결의 현재 계획을 검토하고 **지금 백업**으로 다시 실행할 수 있습니다. PostgreSQL 운영 계획은 `PROD` 확인을 거칩니다.
 
+### 로컬 백업 CLI
+
+Windows 릴리스의 `StackPort-CLI-Windows-x64.exe`는 데스크톱 앱에서 저장한 백업 계획을 실행합니다. 기본 작업 공간을 사용하며, 다른 데이터 폴더는 명령 앞의 `--data-dir` 또는 `STACKPORT_DATA_DIR`로 지정합니다. 휴대형 작업 공간은 CLI를 데스크톱 EXE와 같은 폴더에 놓고 `--portable` 또는 기존 `StackPort.portable` 표시 파일을 사용합니다. 대상 폴더에는 앱에서 초기화한 `workspace.sqlite`가 있어야 합니다.
+
+```powershell
+$cli = '.\StackPort-CLI-Windows-x64.exe'
+& $cli backup plans
+& $cli backup run $profileId --revision $revision --confirm PROD
+& $cli backup history --status running
+& $cli backup status $runId
+& $cli backup cancel $profileId $runId
+```
+
+`plans`에서 `profile_id`와 `revision`을 확인하고 `run`에 전달합니다. 운영 환경은 `--confirm PROD`가 필요합니다. 서버 인증에는 연결별로 저장한 Windows 자격 증명 또는 기존 통합 인증 설정을 사용합니다. `requires_desktop_tunnel`이 `true`인 PostgreSQL 계획은 열린 SSH 터널이 있는 데스크톱 앱에서 실행합니다.
+
+결과는 JSON입니다. `run`은 백업이 끝날 때까지 기다립니다. 실행 중인 작업은 다른 프로세스에서 `history`로 찾고 `status`로 조회할 수 있습니다. 이전 기록은 응답의 `next_before` 값을 `history --before STARTED_AT ROWID`에 전달해 조회합니다. `cancel`이 `requested: true`를 반환하면 중단 요청이 접수된 상태입니다. 마지막 실행 결과는 `status`에 기록됩니다. 종료 코드는 성공 `0`, 실행 실패 `1`, 인수 오류 `2`, 중단 요청을 수락할 수 없음 `3`입니다.
+
+앱과 CLI는 같은 작업 공간의 동시 실행 한도, 중복 실행 방지, 중단 요청과 실행 기록을 공유합니다. 로컬 백업 파일을 게시하기 직전에 중단 요청을 확인합니다. 실행 프로세스가 사라진 작업은 이력 또는 상태를 조회할 때 완료 확인 필요로 기록합니다. v39 작업 공간 이관은 기존 계획과 실행 기록을 보존하며, 이전 버전에서 이미 시작한 작업은 그 프로세스에서 제어합니다.
+
 **계획 검증**은 저장 전 입력에서 예약 시각과 파일 이름·보존·재시도 설정을 검사합니다. 저장 폴더에 쓰는 데 사용한 임시 파일은 정리하며 원본 읽기와 여유 공간 확인 결과를 표시합니다. PostgreSQL은 저장된 Windows 자격 증명과 선택한 직접 TLS 또는 SSH 경유 TLS로 접속한 뒤 `pg_dump`와 `pg_restore` 버전을 확인합니다. MySQL·MariaDB는 시작 데이터베이스를 읽고 덤프 도구 버전을 확인합니다. 운영 연결에는 `PROD`를 입력합니다. PostgreSQL의 압축 아카이브 크기는 원본과 달라질 수 있어 원본보다 여유 공간이 작으면 확인 필요로 표시합니다. 검증 결과는 현재 입력과 연결 상태를 기준으로 하며 계획 저장과 실제 백업은 각각 실행합니다.
 
 **만료 파일** 목록에서 최근 40건보다 오래된 항목도 **더 보기**로 찾을 수 있습니다. Windows의 **만료 파일 삭제**는 보존 기간이 지난 백업 한 개의 경로·용량·지문을 미리 보여 줍니다. 확인은 5분 동안 한 번만 사용합니다. 삭제할 때 저장된 위치·파일 ID·크기·SHA-256을 다시 확인하고, 쓰기나 이름 변경이 겹치지 않도록 연 파일 핸들로 대상을 영구 삭제합니다. 변경되거나 교체된 파일, 링크, 복사한 작업 공간의 백업은 보존합니다. 삭제 결과와 시각을 실행 이력에 기록합니다. 앱이 파일 작업 도중 종료되면 완료 확인 필요로 표시합니다. 공용 감사 기록에는 백업 경로나 지문을 저장하지 않습니다. [Windows 파일 삭제 핸들](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info) · [Windows 파일 ID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
@@ -613,7 +632,7 @@ SQLite 복원은 독립된 백업의 경로·크기·SHA-256·사용자 버전·
 - `crates/stackport-core/tests/backup.rs`: WAL 스냅샷을 독립 DB로 열어 데이터와 인덱스를 검사하고, 덮어쓰기 및 실패 시 부분 파일 생성을 방지하는지 검사합니다.
 - `crates/stackport-core/src/backup_schedule.rs`의 테스트는 지난 예약의 합산 처리, 작업 공간별 잠금, 비정상 종료 이력, 복사한 계획의 재검토 및 예약 중지를 확인합니다.
 - `tests/sqlite-backup-plan-smoke.cjs`는 Windows 앱에서 용량 확인, 수동 백업, 앱 재시작 뒤 지난 예약과 복원, 실패 알림 및 1분 뒤 재시도를 확인합니다. 생성된 파일의 SHA-256을 독립 계산하고, 미리보기 뒤 변경된 파일은 보존하고 검토한 만료 파일만 삭제되는지도 확인합니다. 같은 격리 작업 공간으로 두 번 시작합니다. 먼저 `STACKPORT_BACKUP_TEST_PHASE=prepare`로 실행하고 `schedule.json`의 `due` 시각이 지난 뒤 앱을 다시 열어 `STACKPORT_BACKUP_TEST_PHASE=resume`으로 실행합니다.
-- `STACKPORT_BACKUP_TEST_PHASE=cancel`은 예약된 SQLite 스냅샷을 진행 중에 취소하고 임시 파일 정리, 취소 알림과 다음 실행 시각을 확인합니다. `STACKPORT_POSTGRES_TUNNEL_PLAN_ONLY=1`은 터널에서 응답을 대기 중인 `pg_dump`를 백업 계획에서 취소하고 이전 아카이브가 보존되는지 확인합니다.
+- `STACKPORT_BACKUP_TEST_PHASE=cancel`은 예약된 SQLite 스냅샷을 진행 중에 취소하고 임시 파일 정리, 취소 알림과 다음 실행 시각을 확인합니다. `STACKPORT_TEST_BACKUP_CLI_EXE`를 함께 지정하면 별도 CLI 프로세스에서 취소하고 데스크톱 앱의 결과를 확인합니다. `STACKPORT_POSTGRES_TUNNEL_PLAN_ONLY=1`은 터널에서 응답을 대기 중인 `pg_dump`를 백업 계획에서 취소하고 이전 아카이브가 보존되는지 확인합니다.
 - `STACKPORT_BACKUP_TEST_PHASE=timeout`은 SQLite 예약의 시간 초과 이력, 임시 파일 정리와 재시도 예약을 확인합니다. PostgreSQL 터널 테스트는 연결 확인과 `pg_dump` 대기 중 저장된 시간 제한을 별도로 확인합니다.
 - `STACKPORT_BACKUP_TEST_PHASE=concurrency`와 `STACKPORT_TEST_APP_EXE`로 같은 작업 공간을 연 Windows 앱 두 개의 동시 실행 한도와 중복 실행 차단을 확인합니다. 이어 앱 한 개에서 예약 두 건을 함께 실행하고 세 번째가 대기한 뒤 시작하는지 확인합니다.
 - `STACKPORT_BACKUP_TEST_PHASE=skip`은 실제 달력 제외일을 만나 건너뛴 예약의 이력·알림과 다음 예정 시각을 확인합니다. 같은 날 수동 백업을 실행해 파일 무결성을 확인합니다.

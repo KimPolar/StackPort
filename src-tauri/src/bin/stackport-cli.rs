@@ -1,0 +1,198 @@
+use serde::Serialize;
+use stackport::data_location::DataLocation;
+use stackport_core::{
+    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter},
+    Result, Store,
+};
+use std::{env, io, io::Write, path::PathBuf, process::ExitCode};
+
+const USAGE: &str = "StackPort CLI\n\
+    사용법: stackport-cli [--data-dir 폴더 | --portable] backup <명령>\n\
+      plans                                  저장된 백업 계획 조회\n\
+      run PROFILE_ID --revision N [--confirm PROD]\n\
+                                             백업 실행 후 결과 출력\n\
+      history [--status STATUS] [--before STARTED_AT ROWID]\n\
+                                             실행 이력 조회\n\
+      status RUN_ID                           개별 실행 상태 조회\n\
+      cancel PROFILE_ID RUN_ID               실행 중단 요청\n\
+    --help                                    도움말\n\
+    --version                                 버전\n\
+    명령 결과는 JSON입니다. 종료 코드 0은 성공, 1은 실패, 2는 잘못된 인수,\n\
+    3은 중단을 요청할 수 없는 상태를 뜻합니다.";
+
+enum Command {
+    Plans,
+    Run {
+        profile_id: String,
+        revision: i64,
+        confirmation: String,
+    },
+    History {
+        filter: BackupHistoryFilter,
+        before: Option<BackupHistoryCursor>,
+    },
+    Status(String),
+    Cancel {
+        profile_id: String,
+        run_id: String,
+    },
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1).peekable();
+    let (portable, directory) = match args.peek().and_then(|value| value.to_str()) {
+        Some("--data-dir") => {
+            args.next();
+            match args.next() {
+                Some(path) if !path.is_empty() => (false, Some(path)),
+                _ => return error(2, "--data-dir 뒤에 데이터 폴더를 지정하세요."),
+            }
+        }
+        Some("--portable") => {
+            args.next();
+            (true, env::var_os("STACKPORT_DATA_DIR"))
+        }
+        _ => (false, env::var_os("STACKPORT_DATA_DIR")),
+    };
+    let args = match args
+        .map(|arg| arg.into_string())
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => return error(2, "명령 인수를 읽을 수 없습니다."),
+    };
+    let arguments = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match arguments.as_slice() {
+        [] | ["--help"] | ["backup", "--help"] => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        ["--version"] => {
+            println!("StackPort CLI {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let command = match parse(&arguments) {
+        Ok(command) => command,
+        Err(message) => return error(2, &message),
+    };
+    let result = DataLocation::resolve_with(portable, directory, standard_data_dir)
+        .map_err(|failure| failure.to_string())
+        .and_then(|location| Store::open_existing(location.directory.join("workspace.sqlite")))
+        .and_then(|store| execute(&store, command));
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(message) => error(1, &message),
+    }
+}
+
+fn error(code: u8, message: &str) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::from(code)
+}
+
+fn standard_data_dir() -> io::Result<PathBuf> {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json"))?;
+    let identifier = config["identifier"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("앱 식별자를 확인할 수 없습니다."))?;
+    dirs::data_dir()
+        .map(|folder| folder.join(identifier))
+        .ok_or_else(|| io::Error::other("기본 작업 공간 폴더를 확인할 수 없습니다."))
+}
+
+fn parse(args: &[&str]) -> Result<Command> {
+    match args {
+        ["backup", "plans"] => Ok(Command::Plans),
+        ["backup", "run", id, "--revision", revision] => parse_run(id, revision, ""),
+        ["backup", "run", id, "--revision", revision, "--confirm", "PROD"] => {
+            parse_run(id, revision, "PROD")
+        }
+        ["backup", "history", options @ ..] => parse_history(options),
+        ["backup", "status", id] => Ok(Command::Status((*id).into())),
+        ["backup", "cancel", profile_id, run_id] => Ok(Command::Cancel {
+            profile_id: (*profile_id).into(),
+            run_id: (*run_id).into(),
+        }),
+        _ => Err("명령 인수를 확인하세요. --help에서 사용법을 볼 수 있습니다.".into()),
+    }
+}
+
+fn parse_run(id: &str, revision: &str, confirmation: &str) -> Result<Command> {
+    let revision = revision
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or("--revision은 계획의 양의 정수 버전입니다.")?;
+    Ok(Command::Run {
+        profile_id: id.into(),
+        revision,
+        confirmation: confirmation.into(),
+    })
+}
+
+fn parse_history(mut options: &[&str]) -> Result<Command> {
+    let mut filter = BackupHistoryFilter::default();
+    let mut before = None;
+    while !options.is_empty() {
+        options = match options {
+            ["--status", value, rest @ ..] if filter.status.is_none() => {
+                filter.status = Some((*value).into());
+                rest
+            }
+            ["--before", started_at, rowid, rest @ ..] if before.is_none() => {
+                before = Some(BackupHistoryCursor {
+                    started_at: started_at
+                        .parse()
+                        .map_err(|_| "--before에는 시작 시각과 행 번호가 필요합니다.")?,
+                    rowid: rowid
+                        .parse()
+                        .map_err(|_| "--before에는 시작 시각과 행 번호가 필요합니다.")?,
+                });
+                rest
+            }
+            _ => {
+                return Err("이력 옵션은 --status STATUS와 --before STARTED_AT ROWID입니다.".into())
+            }
+        };
+    }
+    Ok(Command::History { filter, before })
+}
+
+fn execute(store: &Store, command: Command) -> Result<u8> {
+    match command {
+        Command::Plans => json(&store.list_automation_backup_plans()?)?,
+        Command::History { filter, before } => {
+            store.recover_automation_backup_runs()?;
+            json(&store.list_backup_history(filter, before)?)?;
+        }
+        Command::Status(id) => {
+            store.recover_automation_backup_runs()?;
+            json(&store.automation_backup_status(&id)?)?;
+        }
+        Command::Run {
+            profile_id,
+            revision,
+            confirmation,
+        } => {
+            let run = store.run_automation_backup_plan(&profile_id, revision, &confirmation)?;
+            json(&run)?;
+            return Ok(u8::from(run.status != "succeeded"));
+        }
+        Command::Cancel { profile_id, run_id } => {
+            let requested = store.cancel_backup_plan_run(&profile_id, &run_id)?;
+            json(&serde_json::json!({ "run_id": run_id, "requested": requested }))?;
+            return Ok(if requested { 0 } else { 3 });
+        }
+    }
+    Ok(0)
+}
+
+fn json(value: &impl Serialize) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, value).map_err(|failure| failure.to_string())?;
+    stdout
+        .write_all(b"\n")
+        .map_err(|failure| failure.to_string())
+}

@@ -17,6 +17,7 @@ PARTIAL = {
     "SP-AU-008": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 대기·실행 중·성공·실패·취소·시간 초과·건너뜀·완료 확인 필요, 예정 및 시작 시각·실행 시간·파일 크기·원인 이력, SQL Server 백업 세트와 Oracle 덤프 세트 ID",
     "SP-AU-009": "Windows 상태 표시줄에 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약 백업 및 재시도의 성공·실패 알림",
     "SP-AU-012": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, PostgreSQL TLS 경로·MySQL 계열 덤프 도구·Redis RDB 및 MongoDB 아카이브 도구 확인, SQL Server 원본 DB 할당량·서버 폴더·백업 및 검증 권한 확인, Oracle 디렉터리·원본 스키마 할당량·체크섬 검사 권한 확인, 다음 달력 일정 미리보기와 즉시 백업",
+    "SP-AU-015": "Windows 로컬 CLI에서 저장한 백업 계획 목록·즉시 실행·상태·이력·중단 요청, 데스크톱 앱과 실행 정책 및 백업 상태 공유",
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
@@ -425,6 +426,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; tests/sqlite-backup-plan-smoke.cjs; tests/postgres-smoke.cjs"
             if requirement_id in {"SP-BK-012", "SP-AU-012"}:
                 evidence += "; crates/stackport-core/src/backup_schedule/validation.rs"
+            if requirement_id == "SP-AU-015":
+                evidence = "src-tauri/src/bin/stackport-cli.rs; crates/stackport-core/src/backup_schedule/automation.rs; crates/stackport-core/src/backup_schedule/execution.rs; src-tauri/tests/backup_cli.rs; tests/sqlite-backup-plan-smoke.cjs; .github/workflows/windows-release.yml"
             if requirement_id == "SP-BK-012":
                 evidence += "; crates/stackport-core/src/backup_schedule/file_name.rs"
             if requirement_id in {"SP-BK-011", "SP-BK-012", "SP-BK-016", "SP-AU-016", "SP-SEC-013"}:

@@ -172,7 +172,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 38;
+const SCHEMA_VERSION: i64 = 39;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -359,14 +359,20 @@ pub struct Store {
     queries: Arc<query::QueryManager>,
     restore: Arc<restore::RestoreManager>,
     backup_removal: Arc<backup_artifact::RemovalReview>,
-    backup_execution: Arc<backup_schedule::Execution>,
     schema_sync: Arc<schema_sync::SchemaSyncManager>,
 }
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Self::open_workspace(path.as_ref(), true)
+    }
+
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_workspace(path.as_ref(), false)
+    }
+
+    fn open_workspace(path: &Path, create: bool) -> Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| create && !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("메타데이터 폴더를 만들 수 없습니다: {e}"))?;
         }
@@ -376,10 +382,9 @@ impl Store {
             queries: Arc::new(query::QueryManager::default()),
             restore: Arc::new(restore::RestoreManager::default()),
             backup_removal: Arc::new(backup_artifact::RemovalReview::default()),
-            backup_execution: Arc::new(backup_schedule::Execution::default()),
             schema_sync: Arc::new(schema_sync::SchemaSyncManager::default()),
         };
-        let mut db = store.connect()?;
+        let mut db = store.connect_workspace(create)?;
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db_error)?;
@@ -387,6 +392,9 @@ impl Store {
             return Err(format!(
                 "지원하지 않는 작업 공간 형식입니다 (버전 {version})."
             ));
+        }
+        if !create && version == 0 {
+            return Err("초기화된 StackPort 작업 공간을 지정하세요.".into());
         }
         // An older workspace is copied before changing its schema. The
         // backup has a unique name and can never overwrite an earlier copy.
@@ -546,7 +554,16 @@ impl Store {
     }
 
     fn connect(&self) -> Result<Connection> {
-        let db = Connection::open(&self.path).map_err(db_error)?;
+        self.connect_workspace(false)
+    }
+
+    fn connect_workspace(&self, create: bool) -> Result<Connection> {
+        use rusqlite::OpenFlags;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let db = Connection::open_with_flags(&self.path, flags).map_err(db_error)?;
         db.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;

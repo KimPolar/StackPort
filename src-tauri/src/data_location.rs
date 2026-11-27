@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{env, io, path::PathBuf};
+use std::{env, ffi::OsString, io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -24,15 +24,23 @@ pub struct RuntimeInfo {
 impl DataLocation {
     pub fn resolve(standard: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<Self> {
         let portable = env::args_os().skip(1).any(|arg| arg == "--portable");
-        if let Some(directory) = env::var_os("STACKPORT_DATA_DIR") {
+        Self::resolve_with(portable, env::var_os("STACKPORT_DATA_DIR"), standard)
+    }
+
+    pub fn resolve_with(
+        portable: bool,
+        override_dir: Option<OsString>,
+        standard: impl FnOnce() -> io::Result<PathBuf>,
+    ) -> io::Result<Self> {
+        if let Some(directory) = override_dir {
             if portable {
                 return Err(io::Error::other(
-                    "--portable과 STACKPORT_DATA_DIR 중 하나만 지정하세요.",
+                    "--portable과 사용자 지정 데이터 폴더 중 하나만 지정하세요.",
                 ));
             }
             if directory.is_empty() {
                 return Err(io::Error::other(
-                    "STACKPORT_DATA_DIR에 데이터 폴더를 지정하세요.",
+                    "사용자 지정 데이터 폴더를 지정하세요.",
                 ));
             }
             let path = PathBuf::from(directory);
