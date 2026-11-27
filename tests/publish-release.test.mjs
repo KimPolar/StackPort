@@ -30,11 +30,16 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
   git("-C", repo, "-c", "commit.gpgsign=false", "commit", "-qm", "initial");
   git("-C", repo, "remote", "add", "origin", remote);
   const sha = git("-C", repo, "rev-parse", "HEAD");
-  const executable = join(repo, "release-assets", "StackPort-Windows-x64.exe");
-  const writeAsset = value => {
-    writeFileSync(executable, value);
-    const hash = createHash("sha256").update(value).digest("hex");
-    writeFileSync(join(repo, "release-assets", "SHA256SUMS.txt"), `${hash}  StackPort-Windows-x64.exe\n`);
+  const cliName = "StackPort-CLI-Windows-x64.exe";
+  const cli = join(repo, "release-assets", cliName);
+  const originalCli = "original CLI\r\nbinary fixture";
+  const writeAsset = (value, cliValue = originalCli) => {
+    const binaries = [["StackPort-Windows-x64.exe", value], [cliName, cliValue]];
+    const hashes = binaries.map(([name, contents]) => {
+      writeFileSync(join(repo, "release-assets", name), contents);
+      return `${createHash("sha256").update(contents).digest("hex")} *${name}\n`;
+    });
+    writeFileSync(join(repo, "release-assets", "SHA256SUMS.txt"), hashes.join(""));
   };
   writeAsset("original executable");
   const mock = join(mockBin, "gh");
@@ -49,11 +54,16 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
     cwd: repo, encoding: "utf8", env: { ...process.env, PATH: `${mockBin}${delimiter}${process.env.PATH}`, RELEASE_TAG: "v0.1.0", GITHUB_SHA: sha, GITHUB_RUN_ID: "101", RUNNER_TEMP: posix(runnerTemp), MOCK_RELEASE_DIR: posix(releaseDir), ...extra },
   });
 
-  let result = execute({ MOCK_FAIL_GENERATED_NOTES: "1", MOCK_FAIL_UPLOAD: "SHA256SUMS.txt" });
+  writeFileSync(cli, "unverified CLI contents");
+  let result = execute();
+  assert.notEqual(result.status, 0, "CLI checksum must match before any release is created");
+  writeAsset("original executable");
+  result = execute({ MOCK_FAIL_GENERATED_NOTES: "1", MOCK_FAIL_UPLOAD: "SHA256SUMS.txt" });
   assert.notEqual(result.status, 0, "the simulated upload must fail");
   assert.match(result.stdout, /Retrying draft creation with the bundled release notes/);
   assert.equal(readFileSync(join(releaseDir, "draft"), "utf8").trim(), "true");
   assert.equal(readFileSync(join(releaseDir, "assets", "StackPort-Windows-x64.exe"), "utf8"), "original executable");
+  assert.equal(readFileSync(join(releaseDir, "assets", cliName), "utf8"), originalCli);
   writeFileSync(join(releaseDir, "assets", "StackPort-Windows-x64.exe"), "conflicting asset");
   result = execute();
   assert.notEqual(result.status, 0, "a different existing asset must not be replaced");
@@ -63,10 +73,11 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(releaseDir, "draft"), "utf8").trim(), "false");
   assert.equal(readFileSync(join(releaseDir, "assets", "SHA256SUMS.txt"), "utf8"), readFileSync(join(repo, "release-assets", "SHA256SUMS.txt"), "utf8"));
-  writeAsset("new build of same run");
+  writeAsset("new build of same run", "new CLI build of same run");
   result = execute();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(releaseDir, "assets", "StackPort-Windows-x64.exe"), "utf8"), "original executable");
+  assert.equal(readFileSync(join(releaseDir, "assets", cliName), "utf8"), originalCli);
   result = execute({ GITHUB_RUN_ID: "102" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /different run or commit/);

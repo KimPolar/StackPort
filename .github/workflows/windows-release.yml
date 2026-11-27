@@ -72,21 +72,32 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Build release executable
-        run: cargo build --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+      - name: Build desktop and CLI executables
+        run: cargo build --locked --release --bins --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
-      - name: Prepare executable and checksum
+      - name: Test the release CLI
+        run: cargo test --locked --release --test backup_cli --features custom-protocol --manifest-path src-tauri/Cargo.toml
+
+      - name: Prepare executables and checksums
         shell: pwsh
         run: |
-          $source = 'src-tauri/target/release/stackport.exe'
-          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Release executable not found.' }
+          $executables = [ordered]@{
+            'stackport.exe' = 'StackPort-Windows-x64.exe'
+            'stackport-cli.exe' = 'StackPort-CLI-Windows-x64.exe'
+          }
           $output = 'release-assets'
           New-Item -ItemType Directory -Path $output | Out-Null
-          $executable = Join-Path $output 'StackPort-Windows-x64.exe'
-          Copy-Item -LiteralPath $source -Destination $executable
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash.ToLowerInvariant()
+          $hashes = foreach ($binary in $executables.Keys) {
+            $source = Join-Path 'src-tauri/target/release' $binary
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Release executable not found: $binary" }
+            $filename = $executables[$binary]
+            $executable = Join-Path $output $filename
+            Copy-Item -LiteralPath $source -Destination $executable
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash.ToLowerInvariant()
+            "$hash *$filename"
+          }
           $checksum = Join-Path $output 'SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $checksum), "$hash  StackPort-Windows-x64.exe`n", [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $checksum), (($hashes -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
 
       - name: Upload build artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -7,7 +7,9 @@ if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ |
   exit 1
 fi
 
-(cd release-assets && sha256sum --check SHA256SUMS.txt)
+executables=(StackPort-Windows-x64.exe StackPort-CLI-Windows-x64.exe)
+assets=("${executables[@]}" SHA256SUMS.txt)
+(cd release-assets && sha256sum --binary -- "${executables[@]}" | cmp -- SHA256SUMS.txt -)
 git fetch --tags origin
 if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
   tag_type=$(git cat-file -t "refs/tags/$RELEASE_TAG")
@@ -28,7 +30,7 @@ marker="<!-- stackport-actions-run:$GITHUB_RUN_ID -->"
 if ! gh release view "$RELEASE_TAG" --json isDraft > /dev/null 2>&1; then
   draft_options=(
     --draft --verify-tag --title "StackPort $RELEASE_TAG"
-    --notes "Windows x64 실행 파일입니다. WebView2 Runtime이 필요하며 코드 서명되지 않았습니다. $marker"
+    --notes "Windows x64 데스크톱 앱과 백업 자동화 CLI를 제공합니다. 데스크톱 앱에는 WebView2 Runtime이 필요합니다. 실행 파일은 코드 서명되지 않았습니다. $marker"
   )
   if ! gh release create "$RELEASE_TAG" "${draft_options[@]}" --generate-notes; then
     if ! gh release view "$RELEASE_TAG" --json isDraft > /dev/null 2>&1; then
@@ -43,7 +45,7 @@ if [[ "$body" != *"$marker"* ]]; then
   exit 1
 fi
 if [[ $(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft) == false ]]; then
-  for file in StackPort-Windows-x64.exe SHA256SUMS.txt; do
+  for file in "${assets[@]}"; do
     gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fx "$file" > /dev/null
   done
   echo 'This run already published its release; existing assets were preserved.'
@@ -51,7 +53,7 @@ if [[ $(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft) == false ]]
 fi
 
 mkdir -p "$RUNNER_TEMP/stackport-existing-assets"
-for file in StackPort-Windows-x64.exe SHA256SUMS.txt; do
+for file in "${assets[@]}"; do
   if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fx "$file" > /dev/null; then
     gh release download "$RELEASE_TAG" --pattern "$file" --dir "$RUNNER_TEMP/stackport-existing-assets"
     cmp "release-assets/$file" "$RUNNER_TEMP/stackport-existing-assets/$file"
