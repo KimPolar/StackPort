@@ -47,7 +47,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [linked, setLinked] = useState<FileConnection | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [attaching, setAttaching] = useState(false);
-  const [pausedTerminal, setPausedTerminal] = useState("");
+  const [pausedTerminals, setPausedTerminals] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [closing, setClosing] = useState(false);
   const [localFolder, setLocalFolder] = useState<DirectoryLocation | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
@@ -70,6 +70,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const remote = linked ?? standalone;
   const linkedId = linked?.id;
   const linkedTerminal = linked?.terminalId;
+  const pausedReason = terminalFiles ? pausedTerminals.get(terminalFiles.terminalId) : undefined;
   const remoteProfile = remote?.profile;
   const remoteTarget = remoteProfile ? `${remoteProfile.name} · ${remoteProfile.environment}` : remote?.endpoint ?? "";
   const remoteDetails = remoteProfile ? `${remoteTarget} · ${remote?.endpoint}` : remoteTarget;
@@ -89,7 +90,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
       return;
     }
-    if (!terminalFiles || pausedTerminal === terminalId) {
+    if (!terminalFiles || pausedReason !== undefined) {
       setAttaching(false);
       return;
     }
@@ -105,11 +106,22 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       setActivePane("remote");
     }).catch(error => {
       if (!current) return;
-      setError(`SSH 터미널의 파일 탐색을 열 수 없습니다. ${String(error)}`);
-      setPausedTerminal(terminalFiles.terminalId);
+      pauseTerminal(terminalFiles.terminalId, `SSH 터미널의 파일 탐색을 열 수 없습니다. ${String(error)}`);
     }).finally(() => { if (current) setAttaching(false); });
     return () => { current = false; };
-  }, [terminalFiles, terminalProjectName, pausedTerminal, linkedId, linkedTerminal, followPaused, connecting]);
+  }, [terminalFiles, terminalProjectName, pausedReason, linkedId, linkedTerminal, followPaused, connecting]);
+
+  function pauseTerminal(id: string, reason = "") {
+    setPausedTerminals(current => new Map(current).set(id, reason));
+  }
+
+  function resumeTerminal(id: string) {
+    setPausedTerminals(current => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  }
 
   async function disconnect() {
     if (!remote || closing) return;
@@ -118,7 +130,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     try {
       await invoke("close_sftp", { id: remote.id });
       if (remote.terminalId) {
-        setPausedTerminal(remote.terminalId);
+        pauseTerminal(remote.terminalId);
         setLinked(null);
       } else {
         setStandalone(null);
@@ -264,8 +276,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </header>
     {attaching && <p className="form-note" role="status">SSH 세션에서 원격 파일을 여는 중…</p>}
     {remote?.credential_warning && <p className="form-note" role="status">{remote.credential_warning}</p>}
-    {!linked && terminalFiles?.terminalId === pausedTerminal && <button type="button" className="secondary small"
-      disabled={connecting || attaching} onClick={() => setPausedTerminal("")}>SSH 세션의 SFTP 다시 열기</button>}
+    {!linked && terminalFiles && pausedReason !== undefined && <button type="button" className="secondary small"
+      disabled={connecting || attaching} onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>}
     {!remote && !attaching && <div className="results-card files-setup">
       <label className="field">{projectName ? `${projectName}의 SSH 연결` : "SSH 연결"}
         <select aria-label="SSH 연결 선택" value={selected?.id ?? ""} disabled={!profiles.length || connecting} onChange={event => setSelectedId(event.target.value)}>
@@ -280,7 +292,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           setActivePane("remote");
         }} />}
     </div>}
-    {error && <p className="error-banner" role="alert">{error}</p>}
+    {(error || pausedReason) && <p className="error-banner" role="alert">{error || pausedReason}</p>}
     {finished && <div className="success-banner files-download-result" role="status">
       <strong>{transferTitles[finished.kind]}</strong><span>{displayFilePath(finished.path)} · {numbers.format(BigInt(finished.bytes))} B</span>
       <details><summary>SHA-256</summary><code>{finished.sha256}</code></details>

@@ -1114,18 +1114,22 @@ async function verifyDirectLinkedSftp(page, server) {
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
-  await page.getByRole('button', { name: 'SSH 연결', exact: true }).click();
-  assert.equal(await ssh.getByLabel('파일 탐색 함께 열기').isChecked(), true);
-  await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
-  await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
-  await ssh.getByLabel('사용자 이름').fill('stackport');
-  await ssh.getByRole('button', { name: '지문 확인' }).click();
-  await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
-  await ssh.getByRole('button', { name: '연결', exact: true }).click();
-
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
-  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  async function openDirect() {
+    await page.getByRole('button', { name: 'SSH 연결', exact: true }).click();
+    assert.equal(await ssh.getByLabel('파일 탐색 함께 열기').isChecked(), true);
+    await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
+    await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
+    await ssh.getByLabel('사용자 이름').fill('stackport');
+    await ssh.getByRole('button', { name: '지문 확인' }).click();
+    await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await ssh.getByRole('button', { name: '연결', exact: true }).click();
+    await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    return page.getByRole('tab', { selected: true }).getAttribute('aria-label');
+  }
+
+  const first = await openDirect();
   await workspace.getByLabel('SFTP 연결 대상').getByText(`stackport@127.0.0.1:${server.port}`, { exact: true }).waitFor();
   assert.equal(server.stats.passwords - passwordsBefore, 1);
   assert.equal(server.stats.subsystem - subsystemsBefore, 1);
@@ -1139,15 +1143,27 @@ async function verifyDirectLinkedSftp(page, server) {
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
 
   const disconnect = workspace.getByRole('button', { name: 'SFTP 연결 끊기' });
+  const retry = workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기' });
   await disconnect.click();
+  await retry.waitFor();
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-  await workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기' }).click();
+  const second = await openDirect();
+  await disconnect.click();
+  await retry.waitFor();
+  await page.getByRole('tab', { name: first, exact: true }).click();
+  await retry.waitFor();
+  assert.equal(await disconnect.count(), 0, 'The first SSH tab should remain disconnected.');
+  await retry.click();
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
-  assert.equal(server.stats.passwords - passwordsBefore, 1);
-  assert.equal(server.stats.subsystem - subsystemsBefore, 2);
+  assert.equal(server.stats.passwords - passwordsBefore, 2);
+  assert.equal(server.stats.subsystem - subsystemsBefore, 3);
+
   page.once('dialog', confirmation => confirmation.accept());
-  await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
-  await disconnect.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: `${first} 터미널 닫기`, exact: true }).click();
+  await retry.waitFor();
+  page.once('dialog', confirmation => confirmation.accept());
+  await page.getByRole('button', { name: `${second} 터미널 닫기`, exact: true }).click();
+  await retry.waitFor({ state: 'detached' });
 }
 
 async function verifyStandaloneAndLinkedSftp(page, server) {
