@@ -2353,6 +2353,8 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
 }
 
 const auditOperationNames: Record<string, string> = {
+  "backup.api.token.issue": "백업 API 토큰 발급", "backup.api.token.revoke": "백업 API 토큰 회수",
+  "backup.api.run.start": "HTTP 백업 실행 요청", "backup.api.run.cancel": "HTTP 백업 중단 요청",
   "project.create": "프로젝트 생성", "project.rename": "프로젝트 이름 변경", "project.duplicate": "프로젝트 복제", "project.delete": "프로젝트 삭제",
   "project.archive": "프로젝트 보관", "project.unarchive": "프로젝트 활성화",
   "database_folder.create": "연결 폴더 만들기", "database_folder.update": "연결 폴더 변경",

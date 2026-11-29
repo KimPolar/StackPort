@@ -1,7 +1,10 @@
+#[path = "stackport-cli/backup_http.rs"]
+mod backup_http;
+
 use serde::Serialize;
 use stackport::data_location::DataLocation;
 use stackport_core::{
-    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter},
+    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken},
     Result, Store,
 };
 use std::{env, io, io::Write, path::PathBuf, process::ExitCode};
@@ -15,6 +18,11 @@ const USAGE: &str = "StackPort CLI\n\
                                              실행 이력 조회\n\
       status RUN_ID                           개별 실행 상태 조회\n\
       cancel PROFILE_ID RUN_ID               실행 중단 요청\n\
+      serve --port PORT                      승인된 로컬 HTTP 백업 API 시작\n\
+      token issue PROJECT_ID --scopes read,start,cancel --expires-in SECONDS\n\
+                                             프로젝트 토큰 발급\n\
+      token list                             토큰 승인 목록\n\
+      token revoke TOKEN_ID                  토큰 회수\n\
     --help                                    도움말\n\
     --version                                 버전\n\
     명령 결과는 JSON입니다. 종료 코드 0은 성공, 1은 실패, 2는 잘못된 인수,\n\
@@ -36,6 +44,21 @@ enum Command {
         profile_id: String,
         run_id: String,
     },
+    Serve(u16),
+    Issue {
+        project_id: String,
+        scopes: Vec<BackupScope>,
+        lifetime: i64,
+    },
+    Tokens,
+    Revoke(String),
+}
+
+#[derive(Serialize)]
+struct TokenOutput<'a> {
+    #[serde(flatten)]
+    metadata: &'a BackupToken,
+    token: &'a str,
 }
 
 fn main() -> ExitCode {
@@ -115,6 +138,21 @@ fn parse(args: &[&str]) -> Result<Command> {
             profile_id: (*profile_id).into(),
             run_id: (*run_id).into(),
         }),
+        ["backup", "serve", "--port", port] => Ok(Command::Serve(
+            port.parse()
+                .map_err(|_| "--port는 0~65535 사이의 정수입니다.")?,
+        )),
+        ["backup", "token", "list"] => Ok(Command::Tokens),
+        ["backup", "token", "revoke", id] => Ok(Command::Revoke((*id).into())),
+        ["backup", "token", "issue", project, "--scopes", scopes, "--expires-in", seconds] => {
+            Ok(Command::Issue {
+                project_id: (*project).into(),
+                scopes: scopes.split(',').map(str::parse).collect::<Result<_>>()?,
+                lifetime: seconds
+                    .parse()
+                    .map_err(|_| "--expires-in은 초 단위 정수입니다.")?,
+            })
+        }
         _ => Err("명령 인수를 확인하세요. --help에서 사용법을 볼 수 있습니다.".into()),
     }
 }
@@ -185,6 +223,24 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             json(&serde_json::json!({ "run_id": run_id, "requested": requested }))?;
             return Ok(if requested { 0 } else { 3 });
         }
+        Command::Serve(port) => backup_http::serve(store.clone(), port)?,
+        Command::Issue {
+            project_id,
+            scopes,
+            lifetime,
+        } => {
+            let issued = store.issue_backup_token(&project_id, &scopes, lifetime)?;
+            json(&TokenOutput {
+                metadata: &issued.metadata,
+                token: issued.credential(),
+            })?;
+        }
+        Command::Tokens => json(&store.list_backup_tokens()?)?,
+        Command::Revoke(id) => {
+            let revoked = store.revoke_backup_token(&id)?;
+            json(&serde_json::json!({ "id": id, "revoked": revoked }))?;
+            return Ok(if revoked { 0 } else { 1 });
+        }
     }
     Ok(0)
 }
@@ -194,5 +250,6 @@ fn json(value: &impl Serialize) -> Result<()> {
     serde_json::to_writer(&mut stdout, value).map_err(|failure| failure.to_string())?;
     stdout
         .write_all(b"\n")
+        .and_then(|()| stdout.flush())
         .map_err(|failure| failure.to_string())
 }

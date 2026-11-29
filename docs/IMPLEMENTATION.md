@@ -620,6 +620,30 @@ $cli = '.\StackPort-CLI-Windows-x64.exe'
 
 앱과 CLI는 같은 작업 공간의 동시 실행 한도, 중복 실행 방지, 중단 요청과 실행 기록을 공유합니다. 로컬 백업 파일을 게시하기 직전에 중단 요청을 확인합니다. 실행 프로세스가 사라진 작업은 이력 또는 상태를 조회할 때 완료 확인 필요로 기록합니다. v39 작업 공간 이관은 기존 계획과 실행 기록을 보존하며, 이전 버전에서 이미 시작한 작업은 그 프로세스에서 제어합니다.
 
+### 승인된 로컬 백업 HTTP API
+
+작업 공간에 로컬로 접근할 수 있는 운영자가 `backup plans`에서 `project_id`를 확인한 뒤 해당 프로젝트의 토큰을 발급합니다. `read`는 계획 목록과 실행 상태, `start`는 실행 시작, `cancel`은 중단 요청을 허용합니다. 유효 기간은 60초부터 30일까지입니다. 발급 응답에서만 토큰 원문을 확인할 수 있으며 작업 공간에는 SHA-256 검증값만 저장합니다. `backup token list`에는 토큰 ID·프로젝트·유효 기간·권한이 표시됩니다. `backup token revoke TOKEN_ID`로 회수하면 다음 요청부터 접근이 거부됩니다. 토큰은 발급한 작업 공간 경로에 묶이며 프로젝트가 보관된 동안에는 사용할 수 없습니다.
+
+```powershell
+$cli = '.\StackPort-CLI-Windows-x64.exe'
+$approval = & $cli backup token issue $projectId --scopes read,start,cancel --expires-in 3600 | ConvertFrom-Json
+```
+
+별도 터미널에서 같은 작업 공간을 지정해 `backup serve --port 9465`를 실행합니다. 서버는 명시적으로 시작했을 때만 `http://127.0.0.1:9465`에서 요청을 받습니다. CLI가 첫 줄에 실제 주소를 JSON으로 출력합니다. 포트로 `0`을 지정하면 운영체제가 포트를 선택합니다. 브라우저 출처와 바인딩 주소에 해당하지 않는 `Host` 헤더는 거부합니다. `Ctrl+C`를 누르면 새 연결을 받지 않으며 이미 시작된 백업은 실행 결과를 기록합니다.
+
+```powershell
+$headers = @{ Authorization = "Bearer $($approval.token)" }
+$base = 'http://127.0.0.1:9465/v1/backup'
+$plans = Invoke-RestMethod -Uri "$base/plans" -Headers $headers
+$plan = $plans | Select-Object -First 1
+$body = @{ revision = $plan.revision; confirmation = 'PROD' } | ConvertTo-Json
+$run = Invoke-RestMethod -Method Post -Uri "$base/plans/$($plan.profile_id)/runs" -Headers $headers -ContentType 'application/json' -Body $body
+Invoke-RestMethod -Uri "$base/runs/$($run.run_id)" -Headers $headers
+Invoke-RestMethod -Method Post -Uri "$base/runs/$($run.run_id)/cancel" -Headers $headers
+```
+
+시작 요청은 저장된 계획의 현재 `revision`을 요구하고 운영 환경에서는 `confirmation`에 `PROD`를 입력합니다. 실행이 작업 공간에 기록되면 HTTP `202`와 `run_id`를 반환합니다. 상태 조회에는 상태·시각·중단 가능 여부가 포함됩니다. 중단 응답의 `requested`는 접수 여부이며 최종 결과는 상태 조회에서 확인합니다. 인증 실패는 `401`, 권한 부족은 `403`, 조회·중단 대상 없음은 `404`, 시작 또는 중단을 접수할 수 없는 상태는 `409`로 응답합니다. 토큰 발급·회수와 실행·중단 접수는 감사 로그에 남습니다. 감사 로그와 API 상태 응답에는 토큰 원문을 기록하지 않습니다.
+
 **계획 검증**은 저장 전 입력에서 예약 시각과 파일 이름·보존·재시도 설정을 검사합니다. 저장 폴더에 쓰는 데 사용한 임시 파일은 정리하며 원본 읽기와 여유 공간 확인 결과를 표시합니다. PostgreSQL은 저장된 Windows 자격 증명과 선택한 직접 TLS 또는 SSH 경유 TLS로 접속한 뒤 `pg_dump`와 `pg_restore` 버전을 확인합니다. MySQL·MariaDB는 시작 데이터베이스를 읽고 덤프 도구 버전을 확인합니다. 운영 연결에는 `PROD`를 입력합니다. PostgreSQL의 압축 아카이브 크기는 원본과 달라질 수 있어 원본보다 여유 공간이 작으면 확인 필요로 표시합니다. 검증 결과는 현재 입력과 연결 상태를 기준으로 하며 계획 저장과 실제 백업은 각각 실행합니다.
 
 **만료 파일** 목록에서 최근 40건보다 오래된 항목도 **더 보기**로 찾을 수 있습니다. Windows의 **만료 파일 삭제**는 보존 기간이 지난 백업 한 개의 경로·용량·지문을 미리 보여 줍니다. 확인은 5분 동안 한 번만 사용합니다. 삭제할 때 저장된 위치·파일 ID·크기·SHA-256을 다시 확인하고, 쓰기나 이름 변경이 겹치지 않도록 연 파일 핸들로 대상을 영구 삭제합니다. 변경되거나 교체된 파일, 링크, 복사한 작업 공간의 백업은 보존합니다. 삭제 결과와 시각을 실행 이력에 기록합니다. 앱이 파일 작업 도중 종료되면 완료 확인 필요로 표시합니다. 공용 감사 기록에는 백업 경로나 지문을 저장하지 않습니다. [Windows 파일 삭제 핸들](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info) · [Windows 파일 ID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)

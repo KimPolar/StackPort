@@ -1,8 +1,35 @@
 use rusqlite::Connection;
+use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 39;
+const CURRENT_WORKSPACE_VERSION: i64 = 40;
+
+#[test]
+fn v39_workspace_gains_project_tokens_bound_to_the_original_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let project = Store::open(&path).unwrap().create_project("토큰 승인 프로젝트").unwrap();
+    let previous = Connection::open(&path).unwrap();
+    previous.execute_batch("DROP TABLE backup_api_tokens; PRAGMA user_version=39;").unwrap();
+    drop(previous);
+
+    let store = Store::open_existing(&path).unwrap();
+    let issued = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
+    assert!(store.authenticate_backup_token(issued.credential()).unwrap().is_some());
+    let backup = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().path())
+        .find(|file| file.file_name().unwrap().to_string_lossy().starts_with("workspace.sqlite.v39-")).unwrap();
+    let backup = Connection::open(backup).unwrap();
+    assert_eq!(backup.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 39);
+
+    let copied = dir.path().join("copied.sqlite");
+    Connection::open(&path).unwrap().backup(rusqlite::DatabaseName::Main, &copied, None).unwrap();
+    let copied = Store::open_existing(copied).unwrap();
+    assert!(copied.authenticate_backup_token(issued.credential()).unwrap().is_none());
+    assert!(copied.list_backup_tokens().unwrap().is_empty());
+    store.archive_project(&project.id).unwrap();
+    assert!(store.authenticate_backup_token(issued.credential()).unwrap().is_none());
+}
 
 #[test]
 fn v21_workspaces_gain_backup_plans_after_a_verified_snapshot() {

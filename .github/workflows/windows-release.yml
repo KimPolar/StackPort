@@ -76,7 +76,7 @@ jobs:
         run: cargo build --locked --release --bins --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Test the release CLI
-        run: cargo test --locked --release --test backup_cli --features custom-protocol --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --release --test backup_cli --test backup_http --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Prepare executables and checksums
         shell: pwsh

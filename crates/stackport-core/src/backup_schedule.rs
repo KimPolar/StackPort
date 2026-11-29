@@ -1,12 +1,14 @@
 //! Workspace scheduler for verified database backups.
 mod automation;
+mod automation_auth;
 mod calendar;
 mod execution;
 mod file_name;
 mod history;
 mod validation;
 
-pub use automation::AutomationBackupPlan;
+pub use automation::{AutomationBackupPlan, BackupApiRun};
+pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
 pub use calendar::{preview_backup_calendar, BackupCalendar, CalendarOccurrence};
 pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_oracle_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
 pub(crate) use execution::{RunControl, Stop};
@@ -48,6 +50,21 @@ impl PlanEngine {
 
 #[derive(Clone, Copy)]
 enum PlanTarget<'a> { Sqlite, Postgres(&'a PostgresProfile), Mysql(&'a MysqlProfile), Redis(&'a RedisProfile), Mongo(&'a MongoProfile), SqlServer(&'a sql_server::Profile, bool), Oracle(&'a oracle::Profile, Option<&'a oracle::BackupScope>) }
+
+#[derive(Clone, Copy)]
+struct ManualBackup<'a> {
+    profile_id: &'a str,
+    revision: i64,
+    source_revision: Option<(PlanEngine, i64)>,
+    api: Option<ApiAdmission<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct ApiAdmission<'a> {
+    grant: &'a BackupGrant,
+    confirmation: &'a str,
+    accepted: &'a dyn Fn(&str),
+}
 
 impl PlanTarget<'_> {
     fn engine(self) -> PlanEngine {
@@ -162,6 +179,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     }
     db.execute_batch(SCHEMA).map_err(db_error)?;
     db.execute_batch(backup_artifact::SCHEMA).map_err(db_error)?;
+    db.execute_batch(automation_auth::SCHEMA).map_err(db_error)?;
     let has_column = |table, column| db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
         params![table, column], |row| row.get::<_, bool>(0),
@@ -602,18 +620,9 @@ impl Store {
         let workspace = self.backup_workspace_path()?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let slot = tx.query_row(
-            "SELECT worker_slot FROM backup_runs WHERE id=?1 AND profile_id=?2 AND workspace_path=?3
-                AND status='running' AND worker_slot IS NOT NULL AND control_phase='open'",
-            params![run_id, profile_id, workspace], |row| row.get::<_, u8>(0),
-        ).optional().map_err(db_error)?;
-        let Some(slot) = slot else { return Ok(false); };
-        if backup_lock(&worker_lock_path(Path::new(&workspace), slot), false)?.is_some() {
-            return Ok(false);
-        }
-        tx.execute("UPDATE backup_runs SET control_phase='requested' WHERE id=?1", [run_id]).map_err(db_error)?;
+        let requested = request_backup_cancellation(&tx, &workspace, profile_id, run_id)?;
         tx.commit().map_err(db_error)?;
-        Ok(true)
+        Ok(requested)
     }
 
     pub fn expired_sqlite_backups(
@@ -873,7 +882,11 @@ impl Store {
     }
 
     fn run_backup_plan(&self, profile_id: &str, revision: i64, source_revision: Option<(PlanEngine, i64)>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
-        self.process_backup(Some((profile_id, revision, source_revision)), unix_now()?, tunnels)?
+        self.run_manual_backup(ManualBackup { profile_id, revision, source_revision, api: None }, tunnels)
+    }
+
+    fn run_manual_backup(&self, manual: ManualBackup<'_>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
+        self.process_backup(Some(manual), unix_now()?, tunnels)?
             .ok_or_else(|| "작업 공간의 동시 백업 실행 한도에 도달했습니다. 완료된 뒤 다시 시도하세요.".into())
     }
 
@@ -937,7 +950,7 @@ impl Store {
 
     fn process_backup(
         &self,
-        manual: Option<(&str, i64, Option<(PlanEngine, i64)>)>,
+        manual: Option<ManualBackup<'_>>,
         now: i64,
         tunnels: Option<&SshTunnelManager>,
     ) -> Result<Option<BackupRun>> {
@@ -956,11 +969,27 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
+        if let Some(manual) = manual {
+            if let Some(api) = manual.api {
+                api.grant.require(&tx, &workspace, BackupScope::Start)?;
+                if !automation::api_plan_in_project(&tx, &api.grant.project_id, manual.profile_id)? {
+                    return Err("승인된 프로젝트에 해당 백업 계획이 없습니다.".into());
+                }
+                // SQLite has no source revision, so review its current environment in this transaction.
+                let sqlite_production: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND environment='PROD')",
+                    [manual.profile_id], |row| row.get(0),
+                ).map_err(db_error)?;
+                if sqlite_production && api.confirmation != "PROD" {
+                    return Err("운영 환경 백업을 실행하려면 PROD를 확인하세요.".into());
+                }
+            }
+        }
         let slots = lock_backup_slots(&workspace)?;
         recover_backup_runs(&tx, &workspace, now, &slots)?;
         let occupied = slots.iter().filter(|slot| slot.is_none()).count();
         let profile_id = match manual {
-            Some((id, _, _)) => {
+            Some(ManualBackup { profile_id: id, .. }) => {
                 let running: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM backup_runs WHERE profile_id=?1 AND workspace_path=?2 AND status='running')",
                     params![id, workspace], |row| row.get(0),
@@ -987,7 +1016,7 @@ impl Store {
         }
         if !active_profile(&tx, &profile_id, engine)?
             || plan.workspace_path != workspace
-            || manual.is_some_and(|(_, revision, source_revision)| revision != plan.revision || source_revision != planned_source)
+            || manual.is_some_and(|manual| manual.revision != plan.revision || manual.source_revision != planned_source)
         {
             return Err(
                 "백업 계획의 연결 또는 설정이 변경되었습니다. 계획을 검토하고 다시 시도하세요."
@@ -1070,7 +1099,14 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, 'open')",
             params![id, profile_id, workspace, trigger_kind, now, path, retry_attempt.unwrap_or(1), worker_slot, trigger.at],
         ).map_err(db_error)?;
+        let api = manual.and_then(|manual| manual.api);
+        if let Some(api) = api {
+            automation_auth::run_audit(&tx, "backup.api.run.start", api.grant, &profile_id, &id, "started")?;
+        }
         tx.commit().map_err(db_error)?;
+        if let Some(api) = api {
+            (api.accepted)(&id);
+        }
         let control = &control;
 
         let result = if let (Some(revision), Some(scope)) = (plan.oracle_revision, &plan.oracle_scope) {
@@ -1478,6 +1514,20 @@ fn has_running_backups(db: &Connection, workspace: &str) -> Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM backup_runs WHERE workspace_path=?1 AND status='running')",
         [workspace], |row| row.get(0),
     ).map_err(db_error)
+}
+
+fn request_backup_cancellation(db: &Connection, workspace: &str, profile_id: &str, run_id: &str) -> Result<bool> {
+    let slot = db.query_row(
+        "SELECT worker_slot FROM backup_runs WHERE id=?1 AND profile_id=?2 AND workspace_path=?3
+            AND status='running' AND worker_slot IS NOT NULL AND control_phase='open'",
+        params![run_id, profile_id, workspace], |row| row.get::<_, u8>(0),
+    ).optional().map_err(db_error)?;
+    let Some(slot) = slot else { return Ok(false); };
+    if backup_lock(&worker_lock_path(Path::new(workspace), slot), false)?.is_some() {
+        return Ok(false);
+    }
+    db.execute("UPDATE backup_runs SET control_phase='requested' WHERE id=?1", [run_id]).map_err(db_error)?;
+    Ok(true)
 }
 
 fn lock_backup_slots(workspace: &str) -> Result<Vec<Option<File>>> {
@@ -2347,7 +2397,8 @@ mod tests {
         let plan = state.plan.unwrap();
         assert_eq!(plan.retry_at, None);
         assert_eq!(plan.next_at, Some(holiday + 86_400));
-        let run = f.store.process_backup(Some((&f.profile_id, saved.revision, None)), holiday + 120, None)
+        let manual = ManualBackup { profile_id: &f.profile_id, revision: saved.revision, source_revision: None, api: None };
+        let run = f.store.process_backup(Some(manual), holiday + 120, None)
             .unwrap().unwrap();
         assert_eq!(run.trigger_kind, "manual");
         assert_eq!(run.status, "succeeded");
