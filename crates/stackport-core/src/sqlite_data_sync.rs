@@ -243,7 +243,7 @@ struct Review {
 }
 
 impl Store {
-    fn active_data_profile(&self, id: &str) -> Result<Profile> {
+    pub(crate) fn active_data_profile(&self, id: &str) -> Result<Profile> {
         let profile = self.profile(id)?;
         let archived: bool = self
             .connect()?
@@ -254,10 +254,10 @@ impl Store {
             )
             .map_err(db_error)?;
         if archived {
-            return Err("보관한 프로젝트의 연결은 데이터 동기화에 사용할 수 없습니다.".into());
+            return Err("보관한 프로젝트의 연결은 사용할 수 없습니다.".into());
         }
         if identity(&profile.path)? == identity(&self.path)? {
-            return Err("작업 공간 파일은 데이터 동기화에 사용할 수 없습니다.".into());
+            return Err("작업 공간 파일은 사용자 데이터 원본으로 열 수 없습니다.".into());
         }
         Ok(profile)
     }

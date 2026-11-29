@@ -322,6 +322,12 @@ SQLite와 PostgreSQL에서 여러 행을 추가할 수 있는 테이블의 **파
 
 첫 레코드를 열 이름으로 쓰거나 열의 위치로 대상 열을 제안합니다. 매핑 화면에 값에서 추정한 원본 형식과 예시를 표시합니다. 이 추정은 참고용이며 사용자가 대상과 빈 셀 정책을 정합니다. **StackPort의 NULL과 빈 문자열 복원**을 켜면 따옴표 없는 `\N`을 NULL로, 따옴표로 감싼 빈 값을 빈 문자열로 읽습니다. 파일 미리보기에는 처음 25행과 전체 추가 예정 건수를 표시합니다. 승인 전에 전체 행의 형식을 검증하고, PostgreSQL의 서버 변환은 같은 읽기 트랜잭션에서 나눠 실행합니다. 적용은 선택한 기존 테이블에 한 트랜잭션으로 추가합니다. 제약조건, 중복 키, 행 수준 보안에서 거절되면 모두 롤백합니다. 운영 환경은 `PROD` 입력을 요구합니다. 작업 기록에는 대상 테이블·결과·추가 행 수를 남기며 파일 이름·경로와 원본 값은 기록에서 제외합니다. [PostgreSQL 매개변수 상한](https://www.postgresql.org/docs/18/limits.html)
 
+**SQLite에서 전송**은 그리드 편집을 허용한 PostgreSQL 연결의 일반 테이블에서 엽니다. 등록된 SQLite 연결의 일반 테이블이나 뷰를 원본으로 선택하고, 열을 매핑하며 **SQLite 행 범위**에서 조건을 적용합니다. 미리보기는 SQLite 읽기 스냅샷에서 조건에 맞는 최대 1,000행, 매핑 열 최대 64개, 키·값 최대 4 MiB를 읽습니다. 전체 행을 검사하며 처음 25행의 변환된 값을 표시합니다.
+
+SQLite 저장 타입을 기준으로 PostgreSQL 정수·유한 실수·숫자·문자열·바이너리와 0/1의 불리언, 십진수 문자열, YYYY-MM-DD 날짜, UUID 및 원문 JSON 매핑을 지원합니다. 정수 범위, 숫자 반올림, 문자열 길이, 인코딩, NULL 제한과 지원하지 않는 형식은 승인 전에 문제로 표시합니다. 열의 값은 최대 4,096자이며 바이너리는 HEX 표현 기준 최대 2,047바이트입니다. 대상에서 생성하는 ID와 일반적인 시퀀스 기본값 열은 서버가 발급합니다. 매핑하지 않은 열에는 대상 기본값을 사용합니다. [SQLite 저장 타입](https://www.sqlite.org/datatype3.html) · [PostgreSQL 숫자 타입](https://www.postgresql.org/docs/18/datatype-numeric.html) · [PostgreSQL JSON 타입](https://www.postgresql.org/docs/18/datatype-json.html)
+
+사용자가 승인한 스냅샷의 값만 기존 테이블에 추가합니다. 운영 대상에는 PROD 확인이 필요합니다. PostgreSQL 트랜잭션에서 적용 건수와 반환된 매핑 값의 타입 및 바이너리 내용을 미리보기와 대조한 뒤 커밋합니다. 제약 오류나 검증 실패가 발생하면 해당 작업의 삽입을 롤백합니다. 서버가 발급한 시퀀스 값은 롤백 후에도 건너뛸 수 있습니다. 작업 기록에는 대상 테이블과 처리 건수를 남깁니다. [PostgreSQL RETURNING](https://www.postgresql.org/docs/18/dml-returning.html) · [PostgreSQL 시퀀스와 숫자 타입](https://www.postgresql.org/docs/18/datatype-numeric.html)
+
 JSON 가져오기는 일반 객체 배열과 StackPort의 SQLite·PostgreSQL 결과 JSON 버전 1을 지원합니다. 같은 1,000행·64열·4 MiB 한도를 적용합니다. 객체 배열의 속성 이름으로 열을 제안하고, 중복 속성 이름을 발견하면 해당 레코드를 표시합니다. 결과 JSON의 열 이름과 순서를 그대로 두므로 이름이 겹치는 열도 위치별로 매핑할 수 있습니다. 속성이 빠진 값은 대상의 기본값을 사용하고, 명시적 `null`과 빈 문자열을 구분합니다. 숫자 토큰과 중첩 객체·배열의 원문을 JavaScript 숫자로 변환하지 않고 전달합니다. PostgreSQL 열은 서버의 대상 타입으로 검증합니다. [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)
 
 SQLite의 **원본 형식 유지**는 64비트 정수, 내보낸 실수, 불리언의 정수 표현과 BLOB을 각각의 저장 타입으로 넘깁니다. 일반 JSON의 소수와 64비트 범위를 넘는 정수는 원문을 문자열로 보존하며, 필요한 열은 직접 실수나 정수 입력으로 바꿀 수 있습니다. SQLite가 선택한 타입이나 값을 바꾸면 전체를 롤백합니다. StackPort 결과 JSON의 BLOB·`bytea`는 바이트로 복원할 수 있습니다. SQLite BLOB은 셀당 2,048바이트까지 지원하며 PostgreSQL은 서버에서 표시한 값의 미리보기 길이 제한을 적용합니다. [PostgreSQL 바이너리 타입](https://www.postgresql.org/docs/18/datatype-binary.html)

@@ -20,6 +20,7 @@ use std::{
 use tokio::time::timeout;
 
 pub(in crate::postgres) mod paste;
+pub(in crate::postgres) mod sqlite_transfer;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -28,7 +29,10 @@ pub enum PostgresRowChange {
     Paste,
     #[serde(alias = "import_delimited")]
     ImportFile,
-    Delete { stamp: PostgresRowStamp },
+    TransferSqlite,
+    Delete {
+        stamp: PostgresRowStamp,
+    },
 }
 
 #[derive(Serialize)]
@@ -60,6 +64,7 @@ pub(in crate::postgres) struct Plan {
     columns: Vec<Attribute>,
     action: Action,
     approval: Option<Uuid>,
+    pub(in crate::postgres) sqlite_transfer: bool,
 }
 
 impl Plan {
@@ -128,6 +133,7 @@ pub(in crate::postgres) async fn begin(
     object: i64,
     change: PostgresRowChange,
 ) -> Result<(Plan, RowChangeSession)> {
+    let sqlite_transfer = matches!(&change, PostgresRowChange::TransferSqlite);
     let tx = read_transaction(client).await?;
     let relation = catalog::relation(&tx, object).await?;
     let table = format!("{}.{}", quote(&relation.schema), quote(&relation.name));
@@ -135,10 +141,14 @@ pub(in crate::postgres) async fn begin(
     let (action, columns, preview) = match change {
         PostgresRowChange::Insert
         | PostgresRowChange::Paste
-        | PostgresRowChange::ImportFile => {
+        | PostgresRowChange::ImportFile
+        | PostgresRowChange::TransferSqlite => {
             check_insert(&edit)?;
             if !matches!(change, PostgresRowChange::Insert) && !edit.allow_paste() {
                 return Err("이 테이블에는 여러 행을 추가할 수 있는 대상 열이 없습니다.".into());
+            }
+            if sqlite_transfer && !edit.shape.iter().any(sqlite_transfer::insertable) {
+                return Err("이 테이블에는 SQLite 값을 매핑할 수 있는 열이 없습니다.".into());
             }
             let columns = edit
                 .shape
@@ -148,14 +158,19 @@ pub(in crate::postgres) async fn begin(
                     declared_type: column.data_type.clone(),
                     nullable: column.nullable,
                     required: column.required_for_insert(),
-                    auto_key: !column.identity.is_empty(),
+                    auto_key: !column.identity.is_empty()
+                        || (sqlite_transfer && sqlite_transfer::sequence_default(column)),
                     default_value: default_label(column),
-                    editable: column.insertable(),
+                    editable: if sqlite_transfer {
+                        sqlite_transfer::insertable(column)
+                    } else {
+                        column.insertable()
+                    },
                 })
                 .collect();
             let action = match change {
                 PostgresRowChange::Paste => Action::Paste(RowBatchSource::Clipboard, None),
-                PostgresRowChange::ImportFile => {
+                PostgresRowChange::ImportFile | PostgresRowChange::TransferSqlite => {
                     Action::Paste(RowBatchSource::File, None)
                 }
                 _ => Action::Insert(Vec::new()),
@@ -208,6 +223,7 @@ pub(in crate::postgres) async fn begin(
             columns: edit.shape,
             action,
             approval,
+            sqlite_transfer,
         },
         session,
     ))
@@ -305,9 +321,14 @@ pub(in crate::postgres) async fn apply(
         Action::Paste(RowBatchSource::Clipboard, Some(batch)) => {
             ("postgres.row.paste", batch.count())
         }
-        Action::Paste(RowBatchSource::File, Some(batch)) => {
-            ("postgres.row.import", batch.count())
-        }
+        Action::Paste(RowBatchSource::File, Some(batch)) => (
+            if plan.sqlite_transfer {
+                "postgres.transfer.sqlite"
+            } else {
+                "postgres.row.import"
+            },
+            batch.count(),
+        ),
         Action::Paste(_, None) => return Err("추가할 행을 먼저 미리 보세요.".into()),
     };
     let record = |status| {

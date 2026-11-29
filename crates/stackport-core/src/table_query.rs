@@ -412,7 +412,7 @@ impl FilterValue {
         }
     }
 
-    fn sqlite_value(&self) -> Result<Value> {
+    pub(crate) fn sqlite_value(&self) -> Result<Value> {
         match self {
             Self::Text(value) | Self::Date(value) => text_value(value),
             Self::Integer(value) => value

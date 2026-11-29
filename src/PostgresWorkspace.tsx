@@ -20,6 +20,7 @@ import { gridGeometry, postgresPinLimit, postgresProjection, useGridLayout } fro
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
 import { RowChangeDialog, RowChangeFields, type RowChangeRequest, type RowChangeResult } from "./RowChangeDialog";
 import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./GridPasteDialog";
+import type { SqlitePostgresTarget, SqlitePostgresTransferResult } from "./SqlitePostgresTransferDialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, selectionColumnWidth, useGridRowSelection } from "./GridRowSelection";
 import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValuePresentation";
 import { PostgresPager as Pager } from "./PostgresPager";
@@ -62,6 +63,7 @@ const endpoint = (host: string, port: number) => `${host.includes(":") ? `[${hos
 const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const number = new Intl.NumberFormat("ko-KR");
 const PostgresSchemaDiagramDialog = lazy(async () => ({ default: (await import("./PostgresSchemaDiagramDialog")).PostgresSchemaDiagramDialog }));
+const SqlitePostgresTransferDialog = lazy(async () => ({ default: (await import("./SqlitePostgresTransferDialog")).SqlitePostgresTransferDialog }));
 
 function filterBindings(query: TableQueryClauses, types: number[]): PostgresBindings | undefined {
   if (!types.length) return undefined;
@@ -358,7 +360,8 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
   const [rowChange, setRowChange] = useState<{ request: PostgresRowChangeRequest; trigger: HTMLButtonElement } | null>(null);
   const [rowReport, setRowReport] = useState<RowChangeResult | null>(null);
   const [paste, setPaste] = useState<{ request: GridPasteRequest; trigger: HTMLButtonElement } | null>(null);
-  const [pasteReport, setPasteReport] = useState<GridPasteResult | null>(null);
+  const [pasteReport, setPasteReport] = useState<GridPasteResult | (SqlitePostgresTransferResult & { source: "transfer" }) | null>(null);
+  const [transfer, setTransfer] = useState<{ target: SqlitePostgresTarget; trigger: HTMLButtonElement } | null>(null);
   const [value, setValue] = useState<{ target: PostgresValueTarget; title: string; format: PostgresValueFormat | null; trigger: HTMLButtonElement } | null>(null);
   const [editNotice, setEditNotice] = useState("");
   const dataPanel = useRef<HTMLElement>(null);
@@ -532,6 +535,26 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
     });
   }
 
+  function openTransfer(trigger: HTMLButtonElement) {
+    if (!object || !result || unavailable) return;
+    const settings = profile.settings;
+    setPasteReport(null); setRowReport(null); setEditNotice("");
+    setTransfer({ trigger, target: { id, object: object.id, table: result.schema + "." + result.name, tableName: result.name,
+      profileName: settings.name, environment: settings.environment,
+      location: settings.username + "@" + endpoint(settings.host, settings.port) + "/" + settings.database } });
+  }
+
+  function closeTransfer(report?: SqlitePostgresTransferResult) {
+    const trigger = transfer?.trigger;
+    setTransfer(null);
+    if (report) { setPasteReport({ ...report, source: "transfer" }); setRefresh(value => value + 1); }
+    requestAnimationFrame(() => {
+      if (unavailable) onReconnectFocus();
+      else if (!report && trigger?.isConnected) trigger.focus();
+      else dataPanel.current?.focus();
+    });
+  }
+
   return <><div className="postgres-layout" hidden={Boolean(unavailable)}>
     <aside className="postgres-catalog results-card" aria-label="PostgreSQL 객체 탐색">
       <div className="panel-heading"><strong>스키마</strong>
@@ -581,6 +604,9 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
             onClick={event => openRowBatch(event.currentTarget, "clipboard")}>행 붙여넣기</button>}
           {result?.row_paste && !structureOpen && <button type="button" className="secondary small" disabled={page.loading || Boolean(unavailable)}
             onClick={event => openRowBatch(event.currentTarget, "file")}>파일 가져오기</button>}
+          {result?.row_paste && !structureOpen && <button type="button" className="secondary small"
+            disabled={page.loading || Boolean(unavailable)} aria-haspopup="dialog"
+            onClick={event => openTransfer(event.currentTarget)}>SQLite에서 전송</button>}
           <button type="button" className="secondary small" disabled={!source} onClick={() => source && onOpenSql(source)}>SQL로 열기</button>
           {page.data && !structureOpen && <button type="button" className="secondary small" onClick={() => page.data && exportPage(page.data)}>결과 내보내기</button>}
           {!structureOpen && !!filterColumns?.length && <button ref={columnSettings} type="button" className="secondary small"
@@ -619,7 +645,7 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
       <div hidden={structureOpen}>
         {grid.error && <p className="form-note" role="status">{grid.error}</p>}
         {editNotice && <p className="success-banner" role="status">{editNotice}</p>}
-        {pasteReport && <p className="success-banner" role="status">행 {pasteReport.rows}개 {pasteReport.source === "file" ? "가져오기" : "붙여넣기"} 완료
+        {pasteReport && <p className="success-banner" role="status">행 {pasteReport.rows}개 {pasteReport.source === "file" ? "가져오기 완료" : pasteReport.source === "transfer" ? "전송 및 검증 완료" : "붙여넣기 완료"}
           {pasteReport.audit_warning && <strong className="audit-warning">{pasteReport.audit_warning}</strong>}</p>}
         {rowReport && <div className="row-change-report">
           <p className="success-banner" role="status">{rowReport.fields.length ? "행 1개 추가 완료" : "행 1개 삭제 완료"}
@@ -734,5 +760,9 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
         onApplied={closeRowChange} onUnknown={onEditUnknown} onBusy={onFileBusy} onExitGuard={onEditExitGuard} />}
       {paste && <GridPasteDialog request={paste.request} unavailable={unavailable} onClose={() => closeRowPaste()}
         onApplied={closeRowPaste} onUnknown={onEditUnknown} onBusy={onFileBusy} onExitGuard={onEditExitGuard} />}
+      {transfer && <Suspense fallback={null}>
+        <SqlitePostgresTransferDialog target={transfer.target} unavailable={unavailable} onBusy={onFileBusy}
+          onClose={() => closeTransfer()} onApplied={closeTransfer} onUnknown={onEditUnknown} />
+      </Suspense>}
   </>;
 }

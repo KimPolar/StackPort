@@ -1641,6 +1641,9 @@ impl PostgresManager {
         let mut pending = session.row_edit.lock().await;
         let token = edit_token(token)?;
         let plan = checked_row_change(&mut pending, token)?;
+        if plan.sqlite_transfer {
+            return Err("SQLite 원본에서 전송 미리보기를 다시 여세요.".into());
+        }
         plan.clear_paste_preview()?;
         let deadline = plan.batch_preview_timeout(QUERY_TIMEOUT);
         timeout(deadline, async {
@@ -1650,6 +1653,27 @@ impl PostgresManager {
         })
         .await
         .map_err(|_| "여러 행의 미리보기 시간이 초과되었습니다.")?
+    }
+
+    pub async fn preview_sqlite_transfer(
+        &self, id: &str, token: &str, input: super::SqlitePostgresTransferInput,
+    ) -> Result<super::SqlitePostgresTransferPreview> {
+        let session = self.edit_session(id)?;
+        let mut pending = session.row_edit.lock().await;
+        let token = edit_token(token)?;
+        let plan = checked_row_change(&mut pending, token)?;
+        if !plan.sqlite_transfer {
+            return Err("SQLite 데이터 전송 세션을 다시 여세요.".into());
+        }
+        plan.clear_paste_preview()?;
+        let store = self.store.clone();
+        timeout(Duration::from_secs(30), async {
+            let source = tokio::task::spawn_blocking(move || row_edit::sqlite_transfer::read_source(&store, input))
+                .await.map_err(|_| "SQLite 원본을 읽지 못했습니다.")??;
+            let mut client = session.client.lock().await;
+            let plan = checked_row_change(&mut pending, token)?;
+            row_edit::sqlite_transfer::preview(&mut client, plan, source).await
+        }).await.map_err(|_| "SQLite 데이터 전송 검토 시간이 초과되었습니다.")?
     }
 
     pub async fn apply_row_paste(

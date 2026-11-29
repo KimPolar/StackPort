@@ -8,6 +8,7 @@ use crate::{
     postgres::{edit::Attribute, parameters::Value},
     quote_identifier as quote, Result,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 pub(super) struct PasteRows {
     columns: Vec<String>,
     rows: Vec<Vec<ApprovedValue>>,
+    verify_values: bool,
 }
 
 impl PasteRows {
@@ -48,6 +50,10 @@ pub(in crate::postgres) async fn preview(
     let operation = source.name();
     let tx = read_transaction(client).await?;
     plan.recheck(&tx).await?;
+    if plan.sqlite_transfer {
+        tx.batch_execute("SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 3; SET LOCAL DateStyle = 'ISO, YMD'")
+            .await.map_err(pg_error)?;
+    }
     let mapped: HashSet<_> = columns.iter().map(String::as_str).collect();
     if mapped.len() != columns.len() {
         return Err("같은 대상 열을 두 번 선택했습니다.".into());
@@ -82,7 +88,7 @@ pub(in crate::postgres) async fn preview(
     let mut approved = Vec::with_capacity(row_count);
     let mut previews = Vec::with_capacity(limits.preview_rows.min(row_count));
     let mut normalized_bytes = 0;
-    let mut source_rows = rows.into_iter().enumerate();
+    let mut source_rows = rows.iter().enumerate();
     // Bound the server's typed preview results before buffering them in memory.
     // Every chunk uses the same snapshot and transaction time.
     while approved.len() < row_count {
@@ -121,6 +127,18 @@ pub(in crate::postgres) async fn preview(
                         format!("{operation} {index}행 · {} · {error}", columns[position])
                     })?
                     .value;
+                if plan.sqlite_transfer
+                    && !super::sqlite_transfer::preserved(
+                        fields[position].type_oid,
+                        &rows[index - 1][position].input,
+                        shown.as_deref(),
+                    )
+                {
+                    return Err(format!(
+                        "전송 {index}행 · {} · PostgreSQL 변환에서 원본 값을 보존하지 못했습니다.",
+                        columns[position]
+                    ));
+                }
                 normalized_bytes += shown.as_ref().map_or(0, String::len);
                 if normalized_bytes > limits.bytes {
                     return Err(format!(
@@ -149,6 +167,7 @@ pub(in crate::postgres) async fn preview(
         Some(PasteRows {
             columns: columns.clone(),
             rows: approved,
+            verify_values: plan.sqlite_transfer,
         }),
     );
     Ok(RowPastePreview {
@@ -161,7 +180,7 @@ pub(in crate::postgres) async fn preview(
 
 fn prepare_row(
     index: usize,
-    row: Vec<PostgresCellChange>,
+    row: &[PostgresCellChange],
     fields: &[&Attribute],
     mapped: &HashSet<&str>,
     operation: &str,
@@ -171,7 +190,9 @@ fn prepare_row(
     let mut inputs = HashMap::with_capacity(row.len());
     for change in row {
         if !mapped.contains(change.column.as_str())
-            || inputs.insert(change.column, change.input).is_some()
+            || inputs
+                .insert(change.column.as_str(), &change.input)
+                .is_some()
         {
             return Err(row_error("매핑되지 않았거나 중복된 열이 있습니다.".into()));
         }
@@ -180,11 +201,11 @@ fn prepare_row(
     let mut omitted = Vec::with_capacity(fields.len());
     for field in fields {
         let input = inputs
-            .remove(&field.name)
+            .remove(field.name.as_str())
             .filter(|input| !matches!(input, PostgresEditInput::Default));
         omitted.push(input.is_none());
         let expression = match input {
-            Some(input) => cast_input(field, &input, bindings).map_err(row_error)?,
+            Some(input) => cast_input(field, input, bindings).map_err(row_error)?,
             None if field.required_for_insert() => {
                 return Err(row_error(format!("{} 열의 값을 입력하세요.", field.name)))
             }
@@ -221,13 +242,59 @@ pub(super) async fn apply(tx: &Transaction<'_>, table: &str, batch: &PasteRows) 
         .map(|name| quote(name))
         .collect::<Vec<_>>()
         .join(", ");
+    let returned = if batch.verify_values {
+        &columns
+    } else {
+        "true"
+    };
     let sql = format!(
-        "INSERT INTO {table} ({columns}) VALUES {} RETURNING true",
+        "INSERT INTO {table} ({columns}) VALUES {} RETURNING {returned}",
         tuples.join(", ")
     );
     let rows = query(tx, &sql, &bindings).await?;
     if rows.len() != batch.count() {
         return Err("예정된 행 수와 저장 결과가 달라 전체를 롤백했습니다.".into());
     }
+    if batch.verify_values {
+        let mut expected: Vec<_> = batch
+            .rows
+            .iter()
+            .map(|row| {
+                wire_hash(row.iter().map(|cell| match cell {
+                    ApprovedValue::Value(value) => Some(value),
+                    ApprovedValue::Null => None,
+                    ApprovedValue::Default => unreachable!("mapped transfer cells"),
+                }))
+            })
+            .collect();
+        let mut actual = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let values: Vec<Option<ServerValue>> = (0..batch.columns.len())
+                .map(|column| field(row, column))
+                .collect::<Result<_>>()?;
+            actual.push(wire_hash(values.iter().map(Option::as_ref)));
+        }
+        expected.sort_unstable();
+        actual.sort_unstable();
+        if expected != actual {
+            return Err("저장된 열의 타입이나 값이 전송 미리보기와 다릅니다.".into());
+        }
+    }
     Ok(())
+}
+
+fn wire_hash<'a>(values: impl Iterator<Item = Option<&'a ServerValue>>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for value in values {
+        match value {
+            None => hash.update([0]),
+            Some(value) => {
+                hash.update([1]);
+                hash.update(value.oid.to_be_bytes());
+                hash.update((value.bytes.len() as u64).to_be_bytes());
+                hash.update(&*value.bytes);
+            }
+        }
+    }
+    hash.finalize().into()
 }

@@ -54,6 +54,10 @@
 .data-compare-jump input { width: 90px; }
 .data-compare-destination + .data-compare-destination { border-top: 1px solid var(--divider); margin-top: 12px; padding-top: 8px; }
 .data-compare-destination h4 { margin: 0; overflow-wrap: anywhere; }
+.data-transfer-source { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px 14px; }
+.data-transfer-table { max-height: 42vh; margin: 10px 0; }
+.data-transfer-table :is(th, td) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.data-transfer-table select { width: 100%; }
 @media (max-width: 610px) {
   .data-compare-pair, .data-compare-scope { grid-template-columns: minmax(0, 1fr); }
   .data-compare-pair > button { justify-self: start; }

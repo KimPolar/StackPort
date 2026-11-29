@@ -2800,6 +2800,11 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await require('./sqlite-postgres-transfer-smoke.cjs').verify(browser.contexts()[0].pages()[0], fixture, root);
+      return;
+    }
     if (process.env.STACKPORT_POSTGRES_SQL_FILE_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresSqlFile(browser, fixture);
