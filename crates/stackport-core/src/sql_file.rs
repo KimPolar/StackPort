@@ -14,6 +14,24 @@ pub(crate) const DEFINITION_TOO_LARGE: &str =
 const UTF16_LE_BOM: &[u8] = b"\xff\xfe";
 const UTF16_BE_BOM: &[u8] = b"\xfe\xff";
 
+pub(crate) async fn open_sql_stream(path: &Path) -> Result<(tokio::fs::File, u64)> {
+    if !path.is_absolute()
+        || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+    {
+        return Err(".sql 파일의 절대 경로를 지정하세요.".into());
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    let file = options.open(path).await.map_err(|_| "SQL 파일을 읽기 전용으로 열 수 없습니다.")?;
+    let metadata = file.metadata().await.map_err(|_| "SQL 파일의 크기를 확인할 수 없습니다.")?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("내용이 있는 일반 SQL 파일을 선택하세요.".into());
+    }
+    Ok((file, metadata.len()))
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum SqlFileEncoding {
     #[default]

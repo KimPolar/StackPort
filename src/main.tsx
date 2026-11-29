@@ -2201,7 +2201,7 @@ function App() {
     {sqliteFileRun && <SqlFileExecutionDialog target={{ engine: "sqlite", profile: sqliteFileRun }}
       unavailable={sqliteWorkspace && profileId === sqliteFileRun.id ? "" : "SQLite 대상을 다시 선택하세요."}
       onBusy={busy => { localFileBusy.current = busy; }} onClose={() => setSQLiteFileRun(null)}
-      onCommitted={() => {
+      onApplied={() => {
         if (profileId === sqliteFileRun.id) { setTableQueryResult(null); void refreshObjects(); }
       }} />}
     {definition && definition.profileId === profile?.id && definition.tabId === sqlDraft?.id && <SqlDefinitionDialog
@@ -2475,6 +2475,8 @@ const auditOperationNames: Record<string, string> = {
   "snowflake.sql.execute.timeout": "Snowflake SQL 실행 시간 초과",
   "mysql.sql.script": "MySQL 스크립트 실행", "mysql.sql.script.cancel": "MySQL 스크립트 실행 중단",
   "mysql.sql.script.timeout": "MySQL 스크립트 실행 시간 초과",
+  "mysql.sql.file": "MySQL 계열 SQL 파일 실행", "mysql.sql.file.cancel": "MySQL 계열 SQL 파일 실행",
+  "mysql.sql.file.timeout": "MySQL 계열 SQL 파일 실행",
   "postgres.sql.script": "PostgreSQL 스크립트 실행", "postgres.sql.script.cancel": "PostgreSQL 스크립트 실행 중단",
   "postgres.sql.script.timeout": "PostgreSQL 스크립트 실행 시간 초과",
   "postgres.sql.file": "PostgreSQL SQL 파일 실행", "postgres.sql.file.cancel": "PostgreSQL SQL 파일 실행",
@@ -2554,12 +2556,12 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
     <div className="audit-card" aria-busy={loading}>
       {loading ? <p className="audit-empty">기록을 불러오는 중…</p> : page?.events.length ? <ul className="audit-list">{page.events.map(event => {
         const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
-          event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
+          event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" || event.operation === "mysql.sql.file.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.sql.file.cancel" || event.operation === "postgres.backup.schedule.cancel" || event.operation === "postgres.backup.sql.cancel" ||
           event.operation === "sqlite.sql.file.cancel" || event.operation === "sqlite.backup.sql.cancel" || event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
           event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
-        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "sqlite.backup.sql.timeout" || event.operation === "postgres.sql.file.timeout" ||
+        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "sqlite.backup.sql.timeout" || event.operation === "postgres.sql.file.timeout" || event.operation === "mysql.sql.file.timeout" ||
           event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
           event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
           event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";

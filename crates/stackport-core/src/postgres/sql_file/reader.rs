@@ -1,11 +1,12 @@
 use crate::{
     postgres::sql_range::{self, FilePiece},
+    sql_file::open_sql_stream,
     Result,
 };
 use bytes::Bytes;
 use std::path::Path;
 use tokio::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{AsyncBufReadExt, BufReader},
 };
 
@@ -31,29 +32,7 @@ pub(super) struct Statement {
 
 impl Reader {
     pub(super) async fn open(path: &Path) -> Result<Self> {
-        if !path.is_absolute()
-            || !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
-        {
-            return Err(".sql 파일의 절대 경로를 지정하세요.".into());
-        }
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(windows)]
-        opts.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
-        let file = opts
-            .open(path)
-            .await
-            .map_err(|_| "SQL 파일을 읽기 전용으로 열 수 없습니다.")?;
-        let metadata = file
-            .metadata()
-            .await
-            .map_err(|_| "SQL 파일의 크기를 확인할 수 없습니다.")?;
-        if !metadata.is_file() || metadata.len() == 0 {
-            return Err("내용이 있는 일반 SQL 파일을 선택하세요.".into());
-        }
+        let (file, total) = open_sql_stream(path).await?;
         let mut reader = Self {
             source: BufReader::with_capacity(WINDOW, file),
             buffer: Vec::new(),
@@ -62,7 +41,7 @@ impl Reader {
             restriction: None,
             copy_line_start: true,
             bytes: 0,
-            total: metadata.len(),
+            total,
             line: 1,
         };
         reader.fill(3).await?;

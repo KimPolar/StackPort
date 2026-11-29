@@ -1719,12 +1719,148 @@ async function verifyCredentials(page, server) {
   }
 }
 
+async function verifySqlFile(page, server) {
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  admin(server.port, "GRANT CREATE, DROP, ALTER, LOCK TABLES ON script_db.* TO 'script_writer'@'%';");
+  const project = await command('create_project', { name: engine + ' SQL 파일 검증' });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await chooseDatabase(page, 'MySQL · MariaDB');
+  const profile = page.getByRole('dialog', { name: 'MySQL 계열 연결 추가', exact: true });
+  await profile.getByLabel('연결 이름').fill('스트리밍 SQL');
+  await profile.getByLabel('호스트 이름 또는 IP').fill('localhost');
+  await profile.getByLabel('포트').fill(String(server.port));
+  await profile.getByLabel('사용자 이름').fill('script_writer');
+  await profile.getByLabel('시작 데이터베이스 (선택)').fill('script_db');
+  await profile.getByLabel('환경').selectOption('PROD');
+  await profile.getByLabel('CA 인증서 경로 (선택)').fill(server.ca);
+  await profile.getByRole('button', { name: '저장', exact: true }).click();
+  const workspace = page.getByRole('region', { name: 'MySQL 작업 공간', exact: true });
+  await workspace.getByRole('button', { name: 'MySQL 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'MySQL 계열 연결', exact: true });
+  await login.getByLabel('MySQL 암호').fill(secret);
+  await login.getByLabel('운영 환경 확인').fill('PROD');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await workspace.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: engine + ' SQL 파일 실행', exact: true });
+  const start = dialog.getByRole('button', { name: '파일 실행', exact: true });
+  async function open() {
+    await workspace.getByRole('button', { name: 'SQL 파일 실행', exact: true }).click();
+    await dialog.getByText(/시작 DB script_db/).waitFor();
+  }
+  async function execute(file) {
+    await dialog.getByLabel('실행할 SQL 파일').fill(file);
+    await dialog.getByText('대상 데이터베이스와 신뢰할 수 있는 SQL 파일을 확인했습니다.').click();
+    assert.equal(await start.isDisabled(), true);
+    await dialog.getByLabel('운영 확인 문구 PROD').fill('PROD');
+    await start.click();
+  }
+  const close = () => dialog.getByText('닫기', { exact: true }).click();
+  const sql = (name, value) => {
+    const file = path.join(root, name + '.sql');
+    fs.writeFileSync(file, value);
+    return file;
+  };
+  const resultQuery = 'SELECT COUNT(*), SUM(OCTET_LENGTH(payload)) FROM script_db.file_rows;';
+  const value = 'x'.repeat(20000);
+  const original = sql('streamed-fixture', [
+    '\ufeff' + (maria ? '/*M!999999\\- enable the sandbox mode */' : '-- UTF-8 dump'),
+    '/*!40101 SET @stackport_old_sql_mode = @@SESSION.sql_mode */;',
+    'CREATE TABLE file_rows (id INT PRIMARY KEY, title VARCHAR(64), payload MEDIUMBLOB) ENGINE=InnoDB;',
+    ...Array.from({ length: 110 }, (_, i) => "INSERT INTO file_rows VALUES (" + (i + 1) + ", '한글;행', '" + value + "');"),
+    "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES';",
+    "INSERT INTO file_rows (\"id\", title, payload) VALUES (500, '끝\\', X'00ff');",
+    'SET SESSION sql_mode = @stackport_old_sql_mode;',
+    'DELIMITER $$',
+    'CREATE PROCEDURE file_insert()',
+    "BEGIN INSERT INTO file_rows VALUES (501, '구분;기호', X'ff00'); SELECT 1; END$$",
+    'DELIMITER ;',
+    'CALL file_insert();',
+  ].join('\r\n'));
+  assert.ok(fs.statSync(original).size > 2 * 1024 * 1024);
+  await open();
+  await execute(path.join(root, 'missing.sql'));
+  await dialog.getByText('SQL 파일 실행 실패', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: '다시 실행 검토', exact: true }).click();
+  await execute(original);
+  await dialog.getByText('SQL 파일 실행 완료', { exact: true }).waitFor();
+  const expected = admin(server.port, resultQuery).trim();
+  assert.equal(expected, '112\t2200004');
+  assert.equal(admin(server.port, 'SELECT HEX(title), HEX(payload) FROM script_db.file_rows WHERE id=500;').trim(), 'EB819D5C\t00FF');
+  await close();
+
+  const dump = run(path.join(binaryDir, maria ? 'mariadb-dump.exe' : 'mysqldump.exe'), [
+    '--no-defaults', '--protocol=TCP', '-h', '127.0.0.1', '-P', String(server.port), '-u', 'root',
+    maria ? '--skip-ssl' : '--ssl-mode=DISABLED', '--default-character-set=utf8mb4', '--hex-blob', '--skip-add-locks',
+    ...(maria ? [] : ['--set-gtid-purged=OFF', '--no-tablespaces']), 'script_db', 'file_rows',
+  ], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, MYSQL_PWD: maria ? rootPassword : '' } });
+  admin(server.port, 'RENAME TABLE script_db.file_rows TO script_db.file_rows_original;');
+  await open();
+  await execute(sql('native-dump', dump));
+  await dialog.getByText('SQL 파일 실행 완료', { exact: true }).waitFor();
+  assert.equal(admin(server.port, resultQuery).trim(), expected);
+  assert.equal(admin(server.port, 'SELECT HEX(title), HEX(payload) FROM script_db.file_rows WHERE id=500;').trim(), 'EB819D5C\t00FF');
+  await close();
+
+  await open();
+  await execute(sql('implicit-commit', [
+    'START TRANSACTION;',
+    "INSERT INTO file_rows VALUES (901, 'committed', NULL);",
+    'CREATE TABLE file_boundary (id INT);',
+    'START TRANSACTION;',
+    "INSERT INTO file_rows VALUES (902, 'uncommitted', NULL);",
+    "INSERT INTO file_rows VALUES (901, 'duplicate', NULL);",
+    "INSERT INTO file_rows VALUES (903, 'not reached', NULL);",
+  ].join('\n')));
+  await dialog.getByText('SQL 파일 실행 실패', { exact: true }).waitFor();
+  await dialog.getByText(/6행.*SQLSTATE 23000/).waitFor();
+  await dialog.getByText(/이미 커밋된 변경은 유지/).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '다시 실행 검토', exact: true }).count(), 0);
+  assert.equal(admin(server.port, 'SELECT id FROM script_db.file_rows WHERE id >= 900 ORDER BY id;').trim(), '901');
+  await close();
+
+  await open();
+  await execute(sql('cancel-stream', [
+    'START TRANSACTION;',
+    "INSERT INTO file_rows VALUES (991, 'cancelled', NULL);",
+    'SELECT id FROM file_rows WHERE SLEEP(25) = 0 /* stackport_file_wait */;',
+    "INSERT INTO file_rows VALUES (992, 'not reached', NULL);",
+  ].join('\n')));
+  await dialog.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
+  let active = false;
+  for (let attempt = 0; attempt < 35 && !active; attempt++) {
+    active = Number(admin(server.port, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'script_writer' AND INFO LIKE '%stackport_file_wait%';")) > 0;
+    if (!active) await delay(100);
+  }
+  assert.equal(active, true);
+  await dialog.getByRole('button', { name: '실행 중단', exact: true }).click();
+  await dialog.getByText('SQL 파일 실행 중단', { exact: true }).waitFor();
+  await dialog.getByText('서버가 실행 중단을 확인했습니다.', { exact: true }).waitFor();
+  assert.equal(admin(server.port, 'SELECT COUNT(*) FROM script_db.file_rows WHERE id >= 990;').trim(), '0');
+  await close();
+
+  const entries = (await command('list_audit_events', {})).events.filter(event => event.operation.startsWith('mysql.sql.file'));
+  assert.equal(entries.filter(event => event.outcome === 'succeeded').length, 2);
+  assert.equal(entries.filter(event => event.operation === 'mysql.sql.file.cancel').length, 1);
+  assert.ok(entries.every(event => event.policy === 'mysql-file-prod-confirmed'));
+  assert.doesNotMatch(JSON.stringify(entries), /file_rows|streamed-fixture|native-dump|cancel-stream|stackport_file_wait/);
+  assert.deepEqual(errors, []);
+}
+
 async function main() {
   let server, browser;
   try {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {
+      await verifySqlFile(page, server);
+      console.log(engine + ' Windows SQL file streaming passed (large UTF-8 script, native dump, SQL modes, partial commit, retry, cancellation and audit).');
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_PLAN_ONLY === '1') {
       await verifyBackupPlan(page, server);
       console.log(`${engine} Windows backup plan passed (validated tools, manual and scheduled SQL, digest, history, revision review and restored data).`);

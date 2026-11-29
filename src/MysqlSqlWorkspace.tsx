@@ -25,7 +25,7 @@ type Result = { columns: { name: string; data_type: string }[]; rows: (MysqlValu
 const number = new Intl.NumberFormat("ko-KR");
 const encoder = new TextEncoder();
 
-export function MysqlSqlWorkspace({ id, projectId, database, connection, environment, tab, onExport }: {
+export function MysqlSqlWorkspace({ id, projectId, database, connection, environment, tab, onExport, onRunFile }: {
   id: string;
   projectId: string;
   database: string | null;
@@ -33,6 +33,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
   environment: string;
   tab: SqlTabEditor;
   onExport: (source: MysqlExportTarget) => void;
+  onRunFile: () => void;
 }) {
   const [hasSelection, setHasSelection] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -231,6 +232,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
       <button type="button" className="secondary small" disabled={busy || !!draft || !text.trim()} onClick={() => prepare(true, "estimate")}>실행 계획</button>
       <button type="button" className="secondary small" disabled={busy || !!draft || !text.trim()} onClick={() => prepare(true, "analyze")}>실행 분석</button>
       </>}
+      <button type="button" className="secondary small" aria-haspopup="dialog" disabled={busy || !!draft} onClick={onRunFile}>SQL 파일 실행</button>
       {running && <button type="button" className="secondary small" disabled={cancelPending} onClick={() => void cancel(running)}>
         <Square size={14} aria-hidden /> 실행 중단</button>}
       {busy && <span role="status">{cancelPending ? "중단 요청 중…" : running ? "실행 중…" : "문장 확인 중…"}</span>}

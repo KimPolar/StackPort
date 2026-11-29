@@ -30,6 +30,7 @@ pub use mysql::{MysqlBackupInput, MysqlBackupReport};
 pub use mysql::{MysqlRestoreInput, MysqlRestorePreview, MysqlRestoreReport};
 pub use mysql::{MysqlAuthentication, MysqlCatalogPage, MysqlColumn, MysqlCredentialStatus, MysqlGridQuery, MysqlManager, MysqlObject, MysqlPassword, MysqlProfile, MysqlSessionInfo, MysqlSettings, MysqlTable};
 pub use mysql::{MysqlScriptInput, MysqlScriptOutcome, MysqlScriptScope, MysqlSqlParameter, MysqlSqlResult};
+pub use mysql::{MysqlSqlFileInput, MysqlSqlFileProgress, MysqlSqlFileReport};
 pub use mysql::MysqlPlan;
 pub use mysql::{MysqlEditChange, MysqlEditOutcome, MysqlEditPreview, MysqlRowStamp};
 pub use mysql::{MysqlStructure, MysqlStructureSection};
@@ -1132,6 +1133,9 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "mysql.sql.script" | "mysql.sql.script.cancel" | "mysql.sql.script.timeout"
             if record.environment == Some("PROD") => "mysql-script-prod-confirmed",
         "mysql.sql.script" | "mysql.sql.script.cancel" | "mysql.sql.script.timeout" => "mysql-script-login-permissions",
+        "mysql.sql.file" | "mysql.sql.file.cancel" | "mysql.sql.file.timeout"
+            if record.environment == Some("PROD") => "mysql-file-prod-confirmed",
+        "mysql.sql.file" | "mysql.sql.file.cancel" | "mysql.sql.file.timeout" => "mysql-file-login-permissions",
         "postgres.sql.script" | "postgres.sql.script.cancel" | "postgres.sql.script.timeout"
             if record.environment == Some("PROD") => "postgres-script-prod-confirmed",
         "postgres.sql.script" | "postgres.sql.script.cancel" | "postgres.sql.script.timeout" => "postgres-script-login-permissions",

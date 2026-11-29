@@ -13,9 +13,11 @@ use tokio::{sync::oneshot, time::timeout};
 use uuid::Uuid;
 
 mod execution;
+mod file;
 mod script;
 
 pub use execution::{MysqlScriptInput, MysqlScriptOutcome};
+pub use file::{MysqlSqlFileInput, MysqlSqlFileProgress, MysqlSqlFileReport};
 pub use script::Scope as MysqlScriptScope;
 
 const MAX_SQL: usize = 128 * 1024;

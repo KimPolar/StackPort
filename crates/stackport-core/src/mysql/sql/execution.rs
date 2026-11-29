@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(45);
-const STOP_GRACE: Duration = Duration::from_secs(3);
-const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(3);
+pub(super) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PREVIEW_BUDGET: usize = 1024 * 1024;
 const MAX_RESULT_SETS: usize = 32;
 
@@ -41,7 +41,7 @@ pub struct MysqlScriptOutcome {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(super) enum Status {
     Succeeded,
     Failed,
     Cancelled,
@@ -50,22 +50,22 @@ enum Status {
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Transaction {
+pub(super) enum Transaction {
     NotStarted,
     CleanupConfirmed,
     Unknown,
 }
 
 #[derive(Serialize)]
-struct ScriptError {
-    line: Option<u32>,
-    code: Option<u16>,
+pub(super) struct ScriptError {
+    line: Option<u64>,
+    pub(super) code: Option<u16>,
     sql_state: Option<String>,
     message: String,
 }
 
 impl ScriptError {
-    fn native(line: Option<u32>, error: Error) -> Self {
+    pub(super) fn native(line: Option<u64>, error: Error) -> Self {
         let (code, sql_state) = match &error {
             Error::Server(details) => (Some(details.code), Some(details.state.clone())),
             _ => (None, None),
@@ -78,12 +78,20 @@ impl ScriptError {
         }
     }
 
-    fn input(line: Option<u32>, message: impl Into<String>) -> Self {
+    pub(super) fn input(line: Option<u64>, message: impl Into<String>) -> Self {
         Self {
             line,
             code: None,
             sql_state: None,
             message: message.into(),
+        }
+    }
+
+    pub(super) fn status(&self) -> Status {
+        match self.code {
+            Some(1969 | 3024) => Status::TimedOut,
+            Some(1317) => Status::Cancelled,
+            _ => Status::Failed,
         }
     }
 }
@@ -244,7 +252,7 @@ async fn run(
             biased;
             result = &mut execution => {
                 if let Err(error) = result {
-                    outcome.status = match error.code { Some(1969 | 3024) => Status::TimedOut, Some(1317) => Status::Cancelled, _ => Status::Failed };
+                    outcome.status = error.status();
                     if matches!(error.code, Some(1317 | 1969 | 3024)) { outcome.server_interrupted = Some(true); }
                     outcome.error = Some(error);
                 }
@@ -285,7 +293,7 @@ async fn run(
     outcome
 }
 
-async fn kill_query(session: &Session, server_id: u32, marker: &str) -> Result<()> {
+pub(super) async fn kill_query(session: &Session, server_id: u32, marker: &str) -> Result<()> {
     let options = OptsBuilder::from_opts(session.options.clone()).db_name(None::<String>);
     let mut control = open_request_connection(session, options).await?;
     // A proxy can route the control connection to a different server with the same connection ID.
@@ -374,7 +382,7 @@ async fn execute_part(
     budget: &mut usize,
     stop: &CancellationToken,
 ) -> std::result::Result<bool, ScriptError> {
-    let line = result.line;
+    let line = u64::from(result.line);
     let native_error = |error| ScriptError::native(Some(line), error);
     match connection.prep(query).await {
         Ok(native) => {

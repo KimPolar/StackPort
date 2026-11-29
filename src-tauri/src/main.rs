@@ -2066,6 +2066,17 @@ fn cancel_mysql_sql(mysql: State<'_, stackport_core::MysqlManager>, id: String, 
 }
 
 #[tauri::command]
+async fn execute_mysql_sql_file(
+    mysql: State<'_, stackport_core::MysqlManager>,
+    id: String,
+    request_id: String,
+    input: stackport_core::MysqlSqlFileInput,
+    progress: tauri::ipc::Channel<stackport_core::MysqlSqlFileProgress>,
+) -> Result<stackport_core::MysqlSqlFileReport, String> {
+    mysql.execute_sql_file(&id, &request_id, input, |update| { let _ = progress.send(update); }).await
+}
+
+#[tauri::command]
 async fn create_redis_profile(store: State<'_, Store>, project_id: String, input: stackport_core::RedisSettings)
     -> Result<stackport_core::RedisProfile, String> {
     let store = store.inner().clone();
@@ -3622,6 +3633,7 @@ fn main() {
             run_mysql_sql,
             mysql_sql_plan,
             cancel_mysql_sql,
+            execute_mysql_sql_file,
             create_redis_profile,
             update_redis_profile,
             delete_redis_profile,

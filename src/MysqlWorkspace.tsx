@@ -15,6 +15,7 @@ import { MysqlServerMonitor } from "./MysqlServerMonitor";
 import { MysqlSqlWorkspace } from "./MysqlSqlWorkspace";
 import { networkAddressText } from "./quickConnect";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
+import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls } from "./TableQueryControls";
 import { useNativeRead } from "./usePostgresRead";
@@ -70,6 +71,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   const [backupTarget, setBackupTarget] = useState<MysqlBackupTarget | null>(null);
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [fileRun, setFileRun] = useState<{ id: string; product: Session["engine"]; database: string | null } | null>(null);
   const [exportTarget, setExportTarget] = useState<MysqlExportTarget | null>(null);
   const [exportReport, setExportReport] = useState<ExportReport | null>(null);
   const [editTarget, setEditTarget] = useState<MysqlEditTarget | null>(null);
@@ -318,7 +320,8 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       <div hidden={!sqlOpen}>
         <SqlWorkspaceTabs key={session.id} editor={editor} render={tab =>
           <MysqlSqlWorkspace id={session.id} projectId={profile.project_id} database={database}
-            connection={settings.name} environment={settings.environment} tab={tab} onExport={beginExport} />} />
+            connection={settings.name} environment={settings.environment} tab={tab} onExport={beginExport}
+            onRunFile={() => setFileRun({ id: session.id, product: session.engine, database })} />} />
       </div>
       </div>
     </div></div>}
@@ -331,6 +334,10 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
     {session && restoring && <MysqlRestoreDialog id={session.id} engine={session.engine}
       server={`${settings.name} · ${networkAddressText(settings)}`} environment={settings.environment}
       onClose={() => setRestoring(false)} onResult={() => setRevision(value => value + 1)} />}
+    {fileRun && <SqlFileExecutionDialog target={{ engine: "mysql", ...fileRun, name: settings.name,
+      environment: settings.environment, server: networkAddressText(settings) }} onBusy={onFileBusy}
+      unavailable={session?.id === fileRun.id ? "" : "파일 실행 대상 연결이 닫혔습니다."}
+      onClose={() => setFileRun(null)} onApplied={() => setRevision(value => value + 1)} />}
     {session && exportTarget && <MysqlResultExport id={session.id} profile={settings} target={exportTarget}
       onClose={() => setExportTarget(null)} onExported={report => { setExportTarget(null); setExportReport(report); }} />}
     {editTarget && <MysqlGridEditDialog target={editTarget} environment={settings.environment}

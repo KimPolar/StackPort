@@ -174,8 +174,14 @@ fn delimiter_line(line: &str) -> Result<Option<&str>> {
         return Ok(None);
     }
     let delimiter = line[word..].trim();
+    validate_delimiter(delimiter).map(Some)
+}
+
+pub(super) const DELIMITER_LIMIT: usize = 16;
+
+pub(super) fn validate_delimiter(delimiter: &str) -> Result<&str> {
     if delimiter.is_empty()
-        || delimiter.len() > 16
+        || delimiter.len() > DELIMITER_LIMIT
         || delimiter.starts_with("--")
         || delimiter.starts_with("/*")
         || !delimiter.bytes().all(|byte| {
@@ -188,7 +194,7 @@ fn delimiter_line(line: &str) -> Result<Option<&str>> {
                 .into(),
         );
     }
-    Ok(Some(delimiter))
+    Ok(delimiter)
 }
 
 fn line_end(bytes: &[u8], start: usize) -> usize {

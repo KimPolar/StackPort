@@ -23,6 +23,7 @@ pub use profiles::{MysqlProfile, MysqlSettings};
 pub use restore::{MysqlRestoreInput, MysqlRestorePreview, MysqlRestoreReport};
 pub(crate) use schedule::{backup_database, scheduled_backup_source, scheduled_backup_tools, tools_directory};
 pub use sql::{MysqlScriptInput, MysqlScriptOutcome, MysqlScriptScope, MysqlSqlParameter, MysqlSqlResult};
+pub use sql::{MysqlSqlFileInput, MysqlSqlFileProgress, MysqlSqlFileReport};
 pub use structure::{MysqlStructure, MysqlStructureSection};
 
 use crate::{
