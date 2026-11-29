@@ -93,6 +93,8 @@ function sftpChannel(channel, uploads) {
     channel.handle(id, handle);
   }
   channel.on('REALPATH', (id, requested) => {
+    if (requested === '.' && uploads.homeResolution === 'unsupported') return channel.status(id, code.OP_UNSUPPORTED);
+    if (requested === '.' && uploads.homeResolution === 'invalid') return channel.name(id, [directory('')]);
     const resolved = requested === '.' ? '/home/stackport' : uploads.aliases.get(requested) ?? requested;
     if ((directories.has(resolved) || uploads.comparisonDirectories.has(resolved) || lookup(resolved)) && !uploads.unavailableDirectories.has(resolved)) channel.name(id, [directory(resolved)]);
     else channel.status(id, code.NO_SUCH_FILE);
@@ -738,7 +740,7 @@ async function main() {
       await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH share authentication with SFTP. Initial directory denial, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password and four-pane layout passed.');
+      console.log('Saved and direct SSH share authentication with SFTP. Initial directory recovery, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password and automatic SFTP in a full layout passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1042,6 +1044,19 @@ async function verifySavedSshPassword(page, command, profile, server, identity, 
 async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   const before = { ...server.stats };
   const args = { profile, confirmation: 'PROD', authentication: { kind: 'password', password } };
+  for (const [mode, expected] of [['unsupported', /요청을 지원하지 않습니다/], ['invalid', /올바른 원격 경로를 반환하지 않았습니다/]]) {
+    server.uploads.homeResolution = mode;
+    const session = await command('open_sftp', args);
+    try {
+      assert.equal(session.directory, null);
+      assert.match(session.initial_directory_error, expected);
+      const directory = await command('list_sftp_directory', { id: session.id, path: { kind: 'text', value: '/home/stackport/문서' } });
+      assert.deepEqual(directory.entries.map(entry => entry.name), ['보고서.txt']);
+    } finally {
+      await command('close_sftp', { id: session.id });
+      delete server.uploads.homeResolution;
+    }
+  }
   server.uploads.denyHomeListing = true;
   const standalone = await command('open_sftp', args);
   try {
@@ -1074,8 +1089,8 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   await address.press('Enter');
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   await warning.waitFor({ state: 'detached' });
-  assert.equal(server.stats.passwords - before.passwords, 2);
-  assert.equal(server.stats.subsystem - before.subsystem, 2);
+  assert.equal(server.stats.passwords - before.passwords, 4);
+  assert.equal(server.stats.subsystem - before.subsystem, 4);
 
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
@@ -1298,20 +1313,34 @@ async function verifyInteractivePasswordAndFullLayout(page, command, profile, se
   await ssh.getByRole('button', { name: '연결', exact: true }).click();
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'SSH 원격 파일 보기', exact: true }).click();
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   await workspace.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await page.locator('[role=tabpanel]:visible .xterm-helper-textarea').focus();
+  await page.keyboard.press('Enter');
+  await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
+  const expectedTools = ['files', 'network', 'rdp', 'terminal', 'workspace'];
+  await page.waitForFunction(async expected => {
+    const record = await window.__TAURI_INTERNALS__.invoke('get_workspace_resume');
+    const collect = layout => layout.kind === 'tool' ? [layout.tool] : [...collect(layout.first), ...collect(layout.second)];
+    return record.state && collect(record.state.layout).sort().join(',') === expected.join(',');
+  }, expectedTools);
   assert.equal(server.stats.interactiveRequests, 3);
   assert.equal(server.stats.interactiveAnswers, 2);
   assert.equal(server.stats.subsystem, subsystems + 2);
 
   await split.getByText('배치 설정', { exact: true }).click();
+  assert.deepEqual(await area.locator('option').evaluateAll(options => options.map(option => option.value).sort()), expectedTools);
   await area.selectOption('files');
-  await tool.selectOption('terminal');
+  await split.getByRole('button', { name: '영역 닫기', exact: true }).click();
   await split.getByText('배치 설정', { exact: true }).click();
+  await workspace.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'SSH 원격 파일 보기', exact: true }).click();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  assert.equal(server.stats.subsystem, subsystems + 2, 'Showing the file area again should reuse the existing SFTP channel.');
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
   await shell.waitFor({ state: 'detached' });

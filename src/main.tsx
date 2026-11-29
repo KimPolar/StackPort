@@ -1198,14 +1198,16 @@ function App() {
     else if (next === "workspace") setHistoryOpen(false);
   }
 
-  function showTerminalFiles(reveal: boolean) {
+  function showTerminalFiles() {
     setLoadedPages(current => current.has("files") ? current : new Set([...current, "files"]));
-    const pane = splitPane(++nextSplit.current, "side", toolPane("files"), toolPane("terminal"));
+    const id = ++nextSplit.current;
     setLayout(current => {
       const tools = paneTools(current);
       if (tools.includes("files") || !tools.includes("terminal")) return current;
-      if (tools.length >= 4) return reveal ? replacePaneTool(current, "terminal", "files") : current;
-      return editTool(current, tool => tool === "terminal" ? { ...pane, size: 36 } : toolPane(tool));
+      const pane = tools.length === 4
+        ? splitPane(id, "stack", toolPane("terminal"), toolPane("files"))
+        : { ...splitPane(id, "side", toolPane("files"), toolPane("terminal")), size: 36 };
+      return editTool(current, tool => tool === "terminal" ? pane : toolPane(tool));
     });
   }
 

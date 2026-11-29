@@ -75,7 +75,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
   onFilesChange: (files: TerminalFiles | null) => void;
   filesVisible: boolean;
-  onShowFiles: (reveal: boolean) => void;
+  onShowFiles: () => void;
 }) {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [selectedId, setActiveId] = useState("");
@@ -133,7 +133,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
     setTabs(current => [...current, { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files }]);
     if (reopened !== undefined) setRecentTabs(current => current.filter(tab => tab.number !== reopened));
     setActiveId(terminal.id);
-    if (files) onShowFiles(false);
+    if (files) onShowFiles();
   }
 
   async function openTerminal(launch: TerminalLaunch, reopened?: number) {
@@ -277,7 +277,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
       <div className="terminal-actions" role="group" aria-label="터미널 작업">
         {activeFiles && !filesVisible && <button type="button" className="secondary small"
-          onClick={() => onShowFiles(true)}><FolderOpen size={14} aria-hidden /> SSH 원격 파일 보기</button>}
+          onClick={onShowFiles}><FolderOpen size={14} aria-hidden /> SSH 원격 파일 보기</button>}
         <button type="button" className="primary small" disabled={opening} onClick={() => void openTerminal({ kind: "local", shell: "powershell" })}><Plus size={14} aria-hidden /> PowerShell 열기</button>
         <button type="button" className="secondary small" disabled={opening} onClick={() => void openTerminal({ kind: "local", shell: "cmd" })}><Plus size={14} aria-hidden /> CMD 열기</button>
         <button type="button" className="secondary small" disabled={opening}

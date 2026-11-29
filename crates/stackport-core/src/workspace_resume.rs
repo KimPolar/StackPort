@@ -89,12 +89,12 @@ impl StoredResume {
 }
 
 fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>) -> bool {
-    if depth > 3 {
+    if depth > 4 {
         return false;
     }
     match layout {
         ResumeLayout::Tool { tool } => {
-            if tools.len() == 4 || tools.contains(tool) {
+            if tools.contains(tool) {
                 return false;
             }
             tools.push(*tool);

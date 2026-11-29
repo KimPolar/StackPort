@@ -313,13 +313,12 @@ async fn start_session(
     if version.version != 3 {
         return Err(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version));
     }
-    let initial = match timeout_at(deadline, read_directory(&files, SftpString::from("."))).await {
+    let initial = match timeout(BROWSE_TIMEOUT, read_directory(&files, SftpString::from("."))).await {
         Ok(Ok(directory)) => Ok(directory),
-        Ok(Err(DirectoryError::Request(SftpError::Status(status))))
-            if matches!(status.status_code, StatusCode::NoSuchFile | StatusCode::PermissionDenied | StatusCode::Failure) =>
-        {
-            Err(format!("SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.", file_error(status.into())))
-        }
+        Ok(Err(error)) if error.can_browse_another_path() => Err(format!(
+            "SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.",
+            String::from(error),
+        )),
         Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error))),
         Err(_) => return Err("SFTP 시작 폴더 응답 시간이 초과되었습니다.".into()),
     };
@@ -347,6 +346,19 @@ async fn start_session(
 enum DirectoryError {
     InvalidCanonicalPath,
     Request(SftpError),
+}
+
+impl DirectoryError {
+    fn can_browse_another_path(&self) -> bool {
+        match self {
+            Self::InvalidCanonicalPath => true,
+            Self::Request(SftpError::Status(status)) => matches!(
+                status.status_code,
+                StatusCode::NoSuchFile | StatusCode::PermissionDenied | StatusCode::Failure | StatusCode::OpUnsupported
+            ),
+            Self::Request(_) => false,
+        }
+    }
 }
 
 impl From<DirectoryError> for String {
@@ -482,6 +494,7 @@ fn file_error(error: SftpError) -> String {
         SftpError::Status(status) => match status.status_code {
             StatusCode::NoSuchFile => "원격 경로가 없거나 이미 이동되었습니다.",
             StatusCode::PermissionDenied => "서버가 이 원격 경로에 대한 접근을 거부했습니다.",
+            StatusCode::OpUnsupported => "서버가 이 SFTP 요청을 지원하지 않습니다.",
             _ => "서버가 SFTP 요청을 완료하지 못했습니다.",
         },
         _ => "SFTP 서버 연결 또는 응답을 확인할 수 없습니다.",
