@@ -3,6 +3,8 @@ use stackport_core::{RedisSettings, Store};
 
 #[path = "support/legacy_presets.rs"]
 mod legacy_presets;
+#[path = "support/legacy_favorites.rs"]
+mod legacy_favorites;
 
 #[test]
 fn upgrades_v13_and_copies_redis_profiles_with_the_project() {
@@ -13,6 +15,7 @@ fn upgrades_v13_and_copies_redis_profiles_with_the_project() {
     drop(store);
     let db = Connection::open(&path).unwrap();
     legacy_presets::restore_legacy_preset_schema(&db, false);
+    legacy_favorites::restore_legacy_favorite_schema(&db, true);
     db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=13;")
         .unwrap();
     drop(db);

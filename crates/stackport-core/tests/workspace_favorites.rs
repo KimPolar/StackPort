@@ -7,6 +7,8 @@ use std::sync::{Arc, Barrier};
 
 #[path = "support/legacy_presets.rs"]
 mod legacy_presets;
+#[path = "support/legacy_favorites.rs"]
+mod legacy_favorites;
 
 #[test]
 fn scoped_favorites_survive_restart_copy_and_profile_deletion() {
@@ -201,15 +203,9 @@ fn version_twelve_favorites_keep_their_scope_and_identity() {
     drop(store);
     let db = Connection::open(&metadata).unwrap();
     legacy_presets::restore_legacy_preset_schema(&db, false);
+    legacy_favorites::restore_legacy_favorite_schema(&db, false);
     db.execute_batch(
-        "CREATE TABLE favorites_before_upgrade AS
-           SELECT project_id, scope, kind, sqlite_id, postgres_id, ssh_id, object_name
-           FROM workspace_favorites ORDER BY rowid;
-         DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE workspace_favorites;
-         ALTER TABLE favorites_before_upgrade RENAME TO workspace_favorites;
-         CREATE INDEX workspace_favorite_sqlite_ref ON workspace_favorites(sqlite_id);
-         CREATE INDEX workspace_favorite_postgres_ref ON workspace_favorites(postgres_id);
-         CREATE INDEX workspace_favorite_ssh_ref ON workspace_favorites(ssh_id);
+        "DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles;
          ALTER TABLE sql_templates DROP COLUMN dialect;
          PRAGMA user_version=12;",
     )
@@ -243,6 +239,30 @@ fn version_twelve_favorites_keep_their_scope_and_identity() {
 }
 
 #[test]
+fn version_fifty_three_keeps_postgres_object_names_and_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let project = store.create_project("existing").unwrap();
+    let profile = store.create_postgres_profile(&project.id, PostgresProfileInput {
+        name: "warehouse".into(), host: "db.example.test".into(), port: 5432, database: "db".into(),
+        username: "reader".into(), environment: "DEV".into(), ca_path: None,
+    }).unwrap();
+    for schema in ["공유 스키마", "private"] {
+        store.set_workspace_favorite(&project.id, FavoriteScope::Project, &FavoriteTarget::PostgresObject {
+            profile_id: profile.id.clone(), schema_name: schema.into(), object_name: "daily".into(),
+        }, true).unwrap();
+    }
+    let before = store.list_workspace_favorites(&project.id).unwrap();
+    let db = Connection::open(&metadata).unwrap();
+    legacy_favorites::restore_legacy_favorite_schema(&db, true);
+    db.execute_batch("PRAGMA user_version=53;").unwrap();
+    drop(db);
+    let migrated = Store::open_existing(&metadata).unwrap();
+    assert_eq!(migrated.list_workspace_favorites(&project.id).unwrap(), before);
+}
+
+#[test]
 fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     let directory = tempfile::tempdir().unwrap();
     let metadata = directory.path().join("workspace.sqlite");
@@ -272,7 +292,7 @@ fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     drop(store);
     let db = Connection::open(&metadata).unwrap();
     legacy_presets::restore_legacy_preset_schema(&db, false);
-    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE workspace_favorites; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=11;")
+    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_favorites; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=11;")
         .unwrap();
     drop(db);
 

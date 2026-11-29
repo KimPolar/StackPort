@@ -270,7 +270,7 @@ fn current_credential_binding<T: Settings>(
 
 pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) -> Result<usize> {
     let mut statement = db
-        .prepare("SELECT engine, name, settings_json FROM native_db_profiles WHERE project_id=?1")
+        .prepare("SELECT id, engine, name, settings_json FROM native_db_profiles WHERE project_id=?1")
         .map_err(db_error)?;
     let rows = statement
         .query_map([source], |row| {
@@ -278,23 +278,22 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })
         .map_err(db_error)?;
     let profiles = rows
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_error)?;
-    for (engine, name, settings) in &profiles {
-        insert(
-            db,
-            &Uuid::new_v4().to_string(),
-            destination,
-            engine,
-            name,
-            settings,
+    let mut count = profiles.len();
+    for (source_id, engine, name, settings) in profiles {
+        let id = Uuid::new_v4().to_string();
+        insert(db, &id, destination, &engine, &name, &settings)?;
+        count += crate::workspace_favorites::copy_project_favorites(
+            db, crate::workspace_favorites::FavoriteProfile::Native, source, destination, &source_id, &id,
         )?;
     }
-    Ok(profiles.len())
+    Ok(count)
 }
 
 pub(crate) fn list<T: Settings>(db: &Connection, project: &str) -> Result<Vec<DatabaseProfile<T>>> {

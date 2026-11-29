@@ -22,6 +22,8 @@ async function verify(page) {
     ['postgres', 'postgres', 'PostgreSQL', '분석 서버', { ...base, port: 5432, database: 'metrics' }],
     ['mysql', 'mysql', 'MySQL', '주문 서버', { ...base, port: 3306, database: 'orders', tls: true,
       client_certificate_path: null, client_key_path: null }],
+    ['mysql', 'mysql', 'MySQL', 'MariaDB 배송 서버', { ...base, port: 3307, database: 'delivery', tls: true,
+      client_certificate_path: null, client_key_path: null }],
     ['redis', 'redis', 'Redis', '캐시 서버', { ...base, port: 6379, database: 0, tls: true }],
     ['mongodb', 'mongo', 'MongoDB', '문서 서버', { uri: 'mongodb://localhost:27017/fixture?directConnection=true',
       username: 'fixture', auth_database: null, environment: 'DEV', tls: true, ca_path: null }],
@@ -33,7 +35,7 @@ async function verify(page) {
   const entries = [{ engine: 'sqlite', id: sqlite.id, label: '원본 파일 DEV', title: '원본 파일' }];
   for (const [engine, command, label, title, settings] of definition) {
     const profile = await invoke(`create_${command}_profile`, { projectId, input: { ...settings, name: title } });
-    entries.push({ engine, id: profile.id, title, label: `${label} ${title} 열기` });
+    entries.push({ engine, id: profile.id, revision: profile.revision, title, label: `${label} ${title} 열기` });
   }
   const state = (id = projectId) => invoke('list_database_folders', { projectId: id });
   await page.reload();
@@ -75,7 +77,7 @@ async function verify(page) {
     await group('검증 환경').getByRole('button', name(entry.label)).waitFor();
   }
   assert.equal(await connection.getAttribute('aria-current'), 'true');
-  assert.equal(await button('서비스 폴더').getAttribute('aria-description'), '연결 8개');
+  assert.equal(await button('서비스 폴더').getAttribute('aria-description'), `연결 ${entries.length}개`);
   const firstState = await state();
   const folderId = firstState.folders.find(folder => folder.name === '검증 환경').id;
   assert.deepEqual(firstState.placements.map(item => item.engine).sort(), entries.map(entry => entry.engine).sort());
@@ -90,6 +92,32 @@ async function verify(page) {
   await connection.waitFor({ state: 'hidden' });
   await button('서비스 폴더').click();
   await connection.waitFor();
+  const favoriteScopes = explorer.getByRole('group', name('즐겨찾기 범위'));
+  const favorite = (scope, entry) => button(`${scope} 즐겨찾기 ${entry.title} 열기`);
+  const favoriteButton = async (entry, scope) => {
+    const actions = button(entry.label).locator('..').getByRole('button', { name: /연결 작업$/ });
+    if (await actions.getAttribute('aria-expanded') !== 'true') await actions.press('Enter');
+    return button(`${entry.title} ${scope} 즐겨찾기`);
+  };
+  const redis = entries.find(entry => entry.engine === 'redis');
+  await (await favoriteButton(redis, '개인')).click();
+  await favorite('개인', redis).waitFor();
+  await favoriteScopes.getByRole('button', name('프로젝트')).click();
+  await favorite('개인', redis).waitFor({ state: 'hidden' });
+  for (const entry of entries) {
+    await (await favoriteButton(entry, '프로젝트')).click();
+    await favorite('프로젝트', entry).waitFor();
+  }
+  for (const entry of entries) {
+    await favorite('프로젝트', entry).click();
+    await button(entry.label).and(explorer.locator('[aria-current="true"]')).waitFor();
+    assert.equal(await button(entry.label).getAttribute('aria-current'), 'true');
+  }
+  const filter = explorer.getByRole('searchbox', name('탐색기 검색'));
+  await filter.fill('MariaDB 배송 서버');
+  await favorite('프로젝트', entries.find(entry => entry.title === 'MariaDB 배송 서버')).waitFor();
+  await favorite('프로젝트', redis).waitFor({ state: 'hidden' });
+  await button('탐색기 검색 지우기').click();
   await explorer.screenshot({ path: path.join(root, 'database-folders.png') });
 
   await button('검증 환경 폴더 설정').click();
@@ -100,19 +128,33 @@ async function verify(page) {
   await page.reload();
   await projectSelect.selectOption(projectId);
   await group('운영').getByRole('button', name('Snowflake 웨어하우스 열기')).waitFor();
+  await favorite('개인', redis).waitFor();
+  await favoriteScopes.getByRole('button', name('프로젝트')).click();
+  await favorite('프로젝트', entries.at(-1)).waitFor();
 
   const duplicate = await invoke('duplicate_project', { source: projectId, name: '폴더 복제 검증' });
   await withSecondDesktopInstance(root, async command => {
     const original = await command('list_database_folders', { projectId });
     const copy = await command('list_database_folders', { projectId: duplicate.id });
-    assert.equal(original.placements.length, 8);
-    assert.equal(copy.placements.length, 8);
+    assert.equal(original.placements.length, entries.length);
+    assert.equal(copy.placements.length, entries.length);
     assert.ok(copy.placements.every(item => !original.placements.some(other => other.profile_id === item.profile_id)));
     assert.deepEqual(copy.folders.map(item => item.name).sort(), ['서비스', '서버 점검', '운영'].sort());
     const parent = copy.folders.find(item => item.name === '운영');
     const child = copy.folders.find(item => item.name === '서버 점검');
     assert.equal(child.parent_id, parent.id);
     assert.ok(copy.placements.every(item => item.folder_id === child.id));
+    const originalFavorites = await command('list_workspace_favorites', { projectId });
+    const copiedFavorites = await command('list_workspace_favorites', { projectId: duplicate.id });
+    assert.equal(originalFavorites.filter(item => item.scope === 'personal').length, 1);
+    assert.equal(copiedFavorites.length, entries.length);
+    assert.ok(copiedFavorites.every(item => item.scope === 'project' &&
+      copy.placements.some(placement => placement.engine === item.target.kind && placement.profile_id === item.target.profile_id)));
+    const mongodb = entries.find(entry => entry.engine === 'mongodb');
+    const pin = (destination, kind) => command('set_workspace_favorite', { projectId: destination,
+      scope: 'personal', present: true, target: { kind, profile_id: mongodb.id } });
+    await assert.rejects(pin(duplicate.id, 'mongodb'), /이 프로젝트의/);
+    await assert.rejects(pin(projectId, 'sql_server'), /이 프로젝트의/);
   });
 
   await button('운영 폴더 설정').click();
@@ -125,15 +167,17 @@ async function verify(page) {
   await button('운영 폴더').waitFor({ state: 'detached' });
   assert.equal((await state()).placements.length, 0);
   for (const entry of entries) await button(entry.label).waitFor();
-  assert.equal(await button('데이터베이스 연결 목록').getAttribute('aria-description'), '연결 8개');
-  assert.equal((await state(duplicate.id)).placements.length, 8);
+  assert.equal(await button('데이터베이스 연결 목록').getAttribute('aria-description'), `연결 ${entries.length}개`);
+  assert.equal((await state(duplicate.id)).placements.length, entries.length);
+  await invoke('delete_redis_profile', { id: redis.id, revision: redis.revision });
+  assert.ok(!(await invoke('list_workspace_favorites', { projectId })).some(item => item.target.profile_id === redis.id));
 }
 
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   try {
     await verify(browser.contexts()[0].pages()[0]);
-    console.log('Windows database folders passed (eight profile types, nested search, move, reload, project copy, and deletion with preserved connections).');
+    console.log('Windows database folders and favorites passed for all database engines: mixed folders, search, scope, profile selection, restart, project copy, and safe cleanup.');
   } finally {
     await browser.close();
   }

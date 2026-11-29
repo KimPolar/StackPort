@@ -244,6 +244,16 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     sqlServer.profiles, oracle.profiles, snowflake.profiles].some(items => items.some(item => item.project_id === projectId));
   const pinned = new Set(favorites.items.filter(item => item.scope === favoriteScope).map(item => favoriteKey(item.target)));
 
+  function serverFavorite<T extends { id: string; project_id: string; settings: { name: string; environment: string } }>(
+    section: { profiles: T[]; open: (id: string) => void }, id: string, engine: string,
+    address: (settings: T["settings"]) => string, Icon = Database,
+  ) {
+    const profile = section.profiles.find(item => item.id === id && item.project_id === projectId);
+    if (!profile) return undefined;
+    return { name: profile.settings.name, detail: `${engine} · ${address(profile.settings)}`, environment: profile.settings.environment,
+      Icon, open: () => section.open(id) };
+  }
+
   function favoriteEntry(target: FavoriteTarget) {
     if (target.kind === "ssh") {
       const profile = sshProfiles.find(item => item.id === target.profile_id);
@@ -258,7 +268,16 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       return profile && { name: profile.settings.name, detail: `PostgreSQL · ${networkAddressText(profile.settings)} / ${profile.settings.database}`, environment: profile.settings.environment,
         Icon: Database, open: () => postgres.open(profile.id) };
     }
-    const profile = sqliteProfiles.find(item => item.id === target.profile_id);
+    const { profile_id: id } = target;
+    switch (target.kind) {
+      case "mysql": return serverFavorite(mysql, id, "MySQL · MariaDB", settings => [networkAddressText(settings), settings.database].filter(Boolean).join(" / "));
+      case "redis": return serverFavorite(redis, id, "Redis", settings => `${networkAddressText(settings)} / DB ${settings.database}`, KeyRound);
+      case "mongodb": return serverFavorite(mongo, id, "MongoDB", settings => mongoAddress(settings.uri));
+      case "sql_server": return serverFavorite(sqlServer, id, "SQL Server", settings => `${networkAddressText(settings)} / ${settings.database}`);
+      case "oracle": return serverFavorite(oracle, id, "Oracle Database", settings => `${networkAddressText(settings)} / ${settings.service}`);
+      case "snowflake": return serverFavorite(snowflake, id, "Snowflake", settings => `${settings.host} / ${settings.database}`);
+    }
+    const profile = sqliteProfiles.find(item => item.id === id);
     if (!profile) return undefined;
     if (target.kind === "sqlite_object") return { name: target.object_name, detail: `SQLite · ${profile.name}`, environment: profile.environment,
       Icon: Table2, open: () => sqlite.openPinnedObject(profile.id, target.object_name) };
@@ -348,12 +367,13 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   function databaseEntry(entry: (typeof databaseItems)[number]) {
+    const favorite = favoriteButton({ kind: folderEngines[entry.engine], profile_id: entry.item.id }, entry.name);
     if (entry.engine === "sqlite") {
       const item = entry.item;
       return <div key={`sqlite:${item.id}`}>
         <ExplorerProfile name={item.name} environment={item.environment} detail={sqlite.displayPath(item.path)} engine="SQLite" compactActions={compactDatabaseActions}
           Icon={Database} selected={sqlite.active && item === loaded} onOpen={() => sqlite.open(item.id)}>
-          {favoriteButton({ kind: "sqlite", profile_id: item.id }, item.name)}
+          {favorite}
           {duplicateButton(item.name, "SQLite", () => sqlite.duplicate(item.id))}
           {moveFolderButton(entry)}
         </ExplorerProfile>
@@ -377,7 +397,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         <ExplorerProfile name={item.settings.name} environment={item.settings.environment} compactActions={compactDatabaseActions}
           detail={`${networkAddressText(item.settings)} / ${item.settings.database}`} engine="PostgreSQL" label={`PostgreSQL ${item.settings.name} 열기`}
           Icon={Database} selected={item.id === postgres.activeId} onOpen={() => postgres.open(item.id)}>
-          {favoriteButton({ kind: "postgres", profile_id: item.id }, item.settings.name)}
+          {favorite}
           <ExplorerButton label={`${item.settings.name} PostgreSQL 연결 수정`} Icon={Pencil} onClick={() => postgres.action({ kind: "edit", profile: item })} />
           {duplicateButton(item.settings.name, "PostgreSQL", () => postgres.action(duplicateProfileAction(item, postgres.profiles)))}
           {moveFolderButton(entry)}
@@ -412,6 +432,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       return <ExplorerProfile key={`mysql:${item.id}`} name={item.settings.name} environment={item.settings.environment} compactActions={compactDatabaseActions}
         detail={networkAddressText(item.settings)} engine="MySQL · MariaDB" label={`MySQL ${item.settings.name} 열기`}
         Icon={Database} selected={item.id === mysql.activeId} onOpen={() => mysql.open(item.id)}>
+        {favorite}
         <ExplorerButton label={`${item.settings.name} MySQL 연결 수정`} Icon={Pencil} onClick={() => mysql.action({ kind: "edit", profile: item })} />
         {duplicateButton(item.settings.name, "MySQL · MariaDB", () => mysql.action(duplicateProfileAction(item, mysql.profiles)))}
         {moveFolderButton(entry)}
@@ -423,6 +444,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       return <ExplorerProfile key={`mongo:${item.id}`} name={item.settings.name} environment={item.settings.environment} compactActions={compactDatabaseActions}
         detail={mongoAddress(item.settings.uri)} engine="MongoDB" label={`MongoDB ${item.settings.name} 열기`}
         Icon={Database} selected={item.id === mongo.activeId} onOpen={() => mongo.open(item.id)}>
+        {favorite}
         <ExplorerButton label={`${item.settings.name} MongoDB 연결 수정`} Icon={Pencil} onClick={() => mongo.action({ kind: "edit", profile: item })} />
         {duplicateButton(item.settings.name, "MongoDB", () => mongo.action(duplicateProfileAction(item, mongo.profiles)))}
         {moveFolderButton(entry)}
@@ -435,6 +457,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         detail={`${networkAddressText(item.settings)} / ${item.settings.database}`} engine="SQL Server"
         label={`SQL Server ${item.settings.name} 열기`} Icon={Database}
         selected={item.id === sqlServer.activeId} onOpen={() => sqlServer.open(item.id)}>
+        {favorite}
         <ExplorerButton label={`${item.settings.name} SQL Server 연결 수정`} Icon={Pencil} onClick={() => sqlServer.action({ kind: "edit", profile: item })} />
         {duplicateButton(item.settings.name, "SQL Server", () => sqlServer.action(duplicateProfileAction(item, sqlServer.profiles)))}
         {moveFolderButton(entry)}
@@ -447,6 +470,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         detail={`${networkAddressText(item.settings)} / ${item.settings.service}`} engine="Oracle Database"
         label={`Oracle Database ${item.settings.name} 열기`} Icon={Database}
         selected={item.id === oracle.activeId} onOpen={() => oracle.open(item.id)}>
+        {favorite}
         <ExplorerButton label={`${item.settings.name} Oracle Database 연결 수정`} Icon={Pencil} onClick={() => oracle.action({ kind: "edit", profile: item })} />
         {duplicateButton(item.settings.name, "Oracle Database", () => oracle.action(duplicateProfileAction(item, oracle.profiles)))}
         {moveFolderButton(entry)}
@@ -459,6 +483,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         detail={`${item.settings.host} / ${item.settings.database}`} engine="Snowflake"
         label={`Snowflake ${item.settings.name} 열기`} Icon={Database}
         selected={item.id === snowflake.activeId} onOpen={() => snowflake.open(item.id)}>
+        {favorite}
         <ExplorerButton label={`${item.settings.name} Snowflake 연결 수정`} Icon={Pencil} onClick={() => snowflake.action({ kind: "edit", profile: item })} />
         {duplicateButton(item.settings.name, "Snowflake", () => snowflake.action(duplicateProfileAction(item, snowflake.profiles)))}
         {moveFolderButton(entry)}
@@ -469,6 +494,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     return <ExplorerProfile key={`redis:${item.id}`} name={item.settings.name} environment={item.settings.environment} compactActions={compactDatabaseActions}
       detail={`${networkAddressText(item.settings)} / DB ${item.settings.database}`} engine="Redis" label={`Redis ${item.settings.name} 열기`}
       Icon={KeyRound} selected={item.id === redis.activeId} onOpen={() => redis.open(item.id)}>
+      {favorite}
       <ExplorerButton label={`${item.settings.name} Redis 연결 수정`} Icon={Pencil} onClick={() => redis.action({ kind: "edit", profile: item })} />
       {duplicateButton(item.settings.name, "Redis", () => redis.action(duplicateProfileAction(item, redis.profiles)))}
       {moveFolderButton(entry)}

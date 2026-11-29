@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { FolderEngine } from "./DatabaseFolderDialog";
 
 export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
 export type PostgresFavorite = { kind: "postgres_object"; profile_id: string; schema_name: string; object_name: string };
-export type FavoriteTarget = { kind: "sqlite" | "postgres" | "ssh"; profile_id: string }
+export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite;
 type Favorite = { scope: FavoriteScope; target: FavoriteTarget };
 type Snapshot = { projectId: string; items: Favorite[] };

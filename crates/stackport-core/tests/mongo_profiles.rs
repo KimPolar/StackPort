@@ -3,6 +3,8 @@ use stackport_core::{MongoSettings, Store};
 
 #[path = "support/legacy_presets.rs"]
 mod legacy_presets;
+#[path = "support/legacy_favorites.rs"]
+mod legacy_favorites;
 
 #[test]
 fn preserves_version_sixteen_projects_and_validates_mongodb_profiles() {
@@ -13,6 +15,7 @@ fn preserves_version_sixteen_projects_and_validates_mongodb_profiles() {
     drop(store);
     let old = Connection::open(&path).unwrap();
     legacy_presets::restore_legacy_preset_schema(&old, true);
+    legacy_favorites::restore_legacy_favorite_schema(&old, true);
     old.execute_batch("DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=16;")
         .unwrap();
     drop(old);

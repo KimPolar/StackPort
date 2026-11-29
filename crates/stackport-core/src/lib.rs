@@ -186,7 +186,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 53;
+const SCHEMA_VERSION: i64 = 54;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -478,10 +478,10 @@ impl Store {
                 tx.execute_batch(ssh_tunnel::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(postgres::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
-                tx.execute_batch(workspace_favorites::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(redis::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mysql::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(db_profiles::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(workspace_favorites::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(sql_parameter_sets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(sql_templates::DIALECT_SCHEMA).map_err(db_error)?;
@@ -530,11 +530,6 @@ impl Store {
                 if current < 10 {
                     tx.execute_batch(postgres::SCHEMA).map_err(db_error)?;
                 }
-                if current < 12 {
-                    tx.execute_batch(workspace_favorites::SCHEMA).map_err(db_error)?;
-                } else if current < 13 {
-                    workspace_favorites::migrate_v12(&tx)?;
-                }
                 if current < 14 {
                     tx.execute_batch(redis::SCHEMA).map_err(db_error)?;
                 }
@@ -544,6 +539,7 @@ impl Store {
                 if current < 17 {
                     tx.execute_batch(db_profiles::SCHEMA).map_err(db_error)?;
                 }
+                workspace_favorites::migrate(&tx)?;
                 if current < 11 {
                     tx.execute_batch(table_query_presets::SCHEMA).map_err(db_error)?;
                 } else if current < 18 {

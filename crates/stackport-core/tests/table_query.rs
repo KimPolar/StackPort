@@ -7,6 +7,8 @@ use stackport_core::{
 
 #[path = "support/legacy_presets.rs"]
 mod legacy_presets;
+#[path = "support/legacy_favorites.rs"]
+mod legacy_favorites;
 
 const QUOTED_OBJECT: &str = "measure\"ments";
 const QUOTED_COLUMN: &str = "observed\"at";
@@ -242,6 +244,7 @@ fn saved_conditions_round_trip_by_object_and_reject_stale_replacement() {
         .contains("같은 이름"));
     drop(store);
     let db = Connection::open(&metadata).unwrap();
+    legacy_favorites::restore_legacy_favorite_schema(&db, true);
     db.execute_batch(
         "ALTER TABLE table_query_presets RENAME TO test_v16_presets;
          CREATE TABLE table_query_presets (

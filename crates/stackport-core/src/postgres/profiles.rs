@@ -135,6 +135,7 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
         insert(db, &profile)?;
         count += crate::workspace_favorites::copy_project_favorites(
             db,
+            crate::workspace_favorites::FavoriteProfile::Postgres,
             source,
             destination,
             &source_id,
