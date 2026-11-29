@@ -127,7 +127,7 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
         profile.revision = 1;
         insert(db, &profile)?;
         count += crate::workspace_favorites::copy_project_favorites(
-            db, crate::workspace_favorites::FavoriteProfile::Redis, source, destination, &source_id, &profile.id,
+            db, crate::workspace_favorites::FavoriteReference::Redis, source, destination, &source_id, &profile.id,
         )?;
     }
     Ok(count)

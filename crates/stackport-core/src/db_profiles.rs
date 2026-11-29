@@ -290,7 +290,7 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
         let id = Uuid::new_v4().to_string();
         insert(db, &id, destination, &engine, &name, &settings)?;
         count += crate::workspace_favorites::copy_project_favorites(
-            db, crate::workspace_favorites::FavoriteProfile::Native, source, destination, &source_id, &id,
+            db, crate::workspace_favorites::FavoriteReference::Native, source, destination, &source_id, &id,
         )?;
     }
     Ok(count)

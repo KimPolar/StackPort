@@ -6,11 +6,13 @@ export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
 export type PostgresFavorite = { kind: "postgres_object"; profile_id: string; schema_name: string; object_name: string };
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
-  | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite;
+  | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite
+  | { kind: "database_folder"; folder_id: string };
 type Favorite = { scope: FavoriteScope; target: FavoriteTarget };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
+  if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
   return JSON.stringify([target.kind, target.profile_id, target.kind === "postgres_object" ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }

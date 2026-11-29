@@ -269,6 +269,7 @@ pub(crate) fn copy_database_folders(
         .query_map([source], folder_from_row)
         .map_err(db_error)?;
     let folders = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+    let mut copied = folders.len();
     let mut mapping = HashMap::<String, String>::new();
     for folder in folders {
         let parent = folder
@@ -282,6 +283,9 @@ pub(crate) fn copy_database_folders(
             })
             .transpose()?;
         let copy = insert_folder(db, destination, parent, &folder.name)?;
+        copied += crate::workspace_favorites::copy_project_favorites(db,
+            crate::workspace_favorites::FavoriteReference::Folder, source, destination, &folder.id, &copy.id,
+        )?;
         mapping.insert(folder.id, copy.id);
     }
     for (old, new) in &mapping {
@@ -316,7 +320,7 @@ pub(crate) fn copy_database_folders(
             .map_err(db_error)?;
         }
     }
-    Ok(mapping.len())
+    Ok(copied)
 }
 
 fn read_folders(db: &Connection, project: &str) -> Result<Vec<DatabaseFolder>> {

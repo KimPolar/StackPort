@@ -78,17 +78,18 @@ function ExplorerButton({ label, Icon, onClick, disabled, pressed, busy }: {
   </button>;
 }
 
-function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false }: {
+function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false, disclosure }: {
   id: string; name: string; label?: string; Icon: LucideIcon; count: number; filtering: boolean; actions: ReactNode; children: ReactNode; unit?: string;
   showEmpty?: boolean;
+  disclosure?: { expanded: boolean; change: (expanded: boolean) => void };
 }) {
   const [expanded, setExpanded] = useState(true);
-  const open = filtering || expanded;
+  const open = filtering || (disclosure?.expanded ?? expanded);
   return <section className="explorer-group" hidden={filtering && !count && !showEmpty}>
     <div className="explorer-group-heading">
       {filtering ? <div className="explorer-group-title"><Icon size={14} aria-hidden /><strong>{name}</strong><span>{count}</span></div> :
         <button type="button" className="explorer-group-title" aria-label={label}
-          aria-description={`${unit} ${count}개`} aria-expanded={open} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+          aria-description={`${unit} ${count}개`} aria-expanded={open} aria-controls={id} onClick={() => (disclosure?.change ?? setExpanded)(!open)}>
           {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
           <strong>{name}</strong><span aria-hidden>{count}</span>
         </button>}
@@ -99,7 +100,7 @@ function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions
 }
 
 function ExplorerProfile({ name, environment, detail, engine, label, selected, Icon, onOpen, children, compactActions = false }: {
-  name: string; environment: string; detail: string; label?: string; selected?: boolean; Icon: LucideIcon;
+  name: string; environment?: string; detail: string; label?: string; selected?: boolean; Icon: LucideIcon;
   engine?: string;
   onOpen: () => void; children?: ReactNode; compactActions?: boolean;
 }) {
@@ -108,13 +109,13 @@ function ExplorerProfile({ name, environment, detail, engine, label, selected, I
   const actionLabel = `${engine ? `${engine} ` : ""}${name} 연결 작업`;
   return <><div className="explorer-profile">
     <button type="button" className="profile-row" aria-current={selected ? "true" : undefined}
-      aria-label={label ?? `${name} ${environment}`} aria-description={[engine, detail, label && environment].filter(Boolean).join(" · ")}
+      aria-label={label ?? [name, environment].filter(Boolean).join(" ")} aria-description={[engine, detail, label && environment].filter(Boolean).join(" · ")}
       title={detail} onClick={onOpen}>
       <Icon size={15} aria-hidden />
       <span className="explorer-profile-text"><strong>{name}</strong><small>
         {engine && <span className="explorer-profile-engine">{engine}</span>}<span>{detail}</span>
       </small></span>
-      <span className={`environment ${environment.toLowerCase()}`}>{environment}</span>
+      {environment && <span className={`environment ${environment.toLowerCase()}`}>{environment}</span>}
     </button>
     {children && <span className="explorer-profile-actions">{compactActions ?
       <button type="button" className="icon-button" aria-label={actionLabel} title={actionLabel}
@@ -151,6 +152,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
   const [folderRevision, setFolderRevision] = useState(0);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(() => new Set());
+  const [databasesExpanded, setDatabasesExpanded] = useState(true);
   const input = useRef<HTMLInputElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const scopeButtons = useRef<HTMLDivElement>(null);
@@ -255,6 +257,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   function favoriteEntry(target: FavoriteTarget) {
+    if (target.kind === "database_folder") {
+      const folder = byFolderId.get(target.folder_id);
+      return folder && { name: folder.name, detail: `연결 폴더 · ${paths.get(folder.id) ?? folder.name}`, environment: undefined,
+        Icon: Folder, open: () => openFavoriteFolder(folder.id) };
+    }
     if (target.kind === "ssh") {
       const profile = sshProfiles.find(item => item.id === target.profile_id);
       return profile && { name: profile.name, detail: `SSH · ${networkAddressText(profile)}`, environment: profile.environment,
@@ -323,14 +330,29 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     });
   }
 
+  function expandFolderPath(folderId: string | null) {
+    setClosedFolders(current => {
+      const next = new Set(current);
+      for (let id = folderId; id; id = byFolderId.get(id)?.parent_id ?? null) next.delete(id);
+      return next;
+    });
+  }
+
+  function openFavoriteFolder(folderId: string) {
+    setQuery(""); setRemoteSearch(null);
+    setDatabasesExpanded(true);
+    expandFolderPath(folderId);
+    requestAnimationFrame(() => {
+      const button = document.getElementById(`explorer-folder-toggle-${folderId}`);
+      button?.focus();
+    });
+  }
+
   function finishFolderAction(parent: string | null) {
     setFolderAction(null);
     setFolderRevision(value => value + 1);
-    setClosedFolders(current => {
-      const next = new Set(current);
-      for (let id = parent; id; id = byFolderId.get(id)?.parent_id ?? null) next.delete(id);
-      return next;
-    });
+    expandFolderPath(parent);
+    void favorites.refresh();
   }
 
   function folderBranches(parent: string | null, depth = 0): { rows: ReactNode[]; count: number } {
@@ -346,13 +368,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       const contentId = `explorer-database-folder-${folder.id}`;
       rows.push(<div key={folder.id} className="database-folder-branch">
         <div className="database-folder-row">
-          <button type="button" className="database-folder-toggle" aria-label={`${folder.name} 폴더`}
+          <button type="button" id={`explorer-folder-toggle-${folder.id}`} className="database-folder-toggle" aria-label={`${folder.name} 폴더`}
             title={paths.get(folder.id)} aria-description={`연결 ${total}개`} aria-expanded={open} aria-controls={contentId}
             onClick={() => toggleFolder(folder.id)}>
             {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
             {open ? <FolderOpen size={15} aria-hidden /> : <Folder size={15} aria-hidden />}
             <strong>{folder.name}</strong><span aria-hidden>{total}</span>
           </button>
+          {favoriteButton({ kind: "database_folder", folder_id: folder.id }, `${folder.name} 폴더`)}
           <ExplorerButton Icon={Ellipsis} label={`${folder.name} 폴더 설정`} onClick={() => setFolderAction({ kind: "edit", folder })} />
         </div>
         <div id={contentId} className={depth < 3 ? "database-folder-contents database-folder-indent" : "database-folder-contents"}
@@ -568,12 +591,12 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
               <button type="button" key={scope} aria-pressed={scope === favoriteScope} onClick={() => onFavoriteScope(scope)}>{label}</button>)}
           </div>}>
           {!visibleFavorites.length && <p className="sidebar-empty">
-            {favorites.ready ? "연결이나 객체의 별을 눌러 추가하세요." : "즐겨찾기를 불러오는 중…"}
+            {favorites.ready ? "연결, 폴더 또는 객체의 별을 눌러 추가하세요." : "즐겨찾기를 불러오는 중…"}
           </p>}
           {visibleFavorites.map(entry => <ExplorerProfile key={entry.id} name={entry.name} environment={entry.environment}
             detail={filtering ? `${scopeNames[entry.scope]} · ${entry.detail}` : entry.detail}
-            label={`${scopeNames[entry.scope]} 즐겨찾기 ${entry.name} 열기`} Icon={entry.Icon} onOpen={entry.open}>
-            <ExplorerButton Icon={Star} pressed={true} label={`${entry.name} ${scopeNames[entry.scope]} 즐겨찾기 해제`}
+            label={`${scopeNames[entry.scope]} 즐겨찾기 ${entry.name}${entry.target.kind === "database_folder" ? " 폴더" : ""} 열기`} Icon={entry.Icon} onOpen={entry.open}>
+            <ExplorerButton Icon={Star} pressed={true} label={`${entry.name}${entry.target.kind === "database_folder" ? " 폴더" : ""} ${scopeNames[entry.scope]} 즐겨찾기 해제`}
               busy={favorites.busy} onClick={() => {
                 if (filtering) input.current?.focus();
                 else scopeButtons.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
@@ -581,7 +604,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
               }} />
           </ExplorerProfile>)}
         </ExplorerGroup>}
-        <ExplorerGroup id="explorer-databases" name="데이터베이스" label="데이터베이스 연결 목록" Icon={Database} count={databaseItems.length} filtering={filtering} showEmpty={folders.length > 0} actions={<>
+        <ExplorerGroup id="explorer-databases" name="데이터베이스" label="데이터베이스 연결 목록" Icon={Database} count={databaseItems.length} filtering={filtering}
+          disclosure={{ expanded: databasesExpanded, change: setDatabasesExpanded }} showEmpty={folders.length > 0} actions={<>
           {desktop && <>
             <ExplorerButton label="연결 폴더 만들기" Icon={FolderPlus} disabled={folderRead.loading && !layout}
               onClick={() => setFolderAction({ kind: "create", parentId: null })} />

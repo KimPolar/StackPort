@@ -263,6 +263,50 @@ fn version_fifty_three_keeps_postgres_object_names_and_order() {
 }
 
 #[test]
+fn version_fifty_four_preserves_engine_favorites_when_adding_folders() {
+    use stackport_core::{MongoSettings, MysqlSettings};
+
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let project = store.create_project("기존 프로젝트").unwrap();
+    let mysql = store.create_mysql_profile(&project.id, MysqlSettings {
+        name: "주문".into(), host: "localhost".into(), port: 3306, database: Some("orders".into()),
+        username: "reader".into(), environment: "DEV".into(), tls: true,
+        ca_path: None, client_certificate_path: None, client_key_path: None,
+    }).unwrap();
+    let mongo = store.create_mongo_profile(&project.id, MongoSettings {
+        name: "문서".into(), uri: "mongodb://localhost:27017/records?directConnection=true".into(),
+        username: None, auth_database: None, environment: "DEV".into(), tls: true, ca_path: None,
+    }).unwrap();
+    for (scope, target) in [
+        (FavoriteScope::Personal, FavoriteTarget::Mysql { profile_id: mysql.id }),
+        (FavoriteScope::Project, FavoriteTarget::Mongodb { profile_id: mongo.id }),
+    ] {
+        store.set_workspace_favorite(&project.id, scope, &target, true).unwrap();
+    }
+    let before = store.list_workspace_favorites(&project.id).unwrap();
+    let db = Connection::open(&metadata).unwrap();
+    db.execute_batch("CREATE TABLE v54_favorites AS
+        SELECT project_id, scope, kind, sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, schema_name, object_name
+        FROM workspace_favorites ORDER BY rowid;
+        DROP TABLE workspace_favorites;
+        ALTER TABLE v54_favorites RENAME TO workspace_favorites;
+        CREATE INDEX workspace_favorite_native_ref ON workspace_favorites(native_id);
+        PRAGMA user_version=54;").unwrap();
+    drop(db);
+
+    let migrated = Store::open_existing(&metadata).unwrap();
+    assert_eq!(migrated.list_workspace_favorites(&project.id).unwrap(), before);
+    let folder = migrated.create_database_folder(&project.id, None, "서버").unwrap();
+    let target = FavoriteTarget::DatabaseFolder { folder_id: folder.id.clone() };
+    migrated.set_workspace_favorite(&project.id, FavoriteScope::Project, &target, true).unwrap();
+    assert_eq!(migrated.list_workspace_favorites(&project.id).unwrap().last().unwrap().target, target);
+    migrated.delete_database_folder(&project.id, &folder.id, folder.revision).unwrap();
+    assert_eq!(migrated.list_workspace_favorites(&project.id).unwrap(), before);
+}
+
+#[test]
 fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     let directory = tempfile::tempdir().unwrap();
     let metadata = directory.path().join("workspace.sqlite");

@@ -4,7 +4,7 @@ use super::{
     db_error, insert_audit, require_changed, sql_templates::copy_project_templates, ssh_profiles, valid_name, AuditRecord, Project,
     Result, Store,
 };
-use crate::workspace_favorites::{copy_project_favorites, FavoriteProfile};
+use crate::workspace_favorites::{copy_project_favorites, FavoriteReference};
 use rusqlite::{params, TransactionBehavior};
 use serde::Serialize;
 use uuid::Uuid;
@@ -105,7 +105,7 @@ impl Store {
                 params![new_id, duplicate.id, profile.name, profile.path, profile.environment],
             ).map_err(db_error)?;
             require_changed(changed, "SQLite 연결 정의를 복제할 수 없습니다.")?;
-            copied_total += copy_project_favorites(&tx, FavoriteProfile::Sqlite, source, &duplicate.id, &profile.id, &new_id)?;
+            copied_total += copy_project_favorites(&tx, FavoriteReference::Sqlite, source, &duplicate.id, &profile.id, &new_id)?;
             sqlite_mapping.push((profile.id, new_id));
         }
         copied_total += crate::database_folders::copy_database_folders(&tx, source, &duplicate.id, &sqlite_mapping)?;
@@ -118,7 +118,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
                 params![profile.id, profile.project_id, profile.name, profile.host, profile.port, profile.username, profile.environment],
             ).map_err(db_error)?;
-            copied_total += copy_project_favorites(&tx, FavoriteProfile::Ssh, source, &duplicate.id, &source_id, &profile.id)?;
+            copied_total += copy_project_favorites(&tx, FavoriteReference::Ssh, source, &duplicate.id, &source_id, &profile.id)?;
             copied_total += crate::ssh_tunnel::copy_tunnels_for_profile(&tx, &source_id, &duplicate.id, &profile.id)?;
         }
         for profile in &ssh_profiles {

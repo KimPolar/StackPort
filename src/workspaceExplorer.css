@@ -177,8 +177,8 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 .explorer-object > .object-row { flex: 1; }
 .explorer-object > .icon-button { flex: 0 0 24px; height: 26px; }
 .explorer-object > .icon-button svg { width: 13px; height: 13px; }
-.explorer :is(.explorer-object, .explorer-profile-actions) .icon-button[aria-pressed="true"] { color: var(--warning-text); }
-.explorer :is(.explorer-object, .explorer-profile-actions) .icon-button[aria-pressed="true"] svg { fill: currentColor; }
+.explorer :is(.explorer-object, .explorer-profile-actions, .database-folder-row) .icon-button[aria-pressed="true"] { color: var(--warning-text); }
+.explorer :is(.explorer-object, .explorer-profile-actions, .database-folder-row) .icon-button[aria-pressed="true"] svg { fill: currentColor; }
 .explorer .icon-button[aria-disabled="true"] { cursor: wait; opacity: .6; }
 .explorer-favorite-scopes { display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); }
 .explorer-favorite-scopes button { min-height: 24px; padding: 2px 6px; border: 0; border-radius: 3px; color: var(--text-muted); background: transparent; font-size: 10px; }

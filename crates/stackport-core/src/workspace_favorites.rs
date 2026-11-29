@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE workspace_favorites (
+const TABLE: &str = "CREATE TABLE workspace_favorites (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     scope TEXT NOT NULL CHECK(scope IN ('personal', 'project')),
     kind TEXT NOT NULL,
@@ -13,56 +13,73 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE workspace_favorites (
     mysql_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,
     redis_id TEXT REFERENCES redis_profiles(id) ON DELETE CASCADE,
     native_id TEXT REFERENCES native_db_profiles(id) ON DELETE CASCADE,
+    folder_id TEXT,
     schema_name TEXT NOT NULL DEFAULT '',
     object_name TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(project_id, folder_id) REFERENCES database_folders(project_id, id) ON DELETE CASCADE,
     CHECK ((sqlite_id IS NOT NULL) + (postgres_id IS NOT NULL) + (ssh_id IS NOT NULL) +
-        (mysql_id IS NOT NULL) + (redis_id IS NOT NULL) + (native_id IS NOT NULL) = 1),
+        (mysql_id IS NOT NULL) + (redis_id IS NOT NULL) + (native_id IS NOT NULL) + (folder_id IS NOT NULL) = 1),
     CHECK ((kind IN ('sqlite', 'sqlite_object') AND sqlite_id IS NOT NULL)
         OR (kind IN ('postgres', 'postgres_object') AND postgres_id IS NOT NULL)
         OR (kind = 'ssh' AND ssh_id IS NOT NULL)
         OR (kind = 'mysql' AND mysql_id IS NOT NULL)
-        OR (kind = 'redis' AND redis_id IS NOT NULL)
+        OR (kind = 'redis' AND redis_id IS NOT NULL) OR (kind = 'database_folder' AND folder_id IS NOT NULL)
         OR (kind IN ('mongodb', 'sql_server', 'oracle', 'snowflake') AND native_id IS NOT NULL)),
     CHECK ((kind = 'postgres_object' AND schema_name <> '' AND object_name <> '')
         OR (kind = 'sqlite_object' AND schema_name = '') OR
         (kind NOT IN ('sqlite_object', 'postgres_object') AND schema_name = '' AND object_name = ''))
-);
-CREATE UNIQUE INDEX workspace_favorite_identity ON workspace_favorites
-    (project_id, scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id), schema_name, object_name);
+);";
+const INDEXES: &str = "CREATE UNIQUE INDEX workspace_favorite_identity ON workspace_favorites
+    (project_id, scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id), schema_name, object_name);
 CREATE INDEX workspace_favorite_sqlite_ref ON workspace_favorites(sqlite_id);
 CREATE INDEX workspace_favorite_postgres_ref ON workspace_favorites(postgres_id);
 CREATE INDEX workspace_favorite_ssh_ref ON workspace_favorites(ssh_id);
 CREATE INDEX workspace_favorite_mysql_ref ON workspace_favorites(mysql_id);
 CREATE INDEX workspace_favorite_redis_ref ON workspace_favorites(redis_id);
-CREATE INDEX workspace_favorite_native_ref ON workspace_favorites(native_id);";
+CREATE INDEX workspace_favorite_native_ref ON workspace_favorites(native_id);
+CREATE INDEX workspace_favorite_folder_ref ON workspace_favorites(project_id, folder_id);";
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    let (has_table, has_schema_name, current): (bool, bool, bool) = db.query_row(
-        "SELECT count(*) > 0, COUNT(CASE WHEN name='schema_name' THEN 1 END) > 0,
-                COUNT(CASE WHEN name='native_id' THEN 1 END) > 0 FROM pragma_table_info('workspace_favorites')",
-        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).map_err(db_error)?;
-    if current {
+    let mut query = db
+        .prepare("SELECT name FROM pragma_table_info('workspace_favorites')")
+        .map_err(db_error)?;
+    let columns = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?;
+    drop(query);
+    let has_column = |name| columns.iter().any(|column| column == name);
+    if has_column("folder_id") {
         return Ok(());
     }
-    if !has_table {
-        return db.execute_batch(SCHEMA).map_err(db_error);
+    if !columns.is_empty() {
+        db.execute_batch("ALTER TABLE workspace_favorites RENAME TO previous_workspace_favorites;")
+            .map_err(db_error)?;
     }
-    db.execute_batch(
-        "ALTER TABLE workspace_favorites RENAME TO previous_workspace_favorites;
-         DROP INDEX workspace_favorite_sqlite_ref;
-         DROP INDEX workspace_favorite_postgres_ref;
-         DROP INDEX workspace_favorite_ssh_ref;",
-    )
-    .map_err(db_error)?;
-    db.execute_batch(SCHEMA).map_err(db_error)?;
-    let schema_name = if has_schema_name { "schema_name" } else { "''" };
-    db.execute_batch(&format!(
-        "INSERT INTO workspace_favorites(project_id, scope, kind, sqlite_id, postgres_id, ssh_id, schema_name, object_name)
-         SELECT project_id, scope, kind, sqlite_id, postgres_id, ssh_id, {schema_name}, object_name
-         FROM previous_workspace_favorites ORDER BY rowid;
-         DROP TABLE previous_workspace_favorites;"
-    )).map_err(db_error)
+    db.execute_batch(TABLE).map_err(db_error)?;
+    if !columns.is_empty() {
+        let mut retained = vec![
+            "project_id",
+            "scope",
+            "kind",
+            "sqlite_id",
+            "postgres_id",
+            "ssh_id",
+            "object_name",
+        ];
+        retained.extend(
+            ["schema_name", "mysql_id", "redis_id", "native_id"]
+                .into_iter()
+                .filter(|name| has_column(*name)),
+        );
+        let retained = retained.join(", ");
+        db.execute_batch(&format!(
+            "INSERT INTO workspace_favorites({retained}) SELECT {retained} FROM previous_workspace_favorites ORDER BY rowid;
+             DROP TABLE previous_workspace_favorites;"
+        )).map_err(db_error)?;
+    }
+    db.execute_batch(INDEXES).map_err(db_error)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -120,6 +137,9 @@ pub enum FavoriteTarget {
     Snowflake {
         profile_id: String,
     },
+    DatabaseFolder {
+        folder_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -129,16 +149,17 @@ pub struct WorkspaceFavorite {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum FavoriteProfile {
+pub(crate) enum FavoriteReference {
     Sqlite,
     Postgres,
     Ssh,
     Mysql,
     Redis,
     Native,
+    Folder,
 }
 
-impl FavoriteProfile {
+impl FavoriteReference {
     fn column(self) -> &'static str {
         match self {
             Self::Sqlite => "sqlite_id",
@@ -147,6 +168,7 @@ impl FavoriteProfile {
             Self::Mysql => "mysql_id",
             Self::Redis => "redis_id",
             Self::Native => "native_id",
+            Self::Folder => "folder_id",
         }
     }
 }
@@ -172,47 +194,54 @@ impl FavoriteTarget {
             Self::SqlServer { profile_id } => ("sql_server", profile_id, "", ""),
             Self::Oracle { profile_id } => ("oracle", profile_id, "", ""),
             Self::Snowflake { profile_id } => ("snowflake", profile_id, "", ""),
+            Self::DatabaseFolder { folder_id } => ("database_folder", folder_id, "", ""),
         }
     }
 
-    fn profile_type(&self) -> FavoriteProfile {
+    fn reference(&self) -> FavoriteReference {
         match self {
-            Self::Sqlite { .. } | Self::SqliteObject { .. } => FavoriteProfile::Sqlite,
-            Self::Postgres { .. } | Self::PostgresObject { .. } => FavoriteProfile::Postgres,
-            Self::Ssh { .. } => FavoriteProfile::Ssh,
-            Self::Mysql { .. } => FavoriteProfile::Mysql,
-            Self::Redis { .. } => FavoriteProfile::Redis,
+            Self::Sqlite { .. } | Self::SqliteObject { .. } => FavoriteReference::Sqlite,
+            Self::Postgres { .. } | Self::PostgresObject { .. } => FavoriteReference::Postgres,
+            Self::Ssh { .. } => FavoriteReference::Ssh,
+            Self::Mysql { .. } => FavoriteReference::Mysql,
+            Self::Redis { .. } => FavoriteReference::Redis,
             Self::Mongodb { .. }
             | Self::SqlServer { .. }
             | Self::Oracle { .. }
-            | Self::Snowflake { .. } => FavoriteProfile::Native,
+            | Self::Snowflake { .. } => FavoriteReference::Native,
+            Self::DatabaseFolder { .. } => FavoriteReference::Folder,
         }
     }
 
     fn verify(&self, db: &Connection, project: &str) -> Result<()> {
-        let (kind, profile_id, _, _) = self.identity();
-        let sql = match self.profile_type() {
-            FavoriteProfile::Sqlite => {
+        let (kind, target_id, _, _) = self.identity();
+        let reference = self.reference();
+        let sql = match reference {
+            FavoriteReference::Sqlite => {
                 "SELECT path FROM profiles WHERE id = ?1 AND project_id = ?2"
             }
-            FavoriteProfile::Postgres => {
+            FavoriteReference::Postgres => {
                 "SELECT '' FROM postgres_profiles WHERE id = ?1 AND project_id = ?2"
             }
-            FavoriteProfile::Ssh => "SELECT '' FROM ssh_profiles WHERE id = ?1 AND project_id = ?2",
-            FavoriteProfile::Mysql => "SELECT '' FROM mysql_profiles WHERE id = ?1 AND project_id = ?2",
-            FavoriteProfile::Redis => "SELECT '' FROM redis_profiles WHERE id = ?1 AND project_id = ?2",
-            FavoriteProfile::Native => "SELECT '' FROM native_db_profiles WHERE id = ?1 AND project_id = ?2 AND engine = ?3",
+            FavoriteReference::Ssh => "SELECT '' FROM ssh_profiles WHERE id = ?1 AND project_id = ?2",
+            FavoriteReference::Mysql => "SELECT '' FROM mysql_profiles WHERE id = ?1 AND project_id = ?2",
+            FavoriteReference::Redis => "SELECT '' FROM redis_profiles WHERE id = ?1 AND project_id = ?2",
+            FavoriteReference::Native => "SELECT '' FROM native_db_profiles WHERE id = ?1 AND project_id = ?2 AND engine = ?3",
+            FavoriteReference::Folder => "SELECT '' FROM database_folders WHERE id = ?1 AND project_id = ?2",
         };
         let mut query = db.prepare(sql).map_err(db_error)?;
-        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&profile_id, &project];
-        if matches!(self.profile_type(), FavoriteProfile::Native) {
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&target_id, &project];
+        if matches!(reference, FavoriteReference::Native) {
             args.push(&kind);
         }
         let path: String = query
             .query_row(args.as_slice(), |row| row.get(0))
             .optional()
             .map_err(db_error)?
-            .ok_or("이 프로젝트의 즐겨찾기 대상 연결을 찾을 수 없습니다.")?;
+            .ok_or_else(|| match reference {
+                FavoriteReference::Folder => "이 프로젝트의 즐겨찾기 대상 폴더를 찾을 수 없습니다.",
+                _ => "이 프로젝트의 즐겨찾기 대상 연결을 찾을 수 없습니다.",
+            })?;
         if let Self::SqliteObject { object_name, .. } = self {
             let user_db = open_user_db(Path::new(&path))?;
             let exists: bool = user_db
@@ -254,7 +283,7 @@ impl Store {
         active_project(&tx, project_id)?;
         let mut statement = tx
             .prepare(
-                "SELECT scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id), schema_name, object_name
+                "SELECT scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id), schema_name, object_name
              FROM workspace_favorites WHERE project_id = ?1 ORDER BY rowid",
             )
             .map_err(db_error)?;
@@ -295,6 +324,9 @@ impl Store {
                 "sql_server" => FavoriteTarget::SqlServer { profile_id },
                 "oracle" => FavoriteTarget::Oracle { profile_id },
                 "snowflake" => FavoriteTarget::Snowflake { profile_id },
+                "database_folder" => FavoriteTarget::DatabaseFolder {
+                    folder_id: profile_id,
+                },
                 _ => return Err("저장된 즐겨찾기 대상을 확인할 수 없습니다.".into()),
             };
             Ok(WorkspaceFavorite { scope, target })
@@ -309,7 +341,7 @@ impl Store {
         target: &FavoriteTarget,
         present: bool,
     ) -> Result<()> {
-        let (kind, profile_id, schema_name, object_name) = target.identity();
+        let (kind, target_id, schema_name, object_name) = target.identity();
         if [schema_name, object_name]
             .iter()
             .any(|name| name.len() > 16 * 1024 || name.contains('\0'))
@@ -323,20 +355,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         active_project(&tx, project_id)?;
-        let column = target.profile_type().column();
+        let column = target.reference().column();
         let selected = format!(
             "project_id = ?1 AND scope = ?2 AND kind = ?3
             AND {column} = ?4 AND schema_name = ?5 AND object_name = ?6"
         );
         let scope = scope.as_str();
-        let selected_args = params![
-            project_id,
-            scope,
-            kind,
-            profile_id,
-            schema_name,
-            object_name
-        ];
+        let selected_args = params![project_id, scope, kind, target_id, schema_name, object_name];
         if present {
             let exists: bool = tx
                 .query_row(
@@ -366,17 +391,17 @@ impl Store {
 
 pub(crate) fn copy_project_favorites(
     db: &Connection,
-    profile_type: FavoriteProfile,
+    reference: FavoriteReference,
     source: &str,
     destination: &str,
-    from_profile: &str,
-    to_profile: &str,
+    from_id: &str,
+    to_id: &str,
 ) -> Result<usize> {
-    let column = profile_type.column();
+    let column = reference.column();
     db.execute(
         &format!("INSERT INTO workspace_favorites(project_id, scope, kind, {column}, schema_name, object_name)
          SELECT ?2, scope, kind, ?4, schema_name, object_name
          FROM workspace_favorites WHERE project_id = ?1 AND scope = 'project' AND {column} = ?3 ORDER BY rowid"),
-        params![source, destination, from_profile, to_profile],
+        params![source, destination, from_id, to_id],
     ).map_err(db_error)
 }

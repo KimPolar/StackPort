@@ -94,6 +94,9 @@ async function verify(page) {
   await connection.waitFor();
   const favoriteScopes = explorer.getByRole('group', name('즐겨찾기 범위'));
   const favorite = (scope, entry) => button(`${scope} 즐겨찾기 ${entry.title} 열기`);
+  const favoriteFolder = (scope, title) => favorite(scope, { title: title + ' 폴더' });
+  const databaseGroup = button('데이터베이스 연결 목록');
+  const filter = explorer.getByRole('searchbox', name('탐색기 검색'));
   const favoriteButton = async (entry, scope) => {
     const actions = button(entry.label).locator('..').getByRole('button', { name: /연결 작업$/ });
     if (await actions.getAttribute('aria-expanded') !== 'true') await actions.press('Enter');
@@ -102,8 +105,24 @@ async function verify(page) {
   const redis = entries.find(entry => entry.engine === 'redis');
   await (await favoriteButton(redis, '개인')).click();
   await favorite('개인', redis).waitFor();
+  await button('서비스 폴더 개인 즐겨찾기').click();
+  await favoriteFolder('개인', '서비스').waitFor();
   await favoriteScopes.getByRole('button', name('프로젝트')).click();
   await favorite('개인', redis).waitFor({ state: 'hidden' });
+  await favoriteFolder('개인', '서비스').waitFor({ state: 'hidden' });
+  await button('검증 환경 폴더 프로젝트 즐겨찾기').click();
+  await favoriteFolder('프로젝트', '검증 환경').waitFor();
+  await button('검증 환경 폴더').click();
+  await button('서비스 폴더').click();
+  await databaseGroup.click();
+  assert.equal(await databaseGroup.getAttribute('aria-expanded'), 'false');
+  await favoriteFolder('프로젝트', '검증 환경').press('Enter');
+  await group('검증 환경').getByRole('button', name('MySQL 주문 서버 열기')).waitFor();
+  await button('검증 환경 폴더').and(explorer.locator(':focus')).waitFor();
+  assert.equal(await databaseGroup.getAttribute('aria-expanded'), 'true');
+  await filter.fill('프로젝트 서비스 검증 환경');
+  await favoriteFolder('프로젝트', '검증 환경').click();
+  assert.equal(await filter.inputValue(), '');
   for (const entry of entries) {
     await (await favoriteButton(entry, '프로젝트')).click();
     await favorite('프로젝트', entry).waitFor();
@@ -113,7 +132,6 @@ async function verify(page) {
     await button(entry.label).and(explorer.locator('[aria-current="true"]')).waitFor();
     assert.equal(await button(entry.label).getAttribute('aria-current'), 'true');
   }
-  const filter = explorer.getByRole('searchbox', name('탐색기 검색'));
   await filter.fill('MariaDB 배송 서버');
   await favorite('프로젝트', entries.find(entry => entry.title === 'MariaDB 배송 서버')).waitFor();
   await favorite('프로젝트', redis).waitFor({ state: 'hidden' });
@@ -125,12 +143,20 @@ async function verify(page) {
   await edit.getByLabel('상위 폴더').selectOption({ label: '운영' });
   await edit.getByRole('button', name('저장')).click();
   await group('운영').getByRole('group', name('서버 점검 폴더 내용')).waitFor();
+  assert.match(await favoriteFolder('프로젝트', '서버 점검').getAttribute('aria-description'), /운영 \/ 서버 점검/);
   await page.reload();
   await projectSelect.selectOption(projectId);
   await group('운영').getByRole('button', name('Snowflake 웨어하우스 열기')).waitFor();
   await favorite('개인', redis).waitFor();
+  await favoriteFolder('개인', '서비스').waitFor();
   await favoriteScopes.getByRole('button', name('프로젝트')).click();
   await favorite('프로젝트', entries.at(-1)).waitFor();
+  await favoriteFolder('프로젝트', '서버 점검').waitFor();
+  await button('서버 점검 폴더 프로젝트 즐겨찾기 해제').click();
+  await favoriteFolder('프로젝트', '서버 점검').waitFor({ state: 'detached' });
+  await group('운영').getByRole('group', name('서버 점검 폴더 내용')).waitFor();
+  await button('서버 점검 폴더 프로젝트 즐겨찾기').click();
+  await favoriteFolder('프로젝트', '서버 점검').waitFor();
 
   const duplicate = await invoke('duplicate_project', { source: projectId, name: '폴더 복제 검증' });
   await withSecondDesktopInstance(root, async command => {
@@ -146,10 +172,16 @@ async function verify(page) {
     assert.ok(copy.placements.every(item => item.folder_id === child.id));
     const originalFavorites = await command('list_workspace_favorites', { projectId });
     const copiedFavorites = await command('list_workspace_favorites', { projectId: duplicate.id });
-    assert.equal(originalFavorites.filter(item => item.scope === 'personal').length, 1);
-    assert.equal(copiedFavorites.length, entries.length);
-    assert.ok(copiedFavorites.every(item => item.scope === 'project' &&
+    assert.equal(originalFavorites.filter(item => item.scope === 'personal').length, 2);
+    assert.equal(copiedFavorites.length, entries.length + 1);
+    assert.ok(copiedFavorites.every(item => item.scope === 'project'));
+    const copiedFolder = copiedFavorites.find(item => item.target.kind === 'database_folder');
+    assert.equal(copiedFolder.target.folder_id, child.id);
+    assert.notEqual(copiedFolder.target.folder_id, folderId);
+    assert.ok(copiedFavorites.filter(item => item !== copiedFolder).every(item =>
       copy.placements.some(placement => placement.engine === item.target.kind && placement.profile_id === item.target.profile_id)));
+    await assert.rejects(command('set_workspace_favorite', { projectId: duplicate.id, scope: 'project', present: true,
+      target: { kind: 'database_folder', folder_id: folderId } }), /즐겨찾기 대상 폴더/);
     const mongodb = entries.find(entry => entry.engine === 'mongodb');
     const pin = (destination, kind) => command('set_workspace_favorite', { projectId: destination,
       scope: 'personal', present: true, target: { kind, profile_id: mongodb.id } });
@@ -165,6 +197,10 @@ async function verify(page) {
   await removal.getByRole('button', name('폴더 삭제')).click();
   await removal.waitFor({ state: 'detached' });
   await button('운영 폴더').waitFor({ state: 'detached' });
+  await favoriteFolder('프로젝트', '서버 점검').waitFor({ state: 'detached' });
+  const remaining = await invoke('list_workspace_favorites', { projectId });
+  assert.equal(remaining.filter(item => item.target.kind === 'database_folder').length, 1);
+  assert.equal(remaining.find(item => item.target.kind === 'database_folder').scope, 'personal');
   assert.equal((await state()).placements.length, 0);
   for (const entry of entries) await button(entry.label).waitFor();
   assert.equal(await button('데이터베이스 연결 목록').getAttribute('aria-description'), `연결 ${entries.length}개`);
@@ -177,7 +213,7 @@ async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   try {
     await verify(browser.contexts()[0].pages()[0]);
-    console.log('Windows database folders and favorites passed for all database engines: mixed folders, search, scope, profile selection, restart, project copy, and safe cleanup.');
+    console.log('Windows database folders and favorites passed: all profile types, keyboard reveal of a nested folder, search, scope, rename and move, restart, project copy, and safe cleanup.');
   } finally {
     await browser.close();
   }
