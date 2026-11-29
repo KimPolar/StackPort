@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
+import { BackupBatchTemplateDialog, type BackupBatchTemplate } from "./BackupBatchTemplateDialog";
 
 type Plan = {
   profile_id: string; revision: number; project_name: string; profile_name: string;
@@ -30,6 +31,10 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
+  const [formNotice, setFormNotice] = useState("");
+  const [templateLibrary, setTemplateLibrary] = useState(false);
+  const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
+  const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [page, setPage] = useState<Page | null>(null);
@@ -40,6 +45,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const before = cursors.at(-1) ?? null;
   const reviewed = selection.flatMap(id => plans?.find(plan => plan.profile_id === id) ?? []);
   const production = reviewed.some(plan => plan.environment === "PROD");
+  const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
   const detailPending = detail?.id !== selectedId || detail.status === "running";
 
   useEffect(() => {
@@ -77,14 +83,48 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     return () => { active = false; window.clearInterval(timer); };
   }, [selectedId, refresh, detailPending]);
 
-  async function prepare() {
+  async function prepare(loaded: BackupBatchTemplate | null = null) {
     setCreating(true);
     setFormError("");
+    setFormNotice("");
     setPlans(null);
+    setTemplate(loaded);
+    setUnavailablePlans([]);
     setSelection([]);
     setConfirmation("");
-    try { setPlans(await invoke<Plan[]>("list_batch_backup_plans")); }
+    setName(loaded?.definition.name ?? "");
+    try {
+      const current = await invoke<Plan[]>("list_batch_backup_plans");
+      if (loaded) {
+        const ready = new Map(current.filter(plan => !plan.requires_review).map(plan => [plan.profile_id, plan.revision]));
+        const valid = loaded.definition.items.filter(plan => ready.get(plan.profile_id) === plan.revision);
+        setSelection(valid.map(plan => plan.profile_id));
+        setUnavailablePlans(loaded.definition.items.filter(plan => ready.get(plan.profile_id) !== plan.revision)
+          .map(plan => `${plan.project_name} / ${plan.profile_name}`));
+      }
+      setPlans(current);
+    }
     catch (cause) { setFormError(String(cause)); }
+  }
+
+  function batchInput() {
+    return { name, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision })) };
+  }
+
+  async function saveTemplate() {
+    if (submitting || !name.trim() || reviewed.length < 2) return;
+    setSubmitting(true);
+    setFormError("");
+    setFormNotice("");
+    try {
+      const saved = await invoke<BackupBatchTemplate>("save_backup_batch_template", {
+        previous: template ? [template.id, template.current_revision] : null, input: batchInput(),
+      });
+      setTemplate(saved);
+      setUnavailablePlans([]);
+      setFormNotice(`템플릿 저장 완료 · v${saved.revision}`);
+    } catch (cause) { setFormError(String(cause)); }
+    finally { setSubmitting(false); }
   }
 
   function select(id: string) {
@@ -96,7 +136,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || reviewed.length < 2 || (production && confirmation !== "PROD")) return;
+    if (submitting || reviewed.length < 2 || needsTemplateReview || (production && confirmation !== "PROD")) return;
     setSubmitting(true);
     setFormError("");
     onFileBusy(true);
@@ -108,7 +148,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     });
     try {
       const result = await invoke<Batch>("run_backup_batch", {
-        input: { name, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision })) },
+        input: batchInput(),
         confirmation, progress,
       });
       setSelectedId(result.id);
@@ -138,9 +178,14 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     <div className="backup-batch-toolbar">
       <button type="button" className="secondary small" onClick={onBack}>백업 실행 기록</button>
       <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>새 배치</button>
+      <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(true)}>배치 템플릿</button>
     </div>
     {formError && <p className="form-error" role="alert">{formError}</p>}
     {creating && <form className="backup-batch-form" aria-label="새 백업 배치" onSubmit={event => void run(event)}>
+      {template && <p className="form-note">{template.definition.name} · 템플릿 v{template.revision}{template.reviewed ? "" : " · 검토 대기"}</p>}
+      {unavailablePlans.length > 0 && <p className="form-note">계획이 바뀌거나 찾을 수 없는 항목을 다시 선택하세요. {unavailablePlans.join(", ")}</p>}
+      {template?.reviewed === false && <p className="form-note">계획을 확인한 뒤 새 버전으로 저장하면 실행할 수 있습니다.</p>}
+      {formNotice && <p className="form-note" role="status">{formNotice}</p>}
       <label className="field">배치 이름<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
@@ -165,7 +210,9 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       </fieldset>
       {production && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <div className="backup-batch-toolbar">
-        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2}
+          onClick={() => void saveTemplate()}>{template ? "새 버전 저장" : "템플릿으로 저장"}</button>
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setCreating(false); setFormError(""); }}>닫기</button>
         <span className="form-note">{reviewed.length}개 선택</span>
       </div>
@@ -206,5 +253,9 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         </li>)}
       </ol>
     </section>}
+    {templateLibrary && <BackupBatchTemplateDialog onClose={() => setTemplateLibrary(false)} onApply={loaded => {
+      setTemplateLibrary(false);
+      void prepare(loaded);
+    }} />}
   </section>;
 }

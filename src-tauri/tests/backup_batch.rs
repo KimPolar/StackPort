@@ -12,13 +12,125 @@ use std::{
 const WAIT: Duration = Duration::from_secs(15);
 
 fn cli(root: &Path, args: &[&str]) -> Command {
+    backup_command(root, "batch", args)
+}
+
+fn backup_command(root: &Path, group: &str, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_stackport-cli"));
     command
         .arg("--data-dir")
         .arg(root)
-        .args(["backup", "batch"])
+        .args(["backup", group])
         .args(args);
     command
+}
+
+#[test]
+fn batch_templates_keep_version_history_and_require_local_review_after_import() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let store = Store::open(root.join("workspace.sqlite")).unwrap();
+    let (first, _, first_output) = plan(root, &store, "운영 원본", "PROD");
+    let (second, _, second_output) = plan(root, &store, "개발 원본", "DEV");
+    let file = root.join("배치 입력.json");
+    let write_input = |name: &str, heads: [(&Profile, i64); 2]| {
+        let value = json!({ "name": name, "items": heads.map(|(profile, revision)| json!({ "profile_id": profile.id, "revision": revision })) });
+        fs::write(&file, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    let template = |args: &[&str]| backup_command(root, "template", args).output().unwrap();
+    let run = |args: &[&str]| result(template(args), 0);
+    let manifest = file.to_str().unwrap();
+    write_input("업무 백업", [(&first, 1), (&second, 1)]);
+    let v1 = run(&["save", "--file", manifest]);
+    let id = v1["id"].as_str().unwrap();
+    assert_eq!(v1["revision"], 1);
+    assert_eq!(v1["reviewed"], true);
+    assert_eq!(v1["definition"]["items"][0]["environment"], "PROD");
+    write_input("다시 검토한 업무 백업", [(&second, 1), (&first, 1)]);
+    let v2 = run(&["update", id, "--revision", "1", "--file", manifest]);
+    assert_eq!(v2["revision"], 2);
+    assert_eq!(
+        template(&["update", id, "--revision", "1", "--file", manifest])
+            .status
+            .code(),
+        Some(1)
+    );
+    let history = run(&["history", id]);
+    assert_eq!(history[0]["revision"], 2);
+    assert_eq!(history[1]["name"], "업무 백업");
+    assert_eq!(
+        run(&["show", id, "--revision", "1"])["definition"],
+        v1["definition"]
+    );
+    let copy = run(&[
+        "duplicate",
+        id,
+        "--revision",
+        "1",
+        "--name",
+        "업무 백업 사본",
+    ]);
+    assert_ne!(copy["id"], v1["id"]);
+    assert_eq!(copy["revision"], 1);
+    assert_eq!(copy["definition"]["items"], v1["definition"]["items"]);
+
+    let portable = root.join("템플릿 설정.json");
+    let stdout = template(&["export", id, "--revision", "2"]);
+    assert!(stdout.status.success());
+    let exported: Value = serde_json::from_slice(&stdout.stdout).unwrap();
+    assert_eq!(exported["format_version"], 1);
+    assert_eq!(exported["items"][0]["profile_id"], second.id);
+    run(&[
+        "export",
+        id,
+        "--revision",
+        "2",
+        "--output",
+        portable.to_str().unwrap(),
+    ]);
+    let disk = fs::read(&portable).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&disk).unwrap(), exported);
+    assert!(store
+        .export_backup_batch_template_file(id, 2, portable.to_str().unwrap())
+        .is_err());
+    assert_eq!(fs::read(&portable).unwrap(), disk);
+    let imported = run(&["import", "--file", portable.to_str().unwrap()]);
+    let imported_id = imported["id"].as_str().unwrap();
+    assert_eq!(imported["reviewed"], false);
+    assert_eq!(
+        template(&["run", imported_id, "--revision", "1", "--confirm", "PROD"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(fs::read_dir(&first_output).unwrap().count(), 0);
+
+    let changed: BackupPlanWrite = serde_json::from_value(json!({
+        "revision": 1, "directory": first_output, "prefix": "reviewed-change", "retention_days": 7,
+    }))
+    .unwrap();
+    store.save_sqlite_backup_plan(&first.id, changed).unwrap();
+    assert_eq!(
+        template(&["run", id, "--revision", "2", "--confirm", "PROD"])
+            .status
+            .code(),
+        Some(1)
+    );
+    write_input("가져온 구성 검토", [(&second, 1), (&first, 2)]);
+    let reviewed = run(&["update", imported_id, "--revision", "1", "--file", manifest]);
+    assert_eq!(reviewed["reviewed"], true);
+    assert_eq!(
+        template(&["run", imported_id, "--revision", "2"])
+            .status
+            .code(),
+        Some(1)
+    );
+    let batch = run(&["run", imported_id, "--revision", "2", "--confirm", "PROD"]);
+    assert_eq!(batch["status"], "succeeded");
+    assert_eq!(batch["items"][0]["profile_id"], second.id);
+    assert_eq!(batch["items"][1]["plan_revision"], 2);
+    assert_eq!(fs::read_dir(first_output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(second_output).unwrap().count(), 1);
 }
 
 fn result(output: Output, code: i32) -> Value {

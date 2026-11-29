@@ -31,6 +31,19 @@ const USAGE: &str = "StackPort CLI\n\
       batch list [--before ROWID]             배치 실행 기록 조회\n\
       batch status BATCH_ID                   항목별 입력과 결과 조회\n\
       batch cancel BATCH_ID                   배치 중단 요청\n\
+      template list                           저장된 배치 템플릿 목록\n\
+      template save --file FILE               배치 입력 JSON을 템플릿으로 저장\n\
+      template update ID --revision N --file FILE\n\
+                                             검토한 구성으로 새 버전 저장\n\
+      template show ID [--revision N]         구성 조회\n\
+      template history ID                     버전 이력 조회\n\
+      template duplicate ID --revision N --name NAME\n\
+                                             지정한 버전 복제\n\
+      template export ID --revision N [--output FILE]\n\
+                                             가져오기용 JSON 출력 또는 저장\n\
+      template import --file FILE             내보낸 JSON을 검토 대기로 가져오기\n\
+      template run ID --revision N [--confirm PROD]\n\
+                                             검토된 템플릿 실행\n\
       serve --port PORT                      승인된 로컬 HTTP 백업 API 시작\n\
       token issue PROJECT_ID --scopes read,start,cancel --expires-in SECONDS\n\
                                              프로젝트 토큰 발급\n\
@@ -72,6 +85,36 @@ enum Command {
     ListBatches(Option<i64>),
     BatchStatus(String),
     CancelBatch(String),
+    Template(TemplateCommand),
+}
+
+enum TemplateCommand {
+    List,
+    Save {
+        previous: Option<(String, i64)>,
+        file: PathBuf,
+    },
+    Read {
+        id: String,
+        revision: Option<i64>,
+    },
+    History(String),
+    Duplicate {
+        id: String,
+        revision: i64,
+        name: String,
+    },
+    Export {
+        id: String,
+        revision: i64,
+        destination: Option<PathBuf>,
+    },
+    Import(PathBuf),
+    Run {
+        id: String,
+        revision: i64,
+        production: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -174,6 +217,7 @@ fn parse(args: &[&str]) -> Result<Command> {
         ))),
         ["backup", "batch", "status", id] => Ok(Command::BatchStatus((*id).into())),
         ["backup", "batch", "cancel", id] => Ok(Command::CancelBatch((*id).into())),
+        ["backup", "template", arguments @ ..] => Ok(Command::Template(parse_template(arguments)?)),
         ["backup", "serve", "--port", port] => Ok(Command::Serve(
             port.parse()
                 .map_err(|_| "--port는 0~65535 사이의 정수입니다.")?,
@@ -194,16 +238,68 @@ fn parse(args: &[&str]) -> Result<Command> {
 }
 
 fn parse_run(id: &str, revision: &str, confirmation: &str) -> Result<Command> {
-    let revision = revision
+    Ok(Command::Run {
+        profile_id: id.into(),
+        revision: positive_revision(revision)?,
+        confirmation: confirmation.into(),
+    })
+}
+
+fn positive_revision(revision: &str) -> Result<i64> {
+    revision
         .parse::<i64>()
         .ok()
         .filter(|value| *value > 0)
-        .ok_or("--revision은 계획의 양의 정수 버전입니다.")?;
-    Ok(Command::Run {
-        profile_id: id.into(),
-        revision,
-        confirmation: confirmation.into(),
-    })
+        .ok_or_else(|| "--revision에 양의 정수 버전을 입력하세요.".into())
+}
+
+fn parse_template(arguments: &[&str]) -> Result<TemplateCommand> {
+    let command = match arguments {
+        ["list"] => TemplateCommand::List,
+        ["save", "--file", file] => TemplateCommand::Save {
+            previous: None,
+            file: (*file).into(),
+        },
+        ["update", id, "--revision", revision, "--file", file] => TemplateCommand::Save {
+            previous: Some(((*id).into(), positive_revision(revision)?)),
+            file: (*file).into(),
+        },
+        ["show", id] => TemplateCommand::Read {
+            id: (*id).into(),
+            revision: None,
+        },
+        ["show", id, "--revision", revision] => TemplateCommand::Read {
+            id: (*id).into(),
+            revision: Some(positive_revision(revision)?),
+        },
+        ["history", id] => TemplateCommand::History((*id).into()),
+        ["duplicate", id, "--revision", revision, "--name", name] => TemplateCommand::Duplicate {
+            id: (*id).into(),
+            revision: positive_revision(revision)?,
+            name: (*name).into(),
+        },
+        ["export", id, "--revision", revision] => TemplateCommand::Export {
+            id: (*id).into(),
+            revision: positive_revision(revision)?,
+            destination: None,
+        },
+        ["export", id, "--revision", revision, "--output", file] => TemplateCommand::Export {
+            id: (*id).into(),
+            revision: positive_revision(revision)?,
+            destination: Some((*file).into()),
+        },
+        ["import", "--file", file] => TemplateCommand::Import((*file).into()),
+        ["run", id, "--revision", revision]
+        | ["run", id, "--revision", revision, "--confirm", "PROD"] => TemplateCommand::Run {
+            id: (*id).into(),
+            revision: positive_revision(revision)?,
+            production: arguments.len() == 6,
+        },
+        _ => {
+            return Err("템플릿 명령 인수를 확인하세요. --help에서 사용법을 볼 수 있습니다.".into())
+        }
+    };
+    Ok(command)
 }
 
 fn parse_history(mut options: &[&str]) -> Result<Command> {
@@ -294,6 +390,64 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             let requested = store.cancel_backup_batch(&id)?;
             json(&serde_json::json!({ "batch_id": id, "requested": requested }))?;
             return Ok(if requested { 0 } else { 3 });
+        }
+        Command::Template(command) => return execute_template(store, command),
+    }
+    Ok(0)
+}
+
+fn execute_template(store: &Store, command: TemplateCommand) -> Result<u8> {
+    match command {
+        TemplateCommand::List => json(&store.list_backup_batch_templates()?)?,
+        TemplateCommand::Save { previous, file } => {
+            let previous = previous
+                .as_ref()
+                .map(|(id, revision)| (id.as_str(), *revision));
+            json(&store.save_backup_batch_template(previous, read_batch_input(&file)?)?)?;
+        }
+        TemplateCommand::Read { id, revision } => {
+            json(&store.read_backup_batch_template(&id, revision)?)?
+        }
+        TemplateCommand::History(id) => json(&store.backup_batch_template_history(&id)?)?,
+        TemplateCommand::Duplicate { id, revision, name } => {
+            json(&store.duplicate_backup_batch_template(&id, revision, name)?)?
+        }
+        TemplateCommand::Export {
+            id,
+            revision,
+            destination,
+        } => {
+            if let Some(destination) = destination {
+                let destination =
+                    std::path::absolute(destination).map_err(|error| error.to_string())?;
+                let path = destination
+                    .to_str()
+                    .ok_or("템플릿 저장 경로를 읽을 수 없습니다.")?;
+                store.export_backup_batch_template_file(&id, revision, path)?;
+                json(&serde_json::json!({ "path": path }))?;
+            } else {
+                json(
+                    &store
+                        .read_backup_batch_template(&id, Some(revision))?
+                        .definition,
+                )?;
+            }
+        }
+        TemplateCommand::Import(file) => json(&store.import_backup_batch_template_file(&file)?)?,
+        TemplateCommand::Run {
+            id,
+            revision,
+            production,
+        } => {
+            let run = store.run_backup_batch_template(
+                &id,
+                revision,
+                if production { "PROD" } else { "" },
+                None,
+                |_| {},
+            )?;
+            json(&run)?;
+            return Ok(u8::from(run.summary.status != "succeeded"));
         }
     }
     Ok(0)

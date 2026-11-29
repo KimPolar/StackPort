@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_STEPS: usize = 32;
+pub(super) const MAX_STEPS: usize = 32;
 const PAGE_SIZE: usize = 40;
 const ABANDONED: &str = "배치 실행 프로세스가 종료되었습니다. 작업 결과를 확인하세요.";
 const STOPPED: &str = "배치 중단 요청으로 시작하지 않았습니다.";
@@ -47,15 +47,15 @@ pub(super) const SCHEMA: &str = "
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupBatchInput {
-    name: String,
-    items: Vec<BackupBatchPlan>,
+    pub(super) name: String,
+    pub(super) items: Vec<BackupBatchPlan>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BackupBatchPlan {
-    profile_id: String,
-    revision: i64,
+pub(super) struct BackupBatchPlan {
+    pub(super) profile_id: String,
+    pub(super) revision: i64,
 }
 
 #[derive(Serialize)]

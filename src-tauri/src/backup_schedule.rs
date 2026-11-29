@@ -1,7 +1,8 @@
 use stackport_core::{
     backup_artifact::{RemovalPreview, RemovalResult},
     backup_schedule::{
-        AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
+        AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchTemplate, BackupBatchTemplateSummary,
+        BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
         MAX_CONCURRENT_BACKUPS,
     },
@@ -81,6 +82,57 @@ pub(crate) async fn run_backup_batch(app: AppHandle, store: State<'_, Store>, in
 pub(crate) async fn cancel_backup_batch(store: State<'_, Store>, id: String) -> Result<bool, String> {
     let store = store.inner().clone();
     super::worker(move || store.cancel_backup_batch(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_backup_batch_templates(store: State<'_, Store>) -> Result<Vec<BackupBatchTemplateSummary>, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.list_backup_batch_templates()).await
+}
+
+#[tauri::command]
+pub(crate) async fn backup_batch_template_history(store: State<'_, Store>, id: String) -> Result<Vec<BackupBatchTemplateSummary>, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.backup_batch_template_history(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_backup_batch_template(store: State<'_, Store>, id: String, revision: Option<i64>) -> Result<BackupBatchTemplate, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.read_backup_batch_template(&id, revision)).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_backup_batch_template(store: State<'_, Store>, previous: Option<(String, i64)>, input: BackupBatchInput) -> Result<BackupBatchTemplate, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.save_backup_batch_template(previous.as_ref().map(|(id, revision)| (id.as_str(), *revision)), input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn duplicate_backup_batch_template(store: State<'_, Store>, id: String, revision: i64, name: String) -> Result<BackupBatchTemplate, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.duplicate_backup_batch_template(&id, revision, name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn import_backup_batch_template(store: State<'_, Store>) -> Result<Option<BackupBatchTemplate>, String> {
+    let store = store.inner().clone();
+    super::worker(move || rfd::FileDialog::new().add_filter("JSON", &["json"])
+        .set_title("백업 배치 템플릿 가져오기").pick_file()
+        .map(|path| store.import_backup_batch_template_file(&path)).transpose()).await
+}
+
+#[tauri::command]
+pub(crate) async fn export_backup_batch_template(store: State<'_, Store>, id: String, revision: i64) -> Result<Option<String>, String> {
+    let store = store.inner().clone();
+    super::worker(move || {
+        let path = rfd::FileDialog::new().add_filter("JSON", &["json"])
+            .set_title("백업 배치 템플릿 내보내기").set_file_name("stackport-backup-batch-template.json").save_file();
+        let Some(path) = path else { return Ok(None); };
+        let path = path.to_string_lossy();
+        store.export_backup_batch_template_file(&id, revision, &path)?;
+        Ok(Some(path.into_owned()))
+    }).await
 }
 
 #[tauri::command]

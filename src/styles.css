@@ -696,6 +696,7 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-batch-plans li + li { border-top: 1px solid var(--divider); }
 .backup-batch-plans label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px; padding: 8px 10px; }
 .backup-batch-plans label :is(strong, .form-note) { display: block; overflow-wrap: anywhere; }
+.backup-template-items { max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
 .backup-history-entry { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .backup-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 12px; }
 .backup-history-row > div { flex: 1 1 180px; min-width: 0; }

@@ -665,6 +665,24 @@ CLI는 `backup plans`에서 확인한 `profile_id`와 `revision`을 UTF-8 JSON �
 
 `run`은 전체 결과를 JSON으로 출력합니다. 전체 성공은 종료 코드 `0`이며 부분 성공·실패·중단은 `1`입니다. 실행 중에는 다른 터미널에서 `list`로 확인한 ID를 `status`와 `cancel`에 전달할 수 있습니다. 이전 이력은 `list --before ROWID`에 이전 응답의 `next_before`를 사용해 조회합니다.
 
+### 백업 배치 템플릿
+
+새 배치에서 계획을 선택한 뒤 **템플릿으로 저장**을 누르면 순서와 계획 버전을 보존합니다. **배치 템플릿**에서 원하는 버전을 열고 배치에 불러오거나 복제할 수 있습니다. **새 버전 저장**은 기존 이력을 보존합니다. 다른 창에서 최신 버전이 바뀌면 다시 열어 검토해야 합니다.
+
+**JSON 내보내기**는 연결 ID·계획 버전·이름과 환경을 담은 파일을 저장합니다. **JSON 가져오기**는 검토 대기로 등록합니다. 작업 공간에 없는 연결 또는 버전이 달라진 계획은 다시 선택하고 새 버전으로 저장한 뒤 실행합니다. 승인 문구와 자격 증명은 파일에 포함하지 않습니다. 같은 이름의 파일이 있으면 새 경로를 사용합니다.
+
+```powershell
+$template = & $cli backup template save --file '.\backup-batch.json' | ConvertFrom-Json
+& $cli backup template history $template.id
+& $cli backup template duplicate $template.id --revision 1 --name '업무 시스템 백업 사본'
+& $cli backup template run $template.id --revision 1 --confirm PROD
+& $cli backup template export $template.id --revision 1 --output '.\backup-template.json'
+$imported = & $cli backup template import --file '.\backup-template.json' | ConvertFrom-Json
+& $cli backup template update $imported.id --revision 1 --file '.\backup-batch.json'
+```
+
+`update --revision`에는 편집을 시작할 때의 템플릿 버전을 전달합니다. 입력 JSON 안의 각 `revision`은 검토한 백업 계획의 버전입니다. `show`와 `history`에서 이전 버전을 조회할 수 있으며 `run`에 버전을 명시해 실행합니다.
+
 **계획 검증**은 저장 전 입력에서 예약 시각과 파일 이름·보존·재시도 설정을 검사합니다. 저장 폴더에 쓰는 데 사용한 임시 파일은 정리하며 원본 읽기와 여유 공간 확인 결과를 표시합니다. PostgreSQL은 저장된 Windows 자격 증명과 선택한 직접 TLS 또는 SSH 경유 TLS로 접속한 뒤 `pg_dump`와 `pg_restore` 버전을 확인합니다. MySQL·MariaDB는 시작 데이터베이스를 읽고 덤프 도구 버전을 확인합니다. 운영 연결에는 `PROD`를 입력합니다. PostgreSQL의 압축 아카이브 크기는 원본과 달라질 수 있어 원본보다 여유 공간이 작으면 확인 필요로 표시합니다. 검증 결과는 현재 입력과 연결 상태를 기준으로 하며 계획 저장과 실제 백업은 각각 실행합니다.
 
 **만료 파일** 목록에서 최근 40건보다 오래된 항목도 **더 보기**로 찾을 수 있습니다. Windows의 **만료 파일 삭제**는 보존 기간이 지난 백업 한 개의 경로·용량·지문을 미리 보여 줍니다. 확인은 5분 동안 한 번만 사용합니다. 삭제할 때 저장된 위치·파일 ID·크기·SHA-256을 다시 확인하고, 쓰기나 이름 변경이 겹치지 않도록 연 파일 핸들로 대상을 영구 삭제합니다. 변경되거나 교체된 파일, 링크, 복사한 작업 공간의 백업은 보존합니다. 삭제 결과와 시각을 실행 이력에 기록합니다. 앱이 파일 작업 도중 종료되면 완료 확인 필요로 표시합니다. 공용 감사 기록에는 백업 경로나 지문을 저장하지 않습니다. [Windows 파일 삭제 핸들](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info) · [Windows 파일 ID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)

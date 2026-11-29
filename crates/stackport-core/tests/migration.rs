@@ -3,7 +3,24 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 41;
+const CURRENT_WORKSPACE_VERSION: i64 = 42;
+
+#[test]
+fn v41_workspace_gains_batch_templates_and_retains_batch_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    Store::open(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE backup_batch_template_versions; DROP TABLE backup_batch_templates; PRAGMA user_version=41;").unwrap();
+    db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
+        VALUES ('existing-batch', ?1, '기존 배치', 'failed', 1, 2)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
+    drop(db);
+    let migrated = Store::open_existing(&path).unwrap();
+    assert!(migrated.list_backup_batch_templates().unwrap().is_empty());
+    let previous = serde_json::to_value(migrated.backup_batch_status("existing-batch").unwrap()).unwrap();
+    assert_eq!(previous["name"], "기존 배치");
+    assert_eq!(previous["status"], "failed");
+}
 
 #[test]
 fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {

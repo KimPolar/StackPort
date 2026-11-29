@@ -52,7 +52,10 @@ async function main() {
       await form.getByLabel('운영 환경 확인').fill('PROD');
       return submit;
     };
-    await (await prepare('두 계획 확인')).click();
+    const firstSubmit = await prepare('두 계획 확인');
+    await form.getByRole('button', { name: '템플릿으로 저장', exact: true }).click();
+    await form.getByText('템플릿 저장 완료 · v1', { exact: true }).waitFor();
+    await firstSubmit.click();
     await result.getByText('두 계획 확인', { exact: true }).waitFor();
     await result.getByText('성공', { exact: true }).waitFor();
     const completed = result.getByRole('listitem');
@@ -66,7 +69,29 @@ async function main() {
       finally { copy.close(); }
     }
 
-    const submit = await prepare('대기 항목 중단 확인');
+    const library = page.getByRole('dialog', { name: '백업 배치 템플릿' });
+    const openTemplate = async label => {
+      await view.getByRole('button', { name: '배치 템플릿', exact: true }).click();
+      await library.waitFor();
+      const picker = library.getByRole('combobox', { name: '템플릿', exact: true });
+      try { await picker.selectOption({ label }, { timeout: 10000 }); }
+      catch (error) { throw new Error(await library.ariaSnapshot(), { cause: error }); }
+      await library.getByRole('button', { name: '배치에 불러오기', exact: true }).waitFor();
+    };
+    await openTemplate('두 계획 확인 · v1 · 2개');
+    await library.getByRole('button', { name: '배치에 불러오기', exact: true }).click();
+    assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
+    await form.getByLabel('배치 이름').fill('대기 항목 중단 확인');
+    await form.getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await form.getByText('템플릿 저장 완료 · v2', { exact: true }).waitFor();
+    await openTemplate('대기 항목 중단 확인 · v2 · 2개');
+    await library.getByLabel('버전 이력').selectOption('1');
+    await library.getByRole('button', { name: '이 버전 복제', exact: true }).click();
+    await library.getByText('템플릿 사본을 저장했습니다.', { exact: true }).waitFor();
+    assert.match(await library.getByRole('combobox', { name: '템플릿', exact: true }).locator('option:checked').textContent(), /두 계획 확인 사본/);
+    await library.getByRole('button', { name: '닫기', exact: true }).click();
+    await form.getByLabel('운영 환경 확인').fill('PROD');
+    const submit = form.getByRole('button', { name: '배치 실행', exact: true });
     first.db.exec('BEGIN EXCLUSIVE;');
     try {
       await submit.click();
@@ -81,7 +106,7 @@ async function main() {
     assert.equal(fs.readdirSync(first.folder).length, 1);
     assert.equal(fs.readdirSync(second.folder).length, 1);
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch recorded both selected plans, displayed live status and skipped the pending plan on cancellation.');
+    console.log('Desktop backup batch saved and reused a template, preserved earlier versions, duplicated a selected version, and skipped the pending plan on cancellation.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();
