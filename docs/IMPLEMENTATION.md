@@ -587,6 +587,10 @@ SQLite의 **선택한 행 편집**은 현재 페이지의 2~100행에서 행당 
 
 SQLite 백업은 온라인 백업 API를 사용해 WAL을 포함한 일관된 스냅샷을 대상 폴더의 임시 파일에 만듭니다. 독립 파일로 전환한 뒤 `integrity_check`를 통과하면 동기화하고 기존 파일을 교체하지 않는 방식으로 저장합니다. 실패 시 최종 경로에 불완전한 파일을 게시하지 않습니다. 백업은 암호화되지 않으며 무결성 검사는 사용자가 별도 환경에서 수행하는 복원 테스트와 구분합니다.
 
+SQLite **SQL 편집기 → SQL 파일 실행**에서 선택한 SQLite 연결의 파일 경로와 실행할 UTF-8 `.sql`을 확인합니다. 파일을 나눠 읽으며 읽은 비율과 실행한 문장 수를 표시합니다. 일반 테이블·인덱스·뷰·트리거와 데이터 변경을 한 트랜잭션으로 실행하고, 문장과 앞선 주석의 합은 최대 32 MiB입니다. 다른 DB를 붙이는 `ATTACH`, 확장 로딩, 작업 공간 메타데이터 파일은 실행 대상에서 차단합니다. 운영 연결은 `PROD`를 확인합니다. [SQLite 트랜잭션](https://sqlite.org/lang_transaction.html) · [SQLite 문장 권한](https://sqlite.org/c3ref/set_authorizer.html)
+
+일반 SQL 파일은 외래 키를 커밋 시까지 검사합니다. 표준 `.dump` 경계 안에서 `PRAGMA foreign_keys=OFF`가 명시된 경우에는 참조 순서와 관계없이 읽고, 커밋 전에 전체 외래 키를 확인합니다. 오류나 중단으로 롤백을 확인하면 파일을 수정해 처음부터 다시 실행할 수 있습니다. SQL 본문과 파일 경로는 작업 기록에서 제외합니다. [SQLite 텍스트 덤프](https://sqlite.org/cli.html#converting_an_entire_database_to_a_text_file)
+
 Windows의 **백업 → 백업 계획**에서 SQLite 연결별 폴더, 파일 이름 규칙, 보존 기간과 첫 실행 시각을 저장합니다. 실행 간격은 분 단위로 지정합니다. 첫 실행 시각은 장치의 시간대에서 입력해 저장할 때 UTC로 변환합니다. **용량 확인**은 원본 페이지로 추정한 크기와 현재 계정에 허용된 공간을 보여 줍니다. 실행 직전에도 용량을 확인합니다. [Windows 디스크 여유 공간](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
 
 SQLite, PostgreSQL, MySQL·MariaDB 계획의 기본 파일 이름 규칙은 `{prefix}-{utc}`입니다. 글자·숫자·하이픈·밑줄에 `{prefix}` 접두어, `{utc}` UTC 시각, `{date}` UTC 날짜, `{time}` UTC 시각, `{engine}` DB 엔진, `{trigger}` 실행 방식을 조합할 수 있습니다. **이름 미리보기**에는 예시 작업 ID가 표시됩니다. 실제 파일에는 실행마다 고유 ID와 `.sqlite`, `.backup`, `.sql` 중 해당 확장자를 붙입니다. 이력과 보존 정리는 파일을 만들 때 기록한 경로를 사용합니다.
@@ -818,6 +822,7 @@ SQLite 복원은 독립된 백업의 경로·크기·SHA-256·사용자 버전·
 - `crates/stackport-core/tests/query_parameters.rs`: SQLite 슬롯 감지, 정밀한 값 바인딩, 실제 쿼리를 실행하지 않는 인덱스·정렬 계획, 쓰기 차단을 검사합니다.
 - `crates/stackport-core/tests/restore.rs`: 백업 복원 후 객체·행 수·체크섬 검증, 미리보기 이후 백업 변경, 기존 대상·저널 충돌과 작업 기록의 민감 정보 제외를 검사합니다.
 - `tests/desktop-smoke.cjs`: 독립된 테스트 앱과 실제 SQLite 파일에서 그리드 필터·정렬·페이지 이동, 조회 중단·재조회, 단일·다중 행의 셀 편집 미리보기와 적용, 뒤쪽 행의 동시 수정에 따른 일괄 롤백, 행 추가·삭제, 운영 환경 확인, 별도 파일 복원 후 원본 보존·재조회 및 작업 기록을 검사합니다.
+- `STACKPORT_SQLITE_FILE_ONLY=1`은 SQLite의 2 MiB 이상 텍스트 덤프, 트리거와 외래 키, 다른 DB 연결 차단, 진행률·중단·롤백·재실행을 검사합니다. 빈 테스트 SQLite 파일 경로를 `STACKPORT_TEST_DATABASE`에 지정합니다.
 - `tests/structured-preview.test.mjs`, `crates/stackport-core/tests/edit.rs`, `tests/desktop-smoke.cjs`: 탭 구분 입력의 따옴표·빈 셀·범위를 확인하고, SQLite의 제목 매핑, 큰 정수 보존과 중복 오류 시 전체 붙여넣기 롤백을 검사합니다.
 - `tests/appearance-smoke.cjs`: 격리된 Windows 앱에서 테마와 창 모양 전환, SQLite 목록 밀도 및 집중 모드, 분할 위치·탐색기 상태·SQL 초안·터미널 세션 유지, 재시작 후 설정 복원을 검사합니다. 첫 프로세스에서 `STACKPORT_THEME_PHASE=write`로 실행하고, 같은 WebView2 프로필을 사용해 앱을 다시 띄운 뒤 `STACKPORT_THEME_PHASE=read`로 실행합니다.
 - `tests/desktop-smoke.cjs`와 `tests/terminal-smoke.cjs`에서 도구의 키보드 전환, 다른 도구에서 탐색기 접기·펼치기와 SQLite 객체 열기, 전환 뒤 열린 터미널 유지 및 개수 표시를 확인합니다.

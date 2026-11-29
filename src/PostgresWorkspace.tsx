@@ -5,7 +5,7 @@ import { PostgresBackupDialog, type PostgresBackupReport, type PostgresBackupTar
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { displayFilePath } from "./fileBrowse";
 import { PostgresRestoreDialog, type PostgresRestoreReport } from "./PostgresRestoreDialog";
-import { PostgresSqlFileDialog } from "./PostgresSqlFileDialog";
+import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { PostgresEditDialog, PostgresGridEditDialog, type PostgresGridEditRow, type PostgresRowStamp } from "./PostgresEditDialog";
 import type { GridEditExitGuard } from "./Dialog";
 import type { ProfileAction } from "./profileActions";
@@ -244,7 +244,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
     {restoreFor && <PostgresRestoreDialog id={restoreFor} profile={profile} server={endpoint(host, port)} environment={environment}
       unavailable={activeId === restoreFor ? "" : loss || "PostgreSQL에 다시 연결한 뒤 복원하세요."} onBusy={onFileBusy}
       onClose={() => setRestoreFor(null)} onRestored={report => { setRestoreFor(null); setRestoreReport(report); }} />}
-    {sqlFileFor && <PostgresSqlFileDialog id={sqlFileFor} profile={profile} server={endpoint(host, port)} onBusy={onFileBusy}
+    {sqlFileFor && <SqlFileExecutionDialog target={{ engine: "postgres", id: sqlFileFor, profile, server: endpoint(host, port) }} onBusy={onFileBusy}
       unavailable={activeId === sqlFileFor ? "" : loss || "PostgreSQL에 다시 연결한 뒤 SQL 파일을 실행하세요."} onClose={() => setSqlFileFor(null)} />}
     {dialog && <ConnectDialog profile={profile} preferredRoute={preferredRoute} onOpenTunnels={onOpenTunnels} onClose={() => {
       setDialog(false);

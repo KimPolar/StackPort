@@ -126,6 +126,14 @@ impl Statement {
 }
 
 pub(crate) fn statement_ranges(sql: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    statements(sql).map(|(range, _)| range)
+}
+
+pub(crate) fn file_statement(sql: &str, eof: bool) -> Option<Range<usize>> {
+    statements(sql).next().and_then(|(range, terminated)| (terminated || eof).then_some(range))
+}
+
+fn statements(sql: &str) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
     let mut end = 0;
     std::iter::from_fn(move || {
         let mut start = None;
@@ -142,7 +150,7 @@ pub(crate) fn statement_ranges(sql: &str) -> impl Iterator<Item = Range<usize>> 
                         Trigger | TriggerAfterSemicolon => statement = TriggerAfterSemicolon,
                         _ => {
                             if let Some(start) = start {
-                                return Some(start..end);
+                                return Some((start..end, true));
                             }
                             statement = Start;
                         }
@@ -154,7 +162,7 @@ pub(crate) fn statement_ranges(sql: &str) -> impl Iterator<Item = Range<usize>> 
                 }
             }
         }
-        start.map(|start| start..end)
+        start.map(|start| (start..end, false))
     })
 }
 

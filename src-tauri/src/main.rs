@@ -445,6 +445,15 @@ async fn cancel_query(store: State<'_, Store>, token: String) -> Result<bool, St
 }
 
 #[tauri::command]
+async fn execute_sqlite_sql_file(
+    store: State<'_, Store>, token: String, input: stackport_core::SqliteSqlFileInput,
+    progress: Channel<stackport_core::SqliteSqlFileProgress>,
+) -> Result<stackport_core::SqliteSqlFileReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.execute_sqlite_sql_file(&token, input, |update| { let _ = progress.send(update); })).await
+}
+
+#[tauri::command]
 async fn run_query(
     store: State<'_, Store>,
     token: String,
@@ -3381,6 +3390,7 @@ fn main() {
             diagnose_sql,
             validate_sql_alias_rename,
             prepare_query,
+            execute_sqlite_sql_file,
             current_sql_statement,
             cancel_query,
             run_query,

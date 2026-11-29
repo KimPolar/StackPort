@@ -1,5 +1,8 @@
 //! Cancellable, bounded read-only SQLite queries.
 
+mod file;
+pub use file::{SqliteSqlFileInput, SqliteSqlFileProgress, SqliteSqlFileReport};
+
 use super::{
     db_error, display_value, insert_audit, open_schema_db, open_user_db,
     result_export::{ExportFile, ExportFormat},

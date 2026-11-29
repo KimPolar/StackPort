@@ -27,6 +27,7 @@ import { RowChangeDialog, RowChangeFields, type RowChangeRequest, type RowChange
 import { SqlParameterFields, type SqlParameter, type SqlParameterValue } from "./SqlParameterFields";
 import { SqliteQueryPlan, type QueryPlan } from "./SqliteQueryPlan";
 import { SqlFileDialog } from "./SqlFileDialog";
+import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import type { SqlTemplateDialect } from "./SqlTemplateLibrary";
 import {
   addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty, SqlTabStrip,
@@ -248,6 +249,7 @@ function App() {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [sqlTabSets, setSqlTabSets] = useState<Record<string, SqlTabSet>>({});
   const [sqlFileAction, setSqlFileAction] = useState<SqlFileAction | null>(null);
+  const [sqliteFileRun, setSQLiteFileRun] = useState<Profile | null>(null);
   const sqlFocusRequest = useRef<string | null>(null);
   useLayoutEffect(() => {
     const id = sqlFocusRequest.current;
@@ -1702,6 +1704,8 @@ function App() {
   const sqlEditorFooter = <>
     <div className="sql-file-actions">
       <button type="button" className="secondary small" onClick={() => openSqlFileDialog("open")}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
+      {profile && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={querying}
+        onClick={() => setSQLiteFileRun(profile)}>SQL 파일 실행</button>}
       <button type="button" className="secondary small" disabled={!sqlDraft} onClick={() => openSqlFileDialog("save")}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
       <button type="button" className="secondary small" onClick={openSqlTemplates}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
       <button type="button" className="secondary small" onClick={openSqlHistory}><History size={14} aria-hidden /> 최근 SQL</button>
@@ -2194,6 +2198,12 @@ function App() {
       document={sqlFileAction.mode === "save" ? sqlFileAction.draft.document : emptySqlDocument}
       onClose={() => setSqlFileAction(null)} onBusy={busy => { localFileBusy.current = busy; }}
       onDone={(document, path) => finishSqlFile(sqlFileAction, document, path)} />}
+    {sqliteFileRun && <SqlFileExecutionDialog target={{ engine: "sqlite", profile: sqliteFileRun }}
+      unavailable={sqliteWorkspace && profileId === sqliteFileRun.id ? "" : "SQLite 대상을 다시 선택하세요."}
+      onBusy={busy => { localFileBusy.current = busy; }} onClose={() => setSQLiteFileRun(null)}
+      onCommitted={() => {
+        if (profileId === sqliteFileRun.id) { setTableQueryResult(null); void refreshObjects(); }
+      }} />}
     {definition && definition.profileId === profile?.id && definition.tabId === sqlDraft?.id && <SqlDefinitionDialog
       source={definition.source} result={definition.result} onClose={() => setDefinition(null)} onReveal={range => {
         const editor = sqlEditor.current;
@@ -2413,6 +2423,7 @@ const auditOperationNames: Record<string, string> = {
   "sql_parameter_set.delete": "SQL 매개변수 세트 삭제",
   "workspace.copy": "작업 공간 데이터 복사",
   "sqlite_profile.create": "SQLite 연결 추가", "sqlite_profile.delete": "SQLite 연결 삭제", "sqlite.backup": "SQLite 백업", "sqlite.backup.delete": "만료된 SQLite 백업 삭제", "sqlite.cell.update": "SQLite 셀 변경",
+  "sqlite.sql.file": "SQLite SQL 파일 실행", "sqlite.sql.file.cancel": "SQLite SQL 파일 실행", "sqlite.sql.file.timeout": "SQLite SQL 파일 실행",
   "sqlite.row.insert": "SQLite 행 추가", "sqlite.row.delete": "SQLite 행 삭제",
   "sqlite.row.paste": "SQLite 행 붙여넣기",
   "sqlite.row.import": "SQLite 파일 가져오기",
@@ -2544,10 +2555,11 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
         const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
           event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.sql.file.cancel" || event.operation === "postgres.backup.schedule.cancel" || event.operation === "postgres.backup.sql.cancel" ||
-          event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
+          event.operation === "sqlite.sql.file.cancel" || event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
           event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
-        const timedOut = event.operation === "postgres.sql.file.timeout" || event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
+        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "postgres.sql.file.timeout" ||
+          event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
           event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
           event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";
         const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;

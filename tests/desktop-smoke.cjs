@@ -26,6 +26,11 @@ async function main() {
   if (!page) throw new Error('No WebView2 page found.');
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  if (process.env.STACKPORT_SQLITE_FILE_ONLY === '1') {
+    try { await verifySqliteFileExecution(page, errors); }
+    finally { await browser.close(); }
+    return;
+  }
 
   if (process.env.STACKPORT_EXPECT_PROJECT) {
     await page.getByRole('option', { name: process.env.STACKPORT_EXPECT_PROJECT, exact: true }).waitFor({ state: 'attached' });
@@ -1132,6 +1137,141 @@ async function main() {
   if (errors.length) throw new Error(`Page errors: ${errors.join('\n')}`);
   console.log('SQLite browsing, cancellation, editing, CSV/JSON/XML import, restore, audit, project lifecycle and workspace copy passed.');
   await browser.close();
+}
+
+async function verifySqliteFileExecution(page, errors) {
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  mutateFixture('CREATE TABLE baseline(id INTEGER PRIMARY KEY, value TEXT)');
+  const dir = path.dirname(database);
+  const file = path.join(dir, 'SQLite 내보낸 파일.sql');
+  const donor = path.join(dir, 'dump-donor.sqlite');
+  const script = [
+    'import sqlite3,sys',
+    'db=sqlite3.connect(sys.argv[1])',
+    'db.executescript("CREATE TABLE z_parents(id INTEGER PRIMARY KEY, note TEXT); CREATE TABLE a_children(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES z_parents(id)); CREATE TRIGGER copy_action AFTER INSERT ON z_parents BEGIN UPDATE z_parents SET note=NEW.note || \';done\' WHERE id=NEW.id; END; INSERT INTO a_children VALUES(1, 7);")',
+    'db.execute("INSERT INTO z_parents (id,note) VALUES (7,?)", ("한글"*400000,))',
+    'db.commit()',
+    'with open(sys.argv[2],"w",encoding="utf-8-sig",newline="") as f:',
+    '  f.write("PRAGMA foreign_keys=OFF;\\r\\n")',
+    '  for line in db.iterdump(): f.write(line+"\\r\\n")',
+  ].join('\n');
+  execFileSync(python, ['-c', script, donor, file]);
+  assert.ok(fs.statSync(file).size > 2 * 1024 * 1024);
+  const dump = fs.readFileSync(file, 'utf8');
+  const children = dump.indexOf('INSERT INTO "a_children"');
+  assert.ok(children >= 0 && children < dump.indexOf('CREATE TABLE z_parents'));
+
+  const project = await command('create_project', { name: 'SQL 파일 검증' });
+  const profile = await command('create_sqlite_profile', { projectId: project.id, name: '파일 대상', path: database, environment: 'PROD' });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await page.getByRole('button', { name: '파일 대상 PROD', exact: true }).click();
+  const editor = page.getByRole('button', { name: 'SQL 편집기', exact: true });
+  await editor.waitFor();
+  if (await editor.getAttribute('aria-expanded') === 'false') await editor.click();
+  const launch = page.getByRole('button', { name: 'SQL 파일 실행', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'SQLite SQL 파일 실행', exact: true });
+  const approve = dialog.getByLabel('대상 데이터베이스와 신뢰할 수 있는 SQL 파일을 확인했습니다.', { exact: true });
+  const prod = dialog.getByLabel('운영 확인 문구 PROD');
+  const input = dialog.getByLabel('실행할 SQL 파일', { exact: true });
+  const execute = dialog.getByRole('button', { name: '파일 실행', exact: true });
+  const close = () => dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
+  async function submit() {
+    await input.fill(file);
+    assert.equal(await execute.isDisabled(), true);
+    await approve.check();
+    assert.equal(await execute.isDisabled(), true);
+    await prod.fill('PROD');
+    await execute.click();
+  }
+  async function waitSuccess() {
+    const success = dialog.getByText('SQL 파일 실행 완료', { exact: true });
+    const failure = dialog.getByRole('alert');
+    await success.or(failure).first().waitFor();
+    if (await failure.count()) assert.fail(await dialog.locator('form').innerText());
+  }
+  const rollback = () => dialog.getByText(/^SQLite에서 ROLLBACK을 확인했습니다/).waitFor();
+
+  await launch.click();
+  await submit();
+  await waitSuccess();
+  assert.equal(scalar('SELECT length(note) FROM z_parents WHERE id=7'), '800005');
+  assert.equal(scalar('SELECT parent FROM a_children WHERE id=1'), '7');
+  assert.equal(scalar("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='copy_action'"), '1');
+  await close();
+  await page.getByRole('button', { name: 'z_parents', exact: true }).waitFor();
+
+  fs.writeFileSync(file, "INSERT INTO baseline VALUES(1,'before error');\nINSERT INTO missing VALUES (2);\n");
+  await launch.click();
+  await submit();
+  await rollback();
+  await dialog.getByText(/2행.*missing/).waitFor();
+  assert.equal(scalar('SELECT count(*) FROM baseline'), '0');
+  await dialog.getByRole('button', { name: '다시 실행 검토', exact: true }).click();
+  assert.equal(await approve.isChecked(), false);
+  assert.equal(await prod.inputValue(), '');
+  fs.writeFileSync(file, "INSERT INTO baseline VALUES(1,'retry');");
+  await submit();
+  await waitSuccess();
+  assert.equal(scalar('SELECT value FROM baseline WHERE id=1'), 'retry');
+  await close();
+
+  const other = path.join(dir, 'blocked.sqlite').replaceAll("'", "''");
+  const attempts = [
+    ["INSERT INTO baseline VALUES(2,'before attach');\nATTACH DATABASE '" + other + "' AS other;", /허용한 문장/],
+    ["INSERT INTO baseline VALUES(2,'before commit');\nCOMMIT;", /허용한 문장/],
+    ["PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nINSERT INTO a_children VALUES (2, 999);\nCOMMIT;", /외래 키 검증/],
+    ["BEGIN TRANSACTION;\nINSERT INTO baseline VALUES(2,'before absent commit');", /BEGIN 및 COMMIT/],
+  ];
+  for (const [text, reason] of attempts) {
+    fs.writeFileSync(file, text);
+    await launch.click();
+    await submit();
+    await rollback();
+    await dialog.getByText(reason).waitFor();
+    assert.equal(scalar('SELECT count(*) FROM baseline'), '1');
+    await close();
+  }
+  assert.equal(fs.existsSync(other), false);
+  assert.equal(scalar('SELECT count(*) FROM a_children'), '1');
+
+  fs.writeFileSync(file, "INSERT INTO baseline VALUES(2,'stop');\nWITH RECURSIVE nums(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<1000000000) SELECT sum(x) FROM nums;");
+  await launch.click();
+  await submit();
+  await dialog.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
+  for (let attempt = 0; attempt < 100 && !fs.existsSync(database + '-journal'); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(fs.existsSync(database + '-journal'), true, 'The native write transaction should be open before cancellation.');
+  await dialog.getByRole('button', { name: '실행 중단', exact: true }).click();
+  await rollback();
+  assert.equal(scalar('SELECT count(*) FROM baseline'), '1');
+  await close();
+
+  const token = await command('prepare_query');
+  await assert.rejects(command('run_query', { token, profileId: profile.id, sql: "INSERT INTO baseline VALUES(2,'editor');", page: 0 }));
+  assert.equal(scalar('SELECT count(*) FROM baseline'), '1');
+
+  fs.writeFileSync(file, 'SELECT 1;');
+  const metadata = path.join(process.env.STACKPORT_DATA_DIR, 'workspace.sqlite');
+  const alias = path.join(dir, 'workspace-as-target.sqlite');
+  fs.linkSync(metadata, alias);
+  const guarded = await command('create_sqlite_profile', { projectId: project.id, name: '메타데이터 검증', path: alias, environment: 'DEV' });
+  const refused = await page.evaluate(async input => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const channel = ipc.transformCallback(() => {}, false);
+    try {
+      return await ipc.invoke('execute_sqlite_sql_file', { input, token: await ipc.invoke('prepare_query'), progress: `__CHANNEL__:${channel}` });
+    } finally { ipc.unregisterCallback(channel); }
+  }, { profile: guarded, path: file, confirmed: true, confirmation: '' });
+  assert.equal(refused.transaction, 'not_started');
+  assert.match(refused.error.message, /작업 공간 메타데이터/);
+  const { events } = await command('list_audit_events', { before: null });
+  assert.ok(events.some(event => event.operation === 'sqlite.sql.file' && event.outcome === 'succeeded'));
+  assert.ok(events.some(event => event.operation === 'sqlite.sql.file.cancel' && event.outcome === 'failed'));
+  assert.doesNotMatch(JSON.stringify(events), /SQLite 내보낸 파일|before attach|before absent commit/);
+  assert.deepEqual(errors, []);
+  console.log('SQLite large SQL dump, foreign-key order and validation, trigger, progress, cancellation, rollback and retry passed.');
 }
 
 async function verifyDatabaseExplorer(page) {

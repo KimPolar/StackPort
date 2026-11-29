@@ -51,6 +51,7 @@ pub use postgres::{PostgresArchiveSqlInput, PostgresArchiveSqlJobs, PostgresArch
 pub use postgres::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};
 pub use postgres::{PostgresRestorePreview, PostgresRestoreReport};
 pub use postgres::{PostgresSqlFileInput, PostgresSqlFileProgress, PostgresSqlFileReport};
+pub use query::{SqliteSqlFileInput, SqliteSqlFileProgress, SqliteSqlFileReport};
 pub use redis::{RedisKeyPage, RedisManager, RedisPassword, RedisProfile, RedisScanInput, RedisServerSnapshot, RedisSessionInfo, RedisSettings, RedisValueInput, RedisValuePage};
 pub use redis::{RedisAuthentication, RedisCredentialStatus};
 pub use redis::{RedisEditInput, RedisEditPreview, RedisEditReport, RedisEditStatus, RedisKeyDeletePreview};

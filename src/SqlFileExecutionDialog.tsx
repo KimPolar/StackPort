@@ -2,11 +2,15 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
 import { Dialog } from "./Dialog";
+import { displayFilePath } from "./fileBrowse";
 import type { PostgresProfile } from "./PostgresWorkspace";
 
 type Progress = { phase: "running" | "committing" | "rolling_back"; bytes_read: string; total_bytes: string; statements: number; line: number };
 type Report = { status: "succeeded" | "failed" | "cancelled" | "timed_out"; transaction: "not_started" | "committed" | "rolled_back" | "unknown";
-  statements: number; error: { line: number | null; sql_state: string | null; message: string } | null; audit_warning: boolean };
+  statements: number; error: { line: number | null; sql_state?: string | null; message: string } | null; audit_warning: boolean };
+type Target = { engine: "postgres"; id: string; profile: PostgresProfile; server: string }
+  | { engine: "sqlite"; profile: { id: string; project_id: string; name: string; path: string; environment: string } };
+type Job = { token: string | null; cancelRequested: boolean };
 const numbers = new Intl.NumberFormat("ko-KR");
 const count = (value: number) => `${numbers.format(value)}개 문장 처리`;
 const labels: Record<Report["status"], string> = { succeeded: "SQL 파일 실행 완료", failed: "SQL 파일 실행 실패", cancelled: "SQL 파일 실행 중단", timed_out: "SQL 파일 실행 시간 초과" };
@@ -17,9 +21,9 @@ const finished: Record<Report["transaction"], string> = {
   unknown: "트랜잭션 결과를 확인하지 못했습니다. 대상 데이터를 확인하세요.",
 };
 
-export function PostgresSqlFileDialog({ id, profile, server, unavailable, onBusy, onClose }: {
-  id: string; profile: PostgresProfile; server: string; unavailable: string;
-  onBusy: (busy: boolean) => void; onClose: () => void;
+export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, onCommitted }: {
+  target: Target; unavailable: string;
+  onBusy: (busy: boolean) => void; onClose: () => void; onCommitted?: () => void;
 }) {
   const pathId = useId();
   const [path, setPath] = useState("");
@@ -31,9 +35,11 @@ export function PostgresSqlFileDialog({ id, profile, server, unavailable, onBusy
   const [progress, setProgress] = useState<Progress | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
-  const request = useRef<string | null>(null);
-  const credentials = useDatabaseCredentials("postgres", profile);
-  const production = profile.settings.environment === "PROD";
+  const request = useRef<Job | null>(null);
+  const postgres = target.engine === "postgres" ? target : null;
+  const credentials = useDatabaseCredentials("postgres", postgres?.profile ?? null);
+  const { name, environment } = target.engine === "postgres" ? target.profile.settings : target.profile;
+  const production = environment === "PROD";
   const locked = busy || picking;
   const canRun = !locked && !unavailable && !credentials.clearing && path.trim() && confirmed && (!production || confirmation === "PROD");
   const retryable = report?.transaction === "not_started" || report?.transaction === "rolled_back";
@@ -54,59 +60,77 @@ export function PostgresSqlFileDialog({ id, profile, server, unavailable, onBusy
   async function run(event: FormEvent) {
     event.preventDefault();
     if (!canRun || request.current || report) return;
-    const token = crypto.randomUUID();
+    const job: Job = { token: null, cancelRequested: false };
     const updates = new Channel<Progress>();
-    updates.onmessage = value => { if (request.current === token) setProgress(value); };
-    request.current = token;
+    updates.onmessage = value => { if (request.current === job) setProgress(value); };
+    request.current = job;
     setBusy(true); setError(""); setProgress(null); onBusy(true);
     try {
-      const { password, useSavedPassword } = credentials.take();
-      setReport(await invoke<Report>("execute_postgres_sql_file", {
-        id, request: token, password, useSavedPassword, progress: updates, input: { path: path.trim(), confirmed, confirmation },
-      }));
+      const token = target.engine === "sqlite" ? await invoke<string>("prepare_query") : crypto.randomUUID();
+      job.token = token;
+      if (job.cancelRequested) await cancelToken(token);
+      const input = { path: path.trim(), confirmed, confirmation };
+      let result: Report;
+      if (target.engine === "postgres") {
+        const { password, useSavedPassword } = credentials.take();
+        result = await invoke("execute_postgres_sql_file", { id: target.id, request: token, password, useSavedPassword, progress: updates, input });
+      } else {
+        result = await invoke("execute_sqlite_sql_file", { token, progress: updates, input: { ...input, profile: target.profile } });
+      }
+      setReport(result);
+      if (result.transaction === "committed") onCommitted?.();
     } catch (reason) { setError(String(reason)); }
     finally { request.current = null; setBusy(false); setCancelling(false); onBusy(false); }
   }
 
   async function cancel() {
-    if (!request.current || cancelling || (progress && progress.phase !== "running")) return;
+    const job = request.current;
+    if (!job || job.cancelRequested || (progress && progress.phase !== "running")) return;
+    job.cancelRequested = true;
     setCancelling(true);
     try {
-      if (!await invoke<boolean>("cancel_postgres_sql", { id, request: request.current })) setCancelling(false);
-    } catch (reason) { setError(String(reason)); setCancelling(false); }
+      if (job.token && !await cancelToken(job.token)) { job.cancelRequested = false; setCancelling(false); }
+    } catch (reason) { job.cancelRequested = false; setError(String(reason)); setCancelling(false); }
+  }
+
+  function cancelToken(token: string) {
+    return postgres ? invoke<boolean>("cancel_postgres_sql", { id: postgres.id, request: token }) : invoke<boolean>("cancel_query", { token });
   }
 
   function reviewRetry() {
     setReport(null); setProgress(null); setError(""); setConfirmed(false); setConfirmation("");
   }
 
-  return <Dialog title="PostgreSQL SQL 파일 실행" busy={locked} onClose={onClose}>
-    <form onSubmit={run} aria-busy={busy}>
-      <p className="confirm-copy"><strong>{profile.settings.name} · {profile.settings.environment}</strong><br />{server} / {profile.settings.database}</p>
+  return <Dialog title={`${postgres ? "PostgreSQL" : "SQLite"} SQL 파일 실행`} busy={locked} onClose={onClose}>
+    <form onSubmit={run}>
+      <p className="confirm-copy"><strong>{name} · {environment}</strong><br />{target.engine === "postgres"
+        ? `${target.server} / ${target.profile.settings.database}` : displayFilePath(target.profile.path)}</p>
       {!report ? <>
         <div className="field"><label htmlFor={pathId}>실행할 SQL 파일</label><span className="file-input">
           <input id={pathId} autoFocus required disabled={locked} value={path} placeholder="UTF-8 .sql 파일의 절대 경로"
             onChange={event => changePath(event.target.value)} />
           <button type="button" className="secondary" disabled={locked} onClick={() => void choosePath()}>파일 선택</button>
         </span></div>
-        <p className="form-note">파일을 디스크에서 읽어 한 트랜잭션으로 실행합니다. PostgreSQL 덤프의 텍스트 COPY 데이터도 읽습니다. 재실행 전에는 시퀀스 값처럼 롤백의 영향을 받지 않는 값도 확인하세요.</p>
-        <DatabasePasswordField credentials={credentials} disabled={locked || Boolean(unavailable)} />
+        <p className="form-note">파일을 디스크에서 읽어 한 트랜잭션으로 실행합니다. {postgres
+          ? "PostgreSQL 덤프의 텍스트 COPY 데이터도 읽습니다. 재실행 전에는 시퀀스 값처럼 롤백의 영향을 받지 않는 값도 확인하세요."
+          : "선택한 SQLite 파일에 스키마와 데이터 변경을 적용합니다."}</p>
+        {postgres && <DatabasePasswordField credentials={credentials} disabled={locked || Boolean(unavailable)} />}
         {production && <label className="field">운영 확인 문구 PROD<input required autoComplete="off" disabled={locked}
           value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
         <label className="files-check"><input type="checkbox" required checked={confirmed} disabled={locked}
           onChange={event => setConfirmed(event.target.checked)} /> 대상 데이터베이스와 신뢰할 수 있는 SQL 파일을 확인했습니다.</label>
       </> : <>
         <p role={report.status === "failed" ? "alert" : "status"}><strong>{labels[report.status]}</strong> · {count(report.statements)}</p>
-        <p className="form-note">{finished[report.transaction]}</p>
+        <p className="form-note">{postgres ? finished[report.transaction] : finished[report.transaction].replace(/^서버에서/, "SQLite에서")}</p>
         {report.error && <p className="form-error">{report.error.line !== null && `${report.error.line}행 · `}
           {report.error.sql_state && `SQLSTATE ${report.error.sql_state} · `}{report.error.message}</p>}
         {report.audit_warning && <p className="form-note" role="status">실행 결과를 작업 기록에 남기지 못했습니다.</p>}
       </>}
       {busy && <>
         <progress aria-label="SQL 파일 읽기 진행률" max={100} value={progress ? percentage : undefined} />
-        <p className="form-note" role="status">{progress?.phase === "committing" ? "서버의 COMMIT 확인 중…"
-          : progress?.phase === "rolling_back" ? "서버의 ROLLBACK 확인 중…" : cancelling ? "실행 중단 요청 중…"
-          : progress ? `${percentage}% 읽음 · ${count(progress.statements)} · ${progress.line}행` : "실행용 PostgreSQL 연결을 준비하는 중…"}</p>
+        <p className="form-note" role="status">{progress?.phase === "committing" ? "COMMIT 확인 중…"
+          : progress?.phase === "rolling_back" ? "ROLLBACK 확인 중…" : cancelling ? "실행 중단 요청 중…"
+          : progress ? `${percentage}% 읽음 · ${count(progress.statements)} · ${progress.line}행` : "SQL 파일 실행을 준비하는 중…"}</p>
       </>}
       {(error || unavailable) && <p className="form-error" role="alert">{error || unavailable}</p>}
       <div className="dialog-actions">
