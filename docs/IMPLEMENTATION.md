@@ -340,6 +340,10 @@ Windows의 PostgreSQL 설치 폴더에서 서버 주 버전 이상인 같은 버
 
 압축 `.backup` 파일은 지정 폴더의 임시 파일에 생성합니다. `pg_restore`로 아카이브를 SQL로 읽고 SHA-256을 계산한 경우에만 새 이름으로 게시합니다. 연결이 끊기거나 작업을 취소하거나 30분을 넘기면 도구 실행을 중단합니다. 화면의 **아카이브 검사 통과**는 아카이브를 읽어 SQL로 변환한 결과입니다. [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html)
 
+**작업 기록 → 백업 실행**에서 성공한 PostgreSQL 기록의 **SQL로 변환**을 누르거나 **PostgreSQL 백업 SQL 변환**에서 별도 커스텀 아카이브를 선택합니다. 구조와 데이터, 구조만, 데이터만 중 변환 범위를 지정합니다. 설치된 `pg_restore`로 로컬에서 `psql`용 `.sql`을 생성합니다. 변환은 DB 연결 없이 진행하며, 이력에서 선택한 파일은 기록의 SHA-256과 먼저 대조합니다. 스크립트에는 선택 범위의 원래 소유자와 권한 명령도 포함될 수 있습니다. [pg_restore 옵션](https://www.postgresql.org/docs/18/app-pgrestore.html)
+
+생성한 바이트 수를 표시하며 저장을 시작하기 전까지 변환을 중단할 수 있습니다. 동일 폴더의 임시 파일에 SQL을 작성한 뒤 새 이름으로 저장하며, 기존 경로가 있으면 덮어쓰기 없이 실패합니다. 결과에서 원본과 SQL 파일의 SHA-256 및 사용한 도구 버전을 확인합니다.
+
 연결 화면의 **백업 복원**에서 `pg_dump` 커스텀 아카이브와 현재 서버에 새로 만들 DB 이름을 지정합니다. 미리보기는 현재 역할의 `CREATEDB` 권한, 이름 충돌과 서버 버전을 확인한 뒤 백업의 출처 DB, 도구 버전, 목차와 SHA-256을 표시합니다. 대상 서버 주 버전은 원본 서버와 덤프 도구의 주 버전 이상이어야 합니다. 미리보기 때 로컬 임시 사본을 만들어 복원에 사용하고, 5분이 지나거나 확인을 취소하면 사본을 닫습니다. 아카이브의 SQL은 현재 역할의 권한으로 실행되므로 출처 확인과 새 DB 이름을 입력해야 합니다. 운영 연결에서는 암호와 `PROD`도 다시 입력합니다. [pg_dump 버전 호환성](https://www.postgresql.org/docs/18/app-pgdump.html) · [pg_restore의 신뢰 경계](https://www.postgresql.org/docs/18/app-pgrestore.html)
 
 앱은 `template0`에서 고유한 이름의 임시 DB를 만들고 `PUBLIC`의 `CONNECT` 권한을 회수합니다. `pg_restore`가 객체와 데이터를 단일 트랜잭션으로 복원한 뒤에만 확인한 최종 이름을 부여합니다. 이때 PostgreSQL이 이름 충돌을 검사합니다. 복원 역할이 객체를 소유하고 대상의 권한과 기본 테이블스페이스를 사용합니다. 의존성 오류로 트랜잭션이 실패하면 롤백된 임시 DB의 이름을 알려 주며, 연결이 끊기거나 중단 요청과 커밋이 겹친 경우 대상 상태를 다시 확인하도록 안내합니다. 성공 후 TLS로 다시 연결해 사용자 테이블 수를 읽고, 작업 기록에 새 DB 이름과 결과를 남깁니다. Windows 테스트는 앱이 만든 백업을 새 DB에 복원하고 행 값·복합 외래 키·롤백을 확인합니다. 테스트 도구 경로는 `STACKPORT_POSTGRES_TOOLS_DIR`로 지정합니다. [CREATE DATABASE](https://www.postgresql.org/docs/18/sql-createdatabase.html) · [pg_restore 트랜잭션과 옵션](https://www.postgresql.org/docs/18/app-pgrestore.html)
@@ -1006,6 +1010,8 @@ node tests/postgres-smoke.cjs
 ```
 
 Windows 자격 증명 검사에서는 `STACKPORT_POSTGRES_CREDENTIAL_ONLY=1`, `STACKPORT_TEST_APP_EXE`에 격리 앱 실행 파일, `STACKPORT_POSTGRES_TOOLS_DIR`에 백업 도구 폴더를 지정합니다. 테스트용 암호만 저장해 별도 앱 프로세스에서 TLS 연결 및 모니터를 열고, 기존 앱에서 백업과 새 DB 복원을 수행한 뒤 저장 항목을 삭제합니다.
+
+`STACKPORT_POSTGRES_HISTORY_ONLY=1`과 `STACKPORT_POSTGRES_TOOLS_DIR`을 지정하면 백업 계획 검증, 이력에서 재실행, 서버 종료 후 SQL 변환을 검사합니다. 변환의 세 가지 범위, 파일과 이력 진입점, 원본·출력 지문, 기존 파일 보존 및 오류 시 임시 파일 정리를 확인합니다.
 
 `STACKPORT_MYSQL_PLAN_ONLY=1`로 계획 검증, 수동 및 자동 실행, SQL 파일 지문과 데이터 복원을 검사합니다.
 

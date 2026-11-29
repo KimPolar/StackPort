@@ -130,6 +130,11 @@ fn open_archive(source: &str) -> Result<File> {
         return Err("PostgreSQL 백업 파일의 절대 경로를 선택하세요.".into());
     }
     let mut file = File::open(path).map_err(|_| "백업 파일을 열 수 없습니다.")?;
+    check_archive_header(&mut file)?;
+    Ok(file)
+}
+
+pub(super) fn check_archive_header(file: &mut File) -> Result<()> {
     let mut magic = [0; 5];
     if !file.metadata().is_ok_and(|info| info.is_file())
         || file.read_exact(&mut magic).is_err()
@@ -139,7 +144,7 @@ fn open_archive(source: &str) -> Result<File> {
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|_| "백업 파일을 읽을 수 없습니다.")?;
-    Ok(file)
+    Ok(())
 }
 
 fn archive_toc(

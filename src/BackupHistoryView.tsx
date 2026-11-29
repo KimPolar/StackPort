@@ -8,6 +8,7 @@ import {
 import type { MysqlProfile } from "./MysqlProfileDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
+import { PostgresArchiveSqlDialog } from "./PostgresArchiveSqlDialog";
 import type { RedisProfile } from "./RedisProfileDialog";
 import type { SqlServerProfile } from "./SqlServerProfileDialog";
 import type { OracleProfile } from "./OracleProfileDialog";
@@ -44,6 +45,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
   const [openError, setOpenError] = useState("");
   const [target, setTarget] = useState<PlanTarget | null>(null);
   const [showBatch, setShowBatch] = useState(false);
+  const [archiveSql, setArchiveSql] = useState<{ run?: { id: string; path: string } } | null>(null);
   const cursor = cursors[cursors.length - 1];
 
   useEffect(() => {
@@ -159,6 +161,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
       <button type="button" className="secondary" disabled={loading}
         onClick={() => { setCursors([null]); setRefresh(value => value + 1); }}><RefreshCw size={14} aria-hidden /> 새로고침</button>
       <button type="button" className="secondary" onClick={() => setShowBatch(true)}>백업 배치</button>
+      <button type="button" className="secondary" onClick={() => setArchiveSql({})}>PostgreSQL 백업 SQL 변환</button>
     </div>
     {(error || openError) && <p className="form-error" role="alert">{openError || error}</p>}
     <div className="audit-card" aria-busy={loading}>
@@ -171,8 +174,14 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
               <p>{entry.project_name}{entry.archived && " (보관됨)"} · {entry.engine} · {backupRunTrigger[entry.trigger_kind]}
                 {entry.retry_attempt !== null && ` (${entry.retry_attempt}차)`} · {formatBackupTime(entry.started_at)}</p>
             </div>
-            {!entry.archived && <button type="button" className="secondary small" disabled={opening}
-              onClick={() => void openPlan(entry)}>백업 계획 열기</button>}
+            <span className="backup-history-actions">
+              {entry.engine === "PostgreSQL" && entry.status === "succeeded" && entry.path && entry.artifact &&
+                entry.artifact.removed_at === null && entry.artifact.removal_started_at === null &&
+                <button type="button" className="secondary small"
+                  onClick={() => setArchiveSql({ run: { id: entry.id, path: entry.path } })}>SQL로 변환</button>}
+              {!entry.archived && <button type="button" className="secondary small" disabled={opening}
+                onClick={() => void openPlan(entry)}>백업 계획 열기</button>}
+            </span>
           </div>
           {entry.message && <p className="backup-history-message">{entry.message}</p>}
           {(entry.scheduled_at !== null || entry.path || entry.size_bytes !== null) && <details className="backup-history-detail">
@@ -201,5 +210,6 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
       mongo={target.mongo} sqlServer={target.sqlServer} oracle={target.oracle}
       displayPath={displayPath} onClose={() => setTarget(null)} onFileBusy={onFileBusy}
       onOpenTunnels={() => onOpenTunnels(target.projectId)} />}
+    {archiveSql && <PostgresArchiveSqlDialog run={archiveSql.run} onBusy={onFileBusy} onClose={() => setArchiveSql(null)} />}
   </section>;
 }

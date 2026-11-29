@@ -165,8 +165,13 @@ pub(super) fn tools_for(
 ) -> Result<Tools> {
     locate_tools(
         major.max(if profile.ca_path.is_some() { 14 } else { 16 }),
+        false,
         check,
     )
+}
+
+pub(super) fn script_tools(check: &impl Fn() -> Result<()>) -> Result<Tools> {
+    locate_tools(14, true, check)
 }
 
 pub(super) fn configure_connection(
@@ -198,9 +203,9 @@ pub(super) fn configure_connection(
     }
 }
 
-fn locate_tools(minimum: u32, check: &impl Fn() -> Result<()>) -> Result<Tools> {
+fn locate_tools(minimum: u32, script_only: bool, check: &impl Fn() -> Result<()>) -> Result<Tools> {
     if let Some(path) = env::var_os("STACKPORT_POSTGRES_TOOLS_DIR") {
-        return tools_at(PathBuf::from(path), minimum, check);
+        return tools_at(PathBuf::from(path), minimum, script_only, check);
     }
     let mut directories = Vec::new();
     for root in ["ProgramW6432", "ProgramFiles"] {
@@ -222,30 +227,34 @@ fn locate_tools(minimum: u32, check: &impl Fn() -> Result<()>) -> Result<Tools> 
     }
     directories.sort();
     directories.dedup();
+    if script_only { directories.reverse(); }
     for (_, directory) in directories {
         check()?;
-        if let Ok(tools) = tools_at(directory, minimum, check) {
+        if let Ok(tools) = tools_at(directory, minimum, script_only, check) {
             return Ok(tools);
         }
     }
+    check()?;
+    if script_only { return Err(format!("PostgreSQL {minimum} 이상의 pg_restore를 설치하세요.")); }
     Err(format!(
         "PostgreSQL {minimum} 이상 설치의 같은 버전 pg_dump와 pg_restore가 필요합니다."
     ))
 }
 
-fn tools_at(directory: PathBuf, minimum: u32, check: &impl Fn() -> Result<()>) -> Result<Tools> {
+fn tools_at(directory: PathBuf, minimum: u32, script_only: bool, check: &impl Fn() -> Result<()>) -> Result<Tools> {
     if !directory.is_absolute() || !directory.is_dir() {
         return Err("PostgreSQL 백업 도구 폴더를 찾을 수 없습니다.".into());
     }
-    let (major, version) = tool_version(&directory, "pg_dump.exe", "pg_dump", check)?;
+    let (major, version) = if script_only { tool_version(&directory, "pg_restore.exe", "pg_restore", check)? }
+        else { tool_version(&directory, "pg_dump.exe", "pg_dump", check)? };
     if major < minimum {
         return Err(format!(
             "PostgreSQL {minimum} 이상의 백업 도구가 필요합니다."
         ));
     }
-    let (_, restore) = tool_version(&directory, "pg_restore.exe", "pg_restore", check)?;
-    if restore != version {
-        return Err("pg_dump와 pg_restore의 버전을 맞추세요.".into());
+    if !script_only {
+        let (_, restore) = tool_version(&directory, "pg_restore.exe", "pg_restore", check)?;
+        if restore != version { return Err("pg_dump와 pg_restore의 버전을 맞추세요.".into()); }
     }
     Ok(Tools {
         directory,

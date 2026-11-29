@@ -492,6 +492,19 @@ pub struct BackupRun {
     server_artifact: Option<ServerArtifact>,
 }
 
+impl BackupRun {
+    pub(crate) fn postgres_archive(&self) -> Result<(&str, &str)> {
+        if self.engine == "PostgreSQL" && self.status == "succeeded" && !self.path.is_empty() {
+            if let Some(artifact) = &self.artifact {
+                if artifact.removed_at.is_none() && artifact.removal_started_at.is_none() {
+                    return Ok((&self.path, &artifact.sha256));
+                }
+            }
+        }
+        Err("이 백업 기록에서는 파일과 지문을 확인할 수 없습니다.".into())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub(crate) struct ServerArtifact {
     pub(crate) set_id: Uuid,

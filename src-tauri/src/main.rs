@@ -2432,6 +2432,35 @@ async fn choose_postgres_restore_archive() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn choose_postgres_backup_sql_destination() -> Result<Option<String>, String> {
+    worker(|| Ok(rfd::FileDialog::new().set_title("백업 SQL 파일 저장")
+        .set_file_name("StackPort-backup.sql").add_filter("SQL", &["sql"]).save_file()
+        .map(|path| path.to_string_lossy().into_owned()))).await
+}
+
+#[tauri::command]
+async fn convert_postgres_backup_sql(
+    jobs: State<'_, Arc<stackport_core::PostgresArchiveSqlJobs>>,
+    store: State<'_, Store>,
+    request: String,
+    input: stackport_core::PostgresArchiveSqlInput,
+    progress: Channel<stackport_core::PostgresArchiveSqlProgress>,
+) -> Result<stackport_core::PostgresArchiveSqlReport, String> {
+    let jobs = Arc::clone(jobs.inner());
+    let store = store.inner().clone();
+    worker(move || jobs.convert(&store, &request, input, |update| {
+        let _ = progress.send(update);
+    })).await
+}
+
+#[tauri::command]
+fn cancel_postgres_backup_sql(
+    jobs: State<'_, Arc<stackport_core::PostgresArchiveSqlJobs>>, request: String,
+) -> Result<bool, String> {
+    jobs.cancel(&request)
+}
+
+#[tauri::command]
 async fn begin_postgres_edit(
     postgres: State<'_, PostgresManager>, id: String, object: i64, stamp: PostgresRowStamp, column: String,
 ) -> Result<PostgresEditSession, String> {
@@ -3268,6 +3297,7 @@ fn main() {
             app.manage(SftpManager::new(store.clone()));
             app.manage(SshTunnelManager::new(store.clone()));
             app.manage(PostgresManager::new(store.clone()));
+            app.manage(Arc::new(stackport_core::PostgresArchiveSqlJobs::default()));
             app.manage(stackport_core::RedisManager::new(store.clone()));
             app.manage(stackport_core::MysqlManager::new(store.clone()));
             app.manage(stackport_core::MongoManager::new(store.clone()));
@@ -3614,6 +3644,9 @@ fn main() {
             cancel_postgres_restore,
             apply_postgres_restore,
             choose_postgres_restore_archive,
+            choose_postgres_backup_sql_destination,
+            convert_postgres_backup_sql,
+            cancel_postgres_backup_sql,
             begin_postgres_edit,
             preview_postgres_edit,
             open_postgres_edit_field,

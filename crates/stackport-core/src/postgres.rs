@@ -1,3 +1,4 @@
+mod archive_sql;
 mod backup;
 mod catalog;
 mod credentials;
@@ -18,6 +19,7 @@ mod sql_range;
 mod statement_stats;
 mod value;
 
+pub use archive_sql::{PostgresArchiveSqlInput, PostgresArchiveSqlJobs, PostgresArchiveSqlProgress, PostgresArchiveSqlReport};
 pub use backup::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};
 pub use catalog::{PostgresStructure, PostgresStructureSection};
 pub use credentials::PostgresCredentialStatus;

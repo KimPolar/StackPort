@@ -706,6 +706,8 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-history-entry { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .backup-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 12px; }
 .backup-history-row > div { flex: 1 1 180px; min-width: 0; }
+.backup-history-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.postgres-archive-sql dd { overflow-wrap: anywhere; }
 .backup-history-row strong { margin-inline-end: 8px; }
 .backup-history-row p, .backup-history-message { margin: 7px 0 0; color: var(--text-muted); }
 .backup-history-detail { margin-top: 8px; color: var(--text-muted); }

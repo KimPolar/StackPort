@@ -213,7 +213,10 @@ async function startPostgres(preloadStats = true) {
     });
     assert.equal(initialized.status, 0, initialized.error?.message ?? initialized.stderr);
   } catch (error) { server.kill(); throw error; }
+  let closed = false;
   return { ca, port, close() {
+    if (closed) return;
+    closed = true;
     const stopped = spawnSync(path.join(bin, 'pg_ctl.exe'), ['stop', '-D', data, '-m', 'fast', '-w', '-t', '10'],
       { cwd: directory, timeout: 12_000, windowsHide: true });
     if (stopped.status !== 0) server.kill();
@@ -2848,7 +2851,7 @@ async function verifyStoredCredentials(browser, fixture, testPlan, tunnelPlan, c
     if (historyPlan) {
       const session = await directlyOpen(profile, { password: secret, useSavedPassword: false, rememberPassword: true });
       await command('close_postgres', { id: session.id });
-      await verifyPostgresBackupHistory(page, command, profile);
+      await verifyPostgresBackupHistory(page, command, profile, fixture);
       return;
     }
     assert.deepEqual(await status(), { supported: true, stored: false, usable: false });
@@ -3003,7 +3006,7 @@ async function verifyPostgresCalendarBackupPlan(page, command, profile) {
   console.log('PostgreSQL saved-credential calendar backup fired and its archive was read with pg_restore.');
 }
 
-async function verifyPostgresBackupHistory(page, command, profile) {
+async function verifyPostgresBackupHistory(page, command, profile, fixture) {
   const directory = path.join(root, 'postgres history backups');
   fs.mkdirSync(directory);
   await page.reload();
@@ -3063,6 +3066,84 @@ async function verifyPostgresBackupHistory(page, command, profile) {
   assert.equal(fs.existsSync(first.path), true);
   assert.equal(createHash('sha256').update(fs.readFileSync(latest.path)).digest('hex'), latest.artifact.sha256);
   console.log('PostgreSQL reran from history after PROD confirmation and wrote a separate verified archive.');
+  fixture.close();
+  await verifyPostgresArchiveSql(page, command, profile, first);
+}
+
+async function verifyPostgresArchiveSql(page, command, profile, run) {
+  const history = page.getByRole('region', { name: '백업 실행 기록', exact: true });
+  const row = history.getByRole('listitem').filter({ hasText: profile.settings.name }).filter({ hasText: path.basename(run.path) });
+  const tools = history.getByRole('button', { name: 'PostgreSQL 백업 SQL 변환', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'PostgreSQL 백업 SQL 변환', exact: true });
+  const destination = dialog.getByLabel('SQL 파일 경로', { exact: true });
+  const source = dialog.getByLabel('백업 파일 경로', { exact: true });
+  const create = dialog.getByRole('button', { name: 'SQL 파일 만들기', exact: true });
+  const done = dialog.getByRole('status').getByText('SQL 파일을 저장했습니다.', { exact: true });
+  const close = () => dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  const dir = fs.mkdtempSync(path.join(root, 'offline SQL - 한글-'));
+
+  for (const mode of ['all', 'schema', 'data']) {
+    const output = path.join(dir, `${mode}.sql`);
+    if (mode === 'all') {
+      await row.getByRole('button', { name: 'SQL로 변환', exact: true }).click();
+      assert.equal(await source.isEditable(), false);
+      assert.equal(path.basename(await source.inputValue()), path.basename(run.path));
+    } else {
+      await tools.click();
+      await source.fill(run.path);
+    }
+    await destination.fill(output);
+    await dialog.getByLabel('변환할 내용', { exact: true }).selectOption(mode);
+    await create.click();
+    const wrong = dialog.getByRole('alert');
+    await done.or(wrong).first().waitFor({ timeout: 45000 });
+    if (await wrong.count()) assert.fail(await wrong.innerText());
+    const bytes = fs.readFileSync(output);
+    const sql = bytes.toString('utf8');
+    assert.equal(/^CREATE TABLE report\.filtered_dates\s*\(/m.test(sql), mode !== 'data');
+    assert.equal(/^COPY report\.filtered_dates .* FROM stdin;/m.test(sql), mode !== 'schema');
+    assert.equal(/^2\t2025-12-31\r?$/m.test(sql), mode !== 'schema');
+    await dialog.getByText(run.artifact.sha256, { exact: true }).waitFor();
+    await dialog.getByText(sha256(bytes), { exact: true }).waitFor();
+    await dialog.getByText(/^pg_restore \d+/).waitFor();
+    await close();
+  }
+  const original = fs.readFileSync(run.path);
+  assert.equal(sha256(original), run.artifact.sha256, 'Conversion preserves the original archive.');
+
+  const existing = path.join(dir, 'all.sql');
+  const unchanged = fs.readFileSync(existing);
+  await tools.click();
+  await source.fill(run.path);
+  await destination.fill(existing);
+  await create.click();
+  await dialog.getByRole('alert').getByText(/같은 이름의 파일이 있습니다/).waitFor();
+  assert.deepEqual(fs.readFileSync(existing), unchanged);
+  const broken = path.join(dir, 'truncated.backup');
+  fs.writeFileSync(broken, 'PGDMP');
+  const rejected = path.join(dir, 'rejected.sql');
+  await source.fill(broken);
+  await destination.fill(rejected);
+  await create.click();
+  await dialog.getByRole('alert').getByText(/pg_restore가 아카이브를 SQL로 변환하지 못했습니다/).waitFor();
+  assert.equal(fs.existsSync(rejected), false);
+  await close();
+
+  fs.appendFileSync(run.path, 'fixture modification');
+  try {
+    await row.getByRole('button', { name: 'SQL로 변환', exact: true }).click();
+    await destination.fill(rejected);
+    await create.click();
+    await dialog.getByRole('alert').getByText(/원본 백업 파일의 지문이 실행 기록과 다릅니다/).waitFor();
+    assert.equal(fs.existsSync(rejected), false);
+    await close();
+  } finally { fs.writeFileSync(run.path, original); }
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['all.sql', 'data.sql', 'schema.sql', 'truncated.backup']);
+  const { events } = await command('list_audit_events', { before: null });
+  assert.equal(events.filter(event => event.operation === 'postgres.backup.sql' && event.outcome === 'succeeded').length, 3);
+  assert.equal(events.filter(event => event.operation === 'postgres.backup.sql' && event.outcome === 'failed').length, 3);
+  console.log('Offline PostgreSQL archive to SQL, history and standalone entry points, all scope options, checksums, no overwrite and cleanup passed.');
 }
 
 async function verifyTunneledPostgresBackupPlan(page, command, project, profile, fixture) {

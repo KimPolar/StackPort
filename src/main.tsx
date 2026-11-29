@@ -2478,6 +2478,9 @@ const auditOperationNames: Record<string, string> = {
   "postgres.edit.grid": "PostgreSQL 여러 행 변경",
   "postgres.export.csv": "PostgreSQL CSV 내보내기", "postgres.export.json": "PostgreSQL JSON 내보내기",
   "postgres.backup": "PostgreSQL 백업",
+  "postgres.backup.sql": "PostgreSQL 백업 SQL 변환",
+  "postgres.backup.sql.cancel": "PostgreSQL 백업 SQL 변환",
+  "postgres.backup.sql.timeout": "PostgreSQL 백업 SQL 변환",
   "postgres.backup.schedule": "PostgreSQL 계획 백업",
   "postgres.backup.schedule.cancel": "PostgreSQL 계획 백업", "sqlite.backup.cancel": "SQLite 백업",
   "postgres.backup.schedule.timeout": "PostgreSQL 계획 백업", "sqlite.backup.timeout": "SQLite 백업",
@@ -2538,11 +2541,11 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
       {loading ? <p className="audit-empty">기록을 불러오는 중…</p> : page?.events.length ? <ul className="audit-list">{page.events.map(event => {
         const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
           event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" ||
-          event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.backup.schedule.cancel" ||
+          event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.backup.schedule.cancel" || event.operation === "postgres.backup.sql.cancel" ||
           event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
           event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
-        const timedOut = event.operation === "postgres.backup.schedule.timeout" || event.operation === "sqlite.backup.timeout" ||
+        const timedOut = event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
           event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
           event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";
         const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;

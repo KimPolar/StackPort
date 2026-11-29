@@ -47,6 +47,7 @@ pub use mongo::{MongoDocumentChange, MongoEditDraft, MongoEditReport, MongoEditR
 pub use mongo::{edit_mongo_document_draft, MongoDraftChange, MongoDraftStructure};
 pub use postgres::{PostgresAuthentication, PostgresCatalogObject, PostgresCredentialStatus, PostgresExportOptions, PostgresManager, PostgresObjectPage, PostgresPage, PostgresPassword, PostgresProfile, PostgresProfileInput, PostgresSchemaPage, PostgresScriptInput, PostgresScriptOutcome, PostgresSessionInfo, PostgresSqlBindings, PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome, PostgresSqlScope, PostgresStructure, PostgresStructureSection};
 pub use postgres::PostgresSchemaDiagram;
+pub use postgres::{PostgresArchiveSqlInput, PostgresArchiveSqlJobs, PostgresArchiveSqlProgress, PostgresArchiveSqlReport};
 pub use postgres::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};
 pub use postgres::{PostgresRestorePreview, PostgresRestoreReport};
 pub use redis::{RedisKeyPage, RedisManager, RedisPassword, RedisProfile, RedisScanInput, RedisServerSnapshot, RedisSessionInfo, RedisSettings, RedisValueInput, RedisValuePage};
