@@ -24,10 +24,10 @@ const TABLE: &str = "CREATE TABLE workspace_favorites (
         OR (kind = 'ssh' AND ssh_id IS NOT NULL)
         OR (kind IN ('mysql', 'mysql_object') AND mysql_id IS NOT NULL)
         OR (kind = 'redis' AND redis_id IS NOT NULL) OR (kind = 'database_folder' AND folder_id IS NOT NULL)
-        OR (kind IN ('mongodb', 'mongodb_object', 'sql_server', 'oracle', 'snowflake') AND native_id IS NOT NULL)),
-    CHECK ((kind IN ('postgres_object', 'mysql_object', 'mongodb_object') AND schema_name <> '' AND object_name <> '')
+        OR (kind IN ('mongodb', 'mongodb_object', 'sql_server', 'sql_server_object', 'oracle', 'oracle_object', 'snowflake', 'snowflake_object') AND native_id IS NOT NULL)),
+    CHECK ((kind IN ('postgres_object', 'mysql_object', 'mongodb_object', 'sql_server_object', 'oracle_object', 'snowflake_object') AND schema_name <> '' AND object_name <> '')
         OR (kind = 'sqlite_object' AND schema_name = '') OR
-        (kind NOT IN ('sqlite_object', 'postgres_object', 'mysql_object', 'mongodb_object') AND schema_name = '' AND object_name = ''))
+        (kind NOT IN ('sqlite_object', 'postgres_object', 'mysql_object', 'mongodb_object', 'sql_server_object', 'oracle_object', 'snowflake_object') AND schema_name = '' AND object_name = ''))
 );";
 const INDEXES: &str = "CREATE UNIQUE INDEX workspace_favorite_identity ON workspace_favorites
     (project_id, scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id), schema_name, object_name);
@@ -101,6 +101,24 @@ impl FavoriteScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeRelationalEngine {
+    SqlServer,
+    Oracle,
+    Snowflake,
+}
+
+impl NativeRelationalEngine {
+    fn favorite_kind(self) -> &'static str {
+        match self {
+            Self::SqlServer => "sql_server_object",
+            Self::Oracle => "oracle_object",
+            Self::Snowflake => "snowflake_object",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FavoriteTarget {
@@ -149,6 +167,12 @@ pub enum FavoriteTarget {
     },
     Snowflake {
         profile_id: String,
+    },
+    NativeRelationalObject {
+        engine: NativeRelationalEngine,
+        profile_id: String,
+        schema_name: String,
+        object_name: String,
     },
     DatabaseFolder {
         folder_id: String,
@@ -217,6 +241,12 @@ impl FavoriteTarget {
             Self::SqlServer { profile_id } => ("sql_server", profile_id, "", ""),
             Self::Oracle { profile_id } => ("oracle", profile_id, "", ""),
             Self::Snowflake { profile_id } => ("snowflake", profile_id, "", ""),
+            Self::NativeRelationalObject {
+                engine,
+                profile_id,
+                schema_name,
+                object_name,
+            } => (engine.favorite_kind(), profile_id, schema_name, object_name),
             Self::DatabaseFolder { folder_id } => ("database_folder", folder_id, "", ""),
         }
     }
@@ -232,7 +262,8 @@ impl FavoriteTarget {
             | Self::MongodbObject { .. }
             | Self::SqlServer { .. }
             | Self::Oracle { .. }
-            | Self::Snowflake { .. } => FavoriteReference::Native,
+            | Self::Snowflake { .. }
+            | Self::NativeRelationalObject { .. } => FavoriteReference::Native,
             Self::DatabaseFolder { .. } => FavoriteReference::Folder,
         }
     }
@@ -359,6 +390,18 @@ impl Store {
                 "sql_server" => FavoriteTarget::SqlServer { profile_id },
                 "oracle" => FavoriteTarget::Oracle { profile_id },
                 "snowflake" => FavoriteTarget::Snowflake { profile_id },
+                "sql_server_object" | "oracle_object" | "snowflake_object" => {
+                    FavoriteTarget::NativeRelationalObject {
+                        engine: match kind.as_str() {
+                            "sql_server_object" => NativeRelationalEngine::SqlServer,
+                            "oracle_object" => NativeRelationalEngine::Oracle,
+                            _ => NativeRelationalEngine::Snowflake,
+                        },
+                        profile_id,
+                        schema_name,
+                        object_name,
+                    }
+                }
                 "database_folder" => FavoriteTarget::DatabaseFolder {
                     folder_id: profile_id,
                 },
@@ -385,6 +428,7 @@ impl Store {
                 FavoriteTarget::PostgresObject { .. }
                     | FavoriteTarget::MysqlObject { .. }
                     | FavoriteTarget::MongodbObject { .. }
+                    | FavoriteTarget::NativeRelationalObject { .. }
             ) && (schema_name.is_empty() || object_name.is_empty())
         {
             return Err("즐겨찾기 객체 이름을 확인하세요.".into());

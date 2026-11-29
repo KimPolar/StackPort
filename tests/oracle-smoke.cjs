@@ -98,6 +98,11 @@ async function verify(page, hiddenObject, exportFolder) {
       [owner, 'table'], [reader, 'view'],
     ]);
     assert.deepEqual((await search({ schema: owner })).items.map(row => row.id), [table]);
+    const resolve = (schema, name) => command('oracle_resolve_catalog_object', { id, profileId: profile.id, schema, name });
+    assert.equal((await resolve(owner, 'Order Daily')).id, table);
+    assert.equal((await resolve(reader, 'Order Daily')).kind, 'view');
+    assert.equal((await resolve(owner, 'Daily Summary')).kind, 'materialized_view');
+    await assert.rejects(resolve(owner, 'ORDER DAILY'), /찾을 수 없거나/);
     assert.deepEqual((await search({ schema: owner, kind: 'view' })).items, []);
     assert.deepEqual((await search({ schema: owner, kind: 'materialized_view', term: '' })).items
       .map(row => row.name), ['Daily Summary']);

@@ -149,6 +149,27 @@ impl Manager {
         .await
     }
 
+    pub async fn resolve_catalog_object(&self, id: &str, profile_id: &str, schema: &str, name: &str) -> Result<Object> {
+        if [schema, name].into_iter().any(|part| part.is_empty() || part.len() > 128 || part.contains('\0')) {
+            return Err("Oracle 스키마와 객체 이름을 확인하세요.".into());
+        }
+        let session = self.session(id)?;
+        self.store.verify_native_catalog_profile(&session.profile, profile_id).await?;
+        let schema = schema.to_owned();
+        let name = name.to_owned();
+        self.read(id, move |connection| {
+            let sql = format!("SELECT o.object_id, o.owner, o.object_name, {OBJECT_KIND}
+                FROM all_objects o WHERE {OBJECTS} AND o.owner = :owner AND o.object_name = :name");
+            for row in &rows(connection, &sql, &[&schema, &name])? {
+                let object = decode_object(row)?;
+                if object.schema == schema && object.name == name {
+                    return Ok(object);
+                }
+            }
+            Err("Oracle 객체를 찾을 수 없거나 조회 권한이 없습니다.".into())
+        }).await
+    }
+
     pub async fn columns(&self, id: &str, object: i64) -> Result<CatalogPage<Column>> {
         self.read(id, move |connection| {
             columns(connection, &find_object(connection, object)?)

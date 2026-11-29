@@ -3,9 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { Archive, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
-import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource, type RelationalCatalogObject as ServerObject } from "./catalogPalette";
+import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
+  type RelationalCatalogObject as ServerObject, type RelationalEngine } from "./catalogPalette";
 import { Dialog } from "./Dialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
+import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { OracleDataPumpDialog } from "./OracleDataPumpDialog";
 import { RelationalScriptWorkspace } from "./RelationalScriptWorkspace";
 import { PostgresPager } from "./PostgresPager";
@@ -19,6 +21,7 @@ import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
 import { networkAddressText } from "./quickConnect";
 import { useNativeRead } from "./usePostgresRead";
+import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mysqlWorkspace.css";
 
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
@@ -33,11 +36,13 @@ type DataPage = {
   query_sql: string;
 };
 
-type Adapter = { engine: string; prefix: "sql_server" | "oracle" | "snowflake" };
+type Adapter = { engine: string; prefix: RelationalEngine };
 type Profile = { id: string; project_id: string; revision: number; settings: { name: string; host: string; port?: number; environment: string } };
+type Favorites = { favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+  favoriteScope: FavoriteScope; favorites: WorkspaceFavorites };
 
 export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,
-  catalogObjectRequest, publishCatalogSource }: Adapter & {
+  catalogObjectRequest, publishCatalogSource, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: Adapter & Favorites & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
   onBackupPlan?: () => void;
   onFileBusy?: (busy: boolean) => void;
@@ -76,6 +81,17 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
   function closeLogin() {
     setLogin(false); credentials.setPassword(""); setConfirmation(""); setError("");
   }
+
+  function cancelLogin() {
+    closeLogin();
+    if (favoriteRequest) onFavoriteHandled(favoriteRequest);
+  }
+
+  function openLogin() {
+    setError(""); setConfirmation(""); setLogin(true);
+  }
+  const openFavoriteLogin = useEffectEvent(openLogin);
+  useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
 
   async function connect(event: FormEvent) {
     event.preventDefault();
@@ -120,13 +136,14 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
           {prefix === "oracle" && <button type="button" className="secondary" onClick={() => setBackupTool("backup")}>
             <Archive size={15} aria-hidden /> Data Pump</button>}
           <button type="button" className="secondary" onClick={disconnect}>{engine} 연결 끊기</button></>
-          : <button type="button" className="primary" onClick={() => { setError(""); setLogin(true); }}><Plug size={15} aria-hidden /> {engine} 연결</button>}
+          : <button type="button" className="primary" onClick={openLogin}><Plug size={15} aria-hidden /> {engine} 연결</button>}
       </div>
     </header>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
     {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix}
-      endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} />}
+      endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} favoriteRequest={favoriteRequest}
+      onFavoriteHandled={onFavoriteHandled} favoriteScope={favoriteScope} favorites={favorites} />}
     {session && prefix === "sql_server" && backupTool === "backup" && <SqlServerBackupDialog id={session.id}
       server={`${settings.name} · ${endpoint}`} database={session.database} environment={settings.environment}
       onClose={() => setBackupTool(null)} />}
@@ -135,7 +152,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
     {session && prefix === "oracle" && backupTool === "backup" && <OracleDataPumpDialog id={session.id}
       server={`${settings.name} · ${endpoint}`} database={session.database} environment={settings.environment}
       onClose={() => setBackupTool(null)} />}
-    {login && <Dialog title={engine + " 연결"} busy={busy} onClose={closeLogin}>
+    {login && <Dialog title={engine + " 연결"} busy={busy} onClose={cancelLogin}>
       <form onSubmit={event => void connect(event)} aria-busy={busy}>
         <p className="confirm-copy"><strong>{settings.name} · {settings.environment}</strong><br />{endpoint} / {database}</p>
         {passwordless && <p className="form-note">현재 Windows 계정으로 연결합니다.</p>}
@@ -147,7 +164,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
           <span id={confirmationHint}>연결하려면 PROD를 입력하세요.</span></label>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={closeLogin}>취소</button>
+          <button type="button" className="secondary" disabled={busy} onClick={cancelLogin}>취소</button>
           <button type="submit" className="primary" disabled={busy || credentials.clearing || (production && confirmation !== "PROD")}>{busy ? "연결 중…" : "연결"}</button>
         </div>
       </form>
@@ -158,14 +175,14 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
 function RelationalViews(props: {
   session: Session; profile: Profile; editor: SqlEditorState; endpoint: string; onFileBusy?: (busy: boolean) => void;
   catalogObject: ServerObject | null;
-} & Adapter) {
+} & Adapter & Favorites) {
   const [sqlVisible, setSqlVisible] = useState(false);
   const [sqlOpened, setSqlOpened] = useState(false);
   const [fileRun, setFileRun] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(current => current + 1);
   const { name, environment } = props.profile.settings;
-  useEffect(() => { if (props.catalogObject) setSqlVisible(false); }, [props.catalogObject]);
+  useEffect(() => { if (props.catalogObject || props.favoriteRequest) setSqlVisible(false); }, [props.catalogObject, props.favoriteRequest]);
   return <>
     <div className="mysql-sql-actions relational-workspace-views" role="group" aria-label={props.engine + " 작업 보기"}>
       <button type="button" className="secondary small" aria-pressed={!sqlVisible} onClick={() => setSqlVisible(false)}>객체 탐색</button>
@@ -185,13 +202,14 @@ function RelationalViews(props: {
   </>;
 }
 
-function Browse({ session, profile, engine, prefix, revision, refresh, catalogObject, visible }: {
+function Browse({ session, profile, engine, prefix, revision, refresh, catalogObject, visible, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   session: Session; profile: Profile; revision: number; refresh: () => void; catalogObject: ServerObject | null; visible: boolean;
-} & Adapter) {
+} & Adapter & Favorites) {
   const [schema, setSchema] = useState("");
   const [object, setObject] = useState<ServerObject | null>(null);
   const [view, setView] = useState<ObjectView>("data");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [favoriteError, setFavoriteError] = useState("");
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<"trigger" | "object" | null>(null);
@@ -206,6 +224,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   }, [visible, searchOpen, object, view]);
 
   function openObject(hit: ServerObject, nextView: ObjectView) {
+    setFavoriteError("");
     setSchema(hit.schema);
     setObject(hit);
     setView(nextView);
@@ -214,6 +233,8 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   }
   const openCatalogObject = useEffectEvent((hit: ServerObject) => openObject(hit, "data"));
   useEffect(() => { if (catalogObject) openCatalogObject(catalogObject); }, [catalogObject]);
+  useOpenNetworkFavorite<ServerObject>({ target: favoriteRequest, sessionId: session.id, onOpen: (_, hit) => openObject(hit, "data"),
+    onError: setFavoriteError, onHandled: onFavoriteHandled });
 
   return <div className="mysql-layout">
     {searchOpen && <ObjectSearchDialog session={session} schema={schema} engine={engine} prefix={prefix}
@@ -222,20 +243,25 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
         setSearchOpen(false);
       }} />}
     <div className="mysql-catalog">
+      {favoriteRequest && <p className="form-note" role="status">즐겨찾기 객체를 확인하는 중…</p>}
+      {favoriteError && !favoriteRequest && <p className="error-banner" role="alert">{favoriteError}</p>}
       <Catalog<string> title="스키마" engine={engine} command={prefix + "_schemas"} args={schemaArgs} revision={revision} id={name => name}
-        name={name => name} selected={schema} onSelect={name => { setSchema(name); setObject(null); }}
+        name={name => name} selected={schema} onSelect={name => { setFavoriteError(""); setSchema(name); setObject(null); }}
         actions={<button ref={searchTrigger} type="button" className="secondary small" onClick={() => setSearchOpen(true)}>
           <Search size={14} aria-hidden /> 객체 검색
         </button>} />
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
         detail={item => objectKind[item.kind]} onSelect={next => {
+          setFavoriteError("");
           if (next.id !== object?.id) setView("data");
           setObject(next);
         }} />}
     </div>
     {object ? <ObjectDetail key={object.id} id={session.id} profile={profile} object={object} revision={revision} refresh={refresh}
       headingRef={detailHeading} view={view} setView={setView} engine={engine} prefix={prefix}
+      favoriteAction={<ObjectFavoriteButton target={{ kind: "native_relational_object", engine: prefix, profile_id: profile.id,
+        schema_name: object.schema, object_name: object.name }} sessionId={session.id} scope={favoriteScope} favorites={favorites} />}
       onFollow={table => openObject({ ...table, kind: "table" }, "columns")} /> :
       <section className="results-card"><div className="panel-heading"><h2>객체 조회</h2>
         <button type="button" className="secondary small" onClick={refresh}><RefreshCw size={14} aria-hidden /> 새로 고침</button>
@@ -333,10 +359,10 @@ function Catalog<T>({ title, command, args, revision, id, name, selected, detail
   </section>;
 }
 
-function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view, setView, engine, prefix, onFollow }: {
+function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view, setView, engine, prefix, onFollow, favoriteAction }: {
   id: string; profile: Profile; object: ServerObject; revision: number; refresh: () => void;
   headingRef: RefObject<HTMLHeadingElement | null>; view: ObjectView; setView: (view: ObjectView) => void;
-  onFollow: (table: SqlServerRelatedTable) => void;
+  onFollow: (table: SqlServerRelatedTable) => void; favoriteAction: ReactNode;
 } & Adapter) {
   const [page, setPage] = useState(0);
   const [clauses, setClauses] = useState<TableQueryClauses>(emptyTableQueryClauses);
@@ -362,7 +388,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
   };
   return <section className="results-card mysql-detail" aria-label={engine + " 객체 상세"}
     aria-busy={data.loading || columns.loading || definition.loading}>
-    <div className="panel-heading"><h2 ref={headingRef} tabIndex={-1}>{object.name}</h2><span>{object.schema} · {objectKind[object.kind]}</span>
+    <div className="panel-heading"><h2 ref={headingRef} tabIndex={-1}>{object.name}</h2><span>{object.schema} · {objectKind[object.kind]}</span>{favoriteAction}
       <button type="button" className="secondary small" onClick={refresh}><RefreshCw size={14} aria-hidden /> 새로 고침</button>
     </div>
     <div className="mysql-views" role="group" aria-label="객체 보기">

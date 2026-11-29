@@ -38,7 +38,7 @@ import {
 import { ResultExportDialog, type ExportReport, type ExportSource } from "./ResultExportDialog";
 import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
 import type { WorkspaceCommand } from "./CommandPalette";
-import type { CatalogObject, CatalogObjectRequest, CatalogSource } from "./catalogPalette";
+import type { CatalogObject, CatalogObjectRequest, CatalogSource, RelationalEngine } from "./catalogPalette";
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
@@ -1322,8 +1322,16 @@ function App() {
   }
 
   function openNetworkObject(target: NetworkObjectFavorite) {
-    selectNetworkProfile(target.kind === "mysql_object" ? "mysql" : "mongo", target.profile_id);
+    const engines = { sql_server: "sqlServer", oracle: "oracle", snowflake: "snowflake" } as const;
+    const engine = target.kind === "native_relational_object" ? engines[target.engine] : target.kind === "mysql_object" ? "mysql" : "mongo";
+    selectNetworkProfile(engine, target.profile_id);
     setNetworkObjectRequest({ ...target });
+  }
+
+  function relationalFavoriteProps(profileId: string, engine: RelationalEngine) {
+    const request = networkObjectRequest;
+    return { favorites, favoriteScope, onFavoriteHandled: finishNetworkObject,
+      favoriteRequest: request?.kind === "native_relational_object" && request.engine === engine && request.profile_id === profileId ? request : null };
   }
 
   function openCatalogObject(object: CatalogObject) {
@@ -1331,6 +1339,7 @@ function App() {
     if (object.engine === "postgres") {
       openPostgresObject({ kind: "postgres_object", profile_id: availableCatalog.source.profileId, schema_name: object.schema, object_name: object.name });
     } else {
+      setNetworkObjectRequest(null);
       setCatalogObjectRequest({ sessionId: availableCatalog.source.id, object });
       showTool("workspace");
     }
@@ -1791,16 +1800,19 @@ function App() {
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
+      {...relationalFavoriteProps(sqlServerProfile.id, "sql_server")}
       catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       onFileBusy={busy => { localFileBusy.current = busy; }}
       passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
     {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
       engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
+      {...relationalFavoriteProps(oracleProfile.id, "oracle")}
       catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined}
       onBackupPlan={() => setOracleBackupPlan(oracleProfile)} /></div>}
     {snowflakeProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${snowflakeProfile.id}:${snowflakeProfile.revision}`} editor={networkSqlEditor}
       engine="Snowflake" prefix="snowflake" profile={snowflakeProfile} database={snowflakeProfile.settings.database}
+      {...relationalFavoriteProps(snowflakeProfile.id, "snowflake")}
       catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       tokenLabel={snowflakeProfile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} /></div>}
     {postgresProfile && networkSqlEditor && <div hidden={historyOpen}>

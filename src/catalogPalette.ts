@@ -6,7 +6,7 @@ import type { RedisBytes } from "./RedisEditDialog";
 
 export type RelationalCatalogObject = { id: number | string; schema: string; name: string; kind: "table" | "view" | "materialized_view" };
 export const relationalObjectLabels = { table: "테이블", view: "뷰", materialized_view: "구체화 뷰" };
-type RelationalEngine = "sql_server" | "oracle" | "snowflake";
+export type RelationalEngine = "sql_server" | "oracle" | "snowflake";
 export type MongoCatalogCollection = { name: string; kind: string };
 export const mongoCollectionLabel = (kind: string) => kind === "view" ? "뷰" : kind === "timeseries" ? "시계열" : "컬렉션";
 export type RedisCatalogKey = { id: string; display: RedisBytes };

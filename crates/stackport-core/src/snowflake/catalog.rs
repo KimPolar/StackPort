@@ -117,27 +117,28 @@ impl Manager {
         let _operation = session.operation()?;
         let (sql, bindings) = object_search_query(&session.database, &input)?;
         let rows = session.api.query(&sql, &bindings, CATALOG_ROWS + 1).await?;
-        let objects = rows
-            .into_iter()
-            .map(|row| {
-                let [schema, name, kind] = exact(row)?;
-                let schema = identifier(schema)?;
-                let name = identifier(name)?;
-                let kind = match kind.as_deref().ok_or(INVALID_RESULT)? {
-                    "VIEW" => ObjectKind::View,
-                    "MATERIALIZED VIEW" => ObjectKind::MaterializedView,
-                    _ => ObjectKind::Table,
-                };
-                let id = serde_json::to_string(&[&schema, &name]).map_err(|_| INVALID_RESULT)?;
-                Ok(Object {
-                    id,
-                    schema,
-                    name,
-                    kind,
-                })
-            })
-            .collect::<Result<_>>()?;
+        let objects = rows.into_iter().map(decode_catalog_object).collect::<Result<_>>()?;
         Ok(CatalogPage::new(objects, CATALOG_ROWS))
+    }
+
+    pub async fn resolve_catalog_object(&self, id: &str, profile_id: &str, schema: &str, name: &str) -> Result<Object> {
+        if ![schema, name].into_iter().all(valid_identifier) {
+            return Err("Snowflake 스키마와 객체 이름을 확인하세요.".into());
+        }
+        let session = self.session(id)?;
+        self.store.verify_native_catalog_profile(&session.profile, profile_id).await?;
+        let _operation = session.operation()?;
+        let information = format!("{}.INFORMATION_SCHEMA", quote(&session.database));
+        let sql = format!("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM {information}.TABLES
+            WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? LIMIT 1");
+        let mut rows = session.api.query(&sql, &[schema, name], 1).await?.into_iter();
+        if let Some(row) = rows.next() {
+            let object = decode_catalog_object(row)?;
+            if object.schema == schema && object.name == name {
+                return Ok(object);
+            }
+        }
+        Err("Snowflake 객체를 찾을 수 없거나 조회 권한이 없습니다.".into())
     }
 
     pub async fn columns(&self, id: &str, object: String) -> Result<CatalogPage<Column>> {
@@ -202,6 +203,19 @@ impl Manager {
             query_sql,
         })
     }
+}
+
+fn decode_catalog_object(row: Row) -> Result<Object> {
+    let [schema, name, kind] = exact(row)?;
+    let schema = identifier(schema)?;
+    let name = identifier(name)?;
+    let kind = match kind.as_deref().ok_or(INVALID_RESULT)? {
+        "VIEW" => ObjectKind::View,
+        "MATERIALIZED VIEW" => ObjectKind::MaterializedView,
+        _ => ObjectKind::Table,
+    };
+    let id = serde_json::to_string(&[&schema, &name]).map_err(|_| INVALID_RESULT)?;
+    Ok(Object { id, schema, name, kind })
 }
 
 fn definition_query(database: &str, schema: &str, name: &str) -> String {

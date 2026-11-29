@@ -80,6 +80,10 @@ async function verify(page, hiddenObject, exportFolder) {
       ['archive', 'order]daily'], ['catalog', 'order]daily'],
     ]);
     assert.deepEqual((await search({ schema: 'catalog' })).items.map(row => row.id), [table.id]);
+    const resolve = (schema, name) => command('sql_server_resolve_catalog_object', { id, profileId: profile.id, schema, name });
+    assert.equal((await resolve('catalog', 'order]daily')).id, table.id);
+    assert.notEqual((await resolve('archive', 'order]daily')).id, table.id);
+    await assert.rejects(resolve('catalog', 'ORDER]DAILY'), /찾을 수 없거나/);
     assert.deepEqual((await search({ term: 'hidden_data' })).items, []);
     assert.deepEqual((await search({ field: 'column', term: '%_' })).items.map(row => row.schema), ['archive']);
     assert.deepEqual((await search({ field: 'column', term: '%_', schema: 'catalog' })).items, []);

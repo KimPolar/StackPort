@@ -38,7 +38,7 @@ use stackport_core::{
     TerminalManager, TerminalOutputFormat, TerminalRead, TextLineEnding,
     WebDiagnostic, WebMethod, WorkspaceCopyPreview, WorkspaceCopyReport, WorkspaceResume,
     WorkspaceResumeRecord, WorkspaceResumeWrite,
-    FavoriteScope, FavoriteTarget, WorkspaceFavorite, PostgresCatalogObject,
+    FavoriteScope, FavoriteTarget, NativeRelationalEngine, WorkspaceFavorite, PostgresCatalogObject,
 };
 use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, RunEvent, State};
@@ -79,7 +79,8 @@ async fn list_workspace_favorites(store: State<'_, Store>, project_id: String) -
 #[tauri::command]
 async fn set_workspace_favorite(
     store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, stackport_core::MysqlManager>,
-    mongo: State<'_, stackport_core::MongoManager>, project_id: String,
+    mongo: State<'_, stackport_core::MongoManager>, sql_server: State<'_, sql_server::Manager>,
+    oracle: State<'_, oracle::Manager>, snowflake: State<'_, snowflake::Manager>, project_id: String,
     scope: FavoriteScope, target: FavoriteTarget, present: bool, session_id: Option<String>,
 ) -> Result<(), String> {
     if present {
@@ -95,6 +96,14 @@ async fn set_workspace_favorite(
             FavoriteTarget::MongodbObject { profile_id, schema_name, object_name } => {
                 let session = session_id.as_deref().ok_or("MongoDB에 연결한 뒤 컬렉션을 고정하세요.")?;
                 mongo.resolve_catalog_collection(session, profile_id, schema_name, object_name).await?;
+            }
+            FavoriteTarget::NativeRelationalObject { engine, profile_id, schema_name, object_name } => {
+                let session = session_id.as_deref().ok_or("데이터베이스에 연결한 뒤 객체를 고정하세요.")?;
+                match engine {
+                    NativeRelationalEngine::SqlServer => { sql_server.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+                    NativeRelationalEngine::Oracle => { oracle.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+                    NativeRelationalEngine::Snowflake => { snowflake.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+                }
             }
             _ => {}
         }
@@ -1545,6 +1554,12 @@ async fn sql_server_search_objects(manager: State<'_, sql_server::Manager>, id: 
     -> Result<sql_server::CatalogPage<sql_server::Object>, String> { manager.search_objects(&id, input).await }
 
 #[tauri::command]
+async fn sql_server_resolve_catalog_object(manager: State<'_, sql_server::Manager>, id: String, profile_id: String,
+    schema: String, name: String) -> Result<sql_server::Object, String> {
+    manager.resolve_catalog_object(&id, &profile_id, &schema, &name).await
+}
+
+#[tauri::command]
 async fn sql_server_columns(manager: State<'_, sql_server::Manager>, id: String, object: i32)
     -> Result<sql_server::CatalogPage<sql_server::Column>, String> { manager.columns(&id, object).await }
 
@@ -1734,6 +1749,12 @@ async fn oracle_search_objects(manager: State<'_, oracle::Manager>, id: String, 
     -> Result<oracle::CatalogPage<oracle::Object>, String> { manager.search_objects(&id, input).await }
 
 #[tauri::command]
+async fn oracle_resolve_catalog_object(manager: State<'_, oracle::Manager>, id: String, profile_id: String,
+    schema: String, name: String) -> Result<oracle::Object, String> {
+    manager.resolve_catalog_object(&id, &profile_id, &schema, &name).await
+}
+
+#[tauri::command]
 async fn oracle_columns(manager: State<'_, oracle::Manager>, id: String, object: i64)
     -> Result<oracle::CatalogPage<oracle::Column>, String> { manager.columns(&id, object).await }
 
@@ -1900,6 +1921,12 @@ async fn snowflake_objects(manager: State<'_, snowflake::Manager>, id: String, s
 #[tauri::command]
 async fn snowflake_search_objects(manager: State<'_, snowflake::Manager>, id: String, input: RelationalObjectSearch)
     -> Result<snowflake::CatalogPage<snowflake::Object>, String> { manager.search_objects(&id, input).await }
+
+#[tauri::command]
+async fn snowflake_resolve_catalog_object(manager: State<'_, snowflake::Manager>, id: String, profile_id: String,
+    schema: String, name: String) -> Result<snowflake::Object, String> {
+    manager.resolve_catalog_object(&id, &profile_id, &schema, &name).await
+}
 
 #[tauri::command]
 async fn snowflake_columns(manager: State<'_, snowflake::Manager>, id: String, object: String)
@@ -3666,6 +3693,7 @@ fn main() {
             sql_server_schemas,
             sql_server_objects,
             sql_server_search_objects,
+            sql_server_resolve_catalog_object,
             sql_server_columns,
             sql_server_structure,
             sql_server_definition,
@@ -3699,6 +3727,7 @@ fn main() {
             oracle_schemas,
             oracle_objects,
             oracle_search_objects,
+            oracle_resolve_catalog_object,
             oracle_columns,
             oracle_definition,
             oracle_data,
@@ -3730,6 +3759,7 @@ fn main() {
             snowflake_schemas,
             snowflake_objects,
             snowflake_search_objects,
+            snowflake_resolve_catalog_object,
             snowflake_columns,
             snowflake_definition,
             snowflake_data,

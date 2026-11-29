@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 56;
+const CURRENT_WORKSPACE_VERSION: i64 = 57;
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {

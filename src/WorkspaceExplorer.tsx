@@ -280,10 +280,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       return profile && { name: profile.settings.name, detail: `PostgreSQL · ${networkAddressText(profile.settings)} / ${profile.settings.database}`, environment: profile.settings.environment,
         Icon: Database, open: () => postgres.open(profile.id) };
     }
-    if (target.kind === "mysql_object" || target.kind === "mongodb_object") {
-      const mysqlObject = target.kind === "mysql_object";
-      const profile = (mysqlObject ? mysql.profiles : mongo.profiles).find(item => item.project_id === projectId && item.id === target.profile_id);
-      return profile && { name: `${target.schema_name}.${target.object_name}`, detail: `${mysqlObject ? "MySQL · MariaDB" : "MongoDB"} · ${profile.settings.name}`,
+    if (target.kind === "mysql_object" || target.kind === "mongodb_object" || target.kind === "native_relational_object") {
+      const sources = {
+        mysql_object: ["MySQL · MariaDB", mysql.profiles], mongodb_object: ["MongoDB", mongo.profiles],
+        sql_server: ["SQL Server", sqlServer.profiles], oracle: ["Oracle Database", oracle.profiles], snowflake: ["Snowflake", snowflake.profiles],
+      } as const;
+      const [engine, profiles] = sources[target.kind === "native_relational_object" ? target.engine : target.kind];
+      const profile = profiles.find(item => item.project_id === projectId && item.id === target.profile_id);
+      return profile && { name: `${target.schema_name}.${target.object_name}`, detail: `${engine} · ${profile.settings.name}`,
         environment: profile.settings.environment, Icon: Table2, open: () => onOpenNetworkObject(target) };
     }
     const { profile_id: id } = target;

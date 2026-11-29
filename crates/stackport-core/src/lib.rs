@@ -148,7 +148,7 @@ pub use text_draft::{save_text_draft, TextLineEnding};
 mod workspace_copy;
 pub use workspace_copy::{WorkspaceCopyPreview, WorkspaceCopyReport};
 mod workspace_favorites;
-pub use workspace_favorites::{FavoriteScope, FavoriteTarget, WorkspaceFavorite};
+pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEngine, WorkspaceFavorite};
 mod workspace_resume;
 pub use workspace_resume::{
     ResumeDirection, ResumeLayout, ResumeTool, WorkspaceResume, WorkspaceResumeRecord,
@@ -186,7 +186,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 56;
+const SCHEMA_VERSION: i64 = 57;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (

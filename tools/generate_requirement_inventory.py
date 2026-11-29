@@ -33,7 +33,7 @@ PARTIAL = {
     "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP·PostgreSQL 주소와 SQLite 파일 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
-    "SP-UI-009": "명세 9종 DB 및 SSH 연결, SQLite·PostgreSQL·MySQL·MariaDB 테이블과 뷰, MongoDB 컬렉션과 뷰, 연결 폴더를 개인 또는 프로젝트 범위로 고정, 검색·재연결·재시작 복원과 복제된 연결·폴더로 재매핑",
+    "SP-UI-009": "명세 9종 DB 및 SSH 연결, 관계형 엔진의 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더를 개인 또는 프로젝트 범위로 고정, 검색·재연결·재시작 복원과 복제된 연결·폴더로 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·SQLite 연결·도구 배치·분할 크기·탐색기 상태 복원, 저장된 SSH 정의 다시 표시",
     "SP-UI-014": "쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
@@ -504,6 +504,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 if requirement_id == "SP-UI-009":
                     evidence += "; src/WorkspaceExplorer.tsx; src/PostgresWorkspace.tsx; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs; tests/database-folders-smoke.cjs"
                     evidence += "; src/ObjectFavoriteButton.tsx; tests/network-object-favorite.cjs; tests/mysql-smoke.cjs; tests/mongo-smoke.cjs"
+                    evidence += "; src/RelationalWorkspace.tsx; tests/snowflake-editor-smoke.cjs; crates/stackport-core/src/snowflake/api/tests.rs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"

@@ -94,6 +94,19 @@ impl Store {
         current(&self.connect()?, id, revision)
     }
 
+    pub(crate) async fn verify_native_catalog_profile<T: Settings + 'static>(
+        &self, session_profile: &DatabaseProfile<T>, requested_id: &str,
+    ) -> Result<()> {
+        if session_profile.id != requested_id {
+            return Err("현재 데이터베이스 연결을 다시 확인하세요.".into());
+        }
+        let store = self.clone();
+        let id = session_profile.id.clone();
+        let revision = session_profile.revision;
+        tokio::task::spawn_blocking(move || store.native_db_profile::<T>(&id, revision).map(|_| ()))
+            .await.map_err(|_| "데이터베이스 연결 설정을 확인할 수 없습니다.")?
+    }
+
     pub(crate) fn create_native_db_profile<T: Settings>(
         &self,
         project: &str,

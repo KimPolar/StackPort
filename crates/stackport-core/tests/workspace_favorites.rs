@@ -366,6 +366,68 @@ fn version_fifty_five_preserves_folders_and_network_objects_follow_scope_and_pro
 }
 
 #[test]
+fn version_fifty_six_keeps_existing_objects_and_native_favorites_remap_by_engine_and_schema() {
+    use stackport_core::{oracle, snowflake, sql_server, MysqlSettings, NativeRelationalEngine};
+    use NativeRelationalEngine::{Oracle, Snowflake, SqlServer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let project = store.create_project("favorites").unwrap();
+    let mysql = store.create_mysql_profile(&project.id, MysqlSettings {
+        name: "MySQL".into(), host: "localhost".into(), port: 3306, database: Some("orders".into()),
+        username: "reader".into(), environment: "DEV".into(), tls: true,
+        ca_path: None, client_certificate_path: None, client_key_path: None,
+    }).unwrap();
+    let existing = FavoriteTarget::MysqlObject { profile_id: mysql.id, schema_name: "orders".into(), object_name: "daily".into() };
+    let personal = FavoriteScope::Personal;
+    let shared = FavoriteScope::Project;
+    store.set_workspace_favorite(&project.id, personal, &existing, true).unwrap();
+    let db = Connection::open(&metadata).unwrap();
+    db.execute_batch("PRAGMA user_version=56;").unwrap();
+    drop(db);
+    let store = Store::open_existing(&metadata).unwrap();
+    assert_eq!(store.list_workspace_favorites(&project.id).unwrap()[0].target, existing);
+
+    let sql_server = store.create_sql_server_profile(&project.id, sql_server::ProfileSettings {
+        name: "SQL Server".into(), host: "localhost".into(), port: 1433, database: "demo".into(),
+        authentication: sql_server::Authentication::SqlLogin, username: Some("reader".into()),
+        encryption: sql_server::Encryption::Required, ca_path: None, environment: "DEV".into(),
+    }).unwrap();
+    let oracle = store.create_oracle_profile(&project.id, oracle::ProfileSettings {
+        name: "Oracle".into(), host: "localhost".into(), port: 2484, service: "FREEPDB1".into(),
+        target: oracle::Target::ServiceName, username: "reader".into(), transport: oracle::Transport::Tcps,
+        ca_path: None, environment: "DEV".into(),
+    }).unwrap();
+    let snowflake = store.create_snowflake_profile(&project.id, snowflake::ProfileSettings {
+        name: "Snowflake".into(), host: "fixture.snowflakecomputing.com".into(), database: "DEMO".into(),
+        warehouse: None, role: None, auth: snowflake::Auth::Pat, environment: "DEV".into(),
+    }).unwrap();
+    let target = |engine, id: &str, schema: &str| FavoriteTarget::NativeRelationalObject {
+        engine, profile_id: id.into(), schema_name: schema.into(), object_name: "Daily".into(),
+    };
+    assert!(store.set_workspace_favorite(&project.id, shared, &target(Oracle, &sql_server.id, "report"), true).is_err());
+    for (engine, id) in [(SqlServer, &sql_server.id), (Oracle, &oracle.id), (Snowflake, &snowflake.id)] {
+        store.set_workspace_favorite(&project.id, personal, &target(engine, id, "archive"), true).unwrap();
+        store.set_workspace_favorite(&project.id, shared, &target(engine, id, "report"), true).unwrap();
+    }
+    let copy = store.duplicate_project(&project.id, "copy").unwrap();
+    let copied = store.list_workspace_favorites(&copy.id).unwrap();
+    assert_eq!(copied.len(), 3);
+    let copied_ids = [
+        (SqlServer, store.list_sql_server_profiles(&copy.id).unwrap().remove(0).id),
+        (Oracle, store.list_oracle_profiles(&copy.id).unwrap().remove(0).id),
+        (Snowflake, store.list_snowflake_profiles(&copy.id).unwrap().remove(0).id),
+    ];
+    for (engine, id) in copied_ids {
+        assert!(copied.iter().any(|item| item.scope == shared && item.target == target(engine, &id, "report")));
+    }
+    store.delete_snowflake_profile(&snowflake.id, snowflake.revision).unwrap();
+    assert_eq!(store.list_workspace_favorites(&project.id).unwrap().len(), 5);
+    assert_eq!(store.list_workspace_favorites(&copy.id).unwrap(), copied);
+}
+
+#[test]
 fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     let directory = tempfile::tempdir().unwrap();
     let metadata = directory.path().join("workspace.sqlite");

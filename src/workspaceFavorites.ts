@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FolderEngine } from "./DatabaseFolderDialog";
+import type { RelationalEngine } from "./catalogPalette";
 
 export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
 export type PostgresFavorite = { kind: "postgres_object"; profile_id: string; schema_name: string; object_name: string };
-export type NetworkObjectFavorite = { kind: "mysql_object" | "mongodb_object"; profile_id: string; schema_name: string; object_name: string };
+export type NetworkObjectFavorite = { profile_id: string; schema_name: string; object_name: string } &
+  ({ kind: "mysql_object" | "mongodb_object" } | { kind: "native_relational_object"; engine: RelationalEngine });
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
   | { kind: "database_folder"; folder_id: string };
@@ -90,8 +92,10 @@ export function useOpenNetworkFavorite<T>({ target, sessionId, onOpen, onError, 
   useEffect(() => {
     if (!target || !sessionId) return;
     let live = true;
-    const command = target.kind === "mysql_object" ? "resolve_mysql_catalog_object" : "resolve_mongo_catalog_collection";
-    void invoke<T>(command, { id: sessionId, profileId: target.profile_id, database: target.schema_name, name: target.object_name })
+    const namespace = target.kind === "native_relational_object" ? { schema: target.schema_name } : { database: target.schema_name };
+    const command = target.kind === "native_relational_object" ? `${target.engine}_resolve_catalog_object`
+      : target.kind === "mysql_object" ? "resolve_mysql_catalog_object" : "resolve_mongo_catalog_collection";
+    void invoke<T>(command, { id: sessionId, profileId: target.profile_id, ...namespace, name: target.object_name })
       .then(object => { if (live) opened(target.schema_name, object); })
       .catch(reason => { if (live) failed(String(reason)); })
       .finally(() => { if (live) handled(target); });

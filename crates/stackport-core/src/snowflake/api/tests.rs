@@ -233,6 +233,39 @@ async fn fetches_a_complete_qualified_definition_over_https() {
 }
 
 #[tokio::test]
+async fn resolves_favorite_objects_by_bound_schema_and_name() {
+    let (fixture, api) = fixture(Auth::Pat, true).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, profile) = test_session(directory.path(), api, "favorites", "Db");
+    let schema = "report's";
+    let name = "Daily";
+    let task = tokio::spawn(async move {
+        for returned_schema in [schema, "archive"] {
+            let (_, body, stream) = fixture.request("PROGRAMMATIC_ACCESS_TOKEN").await;
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let sql = body["statement"].as_str().unwrap();
+            assert!(sql.contains(r#"FROM "Db".INFORMATION_SCHEMA.TABLES"#));
+            assert!(sql.contains("TABLE_SCHEMA = ? AND TABLE_NAME = ?"));
+            assert!(!sql.contains(schema));
+            assert_eq!(body["bindings"]["1"]["value"], schema);
+            assert_eq!(body["bindings"]["2"]["value"], name);
+            reply(stream, "200 OK", "", &encoded(json!({
+                "statementHandle": HANDLE,
+                "resultSetMetaData": { "numRows": 1, "partitionInfo": [{ "rowCount": 1 }] },
+                "data": [[returned_schema, name, "MATERIALIZED VIEW"]],
+            }))).await;
+        }
+    });
+    assert!(manager.resolve_catalog_object("favorites", "different-profile", schema, name).await.is_err());
+    let found = manager.resolve_catalog_object("favorites", &profile.id, schema, name).await.unwrap();
+    assert_eq!(serde_json::to_value(found).unwrap(), json!({
+        "id": serde_json::to_string(&[schema, name]).unwrap(), "schema": schema, "name": name, "kind": "materialized_view",
+    }));
+    assert!(manager.resolve_catalog_object("favorites", &profile.id, schema, name).await.is_err());
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_redirects_and_untrusted_certificates() {
     let (service, api) = fixture(Auth::Oauth, true).await;
     let server = tokio::spawn(async move {

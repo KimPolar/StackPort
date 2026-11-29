@@ -142,6 +142,26 @@ impl Manager {
         ))
     }
 
+    pub async fn resolve_catalog_object(&self, id: &str, profile_id: &str, schema: &str, name: &str) -> Result<Object> {
+        if ![schema, name].into_iter().all(super::profiles::valid_identifier) {
+            return Err("SQL Server 스키마와 객체 이름을 확인하세요.".into());
+        }
+        let session = self.session(id)?;
+        self.store.verify_native_catalog_profile(&session.profile, profile_id).await?;
+        let sql = format!(
+            "SELECT o.object_id, s.name, o.name, RTRIM(o.type)
+             FROM sys.objects AS o INNER JOIN sys.schemas AS s ON s.schema_id = o.schema_id
+             WHERE {USER_OBJECT} AND s.name = @P1 AND o.name = @P2"
+        );
+        for row in &self.rows(id, &sql, &[&schema, &name]).await? {
+            let object = decode_object(row)?;
+            if object.schema == schema && object.name == name {
+                return Ok(object);
+            }
+        }
+        Err("SQL Server 객체를 찾을 수 없거나 조회 권한이 없습니다.".into())
+    }
+
     pub(super) async fn object(&self, id: &str, object: i32) -> Result<Object> {
         lookup_object(&self.rows(id, &object_sql(), &[&object]).await?)
     }
