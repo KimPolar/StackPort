@@ -7,7 +7,10 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
-use stackport_core::{SqliteDataComparison, SqliteDataComparisonInput, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable};
+use stackport_core::{
+    SqliteDataComparison, SqliteDataComparisonInput, SqliteDataDifferencePage, SqliteDataDifferencePageInput,
+    SqliteDataSyncPlanInput, SqliteDataSyncPreview, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable, SqliteSyncSides,
+};
 use stackport_core::{
     ArchivedProject, AuditPage, BackupReport, CsvOptions, DatabaseObject, DiagramTable, EditInput, EditKey, EditPreview, EditResult, ExportQuery,
     EditCellChange, EditRowPreview, EditRowResult,
@@ -414,6 +417,30 @@ async fn apply_sqlite_data_sync(
 ) -> Result<SqliteDataSyncReport, String> {
     let store = store.inner().clone();
     worker(move || store.apply_sqlite_data_sync(&token, selection, &backup, confirmed, &production)).await
+}
+
+#[tauri::command]
+async fn sqlite_data_differences(
+    store: State<'_, Store>, token: String, request: SqliteDataDifferencePageInput,
+) -> Result<SqliteDataDifferencePage, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_data_differences(&token, request)).await
+}
+
+#[tauri::command]
+async fn preview_sqlite_data_sync(
+    store: State<'_, Store>, token: String, input: SqliteDataSyncPlanInput,
+) -> Result<SqliteDataSyncPreview, String> {
+    let store = store.inner().clone();
+    worker(move || store.preview_sqlite_data_sync(&token, input)).await
+}
+
+#[tauri::command]
+async fn apply_reviewed_sqlite_data_sync(
+    store: State<'_, Store>, token: String, approval: String, backups: SqliteSyncSides<Option<String>>, confirmed: bool, production: String,
+) -> Result<SqliteSyncSides<Option<SqliteDataSyncReport>>, String> {
+    let store = store.inner().clone();
+    worker(move || store.apply_reviewed_sqlite_data_sync(&token, &approval, backups, confirmed, &production)).await
 }
 
 #[tauri::command]
@@ -3460,6 +3487,9 @@ fn main() {
             compare_sqlite_data,
             discard_sqlite_data_comparison,
             apply_sqlite_data_sync,
+            sqlite_data_differences,
+            preview_sqlite_data_sync,
+            apply_reviewed_sqlite_data_sync,
             choose_sqlite_schema_document_path,
             export_sqlite_schema_document,
             sql_completion_catalog,

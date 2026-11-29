@@ -11,27 +11,36 @@ type Column = { name: string; declared_type: string; primary_key_position: numbe
 type Table = { name: string; columns: Column[] };
 type Side = { profile: string; tables: string[]; table: Table | null; filter: TableQueryClauses };
 type SideName = "source" | "target";
-type Sides = Record<SideName, Side>;
+type Sides<T = Side> = Record<SideName, T>;
 type Write = "insert" | "update" | "delete";
 type Change = Write | "outside_scope";
 type Counts = Record<Change | "unchanged", number>;
 type Selection = Record<Write, boolean>;
+type Decision = "keep_source" | "keep_target" | "skip";
 type Sample = {
-  change: Change; source: Cell[] | null; target: Cell[] | null;
+  row_id: number; change: Change; source: Cell[] | null; target: Cell[] | null;
   source_in_scope: boolean; target_in_scope: boolean; changed_columns: number[];
 };
 type Comparison = {
-  token: string | null; columns: string[]; key_count: number; source_rows: number; target_rows: number;
-  counts: Counts; samples: Sample[]; sql: Record<Write, string | null>;
-  apply_unavailable: string | null; requires_production_confirmation: boolean;
+  review_token: string | null; columns: string[]; key_count: number; source_rows: number; target_rows: number;
+  counts: Counts; samples: Sample[]; difference_page_size: number;
+  apply_unavailable: string | null; source_apply_unavailable: string | null;
+};
+type Preview = {
+  approval: string; requires_production_confirmation: boolean;
+  destinations: Sides<{ counts: Counts; sql: Record<Write, string | null> } | null>;
 };
 type Report = { applied: Counts; verified_rows: number; sha256: string; backup_path: string; audit_warning: string | null };
 
+const sideNames: SideName[] = ["source", "target"];
+const sideLabel: Sides<string> = { source: "기준", target: "대상" };
 const operations: Write[] = ["insert", "update", "delete"];
 const executionOrder: Write[] = ["delete", "update", "insert"];
 const changes: Change[] = [...operations, "outside_scope"];
 const labels: Record<Change, string> = { insert: "추가", update: "수정", delete: "삭제", outside_scope: "범위 충돌" };
+const bidirectionalLabels: Record<Change, string> = { insert: "기준에만", update: "값 차이", delete: "대상에만", outside_scope: "범위 충돌" };
 const emptySelection: Selection = { insert: false, update: false, delete: false };
+const emptyBackups: Sides<string> = { source: "", target: "" };
 const count = (value: number) => value.toLocaleString("ko-KR");
 const displayName = (name: string) => name || "(빈 이름)";
 const profileLabel = (profile: Profile) => profile.project_name + " / " + profile.name + " · " + profile.environment;
@@ -64,27 +73,67 @@ function defaultKeys(sides: Sides): string[] {
   return source.length === target.length && source.every(name => target.includes(name)) ? source : [];
 }
 
-function SampleViewer({ data }: { data: Comparison }) {
+function DifferenceViewer({ data, disabled, bidirectional, decisions, onDecision }: {
+  data: Comparison; disabled: boolean; bidirectional: boolean; decisions: Record<number, Decision>;
+  onDecision: (row: number, choice: Decision | "") => void;
+}) {
   const [kind, setKind] = useState<Change>(() => changes.find(change => data.counts[change] > 0) ?? "insert");
   const [index, setIndex] = useState(0);
-  const matching = data.samples.filter(sample => sample.change === kind);
-  const sample = matching[index];
+  const [page, setPage] = useState<{ kind: Change; offset: number; rows: Sample[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const size = data.difference_page_size;
+  const offset = index - index % size;
+  const matching = offset === 0 ? data.samples.filter(sample => sample.change === kind) : page?.rows;
+  const sample = matching?.[index - offset];
+  const total = data.counts[kind];
+  async function go(position: number) {
+    if (!data.review_token || loading || disabled || !Number.isInteger(position) || position < 0 || position >= total) return;
+    const nextOffset = position - position % size;
+    setError("");
+    if (nextOffset === 0 || (page?.kind === kind && page.offset === nextOffset)) {
+      setIndex(position);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { rows } = await invoke<{ rows: Sample[] }>("sqlite_data_differences", {
+        token: data.review_token, request: { change: kind, offset: nextOffset },
+      });
+      if (!rows[position - nextOffset]) throw new Error("비교 결과에 행이 없습니다. 다시 비교하세요.");
+      setPage({ kind, offset: nextOffset, rows });
+      setIndex(position);
+    } catch (reason) { setError(String(reason)); }
+    finally { setLoading(false); }
+  }
   const cell = (value?: Cell) => value === undefined ? "—" : <>
     <code>{value.display || "''"}{value.truncated && "…"}</code> <small className="subtle">{value.kind}</small>
   </>;
   if (!sample) return null;
-  return <section className="schema-compare-details data-compare-sample" aria-label="비교 표본">
+  const canWrite = kind !== "outside_scope" && (!data.apply_unavailable || (bidirectional && !data.source_apply_unavailable));
+  return <section className="schema-compare-details data-compare-sample" aria-label="비교 행">
     <div className="data-compare-tools">
-      <label className="field">행 차이 표본<select value={kind} onChange={event => { setKind(event.target.value as Change); setIndex(0); }}>
+      <label className="field">행 차이 유형<select value={kind} disabled={disabled || loading} onChange={event => {
+        setKind(event.target.value as Change); setIndex(0); setError("");
+      }}>
         {changes.filter(change => data.counts[change] > 0).map(change =>
-          <option key={change} value={change}>{labels[change]} {count(data.counts[change])}행</option>)}
+          <option key={change} value={change}>{(bidirectional ? bidirectionalLabels : labels)[change]} {count(data.counts[change])}행</option>)}
       </select></label>
-      <div className="schema-compare-pages" role="group" aria-label="표본 탐색">
-        <button type="button" className="secondary small" disabled={index === 0} onClick={() => setIndex(index - 1)}>이전</button>
-        <span role="status">{index + 1} / {matching.length}개 표본</span>
-        <button type="button" className="secondary small" disabled={index + 1 === matching.length} onClick={() => setIndex(index + 1)}>다음</button>
+      <div className="schema-compare-pages" role="group" aria-label="차이 행 탐색">
+        <button type="button" className="secondary small" disabled={disabled || loading || index === 0} onClick={() => void go(index - 1)}>이전</button>
+        <span role="status">{count(index + 1)} / {count(total)}행</span>
+        <button type="button" className="secondary small" disabled={disabled || loading || index + 1 === total} onClick={() => void go(index + 1)}>다음</button>
       </div>
+      {total > size && <form className="data-compare-jump" onSubmit={event => {
+        event.preventDefault();
+        void go(Number(new FormData(event.currentTarget).get("row")) - 1);
+      }}>
+        <label className="field">이동할 행<input key={kind + index} name="row" type="number" min={1} max={total}
+          defaultValue={index + 1} disabled={disabled || loading} required /></label>
+        <button type="submit" className="secondary small" disabled={disabled || loading}>이동</button>
+      </form>}
     </div>
+    {error && <p className="form-error" role="alert">{error}</p>}
     <div className="table-wrap" role="region" tabIndex={0} aria-label="기준과 대상의 값">
       <table aria-label="행 값 비교">
         <thead><tr><th scope="col">열</th><th scope="col">기준{sample.source && !sample.source_in_scope ? " · 범위 밖" : ""}</th>
@@ -96,6 +145,19 @@ function SampleViewer({ data }: { data: Comparison }) {
         </tr>)}</tbody>
       </table>
     </div>
+    {canWrite && <label className="field data-compare-decision">이 행의 처리
+      <select value={decisions[sample.row_id] ?? ""} disabled={disabled || loading}
+        onChange={event => onDecision(sample.row_id, event.target.value as Decision | "")}>
+        <option value="">일괄 설정 따르기</option>
+        {!data.apply_unavailable && <option value="keep_source">{
+          kind === "delete" ? "대상에서 이 행 삭제" : kind === "insert" ? "대상에 이 행 추가" : "기준 값 유지 · 대상 수정"
+        }</option>}
+        {bidirectional && !data.source_apply_unavailable && <option value="keep_target">{
+          kind === "insert" ? "기준에서 이 행 삭제" : kind === "delete" ? "기준에 이 행 추가" : "대상 값 유지 · 기준 수정"
+        }</option>}
+        <option value="skip">이 행 건너뛰기</option>
+      </select>
+    </label>}
   </section>;
 }
 
@@ -111,17 +173,22 @@ export function SqliteDataComparisonDialog({ initial, initialTable, onClose, onB
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Comparison | null>(null);
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState<Preview | null>(null);
   const [selection, setSelection] = useState<Selection>(emptySelection);
-  const [backup, setBackup] = useState("");
+  const [bidirectional, setBidirectional] = useState(false);
+  const [priority, setPriority] = useState<Decision>("skip");
+  const [decisions, setDecisions] = useState<Record<number, Decision>>({});
+  const [backups, setBackups] = useState<Sides<string>>(emptyBackups);
   const [production, setProduction] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [report, setReport] = useState<Report | null>(null);
+  const [reports, setReports] = useState<Sides<Report | null> | null>(null);
   const pending = useRef(false);
   const scopeColumns = sides?.source.table?.columns.filter(column =>
     sides.target.table?.columns.some(target => target.name === column.name)) ?? [];
   const fields = scopeColumns.map(column => column.name).filter(name => !keys.includes(name) && !excluded.includes(name));
-  const selectedWrites = operations.filter(kind => selection[kind]);
+  const hasSelectedChange = operations.some(kind => selection[kind]) || Object.values(decisions).some(choice => choice !== "skip");
+  const changedSides = review ? sideNames.filter(side => review.destinations[side]) : [];
+  const needsBackup = changedSides.some(side => !backups[side].trim());
 
   useEffect(() => {
     let active = true;
@@ -142,11 +209,11 @@ export function SqliteDataComparisonDialog({ initial, initialTable, onClose, onB
     return () => { active = false; };
   }, [initial, initialTable]);
 
-  const token = result?.token;
+  const token = result?.review_token;
   useEffect(() => () => { if (token) void invoke("discard_sqlite_data_comparison", { token }).catch(() => {}); }, [token]);
 
   function clearResult() {
-    setResult(null); setSelection(emptySelection); setReport(null); setError("");
+    setResult(null); setSelection(emptySelection); setPriority("skip"); setDecisions({}); setReports(null); setError("");
   }
 
   async function run(work: () => Promise<void>, writes = false) {
@@ -195,29 +262,53 @@ export function SqliteDataComparisonDialog({ initial, initialTable, onClose, onB
     } });
   }
 
-  function chooseBackup() {
+  function setDecision(row: number, choice: Decision | "") {
+    setDecisions(current => {
+      const next = { ...current };
+      if (choice) next[row] = choice;
+      else delete next[row];
+      return next;
+    });
+  }
+
+  function prepareReview() {
+    if (!token || !hasSelectedChange) return;
+    void run(async () => {
+      const preview = await invoke<Preview>("preview_sqlite_data_sync", { token, input: {
+        bidirectional, priority, selection,
+        rows: Object.entries(decisions).map(([row, decision]) => ({ row_id: Number(row), decision })),
+      } });
+      setConfirmed(false); setProduction(""); setReview(preview);
+    });
+  }
+
+  function chooseBackup(side: SideName) {
     void run(async () => {
       const folder = await invoke<string | null>("choose_backup_directory");
       if (folder) {
         const separator = /[\\/]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
         const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
-        setBackup(folder + separator + "StackPort-before-sync-" + stamp + ".sqlite");
+        setBackups(current => ({ ...current, [side]: folder + separator + "StackPort-before-sync-" + side + "-" + stamp + ".sqlite" }));
       }
     }, true);
   }
 
   function apply() {
-    if (!sides?.target.table || !token || !confirmed || !selectedWrites.length || !backup.trim()
-      || (result?.requires_production_confirmation && production !== "PROD")) return;
-    const { profile, table } = sides.target;
+    if (!sides || !review || !token || !confirmed || needsBackup
+      || (review.requires_production_confirmation && production !== "PROD")) return;
     void run(async () => {
       try {
-        const saved = await invoke<Report>("apply_sqlite_data_sync", { token, selection, backup, confirmed, production });
-        setReport(saved);
+        const saved = await invoke<Sides<Report | null>>("apply_reviewed_sqlite_data_sync", {
+          token, approval: review.approval, backups, confirmed, production,
+        });
+        setReports(saved);
+        for (const side of changedSides) {
+          const { profile, table } = sides[side];
+          if (table) onApplied(profile, table.name);
+        }
       } finally {
-        setResult(null); setSelection(emptySelection); setReview(false);
+        setResult(null); setSelection(emptySelection); setPriority("skip"); setDecisions({}); setReview(null); setBackups(emptyBackups);
       }
-      onApplied(profile, table.name);
       setResult(await compare());
     }, true);
   }
@@ -238,38 +329,53 @@ export function SqliteDataComparisonDialog({ initial, initialTable, onClose, onB
     scope={{ label, active: side.filter.filters.length }} apply={filter => {
       if (sides) { clearResult(); setSides({ ...sides, [name]: { ...side, filter } }); }
     }} />;
-  const target = profiles.find(profile => profile.id === sides?.target.profile);
-
   return <Dialog title="SQLite 데이터 비교" busy={busy} onClose={onClose} className="schema-comparison-dialog">
     <div className="schema-compare-body data-compare-body">
       {busy && <p role="status" className="form-note">{review ? "대상 작업을 확인하고 있습니다…" : "SQLite 데이터를 읽고 있습니다…"}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      {report && <div className="success-banner" role="status">
-        <strong>{workSummary(report.applied)} · 대상 범위 {count(report.verified_rows)}행 검증</strong>
-        <span>사전 백업 {report.backup_path}</span>
-        <span>대상 비교 범위 SHA-256 <code>{report.sha256}</code></span>
-        {report.audit_warning && <span>{report.audit_warning}</span>}
-      </div>}
-      {review && result && sides && target ? <form className="schema-sync-review" onSubmit={event => { event.preventDefault(); apply(); }}>
-        <h3>대상 변경 확인</h3>
-        <p><strong>{profileLabel(target)} · {displayName(sides.target.table?.name ?? "")}</strong></p>
-        <p>{selectedWrites.map(kind => labels[kind] + " " + count(result.counts[kind]) + "행").join(" · ")}</p>
-        <pre tabIndex={0} aria-label="대상 변경 SQL">{["BEGIN IMMEDIATE", ...executionOrder.filter(kind =>
-          selection[kind]).map(kind => result.sql[kind]), "COMMIT"].join(";\n\n") + ";"}</pre>
-        <p className="form-note">물음표는 비교한 행의 값을 바인딩하는 자리입니다. 추가할 행에서 제외한 열은 대상의 기본값을 사용합니다.</p>
-        <div className="field"><label htmlFor="data-sync-backup">대상 사전 백업 경로</label>
-          <div className="file-input"><input id="data-sync-backup" required disabled={busy} value={backup}
-            onChange={event => setBackup(event.target.value)} placeholder="새 .sqlite 파일의 절대 경로" />
-          <button type="button" className="secondary" disabled={busy} onClick={chooseBackup}>폴더 선택</button></div>
-        </div>
+      {reports && sideNames.map(side => {
+        const report = reports[side];
+        return report && <div key={side} className="success-banner" role="status">
+          <strong>{workSummary(report.applied)} · {sideLabel[side]} 범위 {count(report.verified_rows)}행 검증</strong>
+          <span>사전 백업 {report.backup_path}</span>
+          <span>{sideLabel[side]} 비교 범위 SHA-256 <code>{report.sha256}</code></span>
+          {report.audit_warning && <span>{report.audit_warning}</span>}
+        </div>;
+      })}
+      {review && result && sides ? <form className="schema-sync-review" onSubmit={event => { event.preventDefault(); apply(); }}>
+        <h3>변경 확인</h3>
+        {changedSides.map(side => {
+          const destination = review.destinations[side]!;
+          const profile = profiles.find(profile => profile.id === sides[side].profile);
+          const input = "data-sync-backup-" + side;
+          return <section key={side} className="data-compare-destination" aria-label={sideLabel[side] + " 변경"}>
+            <h4>{sideLabel[side]} · {profile && profileLabel(profile)} · {displayName(sides[side].table?.name ?? "")}</h4>
+            <p>{workSummary(destination.counts)}</p>
+            <div className="field">
+              <label htmlFor={input}>{sideLabel[side]} 사전 백업 경로</label>
+              <div className="file-input"><input id={input} required disabled={busy} value={backups[side]}
+                onChange={event => setBackups({ ...backups, [side]: event.target.value })} placeholder="새 .sqlite 파일의 절대 경로" />
+                <button type="button" className="secondary" disabled={busy} onClick={() => chooseBackup(side)}>폴더 선택</button>
+              </div>
+            </div>
+          </section>;
+        })}
+        <pre tabIndex={0} aria-label={(changedSides.length === 2 ? "양쪽" : sideLabel[changedSides[0]]) + " 변경 SQL"}>{[
+          ...(changedSides.length === 2 ? ["ATTACH DATABASE ? AS sync_peer"] : []),
+          "BEGIN IMMEDIATE", ...changedSides.flatMap(side => {
+            const destination = review.destinations[side]!;
+            return executionOrder.filter(kind => destination.counts[kind]).map(kind => destination.sql[kind]);
+          }), "COMMIT",
+        ].join(";\n\n") + ";"}</pre>
+        <p className="form-note">물음표에 검토한 행의 값을 전달합니다. 새 행에서 제외한 열은 받는 테이블의 기본값을 사용합니다.</p>
         <label className="switch-option"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
-          대상 연결과 변경 건수를 확인했습니다.</label>
-        {result.requires_production_confirmation && <label className="field">운영 환경 확인
+          {changedSides.length === 1 && changedSides[0] === "target" ? "대상 연결과 변경 건수를 확인했습니다." : "변경할 연결과 건수를 확인했습니다."}</label>
+        {review.requires_production_confirmation && <label className="field">운영 환경 확인
           <input placeholder="PROD" required autoComplete="off" disabled={busy} value={production} onChange={event => setProduction(event.target.value)} /></label>}
         <div className="dialog-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={() => setReview(false)}>비교로 돌아가기</button>
-          <button type="submit" className="primary" disabled={busy || !confirmed || !backup.trim()
-            || (result.requires_production_confirmation && production !== "PROD")}>백업 후 동기화</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => setReview(null)}>비교로 돌아가기</button>
+          <button type="submit" className="primary" disabled={busy || !confirmed || needsBackup
+            || (review.requires_production_confirmation && production !== "PROD")}>백업 후 동기화</button>
         </div>
       </form> : <>
         {!busy && !error && !sides && <p role="status" className="form-note">서로 다른 SQLite 연결을 두 개 이상 등록하세요.</p>}
@@ -312,21 +418,49 @@ export function SqliteDataComparisonDialog({ initial, initialTable, onClose, onB
         </>}
         {result && <section aria-label="데이터 비교 결과" className="data-compare-results">
           <p className="form-note" role="status">기준 {count(result.source_rows)}행 · 대상 {count(result.target_rows)}행 · 일치 {count(result.counts.unchanged)}행</p>
-          <p className="form-note">{workSummary(result.counts)} · 범위 충돌 {count(result.counts.outside_scope)}행</p>
+          <p className="form-note">{changes.map(kind =>
+            (bidirectional ? bidirectionalLabels : labels)[kind] + " " + count(result.counts[kind]) + "행").join(" · ")}</p>
           {result.counts.outside_scope > 0 && <p className="form-note">반대쪽 범위 밖에 같은 키가 있는 행은 변경에서 제외합니다.</p>}
           {result.apply_unavailable && <p className="form-note">{result.apply_unavailable}</p>}
-          <SampleViewer key={token ?? JSON.stringify(result.counts)} data={result} />
-          {token && <div className="data-compare-apply">
-            <fieldset className="data-compare-columns" disabled={busy}><legend>대상에 적용할 변경</legend>
+          {token && result.counts.insert + result.counts.update + result.counts.delete > 0 &&
+            <label className="field data-compare-mode">동기화 방향<select value={bidirectional ? "both" : "target"}
+              disabled={busy || Boolean(result.source_apply_unavailable && result.apply_unavailable)}
+              onChange={event => {
+                setBidirectional(event.target.value === "both"); setSelection(emptySelection);
+                setPriority("skip"); setDecisions({}); setError("");
+              }}>
+              <option value="target">기준 → 대상</option><option value="both">양방향</option>
+            </select></label>}
+          {bidirectional && result.source_apply_unavailable && <p className="form-note">{result.source_apply_unavailable}</p>}
+          <DifferenceViewer key={token ?? JSON.stringify(result.counts)} data={result} disabled={busy}
+            bidirectional={bidirectional} decisions={decisions} onDecision={setDecision} />
+          {token && (!result.apply_unavailable || (bidirectional && !result.source_apply_unavailable)) &&
+            result.counts.insert + result.counts.update + result.counts.delete > 0 && <div className="data-compare-apply">
+            {bidirectional ? <fieldset className="data-compare-columns" disabled={busy}><legend>양방향 일괄 설정</legend>
+              <div className="data-compare-column-list"><label>
+                <input type="checkbox" checked={selection.insert} disabled={Boolean(result.source_apply_unavailable || result.apply_unavailable)
+                  || !(result.counts.insert + result.counts.delete)}
+                  onChange={event => setSelection({ ...selection, insert: event.target.checked })} />누락 행을 반대쪽에 추가
+              </label>
+              <label>같은 키의 값이 다를 때
+                <select value={priority} disabled={!result.counts.update} onChange={event => {
+                  const choice = event.target.value as Decision;
+                  setPriority(choice); setSelection({ ...selection, update: choice !== "skip" });
+                }}>
+                  <option value="skip">행별 선택</option>
+                  <option value="keep_source" disabled={Boolean(result.apply_unavailable)}>기준 우선</option>
+                  <option value="keep_target" disabled={Boolean(result.source_apply_unavailable)}>대상 우선</option>
+                </select>
+              </label></div>
+            </fieldset> : <fieldset className="data-compare-columns" disabled={busy}><legend>대상에 적용할 변경</legend>
               <div className="data-compare-column-list">{operations.map(kind => <label key={kind}>
                 <input type="checkbox" checked={selection[kind]} disabled={!result.counts[kind]}
                   onChange={event => setSelection({ ...selection, [kind]: event.target.checked })} />
                 {labels[kind]} {count(result.counts[kind])}행
               </label>)}</div>
-            </fieldset>
-            <button type="button" className="secondary" disabled={busy || !selectedWrites.length} onClick={() => {
-              setConfirmed(false); setProduction(""); setReview(true);
-            }}>변경 검토</button>
+            </fieldset>}
+            {Object.keys(decisions).length > 0 && <span className="form-note">행별 선택 {count(Object.keys(decisions).length)}건 우선</span>}
+            <button type="button" className="secondary" disabled={busy || !hasSelectedChange} onClick={prepareReview}>변경 검토</button>
           </div>}
         </section>}
       </>}

@@ -92,7 +92,10 @@ pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDif
 mod schema_sync;
 pub use schema_sync::{SchemaSyncPreview, SchemaSyncReport};
 mod sqlite_data_sync;
-pub use sqlite_data_sync::{SqliteDataComparison, SqliteDataComparisonInput, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable};
+pub use sqlite_data_sync::{
+    SqliteDataComparison, SqliteDataComparisonInput, SqliteDataDifferencePage, SqliteDataDifferencePageInput,
+    SqliteDataSyncPlanInput, SqliteDataSyncPreview, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable, SqliteSyncSides,
+};
 mod schema_document;
 pub use schema_document::{SchemaDocumentFormat, SchemaDocumentReport};
 mod ssh;
@@ -945,11 +948,15 @@ impl Store {
     }
 
     fn object_columns(db: &Connection, name: &str) -> Result<Vec<ColumnInfo>> {
+        Self::object_columns_in(db, "main", name)
+    }
+
+    fn object_columns_in(db: &Connection, schema: &str, name: &str) -> Result<Vec<ColumnInfo>> {
         let mut statement = db.prepare(
-            "SELECT cid, name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1) ORDER BY cid",
+            "SELECT cid, name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1, ?2) ORDER BY cid",
         ).map_err(db_error)?;
         let columns = statement
-            .query_map([name], |row| {
+            .query_map([name, schema], |row| {
                 Ok(ColumnInfo {
                     position: row.get(0)?,
                     name: row.get(1)?,
@@ -1411,6 +1418,9 @@ fn set_read_authorizer(db: &Connection, allow_schema_pragmas: bool) {
                         | "schema_version"
                 ) =>
         {
+            Authorization::Allow
+        }
+        AuthAction::Pragma { pragma_name: "journal_mode", pragma_value: None } if allow_schema_pragmas => {
             Authorization::Allow
         }
         AuthAction::Function { function_name }

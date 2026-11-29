@@ -74,7 +74,17 @@ impl Snapshot {
     }
 
     pub fn read(db: &Connection, side: &Side, keys: &[String], columns: &[String]) -> Result<Self> {
-        let metadata = table_columns(db, &side.table)?;
+        Self::read_in(db, "main", side, keys, columns)
+    }
+
+    pub fn read_in(
+        db: &Connection,
+        schema: &str,
+        side: &Side,
+        keys: &[String],
+        columns: &[String],
+    ) -> Result<Self> {
+        let metadata = table_columns_in(db, schema, &side.table)?;
         let columns: Vec<_> = keys.iter().chain(columns).cloned().collect();
         let available: HashSet<_> = metadata.iter().map(|column| column.name.as_str()).collect();
         if !columns
@@ -90,23 +100,28 @@ impl Snapshot {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT {projected}, CASE WHEN ({predicate}) THEN 1 ELSE 0 END FROM main.{} LIMIT {}",
+            "SELECT {projected}, CASE WHEN ({predicate}) THEN 1 ELSE 0 END FROM {}.{} LIMIT {}",
+            quote_identifier(schema),
             quote_identifier(&side.table),
             MAX_ROWS + 1,
         );
         let previous = db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BYTES as i32);
-        let result = Self::read_rows(db, &sql, params, columns, keys.len());
+        let result = Self::read_rows(db, &sql, params, columns.len(), keys.len());
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, previous);
-        result
+        Ok(Self {
+            columns,
+            rows: result?,
+            schema: schema_sync::digest_in(db, schema)?,
+        })
     }
 
     fn read_rows(
         db: &Connection,
         sql: &str,
         params: Vec<Value>,
-        columns: Vec<String>,
+        column_count: usize,
         key_count: usize,
-    ) -> Result<Self> {
+    ) -> Result<BTreeMap<Vec<u8>, DataRow>> {
         let mut statement = db.prepare(sql).map_err(db_error)?;
         let mut cursor = statement
             .query(params_from_iter(params))
@@ -119,9 +134,9 @@ impl Snapshot {
                     "비교는 테이블 하나당 최대 {MAX_ROWS}행을 검사합니다."
                 ));
             }
-            let mut values = Vec::with_capacity(columns.len());
+            let mut values = Vec::with_capacity(column_count);
             let mut key = Vec::new();
-            for index in 0..columns.len() {
+            for index in 0..column_count {
                 let value = row.get_ref(index).map_err(db_error)?;
                 if index < key_count && value == ValueRef::Null {
                     return Err(
@@ -146,7 +161,7 @@ impl Snapshot {
                     _ => value.into(),
                 });
             }
-            let in_scope = row.get(columns.len()).map_err(db_error)?;
+            let in_scope = row.get(column_count).map_err(db_error)?;
             size += key.len();
             if size > MAX_BYTES {
                 return Err("비교 대상의 키와 값이 테이블당 16 MiB 한도를 초과했습니다.".into());
@@ -157,11 +172,7 @@ impl Snapshot {
                 );
             }
         }
-        Ok(Self {
-            columns,
-            rows,
-            schema: schema_sync::digest(db)?,
-        })
+        Ok(rows)
     }
 
     pub fn scoped_count(&self) -> usize {
@@ -263,15 +274,22 @@ pub(super) fn table_names(db: &Connection) -> Result<Vec<String>> {
 }
 
 pub(super) fn table_columns(db: &Connection, name: &str) -> Result<Vec<ColumnInfo>> {
-    let allowed: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
-            AND name = ?1 AND substr(name, 1, 7) <> 'sqlite_' COLLATE NOCASE)",
-        [name], |row| row.get(0),
-    ).map_err(db_error)?;
+    table_columns_in(db, "main", name)
+}
+
+fn table_columns_in(db: &Connection, schema: &str, name: &str) -> Result<Vec<ColumnInfo>> {
+    let allowed: bool = db
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = ?1 AND type = 'table'
+            AND name = ?2 AND substr(name, 1, 7) <> 'sqlite_' COLLATE NOCASE)",
+            [schema, name],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
     if !allowed {
         return Err("비교에 사용할 일반 테이블을 선택하세요.".into());
     }
-    Ok(Store::object_columns(db, name)?
+    Ok(Store::object_columns_in(db, schema, name)?
         .into_iter()
         .filter(|column| column.hidden == 0)
         .collect())

@@ -420,12 +420,16 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
 }
 
 pub(super) fn digest(db: &Connection) -> Result<[u8; 32]> {
+    digest_in(db, "main")
+}
+
+pub(super) fn digest_in(db: &Connection, schema: &str) -> Result<[u8; 32]> {
     let version: i64 = db
-        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .pragma_query_value(Some(rusqlite::DatabaseName::Attached(schema)), "schema_version", |row| row.get(0))
         .map_err(db_error)?;
     let mut hash = Sha256::new();
     hash.update(version.to_le_bytes());
-    let mut statement = db.prepare("SELECT type, name, tbl_name, coalesce(sql,'') FROM main.sqlite_schema ORDER BY type, name").map_err(db_error)?;
+    let mut statement = db.prepare(&format!("SELECT type, name, tbl_name, coalesce(sql,'') FROM {}.sqlite_schema ORDER BY type, name", quote_identifier(schema))).map_err(db_error)?;
     let mut rows = statement.query([]).map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         for index in 0..4 {

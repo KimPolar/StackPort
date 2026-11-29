@@ -49,6 +49,11 @@
 .data-compare-sample :is(th, td) { overflow-wrap: anywhere; white-space: pre-wrap; }
 .data-compare-changed > th { background: var(--surface-selected); color: var(--text-accent); }
 .data-compare-body .success-banner { margin-bottom: 12px; overflow-wrap: anywhere; }
+.data-compare-mode, .data-compare-decision { width: min(100%, 280px); margin: 10px 0; }
+.data-compare-tools .data-compare-jump { display: flex; align-items: end; gap: 6px; padding: 0; }
+.data-compare-jump input { width: 90px; }
+.data-compare-destination + .data-compare-destination { border-top: 1px solid var(--divider); margin-top: 12px; padding-top: 8px; }
+.data-compare-destination h4 { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 610px) {
   .data-compare-pair, .data-compare-scope { grid-template-columns: minmax(0, 1fr); }
   .data-compare-pair > button { justify-self: start; }

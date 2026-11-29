@@ -12,6 +12,12 @@ function createDatabase(file, statements) {
   finally { connection.close(); }
 }
 
+function executeSql(file, sql) {
+  const connection = new DatabaseSync(file);
+  try { connection.exec(sql); }
+  finally { connection.close(); }
+}
+
 function rows(file) {
   const connection = new DatabaseSync(file, { readOnly: true });
   try {
@@ -75,7 +81,7 @@ async function main() {
     await dialog.getByRole('button', { name: '행 비교 실행', exact: true }).click();
     const result = dialog.getByRole('region', { name: '데이터 비교 결과', exact: true });
     await result.getByText('추가 1행 · 수정 1행 · 삭제 1행 · 범위 충돌 1행', { exact: true }).waitFor();
-    const samples = result.getByRole('combobox', { name: '행 차이 표본', exact: true });
+    const samples = result.getByRole('combobox', { name: '행 차이 유형', exact: true });
     await samples.selectOption('update');
     const values = result.getByRole('table', { name: '행 값 비교', exact: true });
     await values.getByText('새 서울', { exact: true }).waitFor();
@@ -123,9 +129,60 @@ async function main() {
     await page.getByRole('option', { name: /SQLite 데이터 비교/, selected: true }).waitFor();
     await commands.press('Enter');
     assert.equal(await targetSelect.inputValue(), targetProfile.id);
+    executeSql(source, "UPDATE inventory SET name='기준 수동 확정' WHERE id=1; UPDATE inventory SET name='기준 이전 값' WHERE id=2;" +
+      "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<22) " +
+      "INSERT INTO inventory(id,scope,name) SELECT i,'active','기준 추가 '||i FROM n;");
+    executeSql(target, "UPDATE inventory SET name='대상 충돌 값' WHERE id=1; UPDATE inventory SET name='대상 우선 값' WHERE id=2;" +
+      "INSERT INTO inventory(id,scope,name) VALUES (30,'active','대상 추가 30');");
+    const priorSource = rows(source);
+    const priorTarget = rows(target);
+    await dialog.getByRole('group', { name: '비교할 값 열', exact: true }).getByRole('checkbox', { name: 'local', exact: true }).uncheck();
+    await setScope(dialog, '기준 행 범위');
+    await setScope(dialog, '대상 행 범위');
+    await dialog.getByRole('button', { name: '행 비교 실행', exact: true }).click();
+    await result.getByRole('combobox', { name: '동기화 방향', exact: true }).selectOption('both');
+    await result.getByText('기준에만 13행 · 값 차이 2행 · 대상에만 1행 · 범위 충돌 1행', { exact: true }).waitFor();
+    await result.getByRole('combobox', { name: '같은 키의 값이 다를 때', exact: true }).selectOption('keep_target');
+    const rowDecision = result.getByRole('combobox', { name: '이 행의 처리', exact: true });
+    await result.getByRole('spinbutton', { name: '이동할 행', exact: true }).fill('13');
+    await result.getByRole('button', { name: '이동', exact: true }).click();
+    await values.getByText('기준 추가 22', { exact: true }).waitFor();
+    await rowDecision.selectOption('keep_source');
+    await samples.selectOption('update');
+    await values.getByText('기준 수동 확정', { exact: true }).waitFor();
+    await rowDecision.selectOption('keep_source');
+    await samples.selectOption('delete');
+    await values.getByText('대상 추가 30', { exact: true }).waitFor();
+    await rowDecision.selectOption('keep_target');
+    await result.getByRole('button', { name: '변경 검토', exact: true }).click();
+    const bothSql = await dialog.getByLabel('양쪽 변경 SQL', { exact: true }).textContent();
+    assert.match(bothSql, /ATTACH DATABASE \? AS sync_peer;[\s\S]*UPDATE OR ABORT sync_peer\."inventory"[\s\S]*INSERT OR ABORT INTO sync_peer\."inventory"[\s\S]*UPDATE OR ABORT main\."inventory"[\s\S]*INSERT OR ABORT INTO main\."inventory"/);
+    const sourceBackup = path.join(root, '기준 양방향 백업.sqlite');
+    const targetBackup = path.join(root, '대상 양방향 백업.sqlite');
+    await dialog.getByRole('textbox', { name: '기준 사전 백업 경로', exact: true }).fill(sourceBackup);
+    await dialog.getByRole('checkbox', { name: '변경할 연결과 건수를 확인했습니다.' }).check();
+    await dialog.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+    assert.equal(await apply.isEnabled(), false);
+    await dialog.getByRole('textbox', { name: '대상 사전 백업 경로', exact: true }).fill(targetBackup);
+    await apply.click();
+    await dialog.getByText('추가 1행 · 수정 1행 · 삭제 0행 · 기준 범위 17행 검증', { exact: true }).waitFor();
+    await dialog.getByText('추가 1행 · 수정 1행 · 삭제 0행 · 대상 범위 6행 검증', { exact: true }).waitFor();
+    assert.equal(await result.getByRole('combobox', { name: '같은 키의 값이 다를 때', exact: true }).inputValue(), 'skip');
+    assert.deepEqual(rows(sourceBackup), priorSource);
+    assert.deepEqual(rows(targetBackup), priorTarget);
+    const read = file => new Map(rows(file).map(row => [row[0], row[2]]));
+    const left = read(source);
+    const right = read(target);
+    for (const [id, value] of [[1,'기준 수동 확정'],[2,'대상 우선 값'],[22,'기준 추가 22'],[30,'대상 추가 30']]) {
+      assert.equal(left.get(id), value);
+      assert.equal(right.get(id), value);
+    }
+    assert.equal(right.has(21), false);
+    assert.equal(right.get(4), '변경 보호');
+    assert.deepEqual(pageErrors, []);
     await dialog.getByRole('button', { name: '닫기', exact: true }).click();
     await dialog.waitFor({ state: 'detached' });
-    console.log('SQLite Windows data comparison, scoped changes, PROD, typed values, backup, verification and audit passed.');
+    console.log('SQLite Windows one-way and two-way data sync passed: scoped changes, row 13 selection, manual overrides, target priority, PROD, dual backup and verification.');
   } finally { await browser.close(); }
 }
 
