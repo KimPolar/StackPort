@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUpRight, Search, X, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ArrowUpRight, History, Search, X, type LucideIcon } from "lucide-react";
 import { matchesWorkspaceSearch, normalizeWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
+import { auditOperationNames, auditOutcomeNames, auditSearchTerms, type AuditLocation, type AuditSearchHit } from "./auditSearch";
+import { useNativeRead } from "./usePostgresRead";
 
 export type WorkspaceCommand = {
   id: string;
@@ -14,10 +16,11 @@ export type WorkspaceCommand = {
 
 const resultLimit = 50;
 
-export function CommandPalette({ commands, recent, templateCatalog, onClose, onRun }: {
+export function CommandPalette({ commands, recent, templateCatalog, auditSearch, onClose, onRun }: {
   commands: WorkspaceCommand[];
   recent: string[];
   templateCatalog?: { loading: boolean; error: string };
+  auditSearch?: { projectId: string | null; open: (location: AuditLocation) => void };
   onClose: () => void;
   onRun: (command: WorkspaceCommand) => void;
 }) {
@@ -26,6 +29,20 @@ export function CommandPalette({ commands, recent, templateCatalog, onClose, onR
   const activeOption = useRef<HTMLLIElement>(null);
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
+  const auditProject = auditSearch?.projectId;
+  const auditRequest = useMemo(() => {
+    if (auditProject === undefined) return null;
+    const terms = auditSearchTerms(query);
+    return terms ? { projectId: auditProject, terms } : null;
+  }, [auditProject, query]);
+  const [readyRequest, setReadyRequest] = useState<typeof auditRequest>(null);
+  useEffect(() => {
+    if (!auditRequest) return;
+    const timer = window.setTimeout(() => setReadyRequest(auditRequest), 200);
+    return () => window.clearTimeout(timer);
+  }, [auditRequest]);
+  const audit = useNativeRead<AuditSearchHit[]>("search_audit_events", readyRequest === auditRequest ? readyRequest : null);
+  const searchingAudit = Boolean(auditRequest && (readyRequest !== auditRequest || audit.loading));
 
   const needle = normalizeWorkspaceSearch(query.trim());
   const terms = workspaceSearchTerms(query);
@@ -36,6 +53,15 @@ export function CommandPalette({ commands, recent, templateCatalog, onClose, onR
     const recentIndex = recent.indexOf(command.id);
     return [{ command, match, recency: recentIndex >= 0 ? recent.length - recentIndex : 0 }];
   }).sort((left, right) => right.match - left.match || right.recency - left.recency);
+  if (auditSearch) for (const event of audit.data ?? []) ranked.push({
+    match: 0, recency: 0,
+    command: {
+      id: `audit:${event.id}`, title: auditOperationNames[event.operation] ?? event.operation, group: "감사 기록", Icon: History,
+      detail: [auditOutcomeNames[event.outcome] ?? event.outcome, event.environment, event.workspace_wide ? "작업 공간" : "프로젝트",
+        new Date(event.occurred_at).toLocaleString("ko-KR")].filter(Boolean).join(" · "),
+      run: () => auditSearch.open({ id: event.id, sequence: event.sequence }),
+    },
+  });
   const results = ranked.slice(0, resultLimit);
   const activeIndex = Math.max(0, results.findIndex(result => result.command.id === activeId));
   const activeCommand = results[activeIndex]?.command;
@@ -75,7 +101,7 @@ export function CommandPalette({ commands, recent, templateCatalog, onClose, onR
       <Search size={16} aria-hidden />
       <input ref={input} role="combobox" aria-label="명령 검색" aria-controls="command-results" aria-expanded="true"
         aria-autocomplete="list" aria-activedescendant={activeCommand ? `command-option-${activeIndex}` : undefined}
-        placeholder="도구, 연결, 즐겨찾기, SQL 템플릿 검색" autoComplete="off" spellCheck={false}
+        placeholder="도구, 연결, SQL 템플릿, 기록 검색" autoComplete="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); }} onKeyDown={navigate} />
     </div>
     {results.length > 0 && <div className="command-group">
@@ -93,8 +119,9 @@ export function CommandPalette({ commands, recent, templateCatalog, onClose, onR
       </li>)}
     </ul>
     {templateCatalog?.error && <p className="command-empty" role="alert">SQL 템플릿을 불러오지 못했습니다. {templateCatalog.error}</p>}
+    {audit.error && <p className="command-empty" role="alert">감사 기록을 검색하지 못했습니다. {audit.error}</p>}
     {!results.length && <p className="command-empty" role="status">{templateCatalog?.loading
-      ? "저장한 SQL 템플릿을 불러오는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
+      ? "저장한 SQL 템플릿을 불러오는 중…" : searchingAudit ? "감사 기록을 검색하는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
     <div className="command-hints"><span><kbd>↑</kbd> <kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>;
 }

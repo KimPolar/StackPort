@@ -345,6 +345,7 @@ pub struct AuditEvent {
     pub environment: Option<String>,
     pub object_name: Option<String>,
     pub outcome: String,
+    pub display_outcome: String,
     pub policy: String,
     pub affected_count: Option<i64>,
 }
@@ -354,6 +355,9 @@ pub struct AuditPage {
     pub events: Vec<AuditEvent>,
     pub next_cursor: Option<i64>,
 }
+
+mod audit_search;
+pub use audit_search::{AuditSearchHit, AuditSearchTerm};
 
 struct AuditRecord<'a> {
     correlation_id: &'a str,
@@ -771,18 +775,22 @@ impl Store {
         let mut statement = db.prepare("SELECT rowid, id, correlation_id, occurred_at, actor, operation, project_id, profile_id, environment, object_name, outcome, policy, affected_count FROM audit_events WHERE (?1 IS NULL OR rowid < ?1) ORDER BY rowid DESC LIMIT ?2").map_err(db_error)?;
         let mut events = statement
             .query_map(params![before, (PAGE_SIZE + 1) as i64], |row| {
+                let operation: String = row.get(5)?;
+                let outcome: String = row.get(10)?;
+                let display_outcome = audit_search::display_outcome(&operation, &outcome).to_owned();
                 Ok(AuditEvent {
                     sequence: row.get(0)?,
                     id: row.get(1)?,
                     correlation_id: row.get(2)?,
                     occurred_at: row.get(3)?,
                     actor: row.get(4)?,
-                    operation: row.get(5)?,
+                    operation,
                     project_id: row.get(6)?,
                     profile_id: row.get(7)?,
                     environment: row.get(8)?,
                     object_name: row.get(9)?,
-                    outcome: row.get(10)?,
+                    outcome,
+                    display_outcome,
                     policy: row.get(11)?,
                     affected_count: row.get(12)?,
                 })

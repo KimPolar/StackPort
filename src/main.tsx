@@ -38,6 +38,7 @@ import {
 import { ResultExportDialog, type ExportReport, type ExportSource } from "./ResultExportDialog";
 import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
 import type { WorkspaceCommand } from "./CommandPalette";
+import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
 import { CodeTextarea } from "./CodeTextarea";
@@ -121,7 +122,7 @@ type SqlDraftSnapshot = { profileId: string; tabId: string; source: string };
 type SqlFormatSelection = SqlDraftSnapshot & SqlReferenceRange;
 type SqlAliasRenameRequest = SqlDraftSnapshot & { target: SqlAliasRenameTarget | null };
 type BackupReport = { path: string; size_bytes: number; integrity: "ok"; audit_warning: string | null };
-type AuditEvent = { sequence: number; id: string; correlation_id: string; occurred_at: string; actor: string; operation: string; project_id: string | null; profile_id: string | null; environment: string | null; object_name: string | null; outcome: string; policy: string; affected_count: number | null };
+type AuditEvent = { sequence: number; id: string; correlation_id: string; occurred_at: string; actor: string; operation: string; project_id: string | null; profile_id: string | null; environment: string | null; object_name: string | null; display_outcome: string; policy: string; affected_count: number | null };
 type AuditPage = { events: AuditEvent[]; next_cursor: number | null };
 type SshTrustEvent = { sequence: number; id: string; host: string; port: number; action: "accepted" | "replaced"; previous_fingerprint: string | null; fingerprint: string; occurred_at: string };
 type SshTrustPage = { events: SshTrustEvent[]; next_cursor: number | null };
@@ -314,6 +315,7 @@ function App() {
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
   const [rowChange, setRowChange] = useState<Extract<RowChangeRequest, { engine: "sqlite" }> | null>(null);
@@ -1454,8 +1456,9 @@ function App() {
     }
   }
 
-  function showHistory() {
+  function showHistory(location?: AuditLocation) {
     showTool("workspace");
+    setAuditPosition(current => ({ location, request: current.request + 1 }));
     setHistoryOpen(true);
   }
 
@@ -1769,7 +1772,7 @@ function App() {
         onObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}
         onFileBusy={busy => { localFileBusy.current = busy; }} editor={networkSqlEditor} />
     </div>}
-    {historyOpen ? <AuditPanel onBack={() => setHistoryOpen(false)} backup={{
+    {historyOpen ? <AuditPanel key={auditPosition.request} location={auditPosition.location} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
     }} /> : !desktop ? <EmptyState title="데스크톱 앱에서 시작하세요" text="브라우저에서 로컬 파일에 직접 연결할 수 없습니다. 브라우저용 게이트웨이는 아직 제공되지 않습니다." /> :
@@ -2107,6 +2110,7 @@ function App() {
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog: paletteTemplates,
+            auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
@@ -2391,178 +2395,18 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
   </form></Dialog>;
 }
 
-const auditOperationNames: Record<string, string> = {
-  "backup.api.token.issue": "백업 API 토큰 발급", "backup.api.token.revoke": "백업 API 토큰 회수",
-  "backup.api.run.start": "HTTP 백업 실행 요청", "backup.api.run.cancel": "HTTP 백업 중단 요청",
-  "backup.api.batch.start": "HTTP 백업 배치 실행 요청", "backup.api.batch.cancel": "HTTP 백업 배치 중단 요청",
-  "project.create": "프로젝트 생성", "project.rename": "프로젝트 이름 변경", "project.duplicate": "프로젝트 복제", "project.delete": "프로젝트 삭제",
-  "project.archive": "프로젝트 보관", "project.unarchive": "프로젝트 활성화",
-  "database_folder.create": "연결 폴더 만들기", "database_folder.update": "연결 폴더 변경",
-  "database_folder.place_connection": "연결 폴더 이동", "database_folder.delete": "연결 폴더 삭제",
-  "sql_template.create": "SQL 템플릿 생성", "sql_template.update": "SQL 템플릿 편집", "sql_template.favorite": "SQL 템플릿 즐겨찾기 변경",
-  "mongo_pipeline.create": "MongoDB 파이프라인 생성", "mongo_pipeline.update": "MongoDB 파이프라인 편집", "mongo_pipeline.delete": "MongoDB 파이프라인 삭제",
-  "mongo.document.insert": "MongoDB 문서 삽입", "mongo.document.duplicate": "MongoDB 문서 복제", "mongo.document.replace": "MongoDB 문서 수정",
-  "mongo.document.delete": "MongoDB 문서 삭제", "mongo.document.unconfirmed": "MongoDB 문서 변경 결과 미확인",
-  "mongo.index.create": "MongoDB 인덱스 생성", "mongo.index.drop": "MongoDB 인덱스 삭제", "mongo.index.unconfirmed": "MongoDB 인덱스 변경 결과 미확인",
-  "mongo.index.modify": "MongoDB 인덱스 옵션 변경",
-  "mongo.namespace.create_collection": "MongoDB 컬렉션 생성", "mongo.namespace.create_view": "MongoDB 뷰 생성",
-  "mongo.namespace.validation": "MongoDB 유효성 규칙 변경",
-  "mongo.namespace.update_view": "MongoDB 뷰 정의 변경",
-  "mongo.namespace.drop_collection": "MongoDB 컬렉션 삭제",
-  "mongo.namespace.drop_collection.unconfirmed": "MongoDB 컬렉션 삭제 결과 미확인",
-  "mongo.namespace.rename_collection": "MongoDB 컬렉션 이름 변경",
-  "mongo.namespace.rename_collection.unconfirmed": "MongoDB 컬렉션 이름 변경 결과 미확인",
-  "mongo.export.csv": "MongoDB 문서 CSV 내보내기",
-  "mongo.export.json": "MongoDB 문서 JSON 내보내기",
-  "mongo.archive.backup": "MongoDB 아카이브 백업",
-  "mongo.backup.schedule": "MongoDB 계획 백업", "mongo.backup.schedule.cancel": "MongoDB 계획 백업 취소",
-  "mongo.backup.schedule.timeout": "MongoDB 계획 백업 시간 초과", "mongo.backup.delete": "MongoDB 만료 백업 삭제",
-  "mongo.archive.restore": "MongoDB 아카이브 복원",
-  "mongo.archive.restore.database": "MongoDB 데이터베이스 복원",
-  "mongo.archive.restore.unconfirmed": "MongoDB 아카이브 복원 결과 미확인",
-  "mysql.backup": "MySQL 계열 SQL 백업",
-  "mysql.backup.cancel": "MySQL 계열 SQL 백업 중단",
-  "mysql.backup.schedule": "MySQL 계열 계획 백업",
-  "mysql.backup.schedule.cancel": "MySQL 계열 계획 백업 중단",
-  "mysql.backup.schedule.timeout": "MySQL 계열 계획 백업 시간 초과",
-  "mysql.backup.delete": "만료된 MySQL 계열 백업 삭제",
-  "mysql.restore": "MySQL 계열 SQL 복원",
-  "mysql.restore.partial": "MySQL 계열 SQL 부분 복원",
-  "mysql.restore.unconfirmed": "MySQL 계열 SQL 복원 결과 미확인",
-  "sql_server.backup": "SQL Server 디스크 백업",
-  "sql_server.backup.unconfirmed": "SQL Server 백업 결과 미확인",
-  "sql_server.backup.verify": "SQL Server 백업 파일 검증",
-  "sql_server.backup.schedule": "SQL Server 계획 백업",
-  "sql_server.backup.schedule.unconfirmed": "SQL Server 계획 백업 결과 미확인",
-  "sql_server.backup.schedule.cancel": "SQL Server 계획 백업 중단",
-  "sql_server.backup.schedule.timeout": "SQL Server 계획 백업 시간 초과",
-  "sql_server.restore": "SQL Server 백업 복원",
-  "sql_server.restore.unconfirmed": "SQL Server 복원 결과 미확인",
-  "mongo.import.json": "MongoDB 문서 JSON 가져오기",
-  "mongo.import.json.unconfirmed": "MongoDB 문서 가져오기 결과 미확인",
-  "mongo.import.csv": "MongoDB 문서 CSV 가져오기",
-  "mongo.import.csv.unconfirmed": "MongoDB 문서 CSV 가져오기 결과 미확인",
-  "mongo.namespace.unconfirmed": "MongoDB 컬렉션·뷰 변경 결과 미확인",
-  "table_query_preset.create": "조회 조건 저장", "table_query_preset.replace": "조회 조건 갱신", "table_query_preset.delete": "조회 조건 삭제",
-  "sql_template.delete": "SQL 템플릿 삭제",
-  "sql_parameter_set.create": "SQL 매개변수 세트 저장",
-  "sql_parameter_set.update": "SQL 매개변수 세트 갱신",
-  "sql_parameter_set.delete": "SQL 매개변수 세트 삭제",
-  "workspace.copy": "작업 공간 데이터 복사",
-  "sqlite_profile.create": "SQLite 연결 추가", "sqlite_profile.delete": "SQLite 연결 삭제", "sqlite.backup": "SQLite 백업", "sqlite.backup.delete": "만료된 SQLite 백업 삭제", "sqlite.cell.update": "SQLite 셀 변경",
-  "sqlite.sql.file": "SQLite SQL 파일 실행", "sqlite.sql.file.cancel": "SQLite SQL 파일 실행", "sqlite.sql.file.timeout": "SQLite SQL 파일 실행",
-  "sqlite.backup.sql": "SQLite 백업 SQL 변환", "sqlite.backup.sql.cancel": "SQLite 백업 SQL 변환", "sqlite.backup.sql.timeout": "SQLite 백업 SQL 변환",
-  "sqlite.row.insert": "SQLite 행 추가", "sqlite.row.delete": "SQLite 행 삭제",
-  "sqlite.row.paste": "SQLite 행 붙여넣기",
-  "sqlite.row.import": "SQLite 파일 가져오기",
-  "sqlite.row.update": "SQLite 행 변경",
-  "sqlite.grid.update": "SQLite 여러 행 변경",
-  "postgres.row.insert": "PostgreSQL 행 추가", "postgres.row.delete": "PostgreSQL 행 삭제",
-  "postgres.row.paste": "PostgreSQL 행 붙여넣기",
-  "postgres.row.import": "PostgreSQL 파일 가져오기",
-  "postgres.transfer.sqlite": "SQLite → PostgreSQL 데이터 전송",
-  "postgres.transfer.sqlite.create": "SQLite → PostgreSQL 새 테이블 전송",
-  "sqlite.schema.export": "SQLite 데이터 사전 저장",
-  "sqlite.schema.sync": "SQLite 스키마 변경 적용",
-  "sqlite.data.sync": "SQLite 데이터 동기화",
-  "sqlite.restore": "SQLite 복원",
-  "sqlite.export.csv": "SQLite CSV 내보내기",
-  "sqlite.export.json": "SQLite JSON 내보내기",
-  "ssh_profile.create": "SSH 연결 추가", "ssh_profile.update": "SSH 연결 수정", "ssh_profile.delete": "SSH 연결 삭제",
-  "ssh.credential.save": "SSH 암호 저장", "ssh.credential.delete": "저장한 SSH 암호 삭제",
-  "ssh_tunnel.create": "SSH 터널 등록", "ssh_tunnel.update": "SSH 터널 수정", "ssh_tunnel.delete": "SSH 터널 삭제",
-  "postgres_profile.create": "PostgreSQL 연결 추가", "postgres_profile.update": "PostgreSQL 연결 수정", "postgres_profile.delete": "PostgreSQL 연결 삭제",
-  "postgres.credential.save": "PostgreSQL 암호 저장", "postgres.credential.delete": "저장한 PostgreSQL 암호 삭제",
-  "sql_server.credential.save": "SQL Server 암호 저장", "sql_server.credential.delete": "저장한 SQL Server 암호 삭제",
-  "oracle.credential.save": "Oracle 암호 저장", "oracle.credential.delete": "저장한 Oracle 암호 삭제",
-  "oracle.backup.schedule": "Oracle 계획 백업",
-  "oracle.backup.schedule.unconfirmed": "Oracle 계획 백업 결과 미확인",
-  "oracle.backup.schedule.cancel": "Oracle 계획 백업 중단",
-  "oracle.backup.schedule.timeout": "Oracle 계획 백업 시간 초과",
-  "snowflake.credential.save": "Snowflake 토큰 저장", "snowflake.credential.delete": "저장한 Snowflake 토큰 삭제",
-  "redis_profile.create": "Redis 연결 추가", "redis_profile.update": "Redis 연결 수정", "redis_profile.delete": "Redis 연결 삭제",
-  "mysql_profile.create": "MySQL 계열 연결 추가", "mysql_profile.update": "MySQL 계열 연결 수정", "mysql_profile.delete": "MySQL 계열 연결 삭제",
-  "mongo_profile.create": "MongoDB 연결 추가", "mongo_profile.update": "MongoDB 연결 수정", "mongo_profile.delete": "MongoDB 연결 삭제",
-  "sql_server_profile.create": "SQL Server 연결 추가", "sql_server_profile.update": "SQL Server 연결 수정", "sql_server_profile.delete": "SQL Server 연결 삭제",
-  "oracle_profile.create": "Oracle Database 연결 추가", "oracle_profile.update": "Oracle Database 연결 수정", "oracle_profile.delete": "Oracle Database 연결 삭제",
-  "snowflake_profile.create": "Snowflake 연결 추가", "snowflake_profile.update": "Snowflake 연결 수정", "snowflake_profile.delete": "Snowflake 연결 삭제",
-  "redis.key.edit": "Redis 키 편집",
-  "redis.key.edit.unconfirmed": "Redis 키 편집 결과 미확인",
-  "redis.persistence.rdb": "Redis RDB 스냅샷",
-  "redis.backup.download": "Redis RDB 다운로드",
-  "redis.backup.schedule": "Redis 계획 백업", "redis.backup.schedule.cancel": "Redis 계획 백업 취소",
-  "redis.backup.schedule.timeout": "Redis 계획 백업 시간 초과", "redis.backup.delete": "Redis 만료 백업 삭제",
-  "redis.persistence.rdb.unconfirmed": "Redis RDB 스냅샷 결과 미확인",
-  "redis.persistence.aof": "Redis AOF 재작성",
-  "redis.persistence.aof.unconfirmed": "Redis AOF 재작성 결과 미확인",
-  "redis.key.delete": "Redis 키 삭제",
-  "redis.key.delete.unconfirmed": "Redis 키 삭제 결과 미확인",
-  "sql_server.sql.execute": "SQL Server SQL 실행", "sql_server.sql.execute.cancel": "SQL Server SQL 실행 중단",
-  "sql_server.sql.execute.timeout": "SQL Server SQL 실행 시간 초과",
-  "sql_server.sql.file": "SQL Server SQL 파일 실행", "sql_server.sql.file.cancel": "SQL Server SQL 파일 실행",
-  "sql_server.sql.file.timeout": "SQL Server SQL 파일 실행",
-  "oracle.sql.execute": "Oracle SQL 실행", "oracle.sql.execute.cancel": "Oracle SQL 실행 중단",
-  "oracle.sql.execute.timeout": "Oracle SQL 실행 시간 초과",
-  "snowflake.sql.execute": "Snowflake SQL 실행", "snowflake.sql.execute.cancel": "Snowflake SQL 실행 중단",
-  "snowflake.sql.execute.timeout": "Snowflake SQL 실행 시간 초과",
-  "mysql.sql.script": "MySQL 스크립트 실행", "mysql.sql.script.cancel": "MySQL 스크립트 실행 중단",
-  "mysql.sql.script.timeout": "MySQL 스크립트 실행 시간 초과",
-  "mysql.sql.file": "MySQL 계열 SQL 파일 실행", "mysql.sql.file.cancel": "MySQL 계열 SQL 파일 실행",
-  "mysql.sql.file.timeout": "MySQL 계열 SQL 파일 실행",
-  "postgres.sql.script": "PostgreSQL 스크립트 실행", "postgres.sql.script.cancel": "PostgreSQL 스크립트 실행 중단",
-  "postgres.sql.script.timeout": "PostgreSQL 스크립트 실행 시간 초과",
-  "postgres.sql.file": "PostgreSQL SQL 파일 실행", "postgres.sql.file.cancel": "PostgreSQL SQL 파일 실행",
-  "postgres.sql.file.timeout": "PostgreSQL SQL 파일 실행",
-  "postgres.sql.script.export.json": "PostgreSQL 스크립트 결과 JSON 저장",
-  "sql_server.export.csv": "SQL Server CSV 내보내기", "sql_server.export.json": "SQL Server JSON 내보내기",
-  "oracle.export.csv": "Oracle CSV 내보내기", "oracle.export.json": "Oracle JSON 내보내기",
-  "oracle.pump.export": "Oracle Data Pump 스키마 백업",
-  "oracle.pump.export.unconfirmed": "Oracle Data Pump 백업 결과 미확인",
-  "oracle.pump.import": "Oracle Data Pump 스키마 가져오기",
-  "oracle.pump.import.unconfirmed": "Oracle Data Pump 가져오기 결과 미확인",
-  "snowflake.export.csv": "Snowflake CSV 내보내기", "snowflake.export.json": "Snowflake JSON 내보내기",
-  "postgres.edit.cell": "PostgreSQL 셀 변경",
-  "postgres.edit.row": "PostgreSQL 행 변경",
-  "postgres.edit.grid": "PostgreSQL 여러 행 변경",
-  "postgres.export.csv": "PostgreSQL CSV 내보내기", "postgres.export.json": "PostgreSQL JSON 내보내기",
-  "postgres.backup": "PostgreSQL 백업",
-  "postgres.backup.sql": "PostgreSQL 백업 SQL 변환",
-  "postgres.backup.sql.cancel": "PostgreSQL 백업 SQL 변환",
-  "postgres.backup.sql.timeout": "PostgreSQL 백업 SQL 변환",
-  "postgres.backup.schedule": "PostgreSQL 계획 백업",
-  "postgres.backup.schedule.cancel": "PostgreSQL 계획 백업", "sqlite.backup.cancel": "SQLite 백업",
-  "postgres.backup.schedule.timeout": "PostgreSQL 계획 백업", "sqlite.backup.timeout": "SQLite 백업",
-  "postgres.backup.delete": "만료된 PostgreSQL 백업 삭제",
-  "postgres.restore": "PostgreSQL 백업 복원",
-  "ssh_profile.import": "SSH 연결 가져오기", "ssh_profile.export": "SSH 연결 내보내기",
-  "database_profile.import": "데이터베이스 연결 가져오기", "database_profile.export": "데이터베이스 연결 내보내기",
-  "sftp.download": "SFTP 다운로드", "sftp.download.cancel": "SFTP 다운로드",
-  "sftp.upload": "SFTP 업로드", "sftp.upload.cancel": "SFTP 업로드",
-  "sftp.mkdir": "SFTP 폴더 생성",
-  "sftp.sync": "SFTP 폴더 동기화",
-  "sftp.sync.cancel": "SFTP 폴더 동기화",
-  "sftp.sync.delete": "SFTP 폴더 동기화 · 삭제 포함",
-  "sftp.sync.delete.cancel": "SFTP 폴더 동기화 · 삭제 포함",
-  "sftp.rename": "SFTP 이름 변경",
-  "sftp.chmod": "SFTP 권한 변경",
-  "sftp.chown": "SFTP 소유자·그룹 변경",
-  "sftp.move": "SFTP 이동",
-  "sftp.copy": "SFTP 복사", "sftp.copy.cancel": "SFTP 복사",
-  "sftp.delete": "SFTP 삭제",
-  "sftp.edit": "SFTP 편집 저장", "sftp.edit.cancel": "SFTP 편집 저장",
-  "sftp.edit.copy": "SFTP 편집본 새 이름 저장", "sftp.edit.copy.cancel": "SFTP 편집본 새 이름 저장",
-};
-const auditOutcomeNames: Record<string, string> = { started: "시작", succeeded: "완료", failed: "실패", cancelled: "중단", timed_out: "시간 초과" };
-
-function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHistoryViewProps }) {
+function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps }) {
   const [view, setView] = useState<"audit" | "backup">("audit");
-  const [cursors, setCursors] = useState<(number | null)[]>([null]);
+  const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [sshOpen, setSshOpen] = useState(false);
+  const selectedSummary = useRef<HTMLElement>(null);
+  const focused = useRef(false);
   const cursor = cursors[cursors.length - 1];
+  const selectedId = location && cursor === location.sequence + 1 ? location.id : null;
   useEffect(() => {
     let live = true;
     setLoading(true); setError("");
@@ -2572,6 +2416,12 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [cursor, refresh]);
+
+  useEffect(() => {
+    if (loading || view !== "audit" || focused.current || !selectedSummary.current) return;
+    selectedSummary.current.focus();
+    focused.current = true;
+  }, [loading, page, view]);
 
   return <section className="audit-panel" aria-labelledby="audit-title">
     <div className="audit-header">
@@ -2585,21 +2435,14 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
     {view === "backup" ? <BackupHistoryView {...backup} /> : <>
     <p className="audit-note">SQL, 행 데이터, 암호와 파일 경로는 기록하지 않습니다. 실행자는 로컬 사용자로만 표시되며 개인 계정 식별과 변조 방지는 아직 제공되지 않습니다.</p>
     {error && <div className="error-banner" role="alert">기록을 불러오지 못했습니다: {error}</div>}
+    {!loading && page && selectedId && !page.events.some(event => event.id === selectedId) &&
+      <div className="error-banner" role="alert">검색에서 선택한 기록을 찾을 수 없습니다.</div>}
     <div className="audit-card" aria-busy={loading}>
       {loading ? <p className="audit-empty">기록을 불러오는 중…</p> : page?.events.length ? <ul className="audit-list">{page.events.map(event => {
-        const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
-          event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" || event.operation === "mysql.sql.file.cancel" || event.operation === "sql_server.sql.file.cancel" ||
-          event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.sql.file.cancel" || event.operation === "postgres.backup.schedule.cancel" || event.operation === "postgres.backup.sql.cancel" ||
-          event.operation === "sqlite.sql.file.cancel" || event.operation === "sqlite.backup.sql.cancel" || event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
-          event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
-          (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
-        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "sqlite.backup.sql.timeout" || event.operation === "postgres.sql.file.timeout" || event.operation === "mysql.sql.file.timeout" || event.operation === "sql_server.sql.file.timeout" ||
-          event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
-          event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
-          event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";
-        const outcome = cancelled ? "cancelled" : timedOut ? "timed_out" : event.outcome;
-        return <li key={event.id}>
-          <div className="audit-row"><div><strong>{auditOperationNames[event.operation] ?? event.operation}</strong> <span className={`audit-outcome ${timedOut ? "failed" : outcome}`}>{auditOutcomeNames[outcome] ?? outcome}</span><p>{new Date(event.occurred_at).toLocaleString("ko-KR")} · 로컬 사용자{event.environment ? ` · ${event.environment}` : ""}{event.affected_count !== null ? ` · ${event.affected_count}개 항목` : ""}</p></div><details><summary>상세</summary><dl><dt>이벤트 ID</dt><dd>{event.id}</dd><dt>작업 ID</dt><dd>{event.correlation_id}</dd>{event.project_id && <><dt>프로젝트 ID</dt><dd>{event.project_id}</dd></>}{event.profile_id && <><dt>연결 ID</dt><dd>{event.profile_id}</dd></>}{event.object_name && <><dt>객체</dt><dd>{event.object_name}</dd></>}<dt>정책</dt><dd>{event.policy}</dd></dl></details></div>
+        const outcome = event.display_outcome;
+        const selected = event.id === selectedId;
+        return <li key={event.id} className={selected ? "audit-selected" : undefined}>
+          <div className="audit-row"><div><strong>{auditOperationNames[event.operation] ?? event.operation}</strong> <span className={`audit-outcome ${outcome === "timed_out" ? "failed" : outcome}`}>{auditOutcomeNames[outcome] ?? outcome}</span><p>{new Date(event.occurred_at).toLocaleString("ko-KR")} · 로컬 사용자{event.environment ? ` · ${event.environment}` : ""}{event.affected_count !== null ? ` · ${event.affected_count}개 항목` : ""}</p></div><details open={selected || undefined}><summary ref={selected ? selectedSummary : undefined}>상세</summary><dl><dt>이벤트 ID</dt><dd>{event.id}</dd><dt>작업 ID</dt><dd>{event.correlation_id}</dd>{event.project_id && <><dt>프로젝트 ID</dt><dd>{event.project_id}</dd></>}{event.profile_id && <><dt>연결 ID</dt><dd>{event.profile_id}</dd></>}{event.object_name && <><dt>객체</dt><dd>{event.object_name}</dd></>}<dt>정책</dt><dd>{event.policy}</dd></dl></details></div>
         </li>;
       })}</ul> : <p className="audit-empty">아직 기록된 작업이 없습니다.</p>}
       <div className="pagination"><span>최대 100개씩 표시</span><div><button className="secondary" disabled={loading || cursors.length === 1} onClick={() => setCursors(items => items.slice(0, -1))}>이전</button><button className="secondary" disabled={loading || !page?.next_cursor} onClick={() => { if (page?.next_cursor) setCursors(items => [...items, page.next_cursor]); }}>이전 기록 더 보기</button></div></div>

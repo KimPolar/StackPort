@@ -210,6 +210,14 @@ async fn list_audit_events(
 }
 
 #[tauri::command]
+async fn search_audit_events(store: State<'_, Store>, project_id: Option<String>, terms: Vec<stackport_core::AuditSearchTerm>)
+    -> Result<Vec<stackport_core::AuditSearchHit>, String>
+{
+    let store = store.inner().clone();
+    worker(move || store.search_audit_events(project_id.as_deref(), &terms)).await
+}
+
+#[tauri::command]
 async fn create_project(store: State<'_, Store>, name: String) -> Result<Project, String> {
     let store = store.inner().clone();
     worker(move || store.create_project(&name)).await
@@ -3487,6 +3495,7 @@ fn main() {
             archive_project,
             unarchive_project,
             list_audit_events,
+            search_audit_events,
             create_project,
             duplicate_project,
             rename_project,

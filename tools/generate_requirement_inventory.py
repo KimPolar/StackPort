@@ -30,8 +30,8 @@ PARTIAL = {
     "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기",
     "SP-UI-003": "연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "두 도구의 좌우·상하 분할, 2×2 프리셋과 최대 네 영역의 개별 분할·크기 조절, 작업 상태를 유지하는 도구 교체·이동",
-    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링, 연결된 PostgreSQL 이름·스키마 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로와 SQL 템플릿 이름·폴더·방언 검색",
-    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·SQLite 객체·즐겨찾기와 SQL 템플릿 미리보기 열기, 최근 명령 우선 표시",
+    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링, 연결된 PostgreSQL 이름·스키마 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로, SQL 템플릿과 감사 기록 메타데이터 검색",
+    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·SQLite 객체·즐겨찾기·SQL 템플릿과 감사 기록 열기, 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP·PostgreSQL 주소와 SQLite 파일 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
     "SP-UI-009": "명세 9종 DB 및 SSH 연결, SQLite·PostgreSQL 테이블·뷰, 사용자 연결 폴더를 개인 또는 프로젝트 범위로 고정, 검색·재시작 복원, 폴더 위치 열기와 프로젝트 복제 시 연결·폴더 ID 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
@@ -214,7 +214,7 @@ PARTIAL = {
     "SP-SEC-003": "SFTP 원격 삭제와 SQLite 셀 변경의 영향·운영 확인, 쓰기 SQL의 범위·연결·환경·위험 유형 표시, MySQL 계열 복원의 원본·새 DB·환경 확인과 기존 이름 충돌 방지",
     "SP-SEC-004": "SSH 호스트 키 지문 확인·변경 차단과 이력, 웹 TLS 인증서 검증, RDP 서버 인증 실패 시 연결 거부 설정",
     "SP-SEC-006": "SSH·SFTP와 PostgreSQL, MySQL·MariaDB, Redis, MongoDB, SQL Server 로그인, Oracle 연결 암호 및 Snowflake 토큰의 Windows 사용자별 자격 증명 저장, 작업 공간·프로필 설정과 SSH 호스트 키 검증, 임시 버퍼 정리",
-    "SP-SEC-009": "작업 기록에서 SQL·행 데이터·경로·자격 증명 제외",
+    "SP-SEC-009": "작업 기록에서 SQL·행 데이터·경로·자격 증명 제외, 감사 기록 검색에서 객체·작업 ID·정책 세부 정보 제외",
     "SP-SEC-011": "로컬 변경·백업·복원·DB 내보내기·편집, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake SQL 실행 결과와 PostgreSQL 스크립트 JSON 저장 결과, Redis 키와 MongoDB 문서 변경·삭제 및 결과 미확인, SFTP 파일 작업과 SSH 연결·키 이력 기록",
     "SP-SEC-015": "운영 SQL 실행에서 PostgreSQL·MySQL 계열 스크립트 및 SQL Server·Oracle·Snowflake의 식별된 변경에 PROD 확인. SQLite·PostgreSQL·MySQL 계열 그리드 변경, Redis 키·MongoDB 문서 변경, SFTP 삭제·원격 편집 저장에도 확인",
     "SP-NFR-001": "SQLite 작업을 별도 스레드에서 실행",
@@ -505,6 +505,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/WorkspaceExplorer.tsx; src/PostgresWorkspace.tsx; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs; tests/database-folders-smoke.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
+            if requirement_id in {"SP-UI-006", "SP-UI-007", "SP-SEC-009"}:
+                evidence += "; crates/stackport-core/src/audit_search.rs; src/auditSearch.ts; tests/audit-search-smoke.cjs"
             if requirement_id == "SP-UI-014":
                 evidence += "; src/WorkspaceStatus.tsx; tests/terminal-smoke.cjs; tests/rdp-smoke.cjs; tests/ssh-tunnel-smoke.cjs"
             if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-006"}:

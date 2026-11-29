@@ -849,3 +849,4 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-run-history details p { margin: 6px 0; color: var(--text-muted); overflow-wrap: anywhere; }
 .backup-run-history details .form-error { color: var(--danger-text); }
 .backup-file-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.audit-list > li.audit-selected { background: var(--surface-selected); box-shadow: inset 2px 0 var(--primary); }
