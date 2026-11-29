@@ -279,6 +279,17 @@ pub(crate) async fn connect_endpoint(
     .map_err(|_| "SSH 연결 시간이 초과되었습니다.")?
 }
 
+pub(crate) async fn connect_pinned(
+    manager: Arc<SshManager>,
+    address: SshAddress<'_>,
+    authentication: SshCredentials,
+) -> Result<SshRoute> {
+    match connect_endpoint(manager, address, authentication, None, false, None).await? {
+        Endpoint::Authenticated(connection) => Ok(SshRoute { connection, hops: Vec::new() }),
+        Endpoint::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
+    }
+}
+
 async fn connect(
     manager: Arc<SshManager>,
     address: SshAddress<'_>,

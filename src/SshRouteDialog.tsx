@@ -22,7 +22,7 @@ function authenticationArguments({ method, path, secret, passwordChoice }: Crede
   return { authentication: { kind: "password", password: secret }, passwordChoice };
 }
 
-export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], initialFiles = true, onBusy, onClose, onOpened }: ({
+export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, onBusy, onClose, onOpened }: ({
   tool: "sftp" | "terminal";
   tunnel?: never;
 } | {
@@ -32,6 +32,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   target: SshProfile;
   profiles: SshProfile[];
   initialHops?: string[];
+  fixedHops?: boolean;
   initialFiles?: boolean;
   onBusy: (value: boolean) => void;
   onClose: () => void;
@@ -136,7 +137,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
           {hops.map((hop, index) => <li key={hop.profile.id}>
             <fieldset className="sftp-route-stage">
               <legend>경유 {index + 1}</legend>
-              <div className="sftp-route-select">
+              {!fixedHops && <div className="sftp-route-select">
                 <label className="field">경유 {index + 1} 서버<select value={hop.profile.id} onChange={event => {
                   const profile = available(index).find(item => item.id === event.target.value);
                   if (profile) editHops(hops.map((row, position) => position === index ? { profile, credentials: emptyCredentials } : row));
@@ -144,14 +145,14 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
                 <button type="button" className="icon-button" aria-label={`경유 ${index + 1} 위로 이동`} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp size={15} aria-hidden /></button>
                 <button type="button" className="icon-button" aria-label={`경유 ${index + 1} 아래로 이동`} disabled={index + 1 === hops.length} onClick={() => move(index, 1)}><ArrowDown size={15} aria-hidden /></button>
                 <button type="button" className="icon-button" aria-label={`경유 ${index + 1} 삭제`} onClick={() => editHops(hops.filter((_, position) => index !== position))}><X size={15} aria-hidden /></button>
-              </div>
-              <p className={`files-target ${hop.profile.environment.toLowerCase()}`}>{hop.profile.username}@{address(hop.profile)} · {hop.profile.environment}</p>
+              </div>}
+              <p className={`files-target ${hop.profile.environment.toLowerCase()}`}>{fixedHops && `${hop.profile.name} · `}{hop.profile.username}@{address(hop.profile)} · {hop.profile.environment}</p>
               <CredentialFields profile={hop.profile} value={hop.credentials} onChange={value => setHops(current => current.map(row =>
                 row.profile.id === hop.profile.id ? { ...row, credentials: value } : row))} onChoose={chooseKey} onOperation={perform} />
             </fieldset>
           </li>)}
         </ol>
-        {next && hops.length < maxHops && <button type="button" className="secondary small" onClick={() => editHops([...hops, { profile: next, credentials: emptyCredentials }])}>경유 서버 추가</button>}
+        {!fixedHops && next && hops.length < maxHops && <button type="button" className="secondary small" onClick={() => editHops([...hops, { profile: next, credentials: emptyCredentials }])}>경유 서버 추가</button>}
         <fieldset className="sftp-route-stage">
           <legend>{tunnel ? "SSH 서버" : "대상"} · {target.name}</legend>
           <p className={`files-target ${target.environment.toLowerCase()}`}>{target.username}@{address(target)} · {target.environment}</p>

@@ -4,8 +4,8 @@ use super::{
 };
 use crate::{
     ssh,
-    ssh_transport::{self, Endpoint, SshAddress, SshRoute},
-    Result, SftpManager, SftpOpened, SshCredentials, SshManager, SshProfile, SshRouteHop, SshRouteResult,
+    ssh_transport::{self, SshAddress, SshRoute},
+    Result, SftpManager, SftpOpenError, SftpOpened, SshCredentials, SshManager, SshProfile, SshRouteHop, SshRouteResult,
 };
 use portable_pty::PtySize;
 use russh::{client::Msg, Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
@@ -63,7 +63,7 @@ impl TerminalManager {
         let profile = destination.profile;
         let address = (&profile).into();
         let target = terminal_target(&address);
-        let route = pinned_route(manager, address, destination.authentication).await?;
+        let route = ssh_transport::connect_pinned(manager, address, destination.authentication).await?;
         self.start_remote(Some(profile), target, route, size).await
     }
 
@@ -82,11 +82,11 @@ impl TerminalManager {
         let username = ssh::normalize_username(username)?;
         let address = SshAddress { host: &host, port, username: &username };
         let target = terminal_target(&address);
-        let route = pinned_route(manager, address, authentication).await?;
+        let route = ssh_transport::connect_pinned(manager, address, authentication).await?;
         self.start_remote(None, target, route, size).await
     }
 
-    pub async fn open_sftp(&self, files: &SftpManager, id: &str) -> Result<SftpOpened> {
+    pub async fn open_sftp(&self, files: &SftpManager, id: &str) -> std::result::Result<SftpOpened, SftpOpenError> {
         let (profile, route) = {
             let sessions = self.sessions.lock().map_err(|_| "터미널 상태를 사용할 수 없습니다.")?;
             let session = sessions.get(id).ok_or("SSH 터미널이 닫혔습니다.")?;
@@ -184,14 +184,6 @@ impl TerminalManager {
             cwd_authority: None,
         })
     }
-}
-
-async fn pinned_route(manager: Arc<SshManager>, address: SshAddress<'_>, authentication: SshCredentials) -> Result<SshRoute> {
-    let endpoint = ssh_transport::connect_endpoint(manager, address, authentication, None, false, None).await?;
-    let Endpoint::Authenticated(connection) = endpoint else {
-        return Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into());
-    };
-    Ok(SshRoute { connection, hops: Vec::new() })
 }
 
 fn terminal_target(address: &SshAddress<'_>) -> String {

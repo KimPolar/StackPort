@@ -34,7 +34,7 @@ use transfer::SftpTransferOutcome;
 
 pub use crate::ssh_transport::SshCredentials as SftpAuthentication;
 pub use crate::ssh_transport::SshRouteHop as SftpHop;
-use crate::{ssh_transport::{self, Endpoint, SshRoute}, Result, SshManager, SshProfile, SshRouteResult, Store};
+use crate::{ssh_transport::{self, SshAddress, SshRoute}, Result, SshManager, SshProfile, SshRouteResult, Store};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use russh::ChannelMsg;
 use russh_sftp::{
@@ -115,6 +115,24 @@ pub struct SftpOpened {
     pub initial_directory_error: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SftpOpenError {
+    channel_rejected: bool,
+    message: String,
+}
+
+impl From<String> for SftpOpenError {
+    fn from(message: String) -> Self {
+        Self { channel_rejected: false, message }
+    }
+}
+
+impl From<&str> for SftpOpenError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 pub type RoutedSftpOpened = SshRouteResult<SftpOpened>;
 
 pub struct SftpManager {
@@ -180,11 +198,22 @@ impl SftpManager {
         auth: SftpAuthentication,
     ) -> Result<SftpOpened> {
         let permit = self.acquire()?;
-        let endpoint = ssh_transport::connect_endpoint(ssh, (&profile).into(), auth, None, false, None).await?;
-        let Endpoint::Authenticated(connection) = endpoint else {
-            return Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into());
-        };
-        let ready = start_session(Some(profile), Arc::new(SshRoute { connection, hops: Vec::new() }), false, permit).await?;
+        let route = ssh_transport::connect_pinned(ssh, (&profile).into(), auth).await?;
+        let ready = start_session(Some(profile), Arc::new(route), false, permit).await.map_err(|error| error.message)?;
+        self.insert_session(ready)
+    }
+
+    pub async fn open_direct(
+        &self,
+        ssh: Arc<SshManager>,
+        host: &str,
+        port: u16,
+        username: &str,
+        authentication: SftpAuthentication,
+    ) -> Result<SftpOpened> {
+        let permit = self.acquire()?;
+        let route = ssh_transport::connect_pinned(ssh, SshAddress { host, port, username }, authentication).await?;
+        let ready = start_session(None, Arc::new(route), false, permit).await.map_err(|error| error.message)?;
         self.insert_session(ready)
     }
 
@@ -201,18 +230,22 @@ impl SftpManager {
         };
         let stage = format!("대상 · {}", destination.profile.name);
         let ready = start_session(Some(destination.profile), Arc::new(route), false, permit).await
-            .map_err(|error| format!("{stage} — {error}"))?;
+            .map_err(|error| format!("{stage} — {}", error.message))?;
         let session = self.insert_session(ready)?;
         Ok(RoutedSftpOpened::Open { session })
     }
 
-    pub(crate) async fn open_on_terminal(&self, profile: Option<SshProfile>, route: Arc<SshRoute>) -> Result<SftpOpened> {
+    pub(crate) async fn open_on_terminal(
+        &self,
+        profile: Option<SshProfile>,
+        route: Arc<SshRoute>,
+    ) -> std::result::Result<SftpOpened, SftpOpenError> {
         let permit = self.acquire()?;
         let ready = start_session(profile, Arc::clone(&route), true, permit).await?;
         if route.is_closed() {
             return Err("SSH 연결이 종료되었습니다. 다시 연결하세요.".into());
         }
-        self.insert_session(ready)
+        self.insert_session(ready).map_err(SftpOpenError::from)
     }
 
     fn acquire(&self) -> Result<OwnedSemaphorePermit> {
@@ -280,14 +313,17 @@ async fn start_session(
     ssh: Arc<SshRoute>,
     shared_transport: bool,
     permit: OwnedSemaphorePermit,
-) -> Result<(FilesSession, Result<BrowseDirectory>)> {
+) -> std::result::Result<(FilesSession, Result<BrowseDirectory>), SftpOpenError> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut channel = timeout_at(deadline, ssh.connection.channel_open_session())
         .await
         .map_err(|_| "SFTP용 SSH 채널을 여는 중 응답 시간이 초과되었습니다.")?
         .map_err(|error| match error {
-            russh::Error::ChannelOpenFailure(_) => "서버가 SFTP용 SSH 채널을 거부했습니다. 서버의 동시 세션 제한을 확인하세요.",
-            _ => "SFTP용 SSH 채널을 열 수 없습니다.",
+            russh::Error::ChannelOpenFailure(_) => SftpOpenError {
+                channel_rejected: true,
+                message: "서버가 SFTP용 SSH 채널을 거부했습니다. 서버의 동시 세션 제한을 확인하세요.".into(),
+            },
+            _ => "SFTP용 SSH 채널을 열 수 없습니다.".into(),
         })?;
     let started = timeout_at(deadline, async {
         channel.request_subsystem(true, "sftp").await
@@ -311,7 +347,7 @@ async fn start_session(
         .map_err(|_| "SFTP 프로토콜 시작 응답 시간이 초과되었습니다.")?
         .map_err(|error| format!("SFTP 서브시스템은 승인되었지만 프로토콜을 시작하지 못했습니다. {}", file_error(error)))?;
     if version.version != 3 {
-        return Err(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version));
+        return Err(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version).into());
     }
     let initial = match timeout(BROWSE_TIMEOUT, read_directory(&files, SftpString::from("."))).await {
         Ok(Ok(directory)) => Ok(directory),
@@ -319,7 +355,7 @@ async fn start_session(
             "SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.",
             String::from(error),
         )),
-        Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error))),
+        Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error)).into()),
         Err(_) => return Err("SFTP 시작 폴더 응답 시간이 초과되었습니다.".into()),
     };
     Ok((

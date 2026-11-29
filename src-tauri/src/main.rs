@@ -916,8 +916,20 @@ async fn open_terminal_sftp(
     terminals: State<'_, Arc<TerminalManager>>,
     sftp: State<'_, SftpManager>,
     terminal_id: String,
-) -> Result<SftpOpened, String> {
+) -> Result<SftpOpened, stackport_core::SftpOpenError> {
     terminals.open_sftp(sftp.inner(), &terminal_id).await
+}
+
+#[tauri::command]
+async fn open_direct_sftp(
+    ssh: State<'_, Arc<SshManager>>,
+    sftp: State<'_, SftpManager>,
+    host: String,
+    port: u16,
+    username: String,
+    authentication: SftpAuthentication,
+) -> Result<SftpOpened, String> {
+    sftp.open_direct(Arc::clone(ssh.inner()), &host, port, &username, authentication).await
 }
 
 fn confirmed_ssh_profile(
@@ -3631,6 +3643,7 @@ fn main() {
             start_ssh_tunnel,
             stop_ssh_tunnel,
             open_sftp,
+            open_direct_sftp,
             open_routed_sftp,
             list_sftp_directory,
             preview_sftp_file,

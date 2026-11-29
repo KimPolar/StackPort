@@ -103,7 +103,7 @@ pub use ssh_tunnel::{BackupTunnelRoute, LocalTunnelEndpoint, SavedSshTunnel, Ssh
 pub use sftp::{
     list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, FileContentComparison, FilePreview, FolderTree, RemotePath,
     SftpAuthentication, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource,
-    RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpened,
+    RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
     SftpPermissionChange,
     SftpTransferProgress, SftpTransferReport,
     SavedSyncProfile, SyncPlan, SyncProfileInput, SyncProgress, SyncReport,

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, Trash2, Upload, X } from "lucide-react";
+import { Dialog } from "./Dialog";
 import { displayFilePath, type BrowsePath, type Directory, type DirectoryLocation, type Entry } from "./fileBrowse";
 import { FilePreviewDialog, type FilePreview, type PreviewSelection } from "./FilePreviewDialog";
 import { FolderCompareDialog } from "./FolderCompareDialog";
@@ -16,12 +17,14 @@ import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissio
 import { SftpTransferDialog, type FileSelection, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import type { TerminalDirectory, TerminalFiles } from "./terminalDirectory";
+import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 
 type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
-type FileConnection = Session & Omit<TerminalFiles, "terminalId"> & { projectName: string; terminalId?: string };
+type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean };
+type PausedTerminal = { message?: string; channelRejected?: boolean };
+type SeparateConnection = { terminal: TerminalFiles; projectName: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair; result: Promise<FolderComparison> }
   | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
 type FileSort = { key: "name" | "size" | "modified"; direction: "ascending" | "descending" };
@@ -47,7 +50,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [linked, setLinked] = useState<FileConnection | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [attaching, setAttaching] = useState(false);
-  const [pausedTerminals, setPausedTerminals] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [pausedTerminals, setPausedTerminals] = useState<ReadonlyMap<string, PausedTerminal>>(() => new Map());
+  const [separate, setSeparate] = useState<SeparateConnection | null>(null);
   const [closing, setClosing] = useState(false);
   const [localFolder, setLocalFolder] = useState<DirectoryLocation | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
@@ -102,18 +106,27 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         void invoke("close_sftp", { id: session.id }).catch(() => {});
         return;
       }
-      setLinked({ ...session, ...terminalFiles, projectName: terminalProjectName });
+      setLinked({ ...session, ...terminalFiles, route: terminalFiles.route.map(hop => hop.name), projectName: terminalProjectName });
       setFinished(null); setNameResult(null); setSavedDraftPath("");
       setActivePane("remote");
     }).catch(error => {
       if (!current) return;
-      pauseTerminal(terminalFiles.terminalId, `SSH 터미널의 파일 탐색을 열 수 없습니다. ${String(error)}`);
+      const detail = error as { channel_rejected?: boolean; message?: string } | null;
+      pauseTerminal(terminalFiles.terminalId, { message: detail?.message ?? String(error), channelRejected: detail?.channel_rejected === true });
     }).finally(() => { if (current) setAttaching(false); });
     return () => { current = false; };
   }, [terminalFiles, terminalProjectName, pausedReason, linkedId, linkedTerminal, followPaused, connecting]);
 
-  function pauseTerminal(id: string, reason = "") {
+  function pauseTerminal(id: string, reason: PausedTerminal = {}) {
     setPausedTerminals(current => new Map(current).set(id, reason));
+  }
+
+  function separateOpened(session: Session, connection: SeparateConnection) {
+    const { terminal, projectName } = connection;
+    setLinked({ ...session, ...terminal, projectName, route: terminal.route.map(hop => hop.name), separate: true });
+    setFinished(null); setNameResult(null); setSavedDraftPath(""); setError("");
+    setActivePane("remote");
+    setSeparate(null);
   }
 
   function resumeTerminal(id: string) {
@@ -131,7 +144,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     try {
       await invoke("close_sftp", { id: remote.id });
       if (remote.terminalId) {
-        pauseTerminal(remote.terminalId);
+        pauseTerminal(remote.terminalId, remote.separate ? pausedReason : undefined);
         setLinked(null);
       } else {
         setStandalone(null);
@@ -261,7 +274,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         {remote && <div className="files-connection" aria-label="SFTP 연결 대상">
           {remoteProfile && <span className={`environment ${remoteProfile.environment.toLowerCase()}`}>{remoteProfile.environment}</span>}
           <strong>{remoteProfile?.name ?? remote.endpoint}</strong>
-          {remote.terminalId && <span>SSH 터미널과 공유</span>}
+          {remote.terminalId && <span>{remote.separate ? "터미널과 별도 연결" : "SSH 터미널과 공유"}</span>}
           {remoteProfile && <span>{[remote.projectName, remote.endpoint].filter(Boolean).join(" · ")}</span>}
           {remote.route.length > 0 && <span>경유 {remote.route.join(" → ")}</span>}
         </div>}
@@ -277,8 +290,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </header>
     {attaching && <p className="form-note" role="status">SSH 세션에서 원격 파일을 여는 중…</p>}
     {remote?.credential_warning && <p className="form-note" role="status">{remote.credential_warning}</p>}
-    {!linked && terminalFiles && pausedReason !== undefined && <button type="button" className="secondary small"
-      disabled={connecting || attaching} onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>}
+    {!linked && terminalFiles && pausedReason && <div className="files-header-actions">
+      <button type="button" className="secondary small" disabled={connecting || attaching}
+        onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>
+      {pausedReason.channelRejected && <button type="button" className="secondary small" disabled={connecting || attaching}
+        onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName })}>별도 SFTP 연결</button>}
+    </div>}
     {!remote && !attaching && <div className="results-card files-setup">
       <label className="field">{projectName ? `${projectName}의 SSH 연결` : "SSH 연결"}
         <select aria-label="SSH 연결 선택" value={selected?.id ?? ""} disabled={!profiles.length || connecting} onChange={event => setSelectedId(event.target.value)}>
@@ -286,14 +303,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           {profiles.map(profile => <option value={profile.id} key={profile.id}>{profile.name} · {profile.environment}</option>)}
         </select>
       </label>
-      {selected && <SftpConnect key={`${selected.id}:${selected.revision}`} profile={selected} profiles={profiles} onConnecting={setConnecting}
+      {selected && <SftpConnect key={`${selected.id}:${selected.revision}`} target={selected} profiles={profiles} onConnecting={setConnecting}
         onOpened={(session, route = []) => {
           const host = selected.host.includes(":") ? `[${selected.host}]` : selected.host;
           setStandalone({ ...session, profile: selected, endpoint: `${selected.username}@${host}:${selected.port}`, projectName, route });
           setActivePane("remote");
         }} />}
     </div>}
-    {(error || pausedReason) && <p className="error-banner" role="alert">{error || pausedReason}</p>}
+    {(error || (!linked && pausedReason?.message)) && <p className="error-banner" role="alert">{error || pausedReason?.message}</p>}
     {finished && <div className="success-banner files-download-result" role="status">
       <strong>{transferTitles[finished.kind]}</strong><span>{displayFilePath(finished.path)} · {numbers.format(BigInt(finished.bytes))} B</span>
       <details><summary>SHA-256</summary><code>{finished.sha256}</code></details>
@@ -338,6 +355,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
         </section>}
     </div>
+    {separate && (separate.terminal.route.length > 0 && separate.terminal.profile
+      ? <SshRouteDialog<Session> tool="sftp" target={separate.terminal.profile} profiles={separate.terminal.route} fixedHops
+        initialHops={separate.terminal.route.map(hop => hop.id)} onBusy={setConnecting} onClose={() => setSeparate(null)}
+        onOpened={session => separateOpened(session, separate)} />
+      : <Dialog title="별도 SFTP 연결" busy={connecting} onClose={() => setSeparate(null)}>
+        <p className="form-note">터미널을 유지한 채 같은 서버에서 파일 전용 연결을 엽니다.</p>
+        <SftpConnect target={separate.terminal.profile ?? separate.terminal.target} profiles={[]} onConnecting={setConnecting}
+          onOpened={session => separateOpened(session, separate)} />
+      </Dialog>)}
     {remote && transfer && <SftpTransferDialog id={remote.id} target={remoteDetails}
       file={transfer} onClose={() => setTransfer(null)} onSaved={transferSaved} />}
     {remote && nameAction && <SftpNameDialog id={remote.id} target={remoteDetails}
@@ -363,8 +389,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   </section>;
 }
 
-function SftpConnect({ profile, profiles, onConnecting, onOpened }: {
-  profile: SshProfile; profiles: SshProfile[]; onConnecting: (busy: boolean) => void; onOpened: (session: Session, route?: string[]) => void;
+function SftpConnect({ target, profiles, onConnecting, onOpened }: {
+  target: SshProfile | SshEndpoint; profiles: SshProfile[]; onConnecting: (busy: boolean) => void; onOpened: (session: Session, route?: string[]) => void;
 }) {
   const [routeDialog, setRouteDialog] = useState(false);
   const [info, setInfo] = useState<Host | null>(null);
@@ -377,6 +403,9 @@ function SftpConnect({ profile, profiles, onConnecting, onOpened }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
+  const profile = "id" in target ? target : null;
+  const host = target.host.includes(":") ? `[${target.host}]` : target.host;
+  const production = profile?.environment === "PROD";
   const password = useSshPassword(method === "password" ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
 
   async function perform(action: () => Promise<void>) {
@@ -392,7 +421,7 @@ function SftpConnect({ profile, profiles, onConnecting, onOpened }: {
 
   function inspect() {
     void perform(async () => {
-      const result = await invoke<Host>("inspect_ssh_host", { host: profile.host, port: profile.port });
+      const result = await invoke<Host>("inspect_ssh_host", { host: target.host, port: target.port });
       setInfo(result);
       setSelected(result.keys.length === 1 ? result.keys[0].fingerprint : "");
       setCompared(false);
@@ -411,13 +440,17 @@ function SftpConnect({ profile, profiles, onConnecting, onOpened }: {
     if (info?.status !== "trusted" || busy || password.clearing) return;
     const credentials = method === "password" ? password.argumentsFor(secret) : { authentication: { kind: method, path: keyPath, passphrase: secret } };
     setSecret("");
-    void perform(async () => onOpened(await invoke<Session>("open_sftp", { profile, confirmation, ...credentials })));
+    void perform(async () => {
+      const session = profile ? await invoke<Session>("open_sftp", { profile, confirmation, ...credentials })
+        : await invoke<Session>("open_direct_sftp", { host: target.host, port: target.port, username: target.username, ...credentials });
+      onOpened(session);
+    });
   }
 
   return <><form className="files-auth" data-step={info ? "review" : "inspect"} onSubmit={open}>
-    <p className={`files-target ${profile.environment.toLowerCase()}`}>{profile.username}@{profile.host}:{profile.port} · {profile.environment}</p>
+    <p className={`files-target ${profile?.environment.toLowerCase() ?? ""}`}>{target.username}@{host}:{target.port}{profile && ` · ${profile.environment}`}</p>
     {!info && <button type="button" className="secondary small" disabled={busy} onClick={inspect}>SSH 호스트 키 확인</button>}
-    {profiles.some(item => item.host !== profile.host || item.port !== profile.port) &&
+    {profile && profiles.some(item => item.host !== profile.host || item.port !== profile.port) &&
       <button type="button" className="secondary small" disabled={busy} onClick={() => setRouteDialog(true)}>경유 서버 사용</button>}
     {info && !info.token && <p className="form-note">저장된 SSH 호스트 키 <code>{info.keys[0]?.fingerprint}</code></p>}
     {info?.token && <fieldset className="files-trust" disabled={busy}>
@@ -443,13 +476,13 @@ function SftpConnect({ profile, profiles, onConnecting, onOpened }: {
       {!password.useSaved && <label className="field">{method === "password" ? "SSH 암호" : "개인 키 암호 (선택)"}
         <input required={method === "password"} type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={secret} onChange={event => setSecret(event.target.value)} />
       </label>}
-      {method === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
-      {profile.environment === "PROD" && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
+      {profile && method === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
+      {production && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <button type="submit" className="primary small" disabled={password.clearing}>SFTP 연결</button>
     </fieldset>}
     {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
-  </form>{routeDialog && <SshRouteDialog<Session> tool="sftp" target={profile} profiles={profiles} onBusy={onConnecting}
+  </form>{routeDialog && profile && <SshRouteDialog<Session> tool="sftp" target={profile} profiles={profiles} onBusy={onConnecting}
     onClose={() => setRouteDialog(false)} onOpened={(session, hops) => onOpened(session, hops.map(hop => hop.name))} />}</>;
 }
 

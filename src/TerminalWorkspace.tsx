@@ -11,7 +11,7 @@ import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from ".
 import { TerminalTabDialog } from "./TerminalTabDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import { terminalDirectoryFromOsc, type TerminalDirectory, type TerminalFiles } from "./terminalDirectory";
+import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles } from "./terminalDirectory";
 import type { ColorScheme } from "./appearance";
 import "@xterm/xterm/css/xterm.css";
 
@@ -20,16 +20,15 @@ type Shell = LocalShell | "ssh";
 type TerminalInfo = { id: string; shell: Shell; process_id: number | null; target: string | null; environment: SshProfile["environment"] | null; cwd_authority: string | null; credential_warning?: string };
 type TerminalExit = { code: number | null; error: string | null };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
-type DirectSshTarget = { host: string; port: number; username: string };
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "saved_ssh"; projectId: string; profileId: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
   | { kind: "routed_ssh"; projectId: string; profileId: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
-  | { kind: "direct_ssh"; target: DirectSshTarget; authentication: SshAuthenticationMode; withFiles: boolean };
+  | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
 type ClosedTab = { number: number; name: string; launch: TerminalLaunch };
 type Tab = TerminalInfo & { number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean; launch: TerminalLaunch; files?: TerminalFiles };
 type SshDialogRequest = {
   profile: SshProfile | null;
-  target?: DirectSshTarget;
+  target?: SshEndpoint;
   profiles?: SshProfile[];
   route?: { ids: string[]; returnToConnection: boolean };
   authentication?: SshAuthenticationMode;
@@ -125,11 +124,14 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
     onRequestHandled();
   }, [request, onRequestHandled]);
 
-  function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: number, profile?: SshProfile) {
+  function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: number, profile?: SshProfile, route: SshProfile[] = []) {
     const number = nextNumber.current++;
-    const files = terminal.target && "withFiles" in launch && launch.withFiles ? {
-      terminalId: terminal.id, endpoint: terminal.target, profile, route: launch.kind === "routed_ssh" ? launch.hops.map(hop => hop.name) : [],
-    } : undefined;
+    let files: TerminalFiles | undefined;
+    if (terminal.target && "withFiles" in launch && launch.withFiles) {
+      const endpoint = { terminalId: terminal.id, endpoint: terminal.target };
+      if (launch.kind === "direct_ssh") files = { ...endpoint, target: launch.target, route: [] };
+      else if (profile) files = { ...endpoint, profile, route };
+    }
     setTabs(current => [...current, { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files }]);
     if (reopened !== undefined) setRecentTabs(current => current.filter(tab => tab.number !== reopened));
     setActiveId(terminal.id);
@@ -349,7 +351,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       onOpened={(terminal, hops, withFiles) => {
         const profile = sshDialog.profile!;
         addTerminal(terminal, { kind: "routed_ssh", projectId: profile.project_id, profileId: profile.id,
-          revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, sshDialog.reopen, profile);
+          revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, sshDialog.reopen, profile, hops);
         setSshDialog(null);
       }} /> : sshDialog && <SshDialog profile={sshDialog.profile} target={sshDialog.target} initialAuthentication={sshDialog.authentication} initialFiles={sshDialog.withFiles}
       onRoute={sshDialog.profile && (sshDialog.profiles ?? sshProfiles).some(item => item.host !== sshDialog.profile?.host || item.port !== sshDialog.profile?.port)
@@ -558,7 +560,7 @@ function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirecto
 
 function SshDialog({ profile, target, initialAuthentication = "automatic", initialFiles = true, onRoute, onClose, onOpened, onOpeningChange }: {
   profile: SshProfile | null;
-  target?: DirectSshTarget;
+  target?: SshEndpoint;
   initialAuthentication?: SshAuthenticationMode;
   initialFiles?: boolean;
   onRoute?: (withFiles: boolean) => void;
