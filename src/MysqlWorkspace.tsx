@@ -51,7 +51,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
-  favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+  favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
 }) {
   const settings = profile.settings;

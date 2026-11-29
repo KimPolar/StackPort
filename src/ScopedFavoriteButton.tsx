@@ -1,8 +1,8 @@
 import { useContext } from "react";
 import { Star } from "lucide-react";
-import { favoriteKey, favoriteScopeNames, WorkspaceFavoriteContext, type TaskFavoriteTarget } from "./workspaceFavorites";
+import { favoriteKey, favoriteScopeNames, WorkspaceFavoriteContext, type FavoriteTarget } from "./workspaceFavorites";
 
-export function BackupTaskFavoriteButton({ target, name, projectId }: { target: TaskFavoriteTarget; name: string; projectId?: string }) {
+export function ScopedFavoriteButton({ target, name, projectId }: { target: FavoriteTarget; name: string; projectId?: string }) {
   const context = useContext(WorkspaceFavoriteContext);
   if (!context?.projectId || (projectId && projectId !== context.projectId)) return null;
   const { scope, favorites } = context;

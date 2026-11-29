@@ -91,6 +91,7 @@ pub(super) fn append(
                 scope,
                 target,
                 detail: Some(detail),
+                query_preset: None,
             });
         }
     }

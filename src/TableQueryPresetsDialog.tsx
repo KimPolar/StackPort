@@ -1,7 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import type { TableQueryClauses } from "./TableQueryControls";
+import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
+import { WorkspaceFavoriteContext } from "./workspaceFavorites";
 
 export type TableQueryTarget =
   | { engine: "sqlite"; profile_id: string; object: string }
@@ -12,16 +14,18 @@ type Write =
   | { kind: "replace"; id: string; revision: number; clauses: TableQueryClauses }
   | { kind: "delete"; id: string; revision: number };
 
-export function TableQueryPresetsDialog({ target, draft, valid, columns, onApply, onClose }: {
+export function TableQueryPresetsDialog({ target, draft, valid, columns, initialPreset, onApply, onClose }: {
   target: TableQueryTarget;
   draft: TableQueryClauses;
   valid: boolean;
   columns: string[];
+  initialPreset?: { id: string; revision: number };
   onApply: (clauses: TableQueryClauses) => void;
   onClose: () => void;
 }) {
+  const refreshFavorites = useContext(WorkspaceFavoriteContext)?.favorites.refresh;
   const [items, setItems] = useState<Preset[] | null>(null);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(initialPreset?.id ?? "");
   const [version, setVersion] = useState(0);
   const [name, setName] = useState("");
   const [confirm, setConfirm] = useState<"replace" | "delete" | null>(null);
@@ -41,11 +45,18 @@ export function TableQueryPresetsDialog({ target, draft, valid, columns, onApply
   useEffect(() => {
     let current = true;
     invoke<Preset[]>("list_table_query_presets", { target }).then(
-      loaded => { if (current) setItems(loaded); },
+      loaded => {
+        if (!current) return;
+        setItems(loaded);
+        if (initialPreset && version === 0 && !loaded.some(item => item.id === initialPreset.id && item.revision === initialPreset.revision)) {
+          setSelectedId("");
+          setError("저장된 조건이 변경되었거나 삭제되었습니다. 목록에서 다시 선택하세요.");
+        }
+      },
       reason => { if (current) setCatalogError(String(reason)); },
     );
     return () => { current = false; };
-  }, [target, version]);
+  }, [target, version, initialPreset]);
 
   function reload() {
     setItems(null);
@@ -81,6 +92,7 @@ export function TableQueryPresetsDialog({ target, draft, valid, columns, onApply
   function save(write: Write) {
     return run(async () => {
       await invoke("write_table_query_preset", { target, write });
+      if (write.kind !== "create") void refreshFavorites?.();
       if (!live.current) return;
       setConfirm(null);
       if (write.kind === "create") setName("");
@@ -107,6 +119,7 @@ export function TableQueryPresetsDialog({ target, draft, valid, columns, onApply
         </select>
       </label>
       {selected && !confirm && <div className="table-query-actions">
+        <ScopedFavoriteButton target={{ kind: "query_preset", preset_id: selected.id }} name={selected.name} />
         <button type="button" className="secondary small" disabled={busy} onClick={() => setConfirm("delete")}>삭제</button>
         <button type="button" className="secondary small" disabled={busy || !canSave} aria-describedby={helpId}
           onClick={() => setConfirm("replace")}>현재 조건으로 바꾸기</button>

@@ -80,6 +80,7 @@ import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction }
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
+import { queryPresetDescription, QueryPresetRequestContext, type QueryPresetShortcut } from "./tableQueryShortcuts";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
@@ -205,6 +206,19 @@ function App() {
   const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
   const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
   const templateCatalog = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs, templateCatalogRevision, true);
+  const queryPresetCatalogArgs = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
+  const queryPresetCatalog = useNativeRead<QueryPresetShortcut[]>("list_query_preset_shortcuts", queryPresetCatalogArgs);
+  const [queryPresetRequest, setQueryPresetRequest] = useState<{ shortcut: QueryPresetShortcut; ready: boolean } | null>(null);
+  const [queryPresetError, setQueryPresetError] = useState("");
+  const queryPresetGeneration = useRef(0);
+  const finishQueryPresetObject = useCallback((profileId: string, schema: string | null, object: string, opened: boolean) => {
+    setQueryPresetRequest(current => {
+      if (!current) return null;
+      const { target } = current.shortcut;
+      if (target.profile_id !== profileId || target.object !== object || (target.engine === "sqlite" ? null : target.schema) !== schema) return current;
+      return opened ? { ...current, ready: true } : null;
+    });
+  }, []);
   useEffect(() => {
     if (!templateCatalogArgs) return;
     window.addEventListener("focus", refreshTemplateCatalog);
@@ -219,11 +233,15 @@ function App() {
   }, [paletteOpen, refreshTemplateCatalog, refreshFavorites]);
   const [favoriteScope, setFavoriteScope] = useState<FavoriteScope>("personal");
   const [postgresObjectRequest, setPostgresObjectRequest] = useState<PostgresFavorite | null>(null);
-  const finishPostgresObject = useCallback((request: PostgresFavorite) =>
-    setPostgresObjectRequest(current => current === request ? null : current), []);
+  const finishPostgresObject = useCallback((request: PostgresFavorite, opened = false) => {
+    setPostgresObjectRequest(current => current === request ? null : current);
+    finishQueryPresetObject(request.profile_id, request.schema_name, request.object_name, opened);
+  }, [finishQueryPresetObject]);
   const [networkObjectRequest, setNetworkObjectRequest] = useState<NetworkObjectFavorite | null>(null);
-  const finishNetworkObject = useCallback((request: NetworkObjectFavorite) =>
-    setNetworkObjectRequest(current => current === request ? null : current), []);
+  const finishNetworkObject = useCallback((request: NetworkObjectFavorite, opened = false) => {
+    setNetworkObjectRequest(current => current === request ? null : current);
+    finishQueryPresetObject(request.profile_id, request.schema_name, request.object_name, opened);
+  }, [finishQueryPresetObject]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
@@ -563,6 +581,7 @@ function App() {
     resetActiveQuery();
     objectGeneration.current++;
     favoriteTaskRequest.current++;
+    clearQueryPresetRequest(); setQueryPresetError("");
     setFavoritePlan(null); setFavoriteTaskError(null);
     setAuditPosition(current => current.batchTemplate ? { request: current.request + 1 } : current);
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
@@ -1048,6 +1067,7 @@ function App() {
 
   const openFavoriteFromCatalog = useEffectEvent((name: string, items: DatabaseObject[]) => {
     const object = items.find(item => item.name === name);
+    finishQueryPresetObject(profileId, null, name, Boolean(object));
     if (object) openObject(object);
     else setError(`즐겨찾기 대상 ‘${name}’을 찾을 수 없습니다. 객체 이름과 데이터베이스를 확인하세요.`);
   });
@@ -1061,7 +1081,8 @@ function App() {
     if (loading || catalog?.profileId !== profileId) return;
     setFavoriteObject(null);
     if (!catalog.failed) openFavoriteFromCatalog(favoriteObject.name, catalog.objects);
-  }, [favoriteObject, projectId, profileId, loading, catalog]);
+    else finishQueryPresetObject(profileId, null, favoriteObject.name, false);
+  }, [favoriteObject, projectId, profileId, loading, catalog, finishQueryPresetObject]);
 
   function openPinnedObject(connectionId: string, name: string) {
     selectSqliteProfile(connectionId);
@@ -1312,7 +1333,13 @@ function App() {
     return toolsInLayout.includes(tool);
   }
 
+  function clearQueryPresetRequest() {
+    queryPresetGeneration.current++;
+    setQueryPresetRequest(null);
+  }
+
   function selectSqliteProfile(id: string) {
+    clearQueryPresetRequest();
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
@@ -1322,6 +1349,7 @@ function App() {
   }
 
   function selectNetworkProfile(engine: NetworkEngine, id: string) {
+    clearQueryPresetRequest();
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
@@ -1348,6 +1376,32 @@ function App() {
     const engine = target.kind === "native_relational_object" ? engines[target.engine] : target.kind === "mysql_object" ? "mysql" : "mongo";
     selectNetworkProfile(engine, target.profile_id);
     setNetworkObjectRequest({ ...target });
+  }
+
+  async function openQueryPreset(id: string) {
+    const request = ++queryPresetGeneration.current;
+    const current = () => selectedProject.current === projectId && queryPresetGeneration.current === request;
+    setQueryPresetRequest(null);
+    setQueryPresetError("");
+    try {
+      const shortcut = await call<QueryPresetShortcut>("resolve_query_preset_shortcut", { projectId, id });
+      if (!current()) return;
+      const { target } = shortcut;
+      if (target.engine === "sqlite") {
+        openPinnedObject(target.profile_id, target.object);
+      } else {
+        const address = { profile_id: target.profile_id, schema_name: target.schema, object_name: target.object };
+        if (target.engine === "postgres") openPostgresObject({ kind: "postgres_object", ...address });
+        else if (target.engine === "mysql") openNetworkObject({ kind: "mysql_object", ...address });
+        else openNetworkObject({ kind: "native_relational_object", engine: target.engine, ...address });
+      }
+      setQueryPresetRequest({ shortcut, ready: false });
+    } catch (cause) {
+      if (current()) {
+        setQueryPresetError(errorText(cause));
+        void refreshFavorites();
+      }
+    }
   }
 
   function relationalFavoriteProps(profileId: string, engine: RelationalEngine) {
@@ -1589,6 +1643,11 @@ function App() {
         id: workspaceTargetCommandId({ kind: "sql_template", template_id: template.id }), title: template.name, group: "SQL 템플릿",
         detail: [template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
         keywords: "저장 쿼리 saved query template", Icon: FileCode2, run: () => openSqlTemplates(template.id),
+      });
+      for (const preset of queryPresetCatalog.data ?? []) commands.push({
+        id: workspaceTargetCommandId({ kind: "query_preset", preset_id: preset.id }), title: preset.name, group: "저장된 조회 조건",
+        detail: queryPresetDescription(preset), keywords: "저장 쿼리 saved query preset filter sort", Icon: FileCode2,
+        run: () => void openQueryPreset(preset.id),
       });
     }
     for (const item of projects) commands.push({
@@ -2165,7 +2224,9 @@ function App() {
     </div>,
   };
 
-  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><div className="app-shell" data-density={density}>
+  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><QueryPresetRequestContext
+    value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
+    <div className="app-shell" data-density={density}>
     <div className="workspace">
       <header className="topbar">
         <div className="workspace-heading">
@@ -2203,9 +2264,9 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
-          onOpenTaskFavorite={openTaskFavorite}
+          onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
-          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog,
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
@@ -2362,6 +2423,9 @@ function App() {
     {favoritePlan?.projectId === projectId && <BackupPlanDialog key={favoritePlan.profile.id} {...favoritePlan}
       favoriteProjectId={projectId} displayPath={displayPath} onClose={() => setFavoritePlan(null)}
       onFileBusy={busy => { localFileBusy.current = busy; }} onOpenTunnels={openTunnels} />}
+    {queryPresetError && <Dialog title="저장된 조회 조건" busy={false} onClose={() => setQueryPresetError("")}>
+      <p className="dialog-error form-error" role="alert">{queryPresetError}</p>
+    </Dialog>}
     {favoriteTaskError?.projectId === projectId && <Dialog title="백업 즐겨찾기" busy={false} onClose={() => setFavoriteTaskError(null)}>
       <p className="form-error" role="alert">{favoriteTaskError.message}</p>
     </Dialog>}
@@ -2454,7 +2518,7 @@ function App() {
     {databaseExchange && project && <DatabaseProfileExchange mode={databaseExchange} projectId={project.id}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></WorkspaceFavoriteContext>;
+  </div></QueryPresetRequestContext></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {

@@ -97,7 +97,7 @@ pub enum FavoriteScope {
 }
 
 impl FavoriteScope {
-    fn parse(value: &str) -> Result<Self> {
+    pub(crate) fn parse(value: &str) -> Result<Self> {
         match value {
             "personal" => Ok(Self::Personal),
             "project" => Ok(Self::Project),
@@ -105,7 +105,7 @@ impl FavoriteScope {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Personal => "personal",
             Self::Project => "project",
@@ -198,6 +198,9 @@ pub enum FavoriteTarget {
     BackupBatchTemplate {
         template_id: String,
     },
+    QueryPreset {
+        preset_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -206,6 +209,8 @@ pub struct WorkspaceFavorite {
     pub target: FavoriteTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<TaskFavoriteDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_preset: Option<crate::QueryPresetShortcut>,
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +281,7 @@ impl FavoriteTarget {
             Self::BackupBatchTemplate { template_id } => {
                 ("backup_batch_template", template_id, "", "")
             }
+            Self::QueryPreset { preset_id } => ("query_preset", preset_id, "", ""),
         }
     }
 
@@ -295,7 +301,8 @@ impl FavoriteTarget {
             Self::DatabaseFolder { .. } => FavoriteReference::Folder,
             Self::SqlTemplate { .. }
             | Self::BackupPlan { .. }
-            | Self::BackupBatchTemplate { .. } => return None,
+            | Self::BackupBatchTemplate { .. }
+            | Self::QueryPreset { .. } => return None,
         })
     }
 
@@ -347,7 +354,7 @@ impl FavoriteTarget {
     }
 }
 
-fn active_project(db: &Connection, project: &str) -> Result<()> {
+pub(crate) fn active_project(db: &Connection, project: &str) -> Result<()> {
     let exists: bool = db
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1
@@ -448,10 +455,12 @@ impl Store {
                     scope,
                     target,
                     detail: None,
+                    query_preset: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         tasks::append(&tx, project_id, &mut favorites)?;
+        crate::table_query_presets::shortcuts::append_favorites(&tx, project_id, &mut favorites)?;
         Ok(favorites)
     }
 
@@ -462,6 +471,9 @@ impl Store {
         target: &FavoriteTarget,
         present: bool,
     ) -> Result<()> {
+        if let FavoriteTarget::QueryPreset { preset_id } = target {
+            return self.set_query_preset_favorite(project_id, preset_id, scope, present);
+        }
         if matches!(
             target,
             FavoriteTarget::BackupPlan { .. } | FavoriteTarget::BackupBatchTemplate { .. }

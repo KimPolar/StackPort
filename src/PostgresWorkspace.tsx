@@ -84,7 +84,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
   onOpenTunnels: () => void;
   onConnectionChange: (connection: PostgresConnection | null) => void;
   onQueryActivity: (activity: QueryActivity) => void;
-  objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite) => void;
+  objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite, opened?: boolean) => void;
   favorites: WorkspaceFavorites; favoriteScope: FavoriteScope;
 }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -335,7 +335,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
   onEditExitGuard: (guard: GridEditExitGuard | null) => void;
   unavailable: string;
   onReconnectFocus: () => void;
-  objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite) => void;
+  objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite, opened?: boolean) => void;
   favorites: WorkspaceFavorites; favoriteScope: FavoriteScope;
 }) {
   const [schemaPage, setSchemaPage] = useState(0);
@@ -402,8 +402,8 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
 
   useEffect(() => { if (page.data) setFilterColumns(page.data.column_names); }, [page.data]);
 
-  function selectObject(next: DatabaseObject | null, section?: PostgresStructureSection) {
-    if (objectRequest) onObjectHandled(objectRequest);
+  function selectObject(next: DatabaseObject | null, section?: PostgresStructureSection, resolved = false) {
+    if (objectRequest && !resolved) onObjectHandled(objectRequest);
     setNavigationError("");
     setObject(next); setRowPage(0); setColumnPage(0); setStructureOpen(Boolean(section));
     setLayoutOpen(false);
@@ -415,13 +415,13 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
     setPasteReport(null);
   }
 
-  function chooseSchema(next: Schema | null) {
-    setSchema(next); setSearch(""); setQuery(""); setObjectPage(0); selectObject(null);
+  function chooseSchema(next: Schema | null, resolved = false) {
+    setSchema(next); setSearch(""); setQuery(""); setObjectPage(0); selectObject(null, undefined, resolved);
   }
 
-  function openObjectData(hit: PostgresDiagramTable) {
-    chooseSchema({ id: hit.schema_id, name: hit.schema, accessible: true });
-    selectObject({ id: hit.id, name: hit.name, kind: hit.kind, readable: true });
+  function openObjectData(hit: PostgresDiagramTable, resolved = false) {
+    chooseSchema({ id: hit.schema_id, name: hit.schema, accessible: true }, resolved);
+    selectObject({ id: hit.id, name: hit.name, kind: hit.kind, readable: true }, undefined, resolved);
     requestAnimationFrame(() => dataPanel.current?.focus());
   }
 
@@ -433,9 +433,16 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
     setNavigationError("");
     const { schema_name: schema, object_name: name } = objectRequest;
     void invoke<Pick<PostgresSearchHit, "id" | "schema_id" | "schema" | "name" | "kind">>("resolve_postgres_catalog_object", { id, profileId: profile.id, schema, name })
-      .then(hit => { if (live) openResolvedObject(hit); })
-      .catch(reason => { if (live) setNavigationError(String(reason)); })
-      .finally(() => { if (live) onObjectHandled(objectRequest); });
+      .then(hit => {
+        if (!live) return;
+        openResolvedObject(hit, true);
+        onObjectHandled(objectRequest, true);
+      })
+      .catch(reason => {
+        if (!live) return;
+        setNavigationError(String(reason));
+        onObjectHandled(objectRequest);
+      });
     return () => { live = false; };
   }, [id, profile.id, objectRequest, unavailable, onObjectHandled]);
 

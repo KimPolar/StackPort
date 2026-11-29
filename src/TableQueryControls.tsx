@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Plus, SlidersHorizontal, X } from "lucide-react";
 import { TableQueryPresetsDialog, type TableQueryTarget } from "./TableQueryPresetsDialog";
+import { matchesQueryPresetTarget, QueryPresetRequestContext, type QueryPresetShortcut } from "./tableQueryShortcuts";
 
 const operators = [
   ["eq", "같음"], ["ne", "다름"], ["lt", "미만"], ["le", "이하"],
@@ -61,12 +62,23 @@ export function TableQueryControls({ columns, busy, apply, target, errorId, scop
   const [conjunction, setConjunction] = useState(initialClauses.conjunction);
   const [filters, setFilters] = useState(() => initialClauses.filters.map(({ column, condition }, index) => filterDraft(index + 1, column, condition)));
   const [sort, setSort] = useState(() => initialClauses.sort.map((item, index) => ({ ...item, id: initialClauses.filters.length + index + 1 })));
-  const [presets, setPresets] = useState<{ target: TableQueryTarget; clauses: TableQueryClauses; valid: boolean } | null>(null);
+  const [presets, setPresets] = useState<{
+    target: TableQueryTarget; clauses: TableQueryClauses; valid: boolean; initialPreset?: QueryPresetShortcut;
+  } | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const presetsButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLElement>(null);
   const id = useRef(initialClauses.filters.length + initialClauses.sort.length);
   const unusedSortColumn = columns.find(column => !sort.some(row => row.column === column));
+  const request = useContext(QueryPresetRequestContext);
+  const shortcut = !scope && request && matchesQueryPresetTarget(request.shortcut.target, target) ? request.shortcut : null;
+  const showPreset = useEffectEvent((initialPreset: QueryPresetShortcut) => {
+    setPresets({ target, clauses: draft(), valid: form.current?.checkValidity() ?? false, initialPreset });
+    request?.handled();
+  });
+  useEffect(() => {
+    if (shortcut && columns.length > 0 && !busy) showPreset(shortcut);
+  }, [shortcut, columns.length, busy]);
 
   function addFilter() {
     const row: FilterDraft = { id: ++id.current, column: columns[0], operator: "eq", kind: "text", value: "", to: "" };
@@ -115,7 +127,7 @@ export function TableQueryControls({ columns, busy, apply, target, errorId, scop
   function closePresets() {
     setPresets(null);
     requestAnimationFrame(() => {
-      if (presetsButton.current && !presetsButton.current.disabled) presetsButton.current.focus();
+      if (!presets?.initialPreset && presetsButton.current && !presetsButton.current.disabled) presetsButton.current.focus();
       else summary.current?.focus();
     });
   }
@@ -201,6 +213,6 @@ export function TableQueryControls({ columns, busy, apply, target, errorId, scop
     </form>
   </details>
     {presets && <TableQueryPresetsDialog target={presets.target} draft={presets.clauses} valid={presets.valid}
-      columns={columns} onApply={applyPreset} onClose={closePresets} />}
+      columns={columns} initialPreset={presets.initialPreset} onApply={applyPreset} onClose={closePresets} />}
   </>;
 }

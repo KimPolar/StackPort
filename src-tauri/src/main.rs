@@ -3284,6 +3284,18 @@ async fn list_table_query_presets(store: State<'_, Store>, target: TableQueryTar
 }
 
 #[tauri::command]
+async fn list_query_preset_shortcuts(store: State<'_, Store>, project_id: String) -> Result<Vec<stackport_core::QueryPresetShortcut>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_query_preset_shortcuts(&project_id)).await
+}
+
+#[tauri::command]
+async fn resolve_query_preset_shortcut(store: State<'_, Store>, project_id: String, id: String) -> Result<stackport_core::QueryPresetShortcut, String> {
+    let store = store.inner().clone();
+    worker(move || store.resolve_query_preset_shortcut(&project_id, &id)).await
+}
+
+#[tauri::command]
 async fn read_table_query_preset(store: State<'_, Store>, target: TableQueryTarget, id: String, revision: i64) -> Result<TableQueryClauses, String> {
     let store = store.inner().clone();
     worker(move || store.read_table_query_preset(&target, &id, revision)).await
@@ -3954,6 +3966,8 @@ fn main() {
             write_sql_definition,
             list_sql_templates,
             list_table_query_presets,
+            list_query_preset_shortcuts,
+            resolve_query_preset_shortcut,
             read_table_query_preset,
             write_table_query_preset,
             read_sql_template,

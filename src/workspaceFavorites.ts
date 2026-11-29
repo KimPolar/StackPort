@@ -3,6 +3,7 @@ import { createContext, useCallback, useEffect, useEffectEvent, useRef, useState
 import type { BackupPlanEngine } from "./backupPlanTarget";
 import type { FolderEngine } from "./DatabaseFolderDialog";
 import type { RelationalEngine } from "./catalogPalette";
+import type { QueryPresetShortcut } from "./tableQueryShortcuts";
 
 export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
@@ -13,13 +14,15 @@ export type TaskFavoriteTarget = { kind: "backup_plan"; profile_id: string } | {
 export type TaskFavoriteDetails = { name: string; engine: BackupPlanEngine | null; revision?: number };
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
-  | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string } | TaskFavoriteTarget;
-type Favorite = { scope: FavoriteScope; target: FavoriteTarget; detail?: TaskFavoriteDetails };
+  | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string }
+  | { kind: "query_preset"; preset_id: string } | TaskFavoriteTarget;
+type Favorite = { scope: FavoriteScope; target: FavoriteTarget; detail?: TaskFavoriteDetails; query_preset?: QueryPresetShortcut };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
   if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
   if ("template_id" in target) return JSON.stringify([target.kind, target.template_id]);
+  if (target.kind === "query_preset") return JSON.stringify([target.kind, target.preset_id]);
   return JSON.stringify([target.kind, target.profile_id, "schema_name" in target ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }
@@ -90,7 +93,7 @@ export const WorkspaceFavoriteContext = createContext<{ projectId: string; scope
 export function useOpenNetworkFavorite<T>({ target, sessionId, onOpen, onError, onHandled }: {
   target: NetworkObjectFavorite | null; sessionId: string | undefined;
   onOpen: (database: string, object: T) => void; onError: (error: string) => void;
-  onHandled: (target: NetworkObjectFavorite) => void;
+  onHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
 }) {
   const opened = useEffectEvent(onOpen);
   const failed = useEffectEvent(onError);
@@ -102,9 +105,16 @@ export function useOpenNetworkFavorite<T>({ target, sessionId, onOpen, onError, 
     const command = target.kind === "native_relational_object" ? `${target.engine}_resolve_catalog_object`
       : target.kind === "mysql_object" ? "resolve_mysql_catalog_object" : "resolve_mongo_catalog_collection";
     void invoke<T>(command, { id: sessionId, profileId: target.profile_id, ...namespace, name: target.object_name })
-      .then(object => { if (live) opened(target.schema_name, object); })
-      .catch(reason => { if (live) failed(String(reason)); })
-      .finally(() => { if (live) handled(target); });
+      .then(object => {
+        if (!live) return;
+        opened(target.schema_name, object);
+        handled(target, true);
+      })
+      .catch(reason => {
+        if (!live) return;
+        failed(String(reason));
+        handled(target);
+      });
     return () => { live = false; };
   }, [target, sessionId]);
 }

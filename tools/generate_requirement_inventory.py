@@ -30,10 +30,10 @@ PARTIAL = {
     "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기",
     "SP-UI-003": "연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "두 도구의 좌우·상하 분할, 2×2 프리셋과 최대 네 영역의 개별 분할·크기 조절, 작업 상태를 유지하는 도구 교체·이동",
-    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
-    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
+    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
+    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP·PostgreSQL 주소와 SQLite 파일 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
-    "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
+    "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·SQLite 연결·도구 배치·분할 크기·탐색기 상태 복원, 저장된 SSH 정의 다시 표시",
     "SP-UI-014": "쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
@@ -506,7 +506,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/ObjectFavoriteButton.tsx; tests/network-object-favorite.cjs; tests/mysql-smoke.cjs; tests/mongo-smoke.cjs"
                     evidence += "; src/RelationalWorkspace.tsx; tests/snowflake-editor-smoke.cjs; crates/stackport-core/src/snowflake/api/tests.rs"
                     evidence += "; src/SqlTemplateLibrary.tsx; crates/stackport-core/tests/sql_templates.rs; tests/sql-file-smoke.cjs"
-                    evidence += "; crates/stackport-core/src/workspace_favorites/tasks.rs; src/BackupTaskFavoriteButton.tsx; tests/backup-batch-smoke.cjs"
+                    evidence += "; crates/stackport-core/src/workspace_favorites/tasks.rs; src/ScopedFavoriteButton.tsx; tests/backup-batch-smoke.cjs"
+            if requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-009"}:
+                evidence += "; crates/stackport-core/src/table_query_presets/shortcuts.rs; src/TableQueryPresetsDialog.tsx; tests/query-preset-shortcuts-smoke.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Upload } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
-import { BackupTaskFavoriteButton } from "./BackupTaskFavoriteButton";
+import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { formatBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 import "./backupBatchTemplate.css";
 
@@ -159,7 +159,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
               </select></label>
             </div>
             <div className="backup-batch-toolbar backup-template-tools">
-              <BackupTaskFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
+              <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
               <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>이 버전 복제</button>
               <button type="button" className="secondary small" disabled={busy} onClick={() => exportFile(preview)}>JSON 내보내기</button>
             </div>

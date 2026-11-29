@@ -38,7 +38,7 @@ type DataPage = {
 
 type Adapter = { engine: string; prefix: RelationalEngine };
 type Profile = { id: string; project_id: string; revision: number; settings: { name: string; host: string; port?: number; environment: string } };
-type Favorites = { favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+type Favorites = { favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites };
 
 export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,

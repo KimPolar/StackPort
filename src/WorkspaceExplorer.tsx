@@ -23,7 +23,8 @@ import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetad
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
 import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
-  type NetworkObjectFavorite, type PostgresFavorite, type TaskFavoriteDetails, type TaskFavoriteTarget, type WorkspaceFavorites } from "./workspaceFavorites";
+  type NetworkObjectFavorite, type PostgresFavorite, type TaskFavoriteTarget, type WorkspaceFavorites } from "./workspaceFavorites";
+import { queryPresetDescription } from "./tableQueryShortcuts";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import "./workspaceExplorer.css";
@@ -43,6 +44,7 @@ type ExplorerProps = {
   onFavoriteScope: (scope: FavoriteScope) => void;
   onOpenNetworkObject: (target: NetworkObjectFavorite) => void;
   onOpenTaskFavorite: (target: TaskFavoriteTarget, scope: FavoriteScope) => void;
+  onOpenQueryPreset: (id: string) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
   sqlTemplates: { items: SqlTemplateSummary[]; open: (id: string) => void };
   onRevealExplorer: () => void;
@@ -153,7 +155,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, commandPalette, sqlTemplates, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -265,7 +267,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       Icon, open: () => section.open(id) };
   }
 
-  function favoriteEntry(target: FavoriteTarget, scope: FavoriteScope, detail?: TaskFavoriteDetails) {
+  function favoriteEntry({ target, scope, detail, query_preset }: WorkspaceFavorites["items"][number]) {
+    if (target.kind === "query_preset") {
+      return query_preset && { name: query_preset.name, detail: `저장된 조회 조건 · ${queryPresetDescription(query_preset)}`,
+        environment: undefined, Icon: FileCode2, open: () => onOpenQueryPreset(target.preset_id) };
+    }
     if (target.kind === "backup_plan" || target.kind === "backup_batch_template") {
       if (!detail) return;
       const label = target.kind === "backup_plan" ? "백업 계획" : "백업 배치 템플릿";
@@ -334,7 +340,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     const shortcuts: WorkspaceCommand[] = [];
     for (const [id, { item, scopes }] of targets) {
       const { target } = item;
-      const entry = favoriteEntry(target, item.scope, item.detail);
+      const entry = favoriteEntry(item);
       if (!entry) continue;
       const original = originals.get(id);
       originals.delete(id);
@@ -352,7 +358,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   const visibleFavorites = favorites.items.flatMap(item => {
     if (!filtering && item.scope !== favoriteScope) return [];
-    const entry = favoriteEntry(item.target, item.scope, item.detail);
+    const entry = favoriteEntry(item);
     return entry && matchesWorkspaceSearch(terms, entry.name, entry.detail, entry.environment, scopeNames[item.scope], "즐겨찾기")
       ? [{ ...item, ...entry, id: `${item.scope}:${favoriteKey(item.target)}` }] : [];
   });

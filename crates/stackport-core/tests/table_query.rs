@@ -1,14 +1,14 @@
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use stackport_core::{
-    MysqlSettings, PostgresProfileInput, QueryOutcome, QueryPage, Store, TableQuery,
-    TableQueryClauses, TableQueryPresetWrite, TableQueryTarget,
+    FavoriteScope, FavoriteTarget, MysqlSettings, PostgresProfileInput, QueryOutcome, QueryPage,
+    Store, TableQuery, TableQueryClauses, TableQueryPresetWrite, TableQueryTarget,
 };
 
-#[path = "support/legacy_presets.rs"]
-mod legacy_presets;
 #[path = "support/legacy_favorites.rs"]
 mod legacy_favorites;
+#[path = "support/legacy_presets.rs"]
+mod legacy_presets;
 
 const QUOTED_OBJECT: &str = "measure\"ments";
 const QUOTED_COLUMN: &str = "observed\"at";
@@ -70,6 +70,20 @@ fn v17_mysql_preset_keeps_its_scope_and_revision_after_migration() {
     );
     let restored = store.read_table_query_preset(&target, "legacy", 3).unwrap();
     assert_eq!(serde_json::to_value(restored).unwrap(), clauses);
+    store
+        .set_workspace_favorite(
+            &project.id,
+            FavoriteScope::Project,
+            &FavoriteTarget::QueryPreset {
+                preset_id: saved.id,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        store.list_workspace_favorites(&project.id).unwrap().len(),
+        1
+    );
 }
 
 fn browse(store: &Store, profile: &str, request: Value, page: u32) -> Result<QueryPage, String> {
@@ -396,6 +410,31 @@ fn postgres_saved_conditions_follow_the_target_and_current_profile_revision() {
         .unwrap()
         .pop()
         .unwrap();
+    let favorite = FavoriteTarget::QueryPreset {
+        preset_id: saved.id.clone(),
+    };
+    let other = store.create_project("other").unwrap();
+    assert!(store
+        .resolve_query_preset_shortcut(&other.id, &saved.id)
+        .is_err());
+    assert!(store
+        .set_workspace_favorite(&other.id, FavoriteScope::Project, &favorite, true)
+        .is_err());
+    for scope in [FavoriteScope::Project, FavoriteScope::Personal] {
+        store
+            .set_workspace_favorite(&project.id, scope, &favorite, true)
+            .unwrap();
+    }
+    let favorites = store.list_workspace_favorites(&project.id).unwrap();
+    assert_eq!(favorites.len(), 2);
+    assert_eq!(
+        favorites[0].query_preset.as_ref().unwrap().target,
+        target(1)
+    );
+    let metadata = serde_json::to_string(&favorites).unwrap();
+    for excluded in ["9007199254740993.123", "quantity", "reader", "db.invalid"] {
+        assert!(!metadata.contains(excluded));
+    }
     let renamed = store
         .update_postgres_profile(
             &profile.id,
@@ -407,6 +446,11 @@ fn postgres_saved_conditions_follow_the_target_and_current_profile_revision() {
         )
         .unwrap();
     assert!(store.list_table_query_presets(&target(1)).is_err());
+    let shortcut = store
+        .resolve_query_preset_shortcut(&project.id, &saved.id)
+        .unwrap();
+    assert_eq!(shortcut.target, target(renamed.revision));
+    assert_eq!(shortcut.profile_name, "Renamed");
     assert_eq!(
         store
             .list_table_query_presets(&target(renamed.revision))
@@ -431,9 +475,24 @@ fn postgres_saved_conditions_follow_the_target_and_current_profile_revision() {
     assert!(store
         .read_table_query_preset(&target(redirected.revision), &saved.id, saved.revision)
         .is_err());
+    assert!(store
+        .list_query_preset_shortcuts(&project.id)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .list_workspace_favorites(&project.id)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .resolve_query_preset_shortcut(&project.id, &saved.id)
+        .is_err());
     let back = store
         .update_postgres_profile(&profile.id, redirected.revision, settings)
         .unwrap();
+    assert_eq!(
+        store.list_workspace_favorites(&project.id).unwrap().len(),
+        2
+    );
     let restored = store
         .read_table_query_preset(&target(back.revision), &saved.id, saved.revision)
         .unwrap();
@@ -445,7 +504,7 @@ fn postgres_saved_conditions_follow_the_target_and_current_profile_revision() {
         .write_table_query_preset(
             &target(back.revision),
             TableQueryPresetWrite::Delete {
-                id: saved.id,
+                id: saved.id.clone(),
                 revision: saved.revision,
             },
         )
@@ -454,4 +513,11 @@ fn postgres_saved_conditions_follow_the_target_and_current_profile_revision() {
         .list_table_query_presets(&target(back.revision))
         .unwrap()
         .is_empty());
+    assert!(store
+        .list_workspace_favorites(&project.id)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .resolve_query_preset_shortcut(&project.id, &saved.id)
+        .is_err());
 }

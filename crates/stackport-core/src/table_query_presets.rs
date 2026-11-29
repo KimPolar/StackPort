@@ -9,6 +9,8 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) mod shortcuts;
+
 pub(crate) const SCHEMA: &str = "CREATE TABLE table_query_presets (
     id TEXT PRIMARY KEY,
     sqlite_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
@@ -49,7 +51,7 @@ const STALE: &str = "저장된 조건이 변경되었거나 삭제되었습니�
 const MAX_PRESETS: i64 = 50;
 const MAX_BYTES: usize = 512 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "engine", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TableQueryTarget {
     Sqlite {

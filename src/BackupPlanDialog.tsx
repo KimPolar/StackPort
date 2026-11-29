@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BackupTaskFavoriteButton } from "./BackupTaskFavoriteButton";
+import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { Dialog } from "./Dialog";
 import type { MongoProfile } from "./MongoProfileDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
@@ -374,7 +374,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
       <form onSubmit={save} aria-busy={Boolean(busy)}>
         <p className="confirm-copy"><strong>{profile.name}</strong> <span className={"environment " + profile.environment.toLowerCase()}>{profile.environment}</span><br />
           {displayPath(profile.path)}</p>
-        {plan && <BackupTaskFavoriteButton target={{ kind: "backup_plan", profile_id: profileId }} name={profile.name}
+        {plan && <ScopedFavoriteButton target={{ kind: "backup_plan", profile_id: profileId }} name={profile.name}
           projectId={favoriteProjectId ?? postgres?.project_id ?? mysql?.project_id ?? redis?.project_id ?? mongo?.project_id ?? sqlServer?.project_id ?? oracle?.project_id} />}
         {postgres && <>
           <label className="field">백업 연결 경로<select value={selectedTunnel?.id ?? ""} disabled={Boolean(busy)}

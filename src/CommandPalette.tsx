@@ -18,10 +18,11 @@ export type WorkspaceCommand = {
 
 const resultLimit = 50;
 
-export function CommandPalette({ commands, recent, templateCatalog, auditSearch, catalogSearch, onClose, onRun }: {
+export function CommandPalette({ commands, recent, templateCatalog, queryPresetCatalog, auditSearch, catalogSearch, onClose, onRun }: {
   commands: WorkspaceCommand[];
   recent: string[];
   templateCatalog?: { loading: boolean; error: string };
+  queryPresetCatalog?: { loading: boolean; error: string };
   auditSearch?: { projectId: string | null; open: (location: AuditLocation) => void };
   catalogSearch?: { source: CatalogSource; name: string; environment: string; open: (object: CatalogObject) => void };
   onClose: () => void;
@@ -166,12 +167,14 @@ export function CommandPalette({ commands, recent, templateCatalog, auditSearch,
       page={catalogQuery.page} next={Boolean(nextCatalogPage)} change={moveCatalogPage} />}
     {catalog.error && <p className="command-empty" role="alert">연결에서 객체를 검색하지 못했습니다. {catalog.error}</p>}
     {!catalogQuery && templateCatalog?.error && <p className="command-empty" role="alert">SQL 템플릿을 불러오지 못했습니다. {templateCatalog.error}</p>}
+    {!catalogQuery && queryPresetCatalog?.error && <p className="command-empty" role="alert">저장된 조회 조건을 불러오지 못했습니다. {queryPresetCatalog.error}</p>}
     {audit.error && <p className="command-empty" role="alert">감사 기록을 검색하지 못했습니다. {audit.error}</p>}
     {!results.length && !catalog.error && <p className="command-empty" role="status">{catalogQuery
       ? catalog.loading ? "연결에서 검색하는 중…" : catalogEngine === "redis"
         ? nextCursor ? "이 페이지에 일치하는 키가 없습니다. 다음 페이지를 검색할 수 있습니다." : "이 페이지에 일치하는 키가 없습니다."
         : catalogEngine === "mongo" ? "일치하는 컬렉션이나 뷰가 없습니다." : "일치하는 테이블이나 뷰가 없습니다."
-      : templateCatalog?.loading ? "저장한 SQL 템플릿을 불러오는 중…" : searchingAudit ? "감사 기록을 검색하는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
+      : templateCatalog?.loading || queryPresetCatalog?.loading ? "저장한 쿼리를 불러오는 중…"
+        : searchingAudit ? "감사 기록을 검색하는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
     <div className="command-hints"><span><kbd>↑</kbd> <kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>;
 }

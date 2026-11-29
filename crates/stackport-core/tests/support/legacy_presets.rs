@@ -2,12 +2,16 @@ use rusqlite::Connection;
 
 pub fn restore_legacy_preset_schema(db: &Connection, has_mysql: bool) {
     let (mysql_column, mysql_value) = if has_mysql {
-        ("mysql_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,", "mysql_id,")
+        (
+            "mysql_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,",
+            "mysql_id,",
+        )
     } else {
         ("", "")
     };
     db.execute_batch(&format!(
-        "ALTER TABLE table_query_presets RENAME TO current_presets;
+        "DROP TABLE IF EXISTS workspace_query_favorites;
+         ALTER TABLE table_query_presets RENAME TO current_presets;
          CREATE TABLE table_query_presets (
             id TEXT PRIMARY KEY,
             sqlite_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
