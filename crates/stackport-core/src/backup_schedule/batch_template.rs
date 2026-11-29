@@ -3,7 +3,7 @@ use super::{
     batch::{
         dependency_order, sequential, validate_parallelism, BackupBatchPlan, BatchPrefix, MAX_STEPS,
     },
-    unix_now, variables, BackupBatch, BackupBatchInput, BackupVariables,
+    read_plan, unix_now, variables, BackupBatch, BackupBatchInput, BackupVariables,
 };
 use crate::{db_error, local_file, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -276,9 +276,9 @@ fn review_plans(
                 ));
             }
             if let Some(prefix) = &item.prefix {
-                prefix.validate_for_plan(
-                    db,
-                    &item.profile_id,
+                let saved = read_plan(db, &item.profile_id)?.ok_or("백업 계획을 저장하세요.")?;
+                prefix.value_for_plan(
+                    &saved,
                     &plan.profile_name,
                     &item.depends_on,
                     &resolved,

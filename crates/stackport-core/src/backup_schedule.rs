@@ -14,7 +14,7 @@ mod variables;
 
 pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
-pub use batch::{BackupBatch, BackupBatchInput, BackupBatchPage};
+pub use batch::{preview_backup_batch_in_workspace, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchPreview};
 pub use batch_email::{BackupEmailSettings, BackupEmailWrite};
 pub use batch_template::{BackupBatchTemplate, BackupBatchTemplateFile, BackupBatchTemplateSummary};
 pub use batch_webhook::{BackupWebhookSettings, BackupWebhookWrite};
@@ -449,6 +449,16 @@ impl BackupPlan {
 
     fn source_revision(&self) -> Option<i64> {
         self.postgres_revision.or(self.mysql_revision).or(self.redis_revision).or(self.mongo_revision).or(self.sql_server_revision).or(self.oracle_revision)
+    }
+
+    fn destination(&self, file_name: &str) -> Result<PathBuf> {
+        if let Some(scope) = &self.oracle_scope {
+            Ok(PathBuf::from(scope.destination(file_name)?))
+        } else if self.engine() == PlanEngine::SqlServer {
+            Ok(PathBuf::from(sql_server::backup_destination(&self.directory, file_name)?))
+        } else {
+            Ok(Path::new(&self.directory).join(file_name))
+        }
     }
 }
 
@@ -1137,13 +1147,7 @@ impl Store {
             &plan.file_name_template, effective_prefix, now, engine, trigger_kind, run_id,
         )?;
         let id = run_id.to_string();
-        let destination = if let Some(scope) = &plan.oracle_scope {
-            PathBuf::from(scope.destination(&file_name)?)
-        } else if engine == PlanEngine::SqlServer {
-            PathBuf::from(sql_server::backup_destination(&plan.directory, &file_name)?)
-        } else {
-            Path::new(&plan.directory).join(&file_name)
-        };
+        let destination = plan.destination(&file_name)?;
         let path = destination.to_string_lossy();
         let control = RunControl::new(self.connect()?, id.clone(), plan.timeout_seconds)?;
         tx.execute(

@@ -81,6 +81,22 @@ async function main() {
     await prefix.click();
     await prefixMode.selectOption('previous_run');
     await prefix.click();
+    const productionConfirmation = form.getByLabel('운영 환경 확인');
+    await productionConfirmation.fill('');
+    const preview = form.getByRole('region', { name: '배치 실행 미리보기' });
+    await form.getByRole('button', { name: '실행 미리보기', exact: true }).click();
+    await preview.getByText(/동시 실행 최대/).waitFor();
+    await preview.getByText(/운영 환경 확인이 필요/).waitFor();
+    await preview.getByRole('listitem').nth(0).getByText(/batch-override-.*\.sqlite/).waitFor();
+    await preview.getByRole('listitem').nth(1).getByText(/운영 백업 실행 ID가 접두어/).waitFor();
+    assert.equal(await firstSubmit.isDisabled(), true);
+    assert.equal((await command('list_backup_batches', { before: null })).entries.length, 0);
+    assert.deepEqual(fs.readdirSync(first.folder), []);
+    assert.deepEqual(fs.readdirSync(second.folder), []);
+    await form.getByLabel('배치 이름').fill('수정한 초안');
+    await preview.waitFor({ state: 'detached' });
+    await form.getByLabel('배치 이름').fill('두 계획 확인');
+    await productionConfirmation.fill('PROD');
     await form.getByRole('button', { name: '템플릿으로 저장', exact: true }).click();
     await form.getByText('템플릿 저장 완료 · v1', { exact: true }).waitFor();
     await firstSubmit.click();
@@ -270,7 +286,7 @@ async function main() {
     }
     await verifyEmail(page, command, view, result, prepare);
     assert.deepEqual(errors, []);
-    console.log('Desktop batch workflow passed, including vault-backed webhook delivery, SMTP settings and failure receipts, and refusing plaintext SMTP.');
+    console.log('Desktop batch workflow passed, including the read-only execution preview, webhook and SMTP delivery receipts.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

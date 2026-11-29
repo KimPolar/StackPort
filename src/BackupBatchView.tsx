@@ -6,6 +6,7 @@ import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariabl
 import { displayFilePath } from "./fileBrowse";
 import { BackupWebhookDialog } from "./BackupWebhookDialog";
 import { BackupEmailDialog } from "./BackupEmailDialog";
+import { BackupBatchPreviewPanel, type BackupBatchPreview } from "./BackupBatchPreview";
 
 type Plan = {
   profile_id: string; revision: number; project_name: string; profile_name: string;
@@ -58,6 +59,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [preview, setPreview] = useState<{ signature: string; result: BackupBatchPreview } | null>(null);
   const [page, setPage] = useState<Page | null>(null);
   const [cursors, setCursors] = useState<(number | null)[]>([null]);
   const [selectedId, setSelectedId] = useState("");
@@ -78,6 +80,9 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     }
   });
   const variableDraft = parseBackupVariables(variableText);
+  const canPreview = !submitting && Boolean(name.trim()) && reviewed.length >= 2 && !needsTemplateReview
+    && !missingDependency && !invalidPrefix && !variableDraft.error;
+  const currentPreview = creating && preview?.signature === JSON.stringify(batchInput()) ? preview.result : null;
   const detailPending = detail?.id !== selectedId || detail.status === "running"
     || detail.webhook?.status === "pending" || detail.webhook?.status === "sending"
     || detail.email?.status === "pending" || detail.email?.status === "sending";
@@ -127,6 +132,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     setCreating(true);
     setFormError("");
     setFormNotice("");
+    setPreview(null);
     setPlans(null);
     setTemplate(loaded);
     setUnavailablePlans([]);
@@ -166,6 +172,20 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
 
   function planName(id: string) {
     return plans?.find(plan => plan.profile_id === id)?.profile_name ?? template?.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id;
+  }
+
+  async function previewBatch() {
+    if (!canPreview) return;
+    const input = batchInput();
+    const signature = JSON.stringify(input);
+    setSubmitting(true);
+    setPreview(null);
+    setFormError("");
+    try {
+      const result = await invoke<BackupBatchPreview>("preview_backup_batch", { input });
+      setPreview({ signature, result });
+    } catch (cause) { setFormError(String(cause)); }
+    finally { setSubmitting(false); }
   }
 
   async function saveTemplate() {
@@ -346,9 +366,11 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
           })}
         </ul>}
       </fieldset>
+      {currentPreview && <BackupBatchPreviewPanel preview={currentPreview} />}
       {production && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <div className="backup-batch-toolbar">
         <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || Boolean(variableDraft.error) || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="button" className="secondary small" disabled={!canPreview} onClick={() => void previewBatch()}>실행 미리보기</button>
         <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix || Boolean(variableDraft.error)}
           onClick={() => void saveTemplate()}>{template ? "새 버전 저장" : "템플릿으로 저장"}</button>
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setCreating(false); setFormError(""); }}>닫기</button>

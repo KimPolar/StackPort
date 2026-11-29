@@ -1,7 +1,7 @@
 use stackport_core::{
     backup_artifact::{RemovalPreview, RemovalResult},
     backup_schedule::{
-        AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchTemplate, BackupBatchTemplateSummary,
+        AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchPreview, BackupBatchTemplate, BackupBatchTemplateSummary,
         BackupCalendar, BackupCapacity, BackupEmailSettings, BackupEmailWrite, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
         BackupVariables, BackupWebhookSettings, BackupWebhookWrite, BackupWorkspaceVariables, MAX_CONCURRENT_BACKUPS,
@@ -104,6 +104,12 @@ pub(crate) async fn list_backup_batches(store: State<'_, Store>, before: Option<
 pub(crate) async fn backup_batch_status(store: State<'_, Store>, id: String) -> Result<BackupBatch, String> {
     let store = store.inner().clone();
     super::worker(move || store.backup_batch_status(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn preview_backup_batch(store: State<'_, Store>, input: BackupBatchInput) -> Result<BackupBatchPreview, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.preview_backup_batch(input)).await
 }
 
 #[tauri::command]

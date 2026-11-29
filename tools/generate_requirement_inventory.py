@@ -22,7 +22,7 @@ PARTIAL = {
     "SP-AU-010": "데스크톱과 Windows CLI에서 서로 다른 프로젝트의 저장된 백업 계획을 순차 실행, 항목별 검토 버전·실행 ID·결과 및 부분 성공 기록, 중단과 실행 프로세스 종료 시 남은 항목 건너뛰기",
     "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 버전 이력과 복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
     "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 성공·실패 결과 인정, 확정 실패에 대한 사전 지정 대체 백업, 원본 이력과 계획 버전 보존",
-    "SP-AU-012": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, PostgreSQL TLS 경로·MySQL 계열 덤프 도구·Redis RDB 및 MongoDB 아카이브 도구 확인, SQL Server 원본 DB 할당량·서버 폴더·백업 및 검증 권한 확인, Oracle 디렉터리·원본 스키마 할당량·체크섬 검사 권한 확인, 다음 달력 일정 미리보기와 즉시 백업",
+    "SP-AU-012": "백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, DB 엔진별 도구와 백업 권한 확인, 다음 달력 일정 미리보기와 즉시 백업, 데스크톱·CLI에서 배치 순서·실행 조건·예상 저장 경로를 읽기 전용으로 검증",
     "SP-AU-015": "저장한 백업 계획의 Windows 로컬 CLI 목록·실행·상태·이력·중단과 승인된 루프백 HTTP 시작·조회·중단, 작업 공간과 프로젝트에 묶인 읽기·시작·중단 토큰의 발급·만료·회수 및 감사 기록",
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
@@ -432,6 +432,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; tests/sqlite-backup-plan-smoke.cjs; tests/postgres-smoke.cjs"
             if requirement_id in {"SP-BK-012", "SP-AU-012"}:
                 evidence += "; crates/stackport-core/src/backup_schedule/validation.rs"
+            if requirement_id == "SP-AU-012":
+                evidence += "; crates/stackport-core/src/backup_schedule/batch/preview.rs; src/BackupBatchPreview.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-AU-015":
                 evidence = "src-tauri/src/bin/stackport-cli.rs; src-tauri/src/bin/stackport-cli/backup_http.rs; crates/stackport-core/src/backup_schedule/automation.rs; crates/stackport-core/src/backup_schedule/automation_auth.rs; crates/stackport-core/src/backup_schedule/execution.rs; src-tauri/tests/backup_cli.rs; src-tauri/tests/backup_http.rs; tests/sqlite-backup-plan-smoke.cjs; .github/workflows/windows-release.yml"
             if requirement_id in {"SP-AU-004", "SP-AU-010", "SP-AU-013"}:

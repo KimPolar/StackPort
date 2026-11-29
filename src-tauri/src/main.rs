@@ -3719,6 +3719,7 @@ fn main() {
             backup_schedule::list_backup_batches,
             backup_schedule::backup_batch_status,
             backup_schedule::run_backup_batch,
+            backup_schedule::preview_backup_batch,
             backup_schedule::resume_backup_batch,
             backup_schedule::cancel_backup_batch,
             backup_schedule::list_backup_batch_templates,

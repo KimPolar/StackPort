@@ -4,7 +4,7 @@ mod backup_http;
 use serde::{de::DeserializeOwned, Serialize};
 use stackport::data_location::DataLocation;
 use stackport_core::{
-    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken},
+    backup_schedule::{preview_backup_batch_in_workspace, BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken},
     Result, Store,
 };
 use std::{
@@ -25,7 +25,8 @@ const USAGE: &str = "StackPort CLI\n\
                                              실행 이력 조회\n\
       status RUN_ID                           개별 실행 상태 조회\n\
       cancel PROFILE_ID RUN_ID               실행 중단 요청\n\
-      batch run --file FILE [--confirm PROD]  여러 백업 계획을 순서대로 실행\n\
+      batch run --file FILE [--confirm PROD]  여러 백업 계획 실행\n\
+      batch preview --file FILE              배치 계획과 예상 저장 위치 검사\n\
       batch list [--before ROWID]             배치 실행 기록 조회\n\
       batch status BATCH_ID                   항목별 입력과 결과 조회\n\
       batch cancel BATCH_ID                   배치 중단 요청\n\
@@ -84,6 +85,7 @@ enum Command {
         file: PathBuf,
         production: bool,
     },
+    PreviewBatch(PathBuf),
     ListBatches(Option<i64>),
     BatchStatus(String),
     CancelBatch(String),
@@ -176,8 +178,16 @@ fn main() -> ExitCode {
     };
     let result = DataLocation::resolve_with(portable, directory, standard_data_dir)
         .map_err(|failure| failure.to_string())
-        .and_then(|location| Store::open_existing(location.directory.join("workspace.sqlite")))
-        .and_then(|store| execute(&store, command));
+        .and_then(|location| {
+            let metadata = location.directory.join("workspace.sqlite");
+            match command {
+                Command::PreviewBatch(file) => {
+                    json(&preview_backup_batch_in_workspace(&metadata, read_backup_json(&file)?)?)?;
+                    Ok(0)
+                }
+                command => execute(&Store::open_existing(metadata)?, command),
+            }
+        });
     match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => error(1, &message),
@@ -220,6 +230,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             file: (*file).into(),
             production: true,
         }),
+        ["backup", "batch", "preview", "--file", file] => Ok(Command::PreviewBatch((*file).into())),
         ["backup", "batch", "list"] => Ok(Command::ListBatches(None)),
         ["backup", "batch", "list", "--before", rowid] => Ok(Command::ListBatches(Some(
             rowid
@@ -413,6 +424,7 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             return Ok(u8::from(run.summary.status != "succeeded"));
         }
         Command::ListBatches(before) => json(&store.list_backup_batches(before)?)?,
+        Command::PreviewBatch(_) => unreachable!("batch preview uses a read-only connection"),
         Command::BatchStatus(id) => json(&store.backup_batch_status(&id)?)?,
         Command::CancelBatch(id) => {
             let requested = store.cancel_backup_batch(&id)?;

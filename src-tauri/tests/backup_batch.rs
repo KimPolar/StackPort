@@ -201,6 +201,78 @@ fn plan(root: &Path, store: &Store, name: &str, env: &str) -> (Profile, Connecti
 }
 
 #[test]
+fn batch_preview_uses_execution_order_and_never_writes_metadata_or_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let metadata = root.join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let (first, _, first_output) = plan(root, &store, "원본", "PROD");
+    let (second, _, second_output) = plan(root, &store, "후속", "DEV");
+    let (third, _, third_output) = plan(root, &store, "실패 분기", "DEV");
+    let file = root.join("preview.json");
+    let input = file.to_str().unwrap();
+    let definition = json!({ "name": "파일 이름 확인", "max_parallelism": 3,
+        "variables": {"PREFIX": "preview-prefix", "UNUSED": "fixture-not-displayed"}, "items": [
+            { "profile_id": second.id, "revision": 1, "depends_on": [first.id], "prefix": { "source": "previous_run", "profile_id": first.id } },
+            { "profile_id": third.id, "revision": 1, "on_failure_of": [first.id] },
+            { "profile_id": first.id, "revision": 1, "prefix": { "source": "variable", "name": "PREFIX" } },
+        ] });
+    let write = |value: &Value| fs::write(&file, serde_json::to_vec(value).unwrap()).unwrap();
+    write(&definition);
+    let before = fs::read(&metadata).unwrap();
+    let preview = |args: &[&str]| cli(root, args).output().unwrap();
+    let args = ["preview", "--file", input];
+    let verified = result(preview(&args), 0);
+    assert_eq!(verified["name"], "파일 이름 확인");
+    assert_eq!(verified["requires_production_confirmation"], true);
+    assert_eq!(verified["max_parallelism"], 3);
+    assert_eq!(verified["workspace_limit"], 1);
+    assert_eq!(verified["effective_parallelism"], 1);
+    let steps = verified["steps"].as_array().unwrap();
+    assert_eq!(steps.iter().map(|step| &step["profile_id"]).collect::<Vec<_>>(), [&json!(first.id), &json!(second.id), &json!(third.id)]);
+    assert_eq!(steps[0]["timeout_seconds"], 60);
+    assert_eq!(steps[0]["server_destination"], false);
+    let first_example = Path::new(steps[0]["destination_example"].as_str().unwrap());
+    assert_eq!(first_example.parent(), Some(first_output.canonicalize().unwrap().as_path()));
+    assert!(first_example.file_name().unwrap().to_string_lossy().starts_with("preview-prefix-"));
+    assert_eq!(steps[1]["prefix_from_run"], first.id);
+    assert_eq!(steps[1]["depends_on"], json!([first.id]));
+    assert!(Path::new(steps[1]["destination_example"].as_str().unwrap()).file_name().unwrap().to_string_lossy().starts_with("00000000-0000-0000-0000-000000000000-"));
+    assert_eq!(steps[2]["on_failure_of"], json!([first.id]));
+    assert!(!verified.to_string().contains("fixture-not-displayed"));
+
+    let mut stale = definition.clone();
+    stale["items"][0]["revision"] = json!(2);
+    write(&stale);
+    let rejected = preview(&args);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("다시 검토"));
+    let mut cycle = definition.clone();
+    cycle["items"][2]["depends_on"] = json!([second.id]);
+    write(&cycle);
+    let rejected = preview(&args);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("순환 의존성"));
+    assert_eq!(fs::read(&metadata).unwrap(), before);
+    for target in [first_output, second_output, third_output] {
+        assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    }
+
+    // The CLI must not migrate a workspace or create a migration snapshot for a preview.
+    let db = Connection::open(&metadata).unwrap();
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    db.pragma_update(None, "user_version", version - 1).unwrap();
+    drop(db);
+    let older = fs::read(&metadata).unwrap();
+    write(&definition);
+    let rejected = preview(&args);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("현재 버전"));
+    assert_eq!(fs::read(&metadata).unwrap(), older);
+    assert!(!fs::read_dir(root).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().ends_with(".backup.sqlite")));
+}
+
+#[test]
 fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_failure() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

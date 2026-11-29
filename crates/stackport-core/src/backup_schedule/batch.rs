@@ -1,7 +1,9 @@
+mod preview;
+
 use super::{
     automation::list_plans, backup_lock, batch_email, batch_webhook, file_name, read_plan,
-    request_backup_cancellation, unix_now, variables, BackupRun, BackupVariables,
-    BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
+    request_backup_cancellation, unix_now, variables, AutomationBackupPlan, BackupPlan, BackupRun,
+    BackupVariables, PlanEngine, BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
 };
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -15,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+pub use preview::{preview_backup_batch_in_workspace, BackupBatchPreview};
 
 pub(super) const MAX_STEPS: usize = 32;
 const PAGE_SIZE: usize = 40;
@@ -79,6 +82,14 @@ pub struct BackupBatchInput {
 }
 
 impl BackupBatchInput {
+    fn validate_new(&mut self) -> Result<()> {
+        self.name = valid_name(&self.name)?.to_owned();
+        if !(2..=MAX_STEPS).contains(&self.items.len()) {
+            return Err(format!("배치에 서로 다른 백업 계획 2~{MAX_STEPS}개를 선택하세요."));
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve_variables(&self, db: &Connection) -> Result<BackupVariables> {
         variables::resolve(
             db,
@@ -136,14 +147,13 @@ impl BatchPrefix {
         }
     }
 
-    pub(super) fn validate_for_plan(
-        &self,
-        db: &Connection,
-        profile_id: &str,
+    pub(super) fn value_for_plan<'a>(
+        &'a self,
+        saved: &BackupPlan,
         profile_name: &str,
         depends_on: &[String],
-        variables: &BackupVariables,
-    ) -> Result<()> {
+        variables: &'a BackupVariables,
+    ) -> Result<&'a str> {
         self.validate_reference(depends_on)?;
         let prefix = match self {
             Self::Literal { value } => value.as_str(),
@@ -153,12 +163,13 @@ impl BatchPrefix {
                 .map(String::as_str)
                 .ok_or_else(|| format!("일반 변수 {name}에 값을 지정하세요."))?,
         };
-        let saved = read_plan(db, profile_id)?.ok_or("백업 계획을 저장하세요.")?;
         if !saved.file_name_template.contains("{prefix}") {
             return Err(format!("{profile_name}의 파일 이름 규칙에 {{prefix}}를 넣어야 배치 접두어를 사용할 수 있습니다."));
         }
-        file_name::validate_template(&saved.file_name_template, prefix)
+        file_name::validate_template(&saved.file_name_template, prefix)?;
+        Ok(prefix)
     }
+
 }
 
 #[derive(Serialize, Deserialize)]
@@ -377,18 +388,12 @@ impl BatchStep<'_> {
 impl Store {
     pub fn run_backup_batch(
         &self,
-        input: BackupBatchInput,
+        mut input: BackupBatchInput,
         confirmation: &str,
         tunnels: Option<&SshTunnelManager>,
         started: impl FnOnce(&str),
     ) -> Result<BackupBatch> {
-        let name = valid_name(&input.name)?.to_owned();
-        if !(2..=MAX_STEPS).contains(&input.items.len()) {
-            return Err(format!(
-                "배치에 서로 다른 백업 계획 2~{MAX_STEPS}개를 선택하세요."
-            ));
-        }
-        let input = BackupBatchInput { name, ..input };
+        input.validate_new()?;
         self.execute_backup_batch(BatchRequest::New(input), confirmation, tunnels, started)
     }
 
@@ -437,35 +442,16 @@ impl Store {
                 (resume_input(&tx, &workspace, source_id)?, Some(source_id))
             }
         };
-        validate_parallelism(input.max_parallelism)?;
-        input.variables = input.resolve_variables(&tx)?;
-        let order = dependency_order(input.items.iter().map(|item| {
-            (
-                item.profile_id.as_str(),
-                item.depends_on.as_slice(),
-                item.on_failure_of.as_slice(),
-            )
-        }))?;
-        let mut plans = list_plans(&tx, &workspace, None)?
-            .into_iter()
-            .map(|plan| (plan.profile_id.clone(), plan))
-            .collect::<HashMap<_, _>>();
+        let prepared = prepare_batch(&tx, &workspace, &input)?;
+        input.variables = prepared.variables;
         tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism, resolved_variables)
             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6)",
             params![id, workspace, input.name, unix_now()?, input.max_parallelism,
                 serde_json::to_string(&input.variables).map_err(|_| "배치에 적용한 변수를 기록하지 못했습니다.")?],
         ).map_err(db_error)?;
-        for (position, &index) in order.iter().enumerate() {
-            let item = &input.items[index];
-            let plan = plans
-                .remove(&item.profile_id)
-                .ok_or("서로 다른 활성 백업 계획을 선택하세요.")?;
-            if plan.requires_review || plan.revision != item.revision {
-                return Err(format!(
-                    "{}의 백업 계획을 다시 검토하세요.",
-                    plan.profile_name
-                ));
-            }
+        for (position, step) in prepared.steps.iter().enumerate() {
+            let item = &input.items[step.index];
+            let plan = &step.plan;
             if plan.environment == "PROD" && confirmation != "PROD" {
                 return Err("운영 환경을 포함한 배치를 실행하려면 PROD를 입력하세요.".into());
             }
@@ -473,15 +459,6 @@ impl Store {
                 return Err(
                     "열린 SSH 터널이 필요한 백업 계획은 데스크톱 앱에서 실행하세요.".into(),
                 );
-            }
-            if let Some(input_prefix) = &item.prefix {
-                input_prefix.validate_for_plan(
-                    &tx,
-                    &item.profile_id,
-                    &plan.profile_name,
-                    &item.depends_on,
-                    &input.variables,
-                )?;
             }
             tx.execute(
                 "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of, prefix_input)
@@ -503,6 +480,7 @@ impl Store {
         batch_email::queue(&tx, &workspace, &id)?;
         tx.commit().map_err(db_error)?;
         started(&id);
+        let order = prepared.steps.into_iter().map(|step| step.index).collect();
         self.run_batch_steps(&db, &id, &input, order, confirmation, tunnels)?;
         finish_batch(&db, &id, false)?;
         let mut batch = read_batch(&db, &workspace, &id)?;
@@ -805,6 +783,69 @@ const ACTIVE_BATCHES: &str =
     WHERE b.workspace_path=?1 AND w.status IN ('pending','sending')
     UNION SELECT b.id FROM backup_email_deliveries e JOIN backup_batches b ON b.id=e.batch_id
     WHERE b.workspace_path=?1 AND e.status IN ('pending','sending')";
+
+struct PreparedBatch {
+    validated_at: i64,
+    variables: BackupVariables,
+    steps: Vec<PreparedStep>,
+}
+
+struct PreparedStep {
+    index: usize,
+    plan: AutomationBackupPlan,
+    timeout_seconds: u32,
+    server_destination: bool,
+    destination_example: PathBuf,
+}
+
+fn prepare_batch(db: &Connection, workspace: &str, input: &BackupBatchInput) -> Result<PreparedBatch> {
+    validate_parallelism(input.max_parallelism)?;
+    let variables = input.resolve_variables(db)?;
+    let order = dependency_order(input.items.iter().map(|item| {
+        (item.profile_id.as_str(), item.depends_on.as_slice(), item.on_failure_of.as_slice())
+    }))?;
+    let mut plans = list_plans(db, workspace, None)?
+        .into_iter()
+        .map(|plan| (plan.profile_id.clone(), plan))
+        .collect::<HashMap<_, _>>();
+    let validated_at = unix_now()?;
+    let mut steps = Vec::with_capacity(order.len());
+    for index in order {
+        let item = &input.items[index];
+        let plan = plans
+            .remove(&item.profile_id)
+            .ok_or("서로 다른 활성 백업 계획을 선택하세요.")?;
+        if plan.requires_review || plan.revision != item.revision {
+            return Err(format!(
+                "{}의 백업 계획을 다시 검토하세요.",
+                plan.profile_name
+            ));
+        }
+        let saved = read_plan(db, &item.profile_id)?.ok_or("백업 계획을 저장하세요.")?;
+        let prefix = match &item.prefix {
+            Some(prefix) => {
+                prefix.value_for_plan(&saved, &plan.profile_name, &item.depends_on, &variables)?
+            }
+            None => &saved.prefix,
+        };
+        let engine = saved.engine();
+        let example = file_name::backup_file_name(
+            &saved.file_name_template, prefix, validated_at, engine, "manual", Uuid::nil(),
+        )?;
+        steps.push(PreparedStep {
+            index,
+            plan,
+            timeout_seconds: saved.timeout_seconds,
+            server_destination: matches!(engine, PlanEngine::SqlServer | PlanEngine::Oracle),
+            destination_example: saved.destination(&example)?,
+        });
+    }
+    Ok(PreparedBatch {
+        validated_at,
+        variables,
+        steps,
+    })
+}
 
 pub(super) fn dependency_order<'a>(
     plans: impl IntoIterator<Item = (&'a str, &'a [String], &'a [String])>,
