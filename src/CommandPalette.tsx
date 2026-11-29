@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, History, Search, Table2, X, type LucideIcon } from "lucide-react";
 import { matchesWorkspaceSearch, normalizeWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
 import { auditOperationNames, auditOutcomeNames, auditSearchTerms, type AuditLocation, type AuditSearchHit } from "./auditSearch";
-import { catalogPageObjects, catalogSearchRequest, type CatalogObject, type CatalogPage, type CatalogSource } from "./catalogPalette";
+import { catalogDatabase, catalogPageObjects, catalogSearchRequest, type CatalogObject, type CatalogPage, type CatalogSource } from "./catalogPalette";
 import { PostgresPager } from "./PostgresPager";
 import { useNativeRead } from "./usePostgresRead";
 
@@ -32,10 +32,17 @@ export function CommandPalette({ commands, recent, templateCatalog, auditSearch,
   const activeOption = useRef<HTMLLIElement>(null);
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [requestedCatalog, setRequestedCatalog] = useState<{ source: CatalogSource; term: string; page: number } | null>(null);
+  const [requestedCatalog, setRequestedCatalog] = useState<{ source: CatalogSource; term: string; page: number; cursors: string[] } | null>(null);
   const catalogQuery = requestedCatalog && requestedCatalog.source === catalogSearch?.source ? requestedCatalog : null;
-  const catalogRequest = useMemo(() => catalogQuery && catalogSearchRequest(catalogQuery.source, catalogQuery.term, catalogQuery.page), [catalogQuery]);
+  const catalogRequest = useMemo(() => catalogQuery && catalogSearchRequest(catalogQuery.source, catalogQuery.term,
+    catalogQuery.page, catalogQuery.cursors[catalogQuery.page] ?? "0"), [catalogQuery]);
   const catalog = useNativeRead<CatalogPage>(catalogRequest?.command ?? "", catalogRequest?.args ?? null);
+  const scan = catalog.data && "keys" in catalog.data ? catalog.data : null;
+  const nextCursor = scan && catalogQuery && scan.cursor !== "0" && scan.cursor !== catalogQuery.cursors[catalogQuery.page] ? scan.cursor : null;
+  const nextCatalogPage = catalog.data && ("has_next" in catalog.data ? catalog.data.has_next : Boolean(nextCursor));
+  const catalogEngine = catalogSearch?.source.engine;
+  const catalogLabel = catalogEngine === "redis" ? "키" : catalogEngine === "mongo" ? "컬렉션과 뷰" : "테이블과 뷰";
+  const catalogTerm = catalogEngine === "redis" ? query : query.trim();
   const auditProject = auditSearch?.projectId;
   const auditRequest = useMemo(() => {
     if (auditProject === undefined) return null;
@@ -91,14 +98,23 @@ export function CommandPalette({ commands, recent, templateCatalog, auditSearch,
 
   function run(command: WorkspaceCommand) {
     dialog.current?.close();
-    onRun(command);
+    if (catalogQuery?.source.engine === "redis") {
+      onClose();
+      command.run();
+    } else onRun(command);
   }
 
-  function searchCatalog(page: number) {
-    if (!catalogSearch || !query.trim()) return;
-    setRequestedCatalog({ source: catalogSearch.source, term: query.trim(), page });
+  function selectCatalogPage(request: NonNullable<typeof requestedCatalog>) {
+    setRequestedCatalog(request);
     setActiveId(null);
     input.current?.focus();
+  }
+
+  function moveCatalogPage(page: number) {
+    if (!catalogQuery) return;
+    const cursors = page > catalogQuery.page && nextCursor
+      ? [...catalogQuery.cursors.slice(0, page), nextCursor] : catalogQuery.cursors;
+    selectCatalogPage({ ...catalogQuery, page, cursors });
   }
 
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
@@ -125,12 +141,15 @@ export function CommandPalette({ commands, recent, templateCatalog, auditSearch,
         placeholder="도구, 연결, DB 객체, SQL 템플릿, 기록 검색" autoComplete="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setRequestedCatalog(null); setActiveId(null); }} onKeyDown={navigate} />
     </div>
-    {catalogSearch && needle && <div className="command-group command-catalog">
-      <span>{[catalogSearch.name, catalogSearch.source.engine === "mysql" && catalogSearch.source.database, catalogSearch.environment].filter(Boolean).join(" · ")}</span>
-      <button type="button" className="secondary small" disabled={catalog.loading} onClick={() => searchCatalog(0)}>연결에서 객체 검색</button>
+    {catalogSearch && catalogTerm && <div className="command-group command-catalog">
+      <span>{[catalogSearch.name, catalogDatabase(catalogSearch.source), catalogSearch.environment].filter(Boolean).join(" · ")}</span>
+      <button type="button" className="secondary small" disabled={catalog.loading}
+        onClick={() => selectCatalogPage({ source: catalogSearch.source, term: catalogTerm, page: 0, cursors: ["0"] })}>
+        {catalogEngine === "redis" ? "연결에서 키 검색" : "연결에서 객체 검색"}
+      </button>
     </div>}
     {results.length > 0 && <div className="command-group">
-      <span>{catalogQuery ? "테이블과 뷰" : !needle && results[0].recency > 0 ? "최근 명령부터 표시" : needle ? "검색 결과" : "사용 가능한 명령"}</span>
+      <span>{catalogQuery ? catalogLabel : !needle && results[0].recency > 0 ? "최근 명령부터 표시" : needle ? "검색 결과" : "사용 가능한 명령"}</span>
       <span role="status">{ranked.length > results.length ? `${ranked.length}개 중 ${results.length}개` : `${ranked.length}개`}</span>
     </div>}
     <ul id="command-results" className="command-results" role="listbox" aria-label="검색 결과" aria-busy={catalog.loading}>
@@ -143,12 +162,15 @@ export function CommandPalette({ commands, recent, templateCatalog, auditSearch,
         {index === activeIndex && <ArrowUpRight className="command-return" size={14} aria-hidden />}
       </li>)}
     </ul>
-    {catalogQuery && catalog.data && <PostgresPager label="객체" page={catalogQuery.page} next={catalog.data.has_next} change={searchCatalog} />}
+    {catalogQuery && catalog.data && <PostgresPager label={catalogEngine === "redis" ? "키" : "객체"}
+      page={catalogQuery.page} next={Boolean(nextCatalogPage)} change={moveCatalogPage} />}
     {catalog.error && <p className="command-empty" role="alert">연결에서 객체를 검색하지 못했습니다. {catalog.error}</p>}
     {!catalogQuery && templateCatalog?.error && <p className="command-empty" role="alert">SQL 템플릿을 불러오지 못했습니다. {templateCatalog.error}</p>}
     {audit.error && <p className="command-empty" role="alert">감사 기록을 검색하지 못했습니다. {audit.error}</p>}
     {!results.length && !catalog.error && <p className="command-empty" role="status">{catalogQuery
-      ? catalog.loading ? "연결에서 객체를 검색하는 중…" : "일치하는 테이블이나 뷰가 없습니다."
+      ? catalog.loading ? "연결에서 검색하는 중…" : catalogEngine === "redis"
+        ? nextCursor ? "이 페이지에 일치하는 키가 없습니다. 다음 페이지를 검색할 수 있습니다." : "이 페이지에 일치하는 키가 없습니다."
+        : catalogEngine === "mongo" ? "일치하는 컬렉션이나 뷰가 없습니다." : "일치하는 테이블이나 뷰가 없습니다."
       : templateCatalog?.loading ? "저장한 SQL 템플릿을 불러오는 중…" : searchingAudit ? "감사 기록을 검색하는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
     <div className="command-hints"><span><kbd>↑</kbd> <kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>;

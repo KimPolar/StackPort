@@ -58,7 +58,36 @@ async function stop(server) {
   await stopped;
 }
 
-async function verify(page, port, ca) {
+async function verifyMongoPalette(page, workspace) {
+  await page.keyboard.press('Control+Shift+P');
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const input = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  const find = palette.getByRole('button', { name: '연결에서 객체 검색', exact: true });
+  await input.fill('.*');
+  await palette.getByText('MongoDB 검증 · visible · PROD', { exact: true }).waitFor();
+  await find.click();
+  const empty = palette.getByRole('status').filter({ hasText: /^일치하는 컬렉션이나 뷰가 없습니다\.$/ });
+  await empty.waitFor();
+  await input.fill('private.data');
+  await find.click();
+  await empty.waitFor();
+  await input.fill('records');
+  const view = palette.getByRole('option', { name: /recent_records.*visible.*뷰/ });
+  assert.equal(await view.count(), 0);
+  await find.press('Enter');
+  await view.waitFor();
+  await palette.getByRole('option', { name: /edit_records.*visible.*컬렉션/ }).waitFor();
+  for (let index = 0; index < 3 && await view.getAttribute('aria-selected') !== 'true'; index++) await input.press('ArrowDown');
+  assert.equal(await view.getAttribute('aria-selected'), 'true');
+  await input.press('Enter');
+  await palette.waitFor({ state: 'detached' });
+  const detail = workspace.getByRole('region', { name: 'MongoDB 컬렉션 상세', exact: true });
+  await detail.getByRole('heading', { name: 'recent_records', exact: true }).waitFor();
+  await detail.locator('pre[aria-label="Canonical Extended JSON"]').first().waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'recent_records');
+}
+
+async function verify(page, port, ca, paletteOnly = false) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.setDefaultTimeout(15_000);
@@ -84,6 +113,22 @@ async function verify(page, port, ca) {
   await entry.click();
   const workspace = page.getByRole('region', { name: 'MongoDB 작업 공간', exact: true });
   await workspace.getByRole('heading', { name: /MongoDB 검증/ }).waitFor();
+  async function connectWorkspace() {
+    await workspace.getByRole('button', { name: 'MongoDB 연결', exact: true }).click();
+    const login = page.getByRole('dialog', { name: 'MongoDB 연결', exact: true });
+    await login.getByLabel('MongoDB 암호').fill(secret);
+    assert.equal(await login.getByRole('button', { name: '연결', exact: true }).isEnabled(), false);
+    await login.getByLabel('운영 환경 확인').fill('PROD');
+    await login.getByRole('button', { name: '연결', exact: true }).click();
+    await login.waitFor({ state: 'detached' });
+  }
+  if (paletteOnly) {
+    await connectWorkspace();
+    await verifyMongoPalette(page, workspace);
+    await workspace.getByRole('button', { name: 'MongoDB 연결 끊기', exact: true }).click();
+    assert.deepEqual(errors, []);
+    return;
+  }
 
   const [profile] = await command('list_mongo_profiles', { projectId: project.id });
   assert.doesNotMatch(JSON.stringify(profile), new RegExp(secret));
@@ -203,13 +248,8 @@ async function verify(page, port, ca) {
   }
   await assert.rejects(command('mongo_databases', { id, search: '', page: 0 }), /닫혔습니다/);
 
-  await workspace.getByRole('button', { name: 'MongoDB 연결', exact: true }).click();
-  const login = page.getByRole('dialog', { name: 'MongoDB 연결', exact: true });
-  await login.getByLabel('MongoDB 암호').fill(secret);
-  assert.equal(await login.getByRole('button', { name: '연결', exact: true }).isEnabled(), false);
-  await login.getByLabel('운영 환경 확인').fill('PROD');
-  await login.getByRole('button', { name: '연결', exact: true }).click();
-  await login.waitFor({ state: 'detached' });
+  await connectWorkspace();
+  await verifyMongoPalette(page, workspace);
   await workspace.getByRole('button', { name: 'records 컬렉션', exact: true }).click();
   const detail = workspace.getByRole('region', { name: 'MongoDB 컬렉션 상세' });
   await detail.locator('pre[aria-label="Canonical Extended JSON"]').filter({ hasText: '문서 0' }).waitFor();
@@ -1871,6 +1911,11 @@ async function main() {
     assert.ok(listening, 'The isolated MongoDB server did not start.');
     run(python, [path.join(__dirname, 'mongo-fixture.py'), String(port), ca, ...(replica ? ['initialize_replica'] : [])]);
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
+    if (process.env.STACKPORT_MONGO_PALETTE_ONLY === '1') {
+      await verify(browser.contexts()[0].pages()[0], port, ca, true);
+      console.log('MongoDB Windows palette passed (explicit search, current database, literal names, view data, and keyboard focus).');
+      return;
+    }
     if (noAuthPlan || process.env.STACKPORT_MONGO_PLAN_ONLY === '1') {
       await verifyMongoBackupPlans(browser.contexts()[0].pages()[0], port, ca, !noAuthPlan);
       console.log(noAuthPlan ? 'MongoDB no-auth plan passed.' : 'MongoDB backup plan passed (TLS, saved credentials, scheduling, history, and isolated archive restore).');

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Database, Download, Plug, RefreshCw, ShieldCheck, Upload } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { mongoCollectionLabel, useCatalogSource, type CatalogObjectRequest, type CatalogSource,
+  type MongoCatalogCollection as Collection, type PublishCatalogSource } from "./catalogPalette";
 import { MongoSchemaAnalysis } from "./MongoSchemaAnalysis";
 import { MongoDocumentList, type MongoDocumentPage } from "./MongoDocumentList";
 import { MongoDocumentExportDialog, type MongoDocumentQuery } from "./MongoDocumentExportDialog";
@@ -23,13 +25,13 @@ import "./mongoWorkspace.css";
 type Session = { id: string; database: string | null; allow_edits: boolean; allow_indexes: boolean; allow_namespaces: boolean;
   credential_warning: string | null };
 type Page<T> = { items: T[]; has_next: boolean };
-type Collection = { name: string; kind: string };
 type Index = { name: string; keys: string; unique: boolean; ttl_seconds: number | null; ttl_eligible: boolean; hidden: boolean };
 const defaultQuery: MongoDocumentQuery = { filter: "", projection: "", sort_field: "_id", descending: false, page: 0 };
 const displayNumber = new Intl.NumberFormat("ko-KR");
 
-export function MongoWorkspace({ profile, onBusy, displayPath }: {
+export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource }: {
   profile: MongoProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
+  catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -98,7 +100,8 @@ export function MongoWorkspace({ profile, onBusy, displayPath }: {
     {backupPlan && <BackupPlanDialog mongo={profile} initialMongoDatabase={session?.database ?? ""}
       profile={{ id: profile.id, name: settings.name, environment: settings.environment, path: mongoAddress(settings.uri) }}
       displayPath={displayPath} onFileBusy={onBusy} onClose={() => setBackupPlan(false)} />}
-    {session && <Browse key={session.id} session={session} profile={profile} onBusy={onBusy} />}
+    {session && <Browse key={session.id} session={session} profile={profile} onBusy={onBusy}
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={publishCatalogSource} />}
     {login && <Dialog title="MongoDB 연결" busy={busy || credentials.clearing} onClose={() => { setLogin(false); setError(""); }}>
       <form onSubmit={event => void connect(event)} aria-busy={busy}>
         <p className="confirm-copy"><strong>{settings.name} · {settings.environment}</strong><br />{mongoAddress(settings.uri)}</p>
@@ -119,8 +122,9 @@ export function MongoWorkspace({ profile, onBusy, displayPath }: {
   </section>;
 }
 
-function Browse({ session, profile, onBusy }: {
+function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalogSource }: {
   session: Session; profile: MongoProfile; onBusy: (busy: boolean) => void;
+  catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
 }) {
   const projectId = profile.project_id;
   const { name: profileName, environment } = profile.settings;
@@ -138,6 +142,18 @@ function Browse({ session, profile, onBusy }: {
   const manageCollection = session.allow_namespaces && mutableCollection
     && database !== null && !["admin", "config", "local"].includes(database);
   const archiveDatabase = database && !["admin", "config", "local"].includes(database) ? database : null;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const source = useMemo<CatalogSource | null>(() => database ? {
+    id: session.id, engine: "mongo", profileId: profile.id, revision: profile.revision, database,
+  } : null, [session.id, profile.id, profile.revision, database]);
+  useCatalogSource(source, publishCatalogSource);
+  const catalogObject = catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "mongo"
+    ? catalogObjectRequest.object : null;
+  const chooseCatalogCollection = useEffectEvent((schema: string, item: Collection) => {
+    if (database === schema) setCollection(item);
+  });
+  useEffect(() => { if (catalogObject) chooseCatalogCollection(catalogObject.schema, catalogObject.item); }, [catalogObject]);
+  useEffect(() => { if (catalogObject && collection === catalogObject.item) heading.current?.focus(); }, [catalogObject, collection]);
 
   function created(result: MongoNamespaceReport) {
     setCreating(false);
@@ -172,13 +188,14 @@ function Browse({ session, profile, onBusy }: {
             onClick={() => { setNamespaceNotice(""); setCreating(true); }}>컬렉션·뷰 만들기</button>}
         </div>} />
       {database && <Catalog<Collection> key={database} title="컬렉션과 뷰" command="mongo_collections" args={collectionArgs} revision={revision}
-        name={item => item.name} detail={item => item.kind === "view" ? "뷰" : item.kind === "timeseries" ? "시계열" : "컬렉션"}
+        name={item => item.name} detail={item => mongoCollectionLabel(item.kind)}
         selected={collection?.name ?? null} onOpen={setCollection} />}
       {namespaceNotice && <p className="form-note mongo-note" role="status">{namespaceNotice}</p>}
       {archiveResult && <MongoArchiveReport result={archiveResult} />}
     </div>
     {database && collection
       ? <CollectionContent key={JSON.stringify([database, collection.name])} id={session.id} database={database} collection={collection}
+        heading={heading}
         projectId={projectId} revision={revision} refresh={() => setRevision(value => value + 1)}
         allowEdits={session.allow_edits && mutableCollection} allowIndexes={session.allow_indexes && mutableCollection}
         allowDefinitionEdits={manageCollection || (session.allow_namespaces && collection.kind === "view")}
@@ -230,10 +247,11 @@ function Catalog<T>({ title, command, args, revision, name, detail, selected, on
   </section>;
 }
 
-function CollectionContent({ id, database, collection, projectId, revision, refresh, allowEdits, allowIndexes, allowDefinitionEdits, onCollectionAction, profileName, environment, onBusy }: {
+function CollectionContent({ id, database, collection, projectId, revision, refresh, allowEdits, allowIndexes, allowDefinitionEdits, onCollectionAction, profileName, environment, onBusy, heading }: {
   id: string; database: string; collection: Collection; projectId: string; revision: number; refresh: () => void;
   allowEdits: boolean; allowIndexes: boolean; allowDefinitionEdits: boolean; profileName: string; environment: string; onBusy: (busy: boolean) => void;
   onCollectionAction?: (action: MongoCollectionAction) => void;
+  heading: RefObject<HTMLHeadingElement | null>;
 }) {
   const [view, setView] = useState<"documents" | "indexes" | "schema" | "pipeline" | "definition">("documents");
   const [draft, setDraft] = useState(defaultQuery);
@@ -271,7 +289,7 @@ function CollectionContent({ id, database, collection, projectId, revision, refr
   }
 
   return <section className="results-card mongo-content" aria-label="MongoDB 컬렉션 상세">
-    <div className="panel-heading"><h2>{collection.name}</h2><span>{database}</span>
+    <div className="panel-heading"><h2 ref={heading} tabIndex={-1}>{collection.name}</h2><span>{database}</span>
       <button type="button" className="secondary small" onClick={refresh}><RefreshCw size={14} aria-hidden /> 새로 고침</button></div>
     <div className="mongo-actions" role="group" aria-label="컬렉션 보기">
       <button type="button" className="secondary small" aria-pressed={view === "documents"} onClick={() => setView("documents")}>문서</button>

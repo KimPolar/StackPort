@@ -238,7 +238,7 @@ function App() {
   const snowflakeId = networkProfile?.engine === "snowflake" ? networkProfile.id : "";
   const snowflakeProfile = snowflakeProfiles.find(item => item.id === snowflakeId && item.project_id === projectId);
   const postgresCatalogSource = useMemo<CatalogSource | null>(() => postgresConnection && { ...postgresConnection, engine: "postgres" }, [postgresConnection]);
-  const catalogProfile = postgresProfile ?? mysqlProfile ?? sqlServerProfile ?? oracleProfile ?? snowflakeProfile;
+  const catalogProfile = postgresProfile ?? mysqlProfile ?? sqlServerProfile ?? oracleProfile ?? snowflakeProfile ?? mongoProfile ?? redisProfile;
   const activeCatalog = postgresProfile ? postgresCatalogSource : catalogSource;
   const availableCatalog = activeCatalog && catalogProfile?.id === activeCatalog.profileId && catalogProfile.revision === activeCatalog.revision
     ? { source: activeCatalog, name: catalogProfile.settings.name, environment: catalogProfile.settings.environment, open: openCatalogObject }
@@ -1764,6 +1764,7 @@ function App() {
     </div>}
     {redisProfile && <div hidden={historyOpen}>
       <RedisWorkspace key={`${redisProfile.id}:${redisProfile.revision}`} profile={redisProfile} displayPath={displayPath}
+        catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
         onBusy={busy => { localFileBusy.current = busy; }} />
     </div>}
     {mysqlProfile && networkSqlEditor && <div hidden={historyOpen}>
@@ -1772,6 +1773,7 @@ function App() {
         onOpenTunnels={openTunnels} displayPath={displayPath} onFileBusy={busy => { localFileBusy.current = busy; }} />
     </div>}
     {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile} displayPath={displayPath}
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}

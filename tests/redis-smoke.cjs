@@ -160,7 +160,55 @@ async function proxy(port) {
     close: () => { dropClients(); listener.close(); } };
 }
 
-async function verify(browser, serverPort, secure, hasJson) {
+async function verifyRedisPalette(page, workspace) {
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const input = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  const find = palette.getByRole('button', { name: '연결에서 키 검색', exact: true });
+  const next = palette.getByRole('button', { name: '다음 키 페이지', exact: true });
+  const previous = palette.getByRole('button', { name: '이전 키 페이지', exact: true });
+  const ready = palette.locator('[role="listbox"][aria-busy="false"]');
+  const options = palette.getByRole('option');
+  await page.keyboard.press('Control+Shift+P');
+  await input.fill('db0:only');
+  await palette.getByText('캐시 검증 · DB 3 · PROD', { exact: true }).waitFor();
+  await find.click();
+  await ready.waitFor();
+  await palette.getByRole('status').filter({ hasText: '다음 페이지를 검색할 수 있습니다.' }).waitFor();
+  await next.click();
+  await ready.waitFor();
+  await previous.click();
+  await ready.waitFor();
+  assert.equal(await previous.isDisabled(), true);
+  for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
+    assert.equal(await options.count(), 0);
+    if (await next.count() === 0 || await next.isDisabled()) break;
+    await next.click();
+    await ready.waitFor();
+  }
+  assert.ok(await next.count() === 0 || await next.isDisabled(), 'Expected the Redis scan to finish.');
+
+  await input.fill('*');
+  const binary = palette.getByRole('option', { name: /00ff2a0d0a.*DB 3.*HEX/ });
+  assert.equal(await binary.count(), 0);
+  await find.press('Enter');
+  await ready.waitFor();
+  for (let pageNumber = 0; pageNumber < 20 && await binary.count() === 0; pageNumber++) {
+    assert.equal(await options.count(), 0);
+    await next.click();
+    await ready.waitFor();
+  }
+  await binary.waitFor();
+  assert.equal(await options.count(), 1);
+  assert.equal(await palette.getByText('00ff61', { exact: true }).count(), 0);
+  await input.press('Enter');
+  await palette.waitFor({ state: 'detached' });
+  const detail = workspace.getByRole('region', { name: 'Redis 키 상세', exact: true });
+  await detail.getByRole('heading', { name: '00ff2a0d0a', exact: true }).waitFor();
+  await detail.getByRole('table', { name: 'Redis 값', exact: true }).getByText('00ff61', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === '00ff2a0d0a');
+}
+
+async function verify(browser, serverPort, secure, hasJson, paletteOnly = false) {
   const page = browser.contexts()[0].pages()[0];
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -182,6 +230,22 @@ async function verify(browser, serverPort, secure, hasJson) {
   await create.waitFor({ state: 'detached' });
   const workspace = page.getByRole('region', { name: 'Redis 작업 공간', exact: true });
   await workspace.getByRole('heading', { name: /캐시 검증/ }).waitFor();
+  async function connectWorkspace() {
+    await workspace.getByRole('button', { name: 'Redis 연결', exact: true }).click();
+    const login = page.getByRole('dialog', { name: 'Redis 연결', exact: true });
+    await login.getByLabel('Redis 암호').fill(secret);
+    await login.getByLabel('운영 환경 확인').fill('PROD');
+    await login.getByRole('button', { name: '연결', exact: true }).click();
+    await login.waitFor({ state: 'detached' });
+    await workspace.getByText(/Redis .* · DB 3 · TLS · JSON 지원 미확인/).waitFor();
+  }
+  if (paletteOnly) {
+    await connectWorkspace();
+    await verifyRedisPalette(page, workspace);
+    await workspace.getByRole('button', { name: 'Redis 연결 끊기', exact: true }).click();
+    assert.deepEqual(errors, []);
+    return;
+  }
   const [profile] = await command('list_redis_profiles', { projectId: project.id });
   assert.ok(!JSON.stringify(profile).includes(secret));
   assert.equal(profile.settings.database, 3);
@@ -274,13 +338,8 @@ async function verify(browser, serverPort, secure, hasJson) {
   await verifyKeyLifecycle({ command, open, profile, writer, serverPort, secure });
   const backupFiles = await verifyPersistence({ command, open, profile, backup, serverPort, secure });
 
-  await workspace.getByRole('button', { name: 'Redis 연결', exact: true }).click();
-  const login = page.getByRole('dialog', { name: 'Redis 연결', exact: true });
-  await login.getByLabel('Redis 암호').fill(secret);
-  await login.getByLabel('운영 환경 확인').fill('PROD');
-  await login.getByRole('button', { name: '연결', exact: true }).click();
-  await login.waitFor({ state: 'detached' });
-  await workspace.getByText(/Redis .* · DB 3 · TLS · JSON 지원 미확인/).waitFor();
+  await connectWorkspace();
+  await verifyRedisPalette(page, workspace);
   assert.equal(await workspace.getByLabel('타입', { exact: true }).getByRole('option', { name: 'JSON', exact: true }).count(), 0);
   await workspace.getByRole('button', { name: '서버 모니터', exact: true }).click();
   const monitorDialog = page.getByRole('dialog', { name: 'Redis 서버 모니터', exact: true });
@@ -1392,6 +1451,11 @@ async function main() {
     ]);
     secure = await proxy(port);
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
+    if (process.env.STACKPORT_REDIS_PALETTE_ONLY === '1') {
+      await verify(browser, port, secure, hasJson, true);
+      console.log('Redis Windows palette passed (DB scope, scan cursor navigation, literal binary key, value loaded on open, and keyboard focus).');
+      return;
+    }
     if (process.env.STACKPORT_REDIS_PLAN_ONLY === '1') {
       await verifyBackupPlans(browser, port, secure);
       console.log('Redis backup planning and scheduling passed (TLS and ACL, no-auth, validation, cancellation, verification, restore, history, and profile revision).');

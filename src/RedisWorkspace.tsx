@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity, Database, Pencil, Plug, Radio, RefreshCw, ShieldCheck, SquareTerminal, Timer, Trash2 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
+import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
+  type RedisCatalogKey as Key, type RedisCatalogPage as KeyPage } from "./catalogPalette";
 import type { RedisProfile } from "./RedisProfileDialog";
 import { networkAddressText } from "./quickConnect";
 import { RedisEditDialog, type RedisBytes, type RedisEditTarget, type RedisEditReport } from "./RedisEditDialog";
@@ -23,8 +25,6 @@ type JsonSupport = "read_write" | "read_only" | "unavailable" | "unknown";
 const jsonSupportText: Record<JsonSupport, string> = {
   read_write: "JSON 조회·편집 지원", read_only: "JSON 조회 지원", unavailable: "JSON 미지원", unknown: "JSON 지원 미확인",
 };
-type Key = { id: string; display: RedisBytes };
-type KeyPage = { keys: Key[]; cursor: string; total: number | null };
 type Position = { kind: "index"; index: number } | { kind: "scan"; cursor: string } | { kind: "stream"; after: string };
 type Value = { kind: string; ttl_ms: number | null; memory_bytes: number | null; length: number | null;
   columns: string[]; rows: RedisBytes[][]; next: Position | null };
@@ -36,8 +36,9 @@ function hasJsonFilter(support: JsonSupport | undefined) {
   return support === "read_write" || support === "read_only";
 }
 
-export function RedisWorkspace({ profile, onBusy, displayPath }: {
+export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource }: {
   profile: RedisProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
+  catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
 }) {
   const settings = profile.settings;
   const [session, setSession] = useState<Session | null>(null);
@@ -78,6 +79,12 @@ export function RedisWorkspace({ profile, onBusy, displayPath }: {
     [session, selected, position]);
   const page = useNativeRead<KeyPage>("redis_keys", searchArgs, revision);
   const detail = useNativeRead<Value>("redis_value", valueArgs, valueRevision);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const source = useMemo<CatalogSource | null>(() => session && ({ id: session.id, engine: "redis", profileId: profile.id,
+    revision: profile.revision, database: settings.database }), [session, profile.id, profile.revision, settings.database]);
+  useCatalogSource(source, publishCatalogSource);
+  const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "redis"
+    ? catalogObjectRequest.object.item : null;
 
   useEffect(() => {
     mounted.current = true;
@@ -141,6 +148,9 @@ export function RedisWorkspace({ profile, onBusy, displayPath }: {
     setEditReport(null);
     setSelected(key); setPositions([null]); setValueRevision(value => value + 1);
   }
+  const chooseCatalogKey = useEffectEvent(chooseKey);
+  useEffect(() => { if (catalogObject) chooseCatalogKey(catalogObject); }, [catalogObject]);
+  useEffect(() => { if (catalogObject && selected === catalogObject) heading.current?.focus(); }, [catalogObject, selected]);
 
   const editable = session?.allow_edits && selected && detail.data && detail.data.kind !== "none" ? selected : null;
   const json = detail.data?.kind === "json" ? detail.data.rows[0]?.[0] : null;
@@ -227,7 +237,7 @@ export function RedisWorkspace({ profile, onBusy, displayPath }: {
         </div>
       </section>
       <section className="results-card redis-detail" aria-label="Redis 키 상세">
-        <div className="panel-heading"><h2>{selected?.display.text || (selected ? "(빈 키)" : "키 상세")}{selected?.display.truncated && "…"}</h2>
+        <div className="panel-heading"><h2 ref={heading} tabIndex={-1}>{selected?.display.text || (selected ? "(빈 키)" : "키 상세")}{selected?.display.truncated && "…"}</h2>
           {selected && <div className="redis-detail-actions">
             {valueEditor &&
               <button className="secondary small" type="button" aria-haspopup="dialog"
