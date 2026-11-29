@@ -493,8 +493,8 @@ pub struct BackupRun {
 }
 
 impl BackupRun {
-    pub(crate) fn postgres_archive(&self) -> Result<(&str, &str)> {
-        if self.engine == "PostgreSQL" && self.status == "succeeded" && !self.path.is_empty() {
+    pub(crate) fn sql_archive(&self, engine: &str) -> Result<(&str, &str)> {
+        if self.engine == engine && self.status == "succeeded" && !self.path.is_empty() {
             if let Some(artifact) = &self.artifact {
                 if artifact.removed_at.is_none() && artifact.removal_started_at.is_none() {
                     return Ok((&self.path, &artifact.sha256));

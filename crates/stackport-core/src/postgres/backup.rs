@@ -1,5 +1,5 @@
 use super::{PostgresPassword, PostgresProfileInput};
-use crate::{backup_artifact::{file_identity, Evidence}, local_file::NewFile, Result};
+use crate::{backup_artifact::{file_identity, Evidence}, backup_sql::BackupSqlContents, local_file::NewFile, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -170,8 +170,22 @@ pub(super) fn tools_for(
     )
 }
 
-pub(super) fn script_tools(check: &impl Fn() -> Result<()>) -> Result<Tools> {
-    locate_tools(14, true, check)
+pub(crate) fn generate_backup_sql(source: &fs::File, output: fs::File, contents: BackupSqlContents,
+    check: &impl Fn() -> Result<()>) -> Result<String> {
+    let tools = locate_tools(14, true, check)?;
+    let mut tool = command(&tools.directory, "pg_restore.exe");
+    tool.args(["--format=custom", "--file=-"])
+        .stdin(Stdio::from(source.try_clone().map_err(|_| "원본 백업을 변환 도구에서 열 수 없습니다.")?))
+        .stdout(Stdio::from(output));
+    match contents {
+        BackupSqlContents::All => {}
+        BackupSqlContents::Schema => { tool.arg("--schema-only"); }
+        BackupSqlContents::Data => { tool.arg("--data-only"); }
+    }
+    let child = spawn(&mut tool, check);
+    drop(tool);
+    finish(child?, check, "pg_restore가 아카이브를 SQL로 변환하지 못했습니다. 파일과 덤프 도구 버전을 확인하세요.")?;
+    Ok(tools.version)
 }
 
 pub(super) fn configure_connection(

@@ -1,20 +1,58 @@
-use super::{backup, restore, PostgresBackupContents};
-use crate::{backup_artifact, insert_audit, local_file::NewFile, AuditRecord, Result, Store};
+mod sqlite;
+
+use crate::{
+    backup_artifact, insert_audit, local_file::NewFile, postgres, restore, AuditRecord, Result,
+    Store,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     fs::{File, OpenOptions},
     io::{Seek, SeekFrom},
     path::Path,
-    process::Stdio,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
-const CANCELLED: &str = "PostgreSQL 백업 SQL 변환을 취소했습니다.";
-const TIMED_OUT: &str = "PostgreSQL 백업 SQL 변환이 30분 제한을 초과했습니다.";
-const STATE_UNAVAILABLE: &str = "PostgreSQL 백업 SQL 변환 상태를 확인할 수 없습니다.";
+const CANCELLED: &str = "백업 SQL 변환을 취소했습니다.";
+const TIMED_OUT: &str = "백업 SQL 변환이 30분 제한을 초과했습니다.";
+const STATE_UNAVAILABLE: &str = "백업 SQL 변환 상태를 확인할 수 없습니다.";
+const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupSqlContents {
+    All,
+    Schema,
+    Data,
+}
+
+#[derive(Clone, Copy)]
+enum Engine {
+    Postgres,
+    Sqlite,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PostgreSQL",
+            Self::Sqlite => "SQLite",
+        }
+    }
+
+    fn operation(self, result: &Result<BackupSqlReport>) -> &'static str {
+        match (self, result.as_ref().err().map(String::as_str)) {
+            (Self::Postgres, Some(CANCELLED)) => "postgres.backup.sql.cancel",
+            (Self::Postgres, Some(TIMED_OUT)) => "postgres.backup.sql.timeout",
+            (Self::Postgres, _) => "postgres.backup.sql",
+            (Self::Sqlite, Some(CANCELLED)) => "sqlite.backup.sql.cancel",
+            (Self::Sqlite, Some(TIMED_OUT)) => "sqlite.backup.sql.timeout",
+            (Self::Sqlite, _) => "sqlite.backup.sql",
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -25,15 +63,15 @@ enum Source {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PostgresArchiveSqlInput {
+pub struct BackupSqlInput {
     source: Source,
-    contents: PostgresBackupContents,
+    contents: BackupSqlContents,
     destination: String,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
-pub enum PostgresArchiveSqlProgress {
+pub enum BackupSqlProgress {
     Checking,
     Converting { bytes_written: String },
     Hashing,
@@ -41,7 +79,7 @@ pub enum PostgresArchiveSqlProgress {
 }
 
 #[derive(Serialize)]
-pub struct PostgresArchiveSqlReport {
+pub struct BackupSqlReport {
     path: String,
     size_bytes: String,
     source_sha256: String,
@@ -58,39 +96,60 @@ enum Phase {
 }
 
 #[derive(Default)]
-pub struct PostgresArchiveSqlJobs(Mutex<Option<(Uuid, Phase)>>);
+pub struct BackupSqlJobs(Arc<Mutex<Option<(Uuid, Phase)>>>);
 
 struct Job<'a> {
-    state: &'a PostgresArchiveSqlJobs,
+    state: &'a BackupSqlJobs,
     deadline: Instant,
 }
 
-impl PostgresArchiveSqlJobs {
+impl BackupSqlJobs {
     pub fn convert(
         &self,
         store: &Store,
         request: &str,
-        input: PostgresArchiveSqlInput,
-        progress: impl Fn(PostgresArchiveSqlProgress),
-    ) -> Result<PostgresArchiveSqlReport> {
+        input: BackupSqlInput,
+        progress: impl Fn(BackupSqlProgress),
+    ) -> Result<BackupSqlReport> {
+        self.run(Engine::Postgres, store, request, input, progress)
+    }
+
+    pub fn convert_sqlite(
+        &self,
+        store: &Store,
+        request: &str,
+        input: BackupSqlInput,
+        progress: impl Fn(BackupSqlProgress),
+    ) -> Result<BackupSqlReport> {
+        self.run(Engine::Sqlite, store, request, input, progress)
+    }
+
+    fn run(
+        &self,
+        engine: Engine,
+        store: &Store,
+        request: &str,
+        input: BackupSqlInput,
+        progress: impl Fn(BackupSqlProgress),
+    ) -> Result<BackupSqlReport> {
         let id = Uuid::parse_str(request).map_err(|_| "유효한 변환 요청 ID를 확인하세요.")?;
         {
             let mut active = self.0.lock().map_err(|_| STATE_UNAVAILABLE)?;
             if active.is_some() {
-                return Err("이미 PostgreSQL 백업을 SQL로 변환하고 있습니다.".into());
+                return Err("이미 백업을 SQL로 변환하고 있습니다.".into());
             }
             *active = Some((id, Phase::Running));
         }
         let job = Job {
             state: self,
-            deadline: Instant::now() + backup::TIME_LIMIT,
+            deadline: Instant::now() + TIME_LIMIT,
         };
-        let result = convert(store, input, &job, progress);
-        let (operation, outcome) = match &result {
-            Ok(_) => ("postgres.backup.sql", "succeeded"),
-            Err(error) if error == CANCELLED => ("postgres.backup.sql.cancel", "failed"),
-            Err(error) if error == TIMED_OUT => ("postgres.backup.sql.timeout", "failed"),
-            Err(_) => ("postgres.backup.sql", "failed"),
+        let result = convert(engine, store, input, &job, progress);
+        let operation = engine.operation(&result);
+        let outcome = if result.is_ok() {
+            "succeeded"
+        } else {
+            "failed"
         };
         let audit_warning = store
             .connect()
@@ -130,6 +189,17 @@ impl PostgresArchiveSqlJobs {
 }
 
 impl Job<'_> {
+    fn interruption(&self) -> impl Fn() -> bool + Send + 'static {
+        let state = Arc::clone(&self.state.0);
+        let deadline = self.deadline;
+        move || {
+            Instant::now() >= deadline
+                || state.lock().map_or(true, |active| {
+                    matches!(active.as_ref(), Some((_, Phase::Cancelled)))
+                })
+        }
+    }
+
     fn check(&self) -> Result<()> {
         let active = self.state.0.lock().map_err(|_| STATE_UNAVAILABLE)?;
         if matches!(active.as_ref(), Some((_, Phase::Cancelled))) {
@@ -162,22 +232,36 @@ impl Drop for Job<'_> {
 }
 
 fn convert(
+    engine: Engine,
     store: &Store,
-    input: PostgresArchiveSqlInput,
+    input: BackupSqlInput,
     job: &Job<'_>,
-    progress: impl Fn(PostgresArchiveSqlProgress),
-) -> Result<PostgresArchiveSqlReport> {
-    progress(PostgresArchiveSqlProgress::Checking);
+    progress: impl Fn(BackupSqlProgress),
+) -> Result<BackupSqlReport> {
+    progress(BackupSqlProgress::Checking);
     job.check()?;
     let (source_path, expected) = match input.source {
         Source::File { path } => (path, None),
         Source::Run { id } => {
             let run = store.automation_backup_status(&id)?;
-            let (path, hash) = run.postgres_archive()?;
+            let (path, hash) = run.sql_archive(engine.name())?;
             (path.to_owned(), Some(hash.to_owned()))
         }
     };
-    let mut archive = open_archive(&source_path)?;
+    let source_path = Path::new(&source_path);
+    let mut archive = open_archive(source_path)?;
+    match engine {
+        Engine::Postgres => postgres::check_sql_archive_header(&mut archive)?,
+        Engine::Sqlite => {
+            restore::require_no_sidecars(source_path)?;
+            restore::read_standalone_header(&mut archive)?;
+            if same_file::is_same_file(source_path, &store.path)
+                .map_err(|_| "백업 파일의 위치를 확인할 수 없습니다.")?
+            {
+                return Err("작업 공간 메타데이터는 백업 SQL로 변환할 수 없습니다.".into());
+            }
+        }
+    }
     let output = NewFile::stage(&input.destination, Some("sql"), ".stackport-archive-sql-")?;
     let source_sha256 = backup_artifact::measure(&archive, || job.check())?.sha256;
     if expected.as_ref().is_some_and(|hash| hash != &source_sha256) {
@@ -186,24 +270,6 @@ fn convert(
     archive
         .seek(SeekFrom::Start(0))
         .map_err(|_| "백업 파일의 시작 위치로 이동할 수 없습니다.")?;
-    let tools = backup::script_tools(&|| job.check())?;
-    let mut tool = backup::command(&tools.directory, "pg_restore.exe");
-    tool.args(["--format=custom", "--file=-"])
-        .stdin(Stdio::from(
-            archive
-                .try_clone()
-                .map_err(|_| "원본 백업을 변환 도구에서 열 수 없습니다.")?,
-        ))
-        .stdout(Stdio::from(output.writer()?));
-    match input.contents {
-        PostgresBackupContents::All => {}
-        PostgresBackupContents::Schema => {
-            tool.arg("--schema-only");
-        }
-        PostgresBackupContents::Data => {
-            tool.arg("--data-only");
-        }
-    }
     let last_update = Cell::new(Instant::now());
     let staged = output.writer()?;
     let check = || {
@@ -213,25 +279,31 @@ fn convert(
                 .metadata()
                 .map_err(|_| "변환 파일의 크기를 확인할 수 없습니다.")?
                 .len();
-            progress(PostgresArchiveSqlProgress::Converting {
+            progress(BackupSqlProgress::Converting {
                 bytes_written: bytes.to_string(),
             });
             last_update.set(Instant::now());
         }
         Ok(())
     };
-    progress(PostgresArchiveSqlProgress::Converting {
+    progress(BackupSqlProgress::Converting {
         bytes_written: "0".into(),
     });
-    let child = backup::spawn(&mut tool, &check);
-    drop(tool);
-    backup::finish(
-        child?,
-        &check,
-        "pg_restore가 아카이브를 SQL로 변환하지 못했습니다. 파일과 덤프 도구 버전을 확인하세요.",
-    )?;
+    let tool_version = match engine {
+        Engine::Postgres => {
+            postgres::generate_backup_sql(&archive, output.writer()?, input.contents, &check)?
+        }
+        Engine::Sqlite => sqlite::generate(
+            source_path,
+            &archive,
+            output.writer()?,
+            input.contents,
+            job.interruption(),
+            &check,
+        )?,
+    };
 
-    progress(PostgresArchiveSqlProgress::Hashing);
+    progress(BackupSqlProgress::Hashing);
     let size_bytes = staged
         .metadata()
         .map_err(|_| "변환 파일의 크기를 확인할 수 없습니다.")?
@@ -242,22 +314,21 @@ fn convert(
     let sha256 = backup_artifact::measure(&staged, || job.check())?.sha256;
     drop(staged);
     job.start_saving()?;
-    progress(PostgresArchiveSqlProgress::Saving);
+    progress(BackupSqlProgress::Saving);
     output.publish()?;
-    Ok(PostgresArchiveSqlReport {
+    Ok(BackupSqlReport {
         path: input.destination,
         size_bytes: size_bytes.to_string(),
         source_sha256,
         sha256,
-        tool_version: tools.version,
+        tool_version,
         audit_warning: false,
     })
 }
 
-fn open_archive(source: &str) -> Result<File> {
-    let path = Path::new(source);
+fn open_archive(path: &Path) -> Result<File> {
     if !path.is_absolute() || !path.is_file() {
-        return Err("PostgreSQL 백업 파일의 절대 경로를 선택하세요.".into());
+        return Err("백업 파일의 절대 경로를 선택하세요.".into());
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -267,11 +338,9 @@ fn open_archive(source: &str) -> Result<File> {
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
         options.share_mode(FILE_SHARE_READ);
     }
-    let mut file = options.open(path).map_err(|_| {
-        "백업 파일을 읽기 전용으로 열 수 없습니다. 사용 중인 쓰기 작업이 있는지 확인하세요."
-    })?;
-    restore::check_archive_header(&mut file)?;
-    Ok(file)
+    options.open(path).map_err(|_| {
+        "백업 파일을 읽기 전용으로 열 수 없습니다. 사용 중인 쓰기 작업이 있는지 확인하세요.".into()
+    })
 }
 
 #[cfg(test)]
@@ -282,13 +351,13 @@ mod tests {
     fn cancelling_active_request_clears_job_and_leaves_no_output() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(root.path().join("workspace.sqlite")).unwrap();
-        let jobs = PostgresArchiveSqlJobs::default();
+        let jobs = BackupSqlJobs::default();
         let id = Uuid::new_v4().to_string();
         let destination = root.path().join("converted.sql");
         let result = jobs.convert(
             &store,
             &id,
-            PostgresArchiveSqlInput {
+            BackupSqlInput {
                 source: Source::File {
                     path: root
                         .path()
@@ -296,11 +365,11 @@ mod tests {
                         .to_string_lossy()
                         .into_owned(),
                 },
-                contents: PostgresBackupContents::All,
+                contents: BackupSqlContents::All,
                 destination: destination.to_string_lossy().into_owned(),
             },
             |update| {
-                assert!(matches!(update, PostgresArchiveSqlProgress::Checking));
+                assert!(matches!(update, BackupSqlProgress::Checking));
                 assert!(!jobs.cancel(&Uuid::new_v4().to_string()).unwrap());
                 assert!(jobs.cancel(&id).unwrap());
             },

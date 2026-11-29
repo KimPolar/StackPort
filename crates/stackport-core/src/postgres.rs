@@ -1,4 +1,3 @@
-mod archive_sql;
 mod backup;
 mod catalog;
 mod credentials;
@@ -20,7 +19,7 @@ mod sql_range;
 mod statement_stats;
 mod value;
 
-pub use archive_sql::{PostgresArchiveSqlInput, PostgresArchiveSqlJobs, PostgresArchiveSqlProgress, PostgresArchiveSqlReport};
+pub(crate) use backup::generate_backup_sql;
 pub use backup::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};
 pub use catalog::{PostgresStructure, PostgresStructureSection};
 pub use credentials::PostgresCredentialStatus;
@@ -39,6 +38,7 @@ pub(crate) use profiles::{copy_profiles, find as find_profile, SCHEMA};
 pub(crate) use schedule::{scheduled_backup_source, scheduled_backup_tools_version};
 pub use profiles::{PostgresProfile, PostgresProfileInput};
 pub use restore::{PostgresRestorePreview, PostgresRestoreReport};
+pub(crate) use restore::check_archive_header as check_sql_archive_header;
 pub use search::{PostgresSearchInput, PostgresSearchPage};
 pub use session::{
     PostgresAuthentication, PostgresCatalogObject, PostgresDisconnect, PostgresManager, PostgresObjectPage, PostgresPage, PostgresPassword,

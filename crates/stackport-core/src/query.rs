@@ -2,6 +2,7 @@
 
 mod file;
 pub use file::{SqliteSqlFileInput, SqliteSqlFileProgress, SqliteSqlFileReport};
+pub(crate) use file::MAX_STATEMENT as MAX_SQL_FILE_STATEMENT;
 
 use super::{
     db_error, display_value, insert_audit, open_schema_db, open_user_db,

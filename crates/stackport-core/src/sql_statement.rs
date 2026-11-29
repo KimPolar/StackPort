@@ -133,6 +133,16 @@ pub(crate) fn file_statement(sql: &str, eof: bool) -> Option<Range<usize>> {
     statements(sql).next().and_then(|(range, terminated)| (terminated || eof).then_some(range))
 }
 
+pub(crate) fn contains_keyword(sql: &str, word: &[u8]) -> bool {
+    let mut bytes = sql.as_bytes();
+    while !bytes.is_empty() {
+        let (token, width) = next_token(bytes);
+        if token.is(word) { return true; }
+        bytes = &bytes[width..];
+    }
+    false
+}
+
 fn statements(sql: &str) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
     let mut end = 0;
     std::iter::from_fn(move || {

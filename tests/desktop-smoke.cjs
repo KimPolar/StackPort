@@ -26,6 +26,11 @@ async function main() {
   if (!page) throw new Error('No WebView2 page found.');
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  if (process.env.STACKPORT_SQLITE_BACKUP_SQL_ONLY === '1') {
+    try { await verifySqliteBackupSql(page, errors); }
+    finally { await browser.close(); }
+    return;
+  }
   if (process.env.STACKPORT_SQLITE_FILE_ONLY === '1') {
     try { await verifySqliteFileExecution(page, errors); }
     finally { await browser.close(); }
@@ -1137,6 +1142,151 @@ async function main() {
   if (errors.length) throw new Error(`Page errors: ${errors.join('\n')}`);
   console.log('SQLite browsing, cancellation, editing, CSV/JSON/XML import, restore, audit, project lifecycle and workspace copy passed.');
   await browser.close();
+}
+
+async function verifySqliteBackupSql(page, errors) {
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const progressCommand = (name, args) => page.evaluate(async ({ name, args }) => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const channel = ipc.transformCallback(() => {}, false);
+    try { return await ipc.invoke(name, { ...args, progress: `__CHANNEL__:${channel}` }); }
+    finally { ipc.unregisterCallback(channel); }
+  }, { name, args });
+  const root = path.dirname(database);
+  const prepare = (file, sql) => execFileSync(python, ['-c', 'import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db: db.executescript(sys.argv[2])', file, sql]);
+  prepare(database, `
+    PRAGMA user_version=72;
+    PRAGMA application_id=305419896;
+    CREATE TABLE parent(id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT);
+    CREATE TABLE child(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES parent(id), body BLOB);
+    CREATE TABLE slots(rowid TEXT, raw BLOB, note TEXT, scaled REAL, exact_int INTEGER, sum_value INT GENERATED ALWAYS AS (length(rowid)+1) STORED);
+    CREATE TABLE descending(id INTEGER PRIMARY KEY DESC, value TEXT);
+    CREATE TABLE natural(k TEXT PRIMARY KEY, label) WITHOUT ROWID;
+    INSERT INTO parent VALUES(2, '원본 ''문자열''');
+    INSERT INTO parent VALUES(99, 'deleted');
+    DELETE FROM parent WHERE id=99;
+    INSERT INTO child VALUES(3,2,zeroblob(1200000));
+    INSERT INTO slots(_rowid_,rowid,raw,note,scaled,exact_int) VALUES(-23,'shadow',X'00ff',CAST(X'410042ff' AS TEXT),1.2345678901234567,-9223372036854775808);
+    INSERT INTO descending(rowid,id,value) VALUES(101,5,'desc');
+    INSERT INTO natural VALUES('A',NULL);
+    CREATE INDEX child_owner ON child(owner);
+    CREATE VIEW owned AS SELECT parent.note, child.id FROM parent JOIN child ON parent.id=child.owner;
+    CREATE TRIGGER after_child AFTER INSERT ON child BEGIN UPDATE parent SET note=note||';trigger' WHERE id=NEW.owner; END;
+  `);
+  const project = await command('create_project', { name: '백업 SQL 왕복 검증' });
+  const origin = await command('create_sqlite_profile', { projectId: project.id, name: 'SQLite 덤프 원본', path: database, environment: 'DEV' });
+  const backupFolder = path.join(root, 'SQLite backup');
+  const sqlFolder = path.join(root, 'SQLite SQL');
+  fs.mkdirSync(backupFolder);
+  fs.mkdirSync(sqlFolder);
+  const { plan } = await command('save_sqlite_backup_plan', { profileId: origin.id, input: {
+    revision: null, directory: backupFolder, prefix: 'sqlite-sql', interval_minutes: null, retention_days: 7, retry_limit: 0, next_at: null,
+  } });
+  const run = await command('run_sqlite_backup_plan', { profileId: origin.id, revision: plan.revision });
+  assert.equal(run.status, 'succeeded');
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const evidence = sha(fs.readFileSync(run.path));
+  assert.equal(run.artifact.sha256, evidence);
+  await page.getByRole('button', { name: '작업 기록', exact: true }).click();
+  await page.getByRole('button', { name: '백업 실행', exact: true }).click();
+  const history = page.getByRole('region', { name: '백업 실행 기록', exact: true });
+  const row = history.getByRole('listitem').filter({ hasText: origin.name });
+  const convertRow = row.getByRole('button', { name: 'SQL로 변환', exact: true });
+  const converter = history.getByRole('button', { name: '백업 SQL 변환', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'SQLite 백업 SQL 변환', exact: true });
+  const source = dialog.getByLabel('백업 파일 경로', { exact: true });
+  const destination = dialog.getByLabel('SQL 파일 경로', { exact: true });
+  const submit = dialog.getByRole('button', { name: 'SQL 파일 만들기', exact: true });
+  const close = () => dialog.getByRole('button', { name: '닫기', exact: true }).last().click();
+  const openFile = async () => {
+    await converter.click();
+    await page.getByLabel('백업 파일 종류', { exact: true }).selectOption('sqlite');
+    await dialog.waitFor();
+  };
+  const outputs = {};
+  for (const mode of ['all', 'schema', 'data']) {
+    const output = outputs[mode] = path.join(sqlFolder, mode + '.sql');
+    if (mode === 'all') {
+      await convertRow.click();
+      assert.equal(await source.isEditable(), false);
+    } else {
+      await openFile();
+      await source.fill(run.path);
+    }
+    await destination.fill(output);
+    await dialog.getByLabel('변환할 내용', { exact: true }).selectOption(mode);
+    await submit.click();
+    const failed = dialog.getByRole('alert');
+    await dialog.getByText('SQL 파일을 저장했습니다.', { exact: true }).or(failed).first().waitFor();
+    if (await failed.count()) assert.fail(await failed.innerText());
+    const bytes = fs.readFileSync(output);
+    const sql = bytes.toString('utf8');
+    assert.equal(/CREATE TRIGGER after_child/.test(sql), mode !== 'data');
+    assert.equal(/INSERT INTO main\."child"/.test(sql), mode !== 'schema');
+    await dialog.getByText(evidence, { exact: true }).waitFor();
+    await dialog.getByText(sha(bytes), { exact: true }).waitFor();
+    await close();
+  }
+  assert.equal(sha(fs.readFileSync(run.path)), evidence);
+  assert.ok(fs.statSync(outputs.all).size > 2 * 1024 * 1024);
+
+  const rejected = path.join(sqlFolder, 'rejected.sql');
+  const size = fs.statSync(run.path).size;
+  fs.appendFileSync(run.path, 'modified');
+  try {
+    await convertRow.click();
+    await destination.fill(rejected);
+    await submit.click();
+    await dialog.getByRole('alert').getByText(/지문이 실행 기록과 다릅니다/).waitFor();
+    await close();
+  } finally { fs.truncateSync(run.path, size); }
+  await openFile();
+  await source.fill(run.path);
+  await destination.fill(outputs.all);
+  await submit.click();
+  await dialog.getByRole('alert').getByText(/같은 이름의 파일이 있습니다/).waitFor();
+  await close();
+  const vtab = path.join(backupFolder, 'virtual.sqlite');
+  prepare(vtab, 'CREATE VIRTUAL TABLE unsupported USING fts5(text);');
+  await assert.rejects(progressCommand('convert_sqlite_backup_sql', { request: randomUUID(), input: { source: { kind: 'file', path: vtab }, contents: 'all', destination: rejected } }), /가상 테이블/);
+  assert.deepEqual(fs.readdirSync(sqlFolder).sort(), ['all.sql', 'data.sql', 'schema.sql']);
+
+  const restored = path.join(root, 'restored.sqlite');
+  prepare(restored, 'PRAGMA user_version=0;');
+  const target = await command('create_sqlite_profile', { projectId: project.id, name: 'SQLite 덤프 복원 대상', path: restored, environment: 'DEV' });
+  const apply = async file => progressCommand('execute_sqlite_sql_file', { token: await command('prepare_query'),
+    input: { profile: target, path: file, confirmed: true, confirmation: '' } });
+  const report = await apply(outputs.all);
+  assert.equal(report.transaction, 'committed', JSON.stringify(report));
+  const wrongEncoding = path.join(root, 'utf16.sqlite');
+  prepare(wrongEncoding, "PRAGMA encoding='UTF-16le'; CREATE TABLE existing(id INTEGER);");
+  const incompatible = await command('create_sqlite_profile', { projectId: project.id, name: 'UTF-16 대상', path: wrongEncoding, environment: 'DEV' });
+  const refusal = await progressCommand('execute_sqlite_sql_file', { token: await command('prepare_query'),
+    input: { profile: incompatible, path: outputs.all, confirmed: true, confirmation: '' } });
+  assert.equal(refusal.transaction, 'rolled_back', JSON.stringify(refusal));
+  assert.match(refusal.error.message, /UTF-8 SQLite 대상 파일/);
+  const inspect = file => JSON.parse(execFileSync(python, ['-c', [
+    'import sqlite3,sys,json',
+    'sys.stdout.reconfigure(encoding="utf-8")',
+    'with sqlite3.connect(sys.argv[1]) as db:',
+    '  queries = ["PRAGMA user_version", "PRAGMA application_id", "SELECT * FROM sqlite_sequence", "SELECT * FROM owned", "SELECT id,owner,length(body) FROM child", "SELECT _rowid_, rowid, hex(raw), hex(note), scaled, CAST(exact_int AS TEXT), sum_value FROM slots", "SELECT rowid,* FROM descending", "SELECT * FROM natural", "PRAGMA foreign_key_check", "SELECT type,name FROM sqlite_schema ORDER BY type,name"]',
+    '  print(json.dumps([db.execute(q).fetchall() for q in queries],ensure_ascii=False))',
+  ].join('\n'), file], { encoding: 'utf8' }));
+  assert.deepEqual(inspect(restored), inspect(database));
+  const emptySource = path.join(root, 'empty source.sqlite');
+  const emptyScript = path.join(sqlFolder, 'empty.sql');
+  prepare(emptySource, 'CREATE TABLE unused(id INT);');
+  await progressCommand('convert_sqlite_backup_sql', { request: randomUUID(), input: {
+    source: { kind: 'file', path: emptySource }, contents: 'data', destination: emptyScript,
+  } });
+  const empty = await apply(emptyScript);
+  assert.equal(empty.transaction, 'committed', JSON.stringify(empty));
+  assert.equal(empty.statements, 0);
+  assert.deepEqual(inspect(restored), inspect(database));
+  const { events } = await command('list_audit_events', { before: null });
+  assert.equal(events.filter(event => event.operation === 'sqlite.backup.sql' && event.outcome === 'succeeded').length, 4);
+  assert.deepEqual(errors, []);
+  console.log('SQLite backup history and local conversion, three scopes, checksums, rejection cleanup and schema/data roundtrip passed.');
 }
 
 async function verifySqliteFileExecution(page, errors) {

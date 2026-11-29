@@ -134,7 +134,7 @@ fn open_archive(source: &str) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn check_archive_header(file: &mut File) -> Result<()> {
+pub(crate) fn check_archive_header(file: &mut File) -> Result<()> {
     let mut magic = [0; 5];
     if !file.metadata().is_ok_and(|info| info.is_file())
         || file.read_exact(&mut magic).is_err()

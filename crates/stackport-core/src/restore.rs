@@ -231,7 +231,7 @@ fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-fn require_no_sidecars(path: &Path) -> Result<()> {
+pub(crate) fn require_no_sidecars(path: &Path) -> Result<()> {
     for suffix in SIDECARS {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
@@ -240,6 +240,15 @@ fn require_no_sidecars(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn read_standalone_header(source: &mut File) -> Result<[u8; 100]> {
+    let mut header = [0; 100];
+    source.read_exact(&mut header).map_err(|_| "SQLite 백업 헤더를 읽을 수 없습니다.")?;
+    if &header[..16] != b"SQLite format 3\0" || header[18..20] != [1, 1] {
+        return Err("별도 저널이 필요 없는 SQLite 백업 파일을 선택하세요.".into());
+    }
+    Ok(header)
 }
 
 fn read_image(path: &Path, mut destination: Option<&mut File>) -> Result<Checksum> {
@@ -253,13 +262,7 @@ fn read_image(path: &Path, mut destination: Option<&mut File>) -> Result<Checksu
         .metadata()
         .map_err(|_| "백업 파일 크기를 확인할 수 없습니다.")?
         .len();
-    let mut header = [0; 100];
-    source
-        .read_exact(&mut header)
-        .map_err(|_| "SQLite 백업 헤더를 읽을 수 없습니다.")?;
-    if &header[..16] != b"SQLite format 3\0" || header[18..20] != [1, 1] {
-        return Err("별도 저널이 필요 없는 SQLite 백업 파일을 선택하세요.".into());
-    }
+    let header = read_standalone_header(&mut source)?;
     let mut sha = Sha256::new();
     sha.update(header);
     if let Some(file) = destination.as_deref_mut() {

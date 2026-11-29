@@ -18,7 +18,7 @@ use std::{
 };
 
 const READ_WINDOW: usize = 64 * 1024;
-const MAX_STATEMENT: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_STATEMENT: usize = 32 * 1024 * 1024;
 const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Deserialize)]
@@ -352,11 +352,15 @@ fn authorize_script(context: AuthContext<'_>) -> Authorization {
             !function_name.eq_ignore_ascii_case("load_extension")
         }
         AuthAction::Select | AuthAction::Recursive => true,
-        AuthAction::Pragma { pragma_name, .. } => {
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => {
             context.database_name.is_none_or(|name| name == "main")
-                && ["user_version", "application_id"]
-                    .iter()
-                    .any(|name| pragma_name.eq_ignore_ascii_case(name))
+                && ((pragma_name.eq_ignore_ascii_case("encoding") && pragma_value.is_none())
+                    || ["user_version", "application_id"]
+                        .iter()
+                        .any(|name| pragma_name.eq_ignore_ascii_case(name)))
         }
         _ => false,
     };
@@ -400,6 +404,21 @@ fn apply_file(
             }
             Failure::query(control.sqlite_error(error), Some(line))
         };
+        if text
+            .trim_end_matches(';')
+            .eq_ignore_ascii_case("PRAGMA encoding='UTF-8'")
+        {
+            let encoding: String = db
+                .pragma_query_value(None, "encoding", |row| row.get(0))
+                .map_err(query_error)?;
+            if encoding != "UTF-8" {
+                return Err(Failure::new(
+                    "이 SQL 파일을 실행하려면 UTF-8 SQLite 대상 파일을 선택하세요.",
+                )
+                .at(line));
+            }
+            continue;
+        }
         // Ask SQLite to confirm that the chunk contains exactly one statement before stepping it.
         let mut prepared = Batch::new(db, &text);
         let Some(mut statement) = prepared.next().map_err(query_error)? else {
@@ -433,7 +452,7 @@ fn apply_file(
             "SQLite 덤프의 BEGIN 및 COMMIT 경계를 확인하세요.",
         ));
     }
-    if *applied == 0 {
+    if *applied == 0 && !matches!(wrapper, Wrapper::Closed) {
         return Err(Failure::new("실행할 SQL 문장이 없습니다."));
     }
     if reader.bytes != reader.total {

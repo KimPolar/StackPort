@@ -3230,7 +3230,7 @@ async function verifyPostgresBackupHistory(page, command, profile, fixture) {
 async function verifyPostgresArchiveSql(page, command, profile, run) {
   const history = page.getByRole('region', { name: '백업 실행 기록', exact: true });
   const row = history.getByRole('listitem').filter({ hasText: profile.settings.name }).filter({ hasText: path.basename(run.path) });
-  const tools = history.getByRole('button', { name: 'PostgreSQL 백업 SQL 변환', exact: true });
+  const tools = history.getByRole('button', { name: '백업 SQL 변환', exact: true });
   const dialog = page.getByRole('dialog', { name: 'PostgreSQL 백업 SQL 변환', exact: true });
   const destination = dialog.getByLabel('SQL 파일 경로', { exact: true });
   const source = dialog.getByLabel('백업 파일 경로', { exact: true });
