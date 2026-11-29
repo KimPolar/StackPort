@@ -76,7 +76,7 @@ import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
-import { useWorkspaceFavorites, workspaceTargetCommandId, type FavoriteScope, type PostgresFavorite } from "./workspaceFavorites";
+import { useWorkspaceFavorites, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite, type PostgresFavorite } from "./workspaceFavorites";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
@@ -205,6 +205,9 @@ function App() {
   const [postgresObjectRequest, setPostgresObjectRequest] = useState<PostgresFavorite | null>(null);
   const finishPostgresObject = useCallback((request: PostgresFavorite) =>
     setPostgresObjectRequest(current => current === request ? null : current), []);
+  const [networkObjectRequest, setNetworkObjectRequest] = useState<NetworkObjectFavorite | null>(null);
+  const finishNetworkObject = useCallback((request: NetworkObjectFavorite) =>
+    setNetworkObjectRequest(current => current === request ? null : current), []);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
@@ -543,7 +546,7 @@ function App() {
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
-    setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null);
+    setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null); setNetworkObjectRequest(null);
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
@@ -1290,6 +1293,7 @@ function App() {
   function selectSqliteProfile(id: string) {
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
+    setNetworkObjectRequest(null);
     setNetworkProfile(null);
     setProfileId(id);
     showTool("workspace");
@@ -1298,6 +1302,7 @@ function App() {
   function selectNetworkProfile(engine: NetworkEngine, id: string) {
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
+    setNetworkObjectRequest(null);
     setNetworkProfile({ engine, id });
     setHistoryOpen(false);
     showTool("workspace");
@@ -1314,6 +1319,11 @@ function App() {
   function openPostgresObject(target: PostgresFavorite) {
     selectPostgresProfile(target.profile_id);
     setPostgresObjectRequest({ ...target });
+  }
+
+  function openNetworkObject(target: NetworkObjectFavorite) {
+    selectNetworkProfile(target.kind === "mysql_object" ? "mysql" : "mongo", target.profile_id);
+    setNetworkObjectRequest({ ...target });
   }
 
   function openCatalogObject(object: CatalogObject) {
@@ -1770,10 +1780,14 @@ function App() {
     {mysqlProfile && networkSqlEditor && <div hidden={historyOpen}>
       <MysqlWorkspace key={`${mysqlProfile.id}:${mysqlProfile.revision}`} profile={mysqlProfile} editor={networkSqlEditor}
         catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
+        favoriteRequest={networkObjectRequest?.kind === "mysql_object" && networkObjectRequest.profile_id === mysqlProfile.id ? networkObjectRequest : null}
+        onFavoriteHandled={finishNetworkObject} favoriteScope={favoriteScope} favorites={favorites}
         onOpenTunnels={openTunnels} displayPath={displayPath} onFileBusy={busy => { localFileBusy.current = busy; }} />
     </div>}
     {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile} displayPath={displayPath}
       catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
+      favoriteRequest={networkObjectRequest?.kind === "mongodb_object" && networkObjectRequest.profile_id === mongoProfile.id ? networkObjectRequest : null}
+      onFavoriteHandled={finishNetworkObject} favoriteScope={favoriteScope} favorites={favorites}
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
@@ -2133,7 +2147,7 @@ function App() {
       </div>}
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
-          favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope}
+          favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog: paletteTemplates,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,

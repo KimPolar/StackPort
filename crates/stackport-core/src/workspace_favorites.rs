@@ -22,12 +22,12 @@ const TABLE: &str = "CREATE TABLE workspace_favorites (
     CHECK ((kind IN ('sqlite', 'sqlite_object') AND sqlite_id IS NOT NULL)
         OR (kind IN ('postgres', 'postgres_object') AND postgres_id IS NOT NULL)
         OR (kind = 'ssh' AND ssh_id IS NOT NULL)
-        OR (kind = 'mysql' AND mysql_id IS NOT NULL)
+        OR (kind IN ('mysql', 'mysql_object') AND mysql_id IS NOT NULL)
         OR (kind = 'redis' AND redis_id IS NOT NULL) OR (kind = 'database_folder' AND folder_id IS NOT NULL)
-        OR (kind IN ('mongodb', 'sql_server', 'oracle', 'snowflake') AND native_id IS NOT NULL)),
-    CHECK ((kind = 'postgres_object' AND schema_name <> '' AND object_name <> '')
+        OR (kind IN ('mongodb', 'mongodb_object', 'sql_server', 'oracle', 'snowflake') AND native_id IS NOT NULL)),
+    CHECK ((kind IN ('postgres_object', 'mysql_object', 'mongodb_object') AND schema_name <> '' AND object_name <> '')
         OR (kind = 'sqlite_object' AND schema_name = '') OR
-        (kind NOT IN ('sqlite_object', 'postgres_object') AND schema_name = '' AND object_name = ''))
+        (kind NOT IN ('sqlite_object', 'postgres_object', 'mysql_object', 'mongodb_object') AND schema_name = '' AND object_name = ''))
 );";
 const INDEXES: &str = "CREATE UNIQUE INDEX workspace_favorite_identity ON workspace_favorites
     (project_id, scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id), schema_name, object_name);
@@ -50,9 +50,6 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         .map_err(db_error)?;
     drop(query);
     let has_column = |name| columns.iter().any(|column| column == name);
-    if has_column("folder_id") {
-        return Ok(());
-    }
     if !columns.is_empty() {
         db.execute_batch("ALTER TABLE workspace_favorites RENAME TO previous_workspace_favorites;")
             .map_err(db_error)?;
@@ -69,9 +66,15 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
             "object_name",
         ];
         retained.extend(
-            ["schema_name", "mysql_id", "redis_id", "native_id"]
-                .into_iter()
-                .filter(|name| has_column(*name)),
+            [
+                "schema_name",
+                "mysql_id",
+                "redis_id",
+                "native_id",
+                "folder_id",
+            ]
+            .into_iter()
+            .filter(|name| has_column(*name)),
         );
         let retained = retained.join(", ");
         db.execute_batch(&format!(
@@ -122,11 +125,21 @@ pub enum FavoriteTarget {
     Mysql {
         profile_id: String,
     },
+    MysqlObject {
+        profile_id: String,
+        schema_name: String,
+        object_name: String,
+    },
     Redis {
         profile_id: String,
     },
     Mongodb {
         profile_id: String,
+    },
+    MongodbObject {
+        profile_id: String,
+        schema_name: String,
+        object_name: String,
     },
     SqlServer {
         profile_id: String,
@@ -189,8 +202,18 @@ impl FavoriteTarget {
             } => ("postgres_object", profile_id, schema_name, object_name),
             Self::Ssh { profile_id } => ("ssh", profile_id, "", ""),
             Self::Mysql { profile_id } => ("mysql", profile_id, "", ""),
+            Self::MysqlObject {
+                profile_id,
+                schema_name,
+                object_name,
+            } => ("mysql_object", profile_id, schema_name, object_name),
             Self::Redis { profile_id } => ("redis", profile_id, "", ""),
             Self::Mongodb { profile_id } => ("mongodb", profile_id, "", ""),
+            Self::MongodbObject {
+                profile_id,
+                schema_name,
+                object_name,
+            } => ("mongodb_object", profile_id, schema_name, object_name),
             Self::SqlServer { profile_id } => ("sql_server", profile_id, "", ""),
             Self::Oracle { profile_id } => ("oracle", profile_id, "", ""),
             Self::Snowflake { profile_id } => ("snowflake", profile_id, "", ""),
@@ -203,9 +226,10 @@ impl FavoriteTarget {
             Self::Sqlite { .. } | Self::SqliteObject { .. } => FavoriteReference::Sqlite,
             Self::Postgres { .. } | Self::PostgresObject { .. } => FavoriteReference::Postgres,
             Self::Ssh { .. } => FavoriteReference::Ssh,
-            Self::Mysql { .. } => FavoriteReference::Mysql,
+            Self::Mysql { .. } | Self::MysqlObject { .. } => FavoriteReference::Mysql,
             Self::Redis { .. } => FavoriteReference::Redis,
             Self::Mongodb { .. }
+            | Self::MongodbObject { .. }
             | Self::SqlServer { .. }
             | Self::Oracle { .. }
             | Self::Snowflake { .. } => FavoriteReference::Native,
@@ -231,8 +255,9 @@ impl FavoriteTarget {
         };
         let mut query = db.prepare(sql).map_err(db_error)?;
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&target_id, &project];
+        let profile_kind = kind.strip_suffix("_object").unwrap_or(kind);
         if matches!(reference, FavoriteReference::Native) {
-            args.push(&kind);
+            args.push(&profile_kind);
         }
         let path: String = query
             .query_row(args.as_slice(), |row| row.get(0))
@@ -319,8 +344,18 @@ impl Store {
                 },
                 "ssh" => FavoriteTarget::Ssh { profile_id },
                 "mysql" => FavoriteTarget::Mysql { profile_id },
+                "mysql_object" => FavoriteTarget::MysqlObject {
+                    profile_id,
+                    schema_name,
+                    object_name,
+                },
                 "redis" => FavoriteTarget::Redis { profile_id },
                 "mongodb" => FavoriteTarget::Mongodb { profile_id },
+                "mongodb_object" => FavoriteTarget::MongodbObject {
+                    profile_id,
+                    schema_name,
+                    object_name,
+                },
                 "sql_server" => FavoriteTarget::SqlServer { profile_id },
                 "oracle" => FavoriteTarget::Oracle { profile_id },
                 "snowflake" => FavoriteTarget::Snowflake { profile_id },
@@ -345,8 +380,12 @@ impl Store {
         if [schema_name, object_name]
             .iter()
             .any(|name| name.len() > 16 * 1024 || name.contains('\0'))
-            || matches!(target, FavoriteTarget::PostgresObject { .. })
-                && (schema_name.is_empty() || object_name.is_empty())
+            || matches!(
+                target,
+                FavoriteTarget::PostgresObject { .. }
+                    | FavoriteTarget::MysqlObject { .. }
+                    | FavoriteTarget::MongodbObject { .. }
+            ) && (schema_name.is_empty() || object_name.is_empty())
         {
             return Err("즐겨찾기 객체 이름을 확인하세요.".into());
         }

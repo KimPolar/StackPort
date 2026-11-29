@@ -219,8 +219,8 @@ async function verify(page, server, paletteOnly = false) {
   await create.waitFor({ state: 'detached' });
   const workspace = page.getByRole('region', { name: 'MySQL 작업 공간', exact: true });
   await workspace.getByRole('heading', { name: new RegExp(engine + ' 검증') }).waitFor();
-  async function connectWorkspace() {
-    await workspace.getByRole('button', { name: 'MySQL 연결', exact: true }).click();
+  async function connectWorkspace(open = () => workspace.getByRole('button', { name: 'MySQL 연결', exact: true }).click()) {
+    await open();
     const login = page.getByRole('dialog', { name: 'MySQL 계열 연결', exact: true });
     const connect = login.getByRole('button', { name: '연결', exact: true });
     assert.equal(await connect.isDisabled(), true);
@@ -230,9 +230,22 @@ async function verify(page, server, paletteOnly = false) {
     await login.waitFor({ state: 'detached' });
   }
   if (paletteOnly) {
+    const [targetProfile] = await command('list_mysql_profiles', { projectId: project.id });
+    await assert.rejects(command('set_workspace_favorite', { projectId: project.id, scope: 'personal', present: true, sessionId: null,
+      target: { kind: 'mysql_object', profile_id: targetProfile.id, schema_name: 'visible_db', object_name: 'order_view' } }), /연결한 뒤/);
+    const session = await command('open_mysql', { profileId: targetProfile.id, revision: targetProfile.revision, password: secret, confirmation: 'PROD' });
+    try {
+      const resolve = (database, name, profileId = targetProfile.id) => command('resolve_mysql_catalog_object', { id: session.id, profileId, database, name });
+      await assert.rejects(resolve('visible_db', 'ORDER_VIEW'), /찾을 수 없거나/);
+      await assert.rejects(resolve('hidden_db', 'hidden_table'), /권한|찾을 수 없거나/);
+      await assert.rejects(resolve('visible_db', 'order_view', randomUUID()), /연결을 다시 확인/);
+    } finally { await command('close_mysql', { id: session.id }); }
     await connectWorkspace();
     await verifyCatalogPalette(page, workspace);
-    await workspace.getByRole('button', { name: 'MySQL 연결 끊기', exact: true }).click();
+    await require('./network-object-favorite.cjs').verifyNetworkObjectFavorite(page, {
+      workspace, object: 'order_view', qualified: 'visible_db.order_view', disconnect: 'MySQL 연결 끊기',
+      loginTitle: 'MySQL 계열 연결', connect: connectWorkspace,
+    });
     assert.deepEqual(errors, []);
     return;
   }
@@ -1889,7 +1902,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     if (process.env.STACKPORT_MYSQL_PALETTE_ONLY === '1') {
       await verify(page, server, true);
-      console.log(engine + ' Windows palette passed (active database, table and view results, keyboard opening and focus).');
+      console.log(engine + ' Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

@@ -14,12 +14,14 @@ import type { MysqlProfile } from "./MysqlProfileDialog";
 import { MysqlResultExport, type MysqlExportTarget } from "./MysqlResultExport";
 import { MysqlServerMonitor } from "./MysqlServerMonitor";
 import { MysqlSqlWorkspace } from "./MysqlSqlWorkspace";
+import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { networkAddressText } from "./quickConnect";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls } from "./TableQueryControls";
 import { useNativeRead } from "./usePostgresRead";
+import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mysqlWorkspace.css";
 
 type Route = { id: string; name: string; port: number };
@@ -44,10 +46,13 @@ type Sample = {
   edit?: { rows: (MysqlRowStamp | null)[]; keys: string[]; columns: string[] };
 };
 
-export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource }: {
+export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource,
+  favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
+  favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+  favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
 }) {
   const settings = profile.settings;
   const [session, setSession] = useState<Session | null>(null);
@@ -80,7 +85,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   const [editReport, setEditReport] = useState<MysqlEditOutcome | null>(null);
   const [revision, setRevision] = useState(0);
   const objectHeading = useRef<HTMLHeadingElement>(null);
-  const pendingCatalogFocus = useRef(false);
+  const pendingObjectFocus = useRef<MysqlObjectInfo | null>(null);
   const active = useRef<string | null>(null);
   const preferredRoute = useRef<Route | null>(null);
   const mounted = useRef(false);
@@ -173,20 +178,26 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
     chooseObject(target);
   }
 
-  const openCatalogObject = useEffectEvent((targetDatabase: string, item: MysqlObjectInfo) => {
+  function openSelectedObject(targetDatabase: string, item: MysqlObjectInfo) {
+    pendingObjectFocus.current = item;
     followRelation(targetDatabase, item);
     setMode("objects");
-  });
+    setError("");
+  }
+  const openCatalogObject = useEffectEvent(openSelectedObject);
   useEffect(() => {
     if (!catalogObject) return;
-    pendingCatalogFocus.current = true;
     openCatalogObject(catalogObject.schema, catalogObject.item);
   }, [catalogObject]);
   useEffect(() => {
-    if (!pendingCatalogFocus.current || !catalogObject || object !== catalogObject.item || mode !== "objects") return;
-    pendingCatalogFocus.current = false;
+    if (!object || pendingObjectFocus.current !== object || mode !== "objects") return;
+    pendingObjectFocus.current = null;
     objectHeading.current?.focus();
-  }, [catalogObject, object, mode]);
+  }, [object, mode]);
+  const openFavoriteLogin = useEffectEvent(openLogin);
+  useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
+  useOpenNetworkFavorite<MysqlObjectInfo>({ target: favoriteRequest, sessionId: session?.id, onOpen: openSelectedObject,
+    onError: setError, onHandled: onFavoriteHandled });
 
   async function connect(event: FormEvent) {
     event.preventDefault();
@@ -244,6 +255,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
 
   function closeLogin() {
     setLogin(false); setError("");
+    if (favoriteRequest) onFavoriteHandled(favoriteRequest);
   }
 
   return <section className="mysql-workspace" aria-label="MySQL 작업 공간">
@@ -266,6 +278,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       </div>
     </div>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
+    {session && favoriteRequest && <p className="form-note" role="status">즐겨찾기 객체를 확인하는 중…</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
     {editReport && <div className="mysql-export-report" role={editReport.status === "unknown" ? "alert" : "status"}>
       <div>{editReport.status === "unknown" ? "서버의 커밋 결과를 확인할 수 없습니다. 다시 적용하기 전에 현재 행을 확인하세요."
@@ -307,7 +320,10 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       </div>
       <div className="mysql-detail">
       <section className="results-card" aria-label="MySQL 객체 상세" hidden={sqlOpen}>
-        <div className="panel-heading"><h2 ref={objectHeading} tabIndex={-1}>{object?.name ?? "객체 상세"}</h2>{object?.engine && <span>{object.engine}</span>}</div>
+        <div className="panel-heading"><h2 ref={objectHeading} tabIndex={-1}>{object?.name ?? "객체 상세"}</h2>{object?.engine && <span>{object.engine}</span>}
+          {database && object && structure.data && <ObjectFavoriteButton target={{ kind: "mysql_object", profile_id: profile.id,
+            schema_name: database, object_name: object.name }} sessionId={session.id} scope={favoriteScope} favorites={favorites} />}
+        </div>
         {!object && <p className="result-empty">데이터베이스에서 테이블이나 뷰를 선택하세요.</p>}
         {object && <>
           <div className="mysql-views" aria-label="객체 보기" role="group">

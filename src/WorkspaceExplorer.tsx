@@ -21,7 +21,8 @@ import { useNativeRead, usePostgresRead } from "./usePostgresRead";
 import type { SshProfile } from "./ssh-profile-types";
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
-import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
+import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
+  type NetworkObjectFavorite, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import "./workspaceExplorer.css";
 
@@ -38,6 +39,7 @@ type ExplorerProps = {
   favorites: WorkspaceFavorites;
   favoriteScope: FavoriteScope;
   onFavoriteScope: (scope: FavoriteScope) => void;
+  onOpenNetworkObject: (target: NetworkObjectFavorite) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
   onRevealExplorer: () => void;
   sqlite: {
@@ -147,7 +149,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, commandPalette, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, commandPalette, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -277,6 +279,12 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         Icon: Table2, open: () => postgres.openObject(target) };
       return profile && { name: profile.settings.name, detail: `PostgreSQL · ${networkAddressText(profile.settings)} / ${profile.settings.database}`, environment: profile.settings.environment,
         Icon: Database, open: () => postgres.open(profile.id) };
+    }
+    if (target.kind === "mysql_object" || target.kind === "mongodb_object") {
+      const mysqlObject = target.kind === "mysql_object";
+      const profile = (mysqlObject ? mysql.profiles : mongo.profiles).find(item => item.project_id === projectId && item.id === target.profile_id);
+      return profile && { name: `${target.schema_name}.${target.object_name}`, detail: `${mysqlObject ? "MySQL · MariaDB" : "MongoDB"} · ${profile.settings.name}`,
+        environment: profile.settings.environment, Icon: Table2, open: () => onOpenNetworkObject(target) };
     }
     const { profile_id: id } = target;
     switch (target.kind) {

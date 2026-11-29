@@ -78,13 +78,25 @@ async fn list_workspace_favorites(store: State<'_, Store>, project_id: String) -
 
 #[tauri::command]
 async fn set_workspace_favorite(
-    store: State<'_, Store>, postgres: State<'_, PostgresManager>, project_id: String,
+    store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, stackport_core::MysqlManager>,
+    mongo: State<'_, stackport_core::MongoManager>, project_id: String,
     scope: FavoriteScope, target: FavoriteTarget, present: bool, session_id: Option<String>,
 ) -> Result<(), String> {
     if present {
-        if let FavoriteTarget::PostgresObject { profile_id, schema_name, object_name } = &target {
-            let session = session_id.as_deref().ok_or("PostgreSQL에 연결한 뒤 객체를 고정하세요.")?;
-            postgres.resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
+        match &target {
+            FavoriteTarget::PostgresObject { profile_id, schema_name, object_name } => {
+                let session = session_id.as_deref().ok_or("PostgreSQL에 연결한 뒤 객체를 고정하세요.")?;
+                postgres.resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
+            }
+            FavoriteTarget::MysqlObject { profile_id, schema_name, object_name } => {
+                let session = session_id.as_deref().ok_or("MySQL 또는 MariaDB에 연결한 뒤 객체를 고정하세요.")?;
+                mysql.resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
+            }
+            FavoriteTarget::MongodbObject { profile_id, schema_name, object_name } => {
+                let session = session_id.as_deref().ok_or("MongoDB에 연결한 뒤 컬렉션을 고정하세요.")?;
+                mongo.resolve_catalog_collection(session, profile_id, schema_name, object_name).await?;
+            }
+            _ => {}
         }
     }
     let store = store.inner().clone();
@@ -1255,6 +1267,10 @@ async fn mongo_collections(mongo: State<'_, stackport_core::MongoManager>, id: S
     -> Result<stackport_core::MongoCatalogPage<stackport_core::MongoCollection>, String> { mongo.collections(&id, &database, &search, page).await }
 
 #[tauri::command]
+async fn resolve_mongo_catalog_collection(mongo: State<'_, stackport_core::MongoManager>, id: String, profile_id: String, database: String, name: String)
+    -> Result<stackport_core::MongoCollection, String> { mongo.resolve_catalog_collection(&id, &profile_id, &database, &name).await }
+
+#[tauri::command]
 async fn mongo_indexes(mongo: State<'_, stackport_core::MongoManager>, id: String, database: String, collection: String)
     -> Result<stackport_core::MongoCatalogPage<stackport_core::MongoIndex>, String> { mongo.indexes(&id, &database, &collection).await }
 
@@ -2016,6 +2032,10 @@ async fn mysql_databases(mysql: State<'_, stackport_core::MysqlManager>, id: Str
 #[tauri::command]
 async fn mysql_objects(mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String, search: String, page: u32)
     -> Result<stackport_core::MysqlCatalogPage<stackport_core::MysqlObject>, String> { mysql.objects(&id, database, search, page).await }
+
+#[tauri::command]
+async fn resolve_mysql_catalog_object(mysql: State<'_, stackport_core::MysqlManager>, id: String, profile_id: String, database: String, name: String)
+    -> Result<stackport_core::MysqlObject, String> { mysql.resolve_catalog_object(&id, &profile_id, &database, &name).await }
 
 #[tauri::command]
 async fn mysql_table(mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String, table: String, include_rows: bool, grid: Option<stackport_core::MysqlGridQuery>)
@@ -3590,6 +3610,7 @@ fn main() {
             close_mongo,
             mongo_databases,
             mongo_collections,
+            resolve_mongo_catalog_collection,
             mongo_indexes,
             mongo_namespace_definition,
             review_mongo_index_change,
@@ -3730,6 +3751,7 @@ fn main() {
             wait_mysql_tunnel_end,
             mysql_databases,
             mysql_objects,
+            resolve_mysql_catalog_object,
             mysql_table,
             preview_mysql_grid_edit,
             apply_mysql_grid_edit,

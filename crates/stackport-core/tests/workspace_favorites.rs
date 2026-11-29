@@ -307,6 +307,65 @@ fn version_fifty_four_preserves_engine_favorites_when_adding_folders() {
 }
 
 #[test]
+fn version_fifty_five_preserves_folders_and_network_objects_follow_scope_and_profile() {
+    use stackport_core::{MongoSettings, MysqlSettings};
+
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let project = store.create_project("원본").unwrap();
+    let other = store.create_project("다른 프로젝트").unwrap();
+    let mysql = store.create_mysql_profile(&project.id, MysqlSettings {
+        name: "주문".into(), host: "localhost".into(), port: 3306, database: Some("orders".into()),
+        username: "reader".into(), environment: "PROD".into(), tls: true,
+        ca_path: None, client_certificate_path: None, client_key_path: None,
+    }).unwrap();
+    let mongo = store.create_mongo_profile(&project.id, MongoSettings {
+        name: "문서".into(), uri: "mongodb://localhost:27017/records?directConnection=true".into(),
+        username: None, auth_database: None, environment: "PROD".into(), tls: true, ca_path: None,
+    }).unwrap();
+    let folder = store.create_database_folder(&project.id, None, "문서 서버").unwrap();
+    let folder = FavoriteTarget::DatabaseFolder { folder_id: folder.id };
+    let personal = FavoriteScope::Personal;
+    let shared = FavoriteScope::Project;
+    store.set_workspace_favorite(&project.id, personal, &folder, true).unwrap();
+    let before = store.list_workspace_favorites(&project.id).unwrap();
+    let db = Connection::open(&metadata).unwrap();
+    db.execute_batch("PRAGMA user_version=55;").unwrap();
+    drop(db);
+
+    let store = Store::open_existing(&metadata).unwrap();
+    assert_eq!(store.list_workspace_favorites(&project.id).unwrap(), before);
+    let mysql_target = |id: &str, schema: &str| FavoriteTarget::MysqlObject {
+        profile_id: id.into(), schema_name: schema.into(), object_name: "daily".into(),
+    };
+    let mongo_target = |id: &str| FavoriteTarget::MongodbObject {
+        profile_id: id.into(), schema_name: "records".into(), object_name: "daily".into(),
+    };
+    assert!(store.set_workspace_favorite(&other.id, shared, &mysql_target(&mysql.id, "orders"), true).is_err());
+    assert!(store.set_workspace_favorite(&project.id, shared, &mysql_target(&mysql.id, ""), true).is_err());
+    for (scope, target) in [
+        (shared, mysql_target(&mysql.id, "orders")),
+        (personal, mysql_target(&mysql.id, "archive")),
+        (shared, mongo_target(&mongo.id)),
+    ] {
+        store.set_workspace_favorite(&project.id, scope, &target, true).unwrap();
+    }
+    let copy = store.duplicate_project(&project.id, "복제본").unwrap();
+    let copy_mysql = store.list_mysql_profiles(&copy.id).unwrap().remove(0);
+    let copy_mongo = store.list_mongo_profiles(&copy.id).unwrap().remove(0);
+    let copied = store.list_workspace_favorites(&copy.id).unwrap();
+    assert_eq!(copied.len(), 2);
+    assert!(copied.iter().all(|item| item.scope == shared));
+    assert!(copied.iter().any(|item| item.target == mysql_target(&copy_mysql.id, "orders")));
+    assert!(copied.iter().any(|item| item.target == mongo_target(&copy_mongo.id)));
+    store.delete_mysql_profile(&mysql.id, mysql.revision).unwrap();
+    store.delete_mongo_profile(&mongo.id, mongo.revision).unwrap();
+    assert_eq!(store.list_workspace_favorites(&project.id).unwrap(), before);
+    assert_eq!(store.list_workspace_favorites(&copy.id).unwrap(), copied);
+}
+
+#[test]
 fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     let directory = tempfile::tempdir().unwrap();
     let metadata = directory.path().join("workspace.sqlite");

@@ -413,6 +413,32 @@ impl MysqlManager {
         })).await
     }
 
+    pub async fn resolve_catalog_object(
+        &self, id: &str, profile_id: &str, database: &str, name: &str,
+    ) -> Result<MysqlObject> {
+        require_identifier(database)?;
+        require_identifier(name)?;
+        let session = self.session(id)?;
+        if session.profile_id != profile_id {
+            return Err("현재 MySQL 연결을 다시 확인하세요.".into());
+        }
+        let store = self.store.clone();
+        let revision = session.profile_revision;
+        let profile = profile_id.to_owned();
+        tokio::task::spawn_blocking(move || store.mysql_profile(&profile, revision)).await
+            .map_err(|_| "MySQL 연결 설정을 확인할 수 없습니다.")??;
+        let database = database.to_owned();
+        let name = name.to_owned();
+        self.read(id, |connection| Box::pin(async move {
+            let rows: Vec<(String, String, Option<String>)> = query(connection,
+                "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES
+                 WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+                   AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+                   AND TABLE_TYPE IN ('BASE TABLE','VIEW','SYSTEM VIEW','SYSTEM VERSIONED')", (database, name)).await?;
+            Ok(rows.into_iter().next().map(|(name, kind, engine)| MysqlObject { name, kind, engine }))
+        })).await?.ok_or_else(|| "MySQL 객체를 찾을 수 없거나 조회 권한이 없습니다.".into())
+    }
+
     pub async fn table(
         &self,
         id: &str,

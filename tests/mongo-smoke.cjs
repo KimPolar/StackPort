@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
-const { createHash, randomBytes } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -113,8 +113,8 @@ async function verify(page, port, ca, paletteOnly = false) {
   await entry.click();
   const workspace = page.getByRole('region', { name: 'MongoDB 작업 공간', exact: true });
   await workspace.getByRole('heading', { name: /MongoDB 검증/ }).waitFor();
-  async function connectWorkspace() {
-    await workspace.getByRole('button', { name: 'MongoDB 연결', exact: true }).click();
+  async function connectWorkspace(open = () => workspace.getByRole('button', { name: 'MongoDB 연결', exact: true }).click()) {
+    await open();
     const login = page.getByRole('dialog', { name: 'MongoDB 연결', exact: true });
     await login.getByLabel('MongoDB 암호').fill(secret);
     assert.equal(await login.getByRole('button', { name: '연결', exact: true }).isEnabled(), false);
@@ -123,9 +123,22 @@ async function verify(page, port, ca, paletteOnly = false) {
     await login.waitFor({ state: 'detached' });
   }
   if (paletteOnly) {
+    const [targetProfile] = await command('list_mongo_profiles', { projectId: project.id });
+    await assert.rejects(command('set_workspace_favorite', { projectId: project.id, scope: 'personal', present: true, sessionId: null,
+      target: { kind: 'mongodb_object', profile_id: targetProfile.id, schema_name: 'visible', object_name: 'recent_records' } }), /연결한 뒤/);
+    const session = await command('open_mongo', { profileId: targetProfile.id, revision: targetProfile.revision, password: secret, confirmation: 'PROD' });
+    try {
+      const resolve = (database, name, profileId = targetProfile.id) => command('resolve_mongo_catalog_collection', { id: session.id, profileId, database, name });
+      await assert.rejects(resolve('visible', 'RECENT_RECORDS'), /찾을 수 없거나/);
+      await assert.rejects(resolve('private', 'data'), /권한|찾을 수 없거나/);
+      await assert.rejects(resolve('visible', 'recent_records', randomUUID()), /연결을 다시 확인/);
+    } finally { await command('close_mongo', { id: session.id }); }
     await connectWorkspace();
     await verifyMongoPalette(page, workspace);
-    await workspace.getByRole('button', { name: 'MongoDB 연결 끊기', exact: true }).click();
+    await require('./network-object-favorite.cjs').verifyNetworkObjectFavorite(page, {
+      workspace, object: 'recent_records', qualified: 'visible.recent_records', disconnect: 'MongoDB 연결 끊기',
+      loginTitle: 'MongoDB 연결', connect: connectWorkspace,
+    });
     assert.deepEqual(errors, []);
     return;
   }
@@ -1913,7 +1926,7 @@ async function main() {
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     if (process.env.STACKPORT_MONGO_PALETTE_ONLY === '1') {
       await verify(browser.contexts()[0].pages()[0], port, ca, true);
-      console.log('MongoDB Windows palette passed (explicit search, current database, literal names, view data, and keyboard focus).');
+      console.log('MongoDB Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');
       return;
     }
     if (noAuthPlan || process.env.STACKPORT_MONGO_PLAN_ONLY === '1') {

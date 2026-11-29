@@ -18,8 +18,10 @@ import { MongoNamespaceDialog, type MongoNamespaceReport, type MongoValidationSe
 import { MongoCollectionActionDialog, type MongoCollectionAction } from "./MongoCollectionActionDialog";
 import { MongoPipeline } from "./MongoPipeline";
 import { MongoArchiveDialog, MongoArchiveReport, type MongoArchiveResult } from "./MongoArchiveDialog";
+import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
 import { useNativeRead } from "./usePostgresRead";
+import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mongoWorkspace.css";
 
 type Session = { id: string; database: string | null; allow_edits: boolean; allow_indexes: boolean; allow_namespaces: boolean;
@@ -29,9 +31,12 @@ type Index = { name: string; keys: string; unique: boolean; ttl_seconds: number 
 const defaultQuery: MongoDocumentQuery = { filter: "", projection: "", sort_field: "_id", descending: false, page: 0 };
 const displayNumber = new Intl.NumberFormat("ko-KR");
 
-export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource }: {
+export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource,
+  favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MongoProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
+  favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+  favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -50,6 +55,16 @@ export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
   const production = settings.environment === "PROD";
   const permission = [session?.allow_edits && "문서 편집", session?.allow_indexes && "인덱스 관리",
     session?.allow_namespaces && "컬렉션·뷰 관리"].filter(Boolean).join(" · ");
+
+  function openLogin() {
+    setError(""); setConfirmation(""); setAllowEdits(false); setAllowIndexes(false); setAllowNamespaces(false); setLogin(true);
+  }
+  function closeLogin() {
+    setLogin(false); setError("");
+    if (favoriteRequest) onFavoriteHandled(favoriteRequest);
+  }
+  const openFavoriteLogin = useEffectEvent(openLogin);
+  useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
 
   useEffect(() => {
     mounted.current = true;
@@ -90,9 +105,7 @@ export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
         <span className="readonly"><ShieldCheck size={14} aria-hidden /> {permission ? `${permission} 허용` : "읽기 전용"}</span>
         <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setBackupPlan(true)}>백업 계획</button>
         {session ? <button type="button" className="secondary" onClick={disconnect}>MongoDB 연결 끊기</button> :
-          <button type="button" className="primary" onClick={() => {
-            setError(""); setConfirmation(""); setAllowEdits(false); setAllowIndexes(false); setAllowNamespaces(false); setLogin(true);
-          }}><Plug size={15} aria-hidden /> MongoDB 연결</button>}
+          <button type="button" className="primary" onClick={openLogin}><Plug size={15} aria-hidden /> MongoDB 연결</button>}
       </div>
     </div>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
@@ -101,8 +114,9 @@ export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
       profile={{ id: profile.id, name: settings.name, environment: settings.environment, path: mongoAddress(settings.uri) }}
       displayPath={displayPath} onFileBusy={onBusy} onClose={() => setBackupPlan(false)} />}
     {session && <Browse key={session.id} session={session} profile={profile} onBusy={onBusy}
-      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={publishCatalogSource} />}
-    {login && <Dialog title="MongoDB 연결" busy={busy || credentials.clearing} onClose={() => { setLogin(false); setError(""); }}>
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={publishCatalogSource} favoriteRequest={favoriteRequest}
+      onFavoriteHandled={onFavoriteHandled} favoriteScope={favoriteScope} favorites={favorites} />}
+    {login && <Dialog title="MongoDB 연결" busy={busy || credentials.clearing} onClose={closeLogin}>
       <form onSubmit={event => void connect(event)} aria-busy={busy}>
         <p className="confirm-copy"><strong>{settings.name} · {settings.environment}</strong><br />{mongoAddress(settings.uri)}</p>
         <DatabasePasswordField credentials={credentials} disabled={busy} acceptsPassword={Boolean(settings.username)} allowRemember autoFocus />
@@ -122,9 +136,11 @@ export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
   </section>;
 }
 
-function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalogSource }: {
+function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalogSource, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   session: Session; profile: MongoProfile; onBusy: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
+  favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
+  favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
 }) {
   const projectId = profile.project_id;
   const { name: profileName, environment } = profile.settings;
@@ -134,6 +150,7 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
   const [creating, setCreating] = useState(false);
   const [collectionAction, setCollectionAction] = useState<{ database: string; name: string; action: MongoCollectionAction } | null>(null);
   const [namespaceNotice, setNamespaceNotice] = useState("");
+  const [navigationError, setNavigationError] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveResult, setArchiveResult] = useState<MongoArchiveResult | null>(null);
   const databaseArgs = useMemo(() => ({ id: session.id }), [session.id]);
@@ -143,17 +160,30 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
     && database !== null && !["admin", "config", "local"].includes(database);
   const archiveDatabase = database && !["admin", "config", "local"].includes(database) ? database : null;
   const heading = useRef<HTMLHeadingElement>(null);
+  const pendingObjectFocus = useRef<Collection | null>(null);
   const source = useMemo<CatalogSource | null>(() => database ? {
     id: session.id, engine: "mongo", profileId: profile.id, revision: profile.revision, database,
   } : null, [session.id, profile.id, profile.revision, database]);
   useCatalogSource(source, publishCatalogSource);
   const catalogObject = catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "mongo"
     ? catalogObjectRequest.object : null;
+  function openSelectedCollection(schema: string, item: Collection) {
+    pendingObjectFocus.current = item;
+    setDatabase(schema);
+    setCollection(item);
+    setNavigationError("");
+  }
   const chooseCatalogCollection = useEffectEvent((schema: string, item: Collection) => {
-    if (database === schema) setCollection(item);
+    if (database === schema) openSelectedCollection(schema, item);
   });
   useEffect(() => { if (catalogObject) chooseCatalogCollection(catalogObject.schema, catalogObject.item); }, [catalogObject]);
-  useEffect(() => { if (catalogObject && collection === catalogObject.item) heading.current?.focus(); }, [catalogObject, collection]);
+  useEffect(() => {
+    if (!collection || pendingObjectFocus.current !== collection) return;
+    pendingObjectFocus.current = null;
+    heading.current?.focus();
+  }, [collection]);
+  useOpenNetworkFavorite<Collection>({ target: favoriteRequest, sessionId: session.id, onOpen: openSelectedCollection,
+    onError: setNavigationError, onHandled: onFavoriteHandled });
 
   function created(result: MongoNamespaceReport) {
     setCreating(false);
@@ -191,11 +221,15 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
         name={item => item.name} detail={item => mongoCollectionLabel(item.kind)}
         selected={collection?.name ?? null} onOpen={setCollection} />}
       {namespaceNotice && <p className="form-note mongo-note" role="status">{namespaceNotice}</p>}
+      {favoriteRequest && <p className="form-note mongo-note" role="status">즐겨찾기 객체를 확인하는 중…</p>}
+      {navigationError && <p className="error-banner" role="alert">{navigationError}</p>}
       {archiveResult && <MongoArchiveReport result={archiveResult} />}
     </div>
     {database && collection
       ? <CollectionContent key={JSON.stringify([database, collection.name])} id={session.id} database={database} collection={collection}
         heading={heading}
+        favoriteAction={<ObjectFavoriteButton target={{ kind: "mongodb_object", profile_id: profile.id, schema_name: database, object_name: collection.name }}
+          sessionId={session.id} scope={favoriteScope} favorites={favorites} />}
         projectId={projectId} revision={revision} refresh={() => setRevision(value => value + 1)}
         allowEdits={session.allow_edits && mutableCollection} allowIndexes={session.allow_indexes && mutableCollection}
         allowDefinitionEdits={manageCollection || (session.allow_namespaces && collection.kind === "view")}
@@ -247,11 +281,12 @@ function Catalog<T>({ title, command, args, revision, name, detail, selected, on
   </section>;
 }
 
-function CollectionContent({ id, database, collection, projectId, revision, refresh, allowEdits, allowIndexes, allowDefinitionEdits, onCollectionAction, profileName, environment, onBusy, heading }: {
+function CollectionContent({ id, database, collection, projectId, revision, refresh, allowEdits, allowIndexes, allowDefinitionEdits, onCollectionAction, profileName, environment, onBusy, heading, favoriteAction }: {
   id: string; database: string; collection: Collection; projectId: string; revision: number; refresh: () => void;
   allowEdits: boolean; allowIndexes: boolean; allowDefinitionEdits: boolean; profileName: string; environment: string; onBusy: (busy: boolean) => void;
   onCollectionAction?: (action: MongoCollectionAction) => void;
   heading: RefObject<HTMLHeadingElement | null>;
+  favoriteAction: ReactNode;
 }) {
   const [view, setView] = useState<"documents" | "indexes" | "schema" | "pipeline" | "definition">("documents");
   const [draft, setDraft] = useState(defaultQuery);
@@ -289,7 +324,7 @@ function CollectionContent({ id, database, collection, projectId, revision, refr
   }
 
   return <section className="results-card mongo-content" aria-label="MongoDB 컬렉션 상세">
-    <div className="panel-heading"><h2 ref={heading} tabIndex={-1}>{collection.name}</h2><span>{database}</span>
+    <div className="panel-heading"><h2 ref={heading} tabIndex={-1}>{collection.name}</h2><span>{database}</span>{favoriteAction}
       <button type="button" className="secondary small" onClick={refresh}><RefreshCw size={14} aria-hidden /> 새로 고침</button></div>
     <div className="mongo-actions" role="group" aria-label="컬렉션 보기">
       <button type="button" className="secondary small" aria-pressed={view === "documents"} onClick={() => setView("documents")}>문서</button>

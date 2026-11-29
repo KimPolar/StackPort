@@ -254,6 +254,33 @@ impl MongoManager {
         }
         let client = self.client(id)?;
         let filter = name_filter(search)?;
+        Self::collection_page(client, database, filter, page).await
+    }
+
+    pub async fn resolve_catalog_collection(
+        &self, id: &str, profile_id: &str, database: &str, name: &str,
+    ) -> Result<MongoCollection> {
+        validate_namespace(database, name)?;
+        let (client, revision) = {
+            let sessions = self.sessions.lock().map_err(|_| "MongoDB 연결 목록을 읽을 수 없습니다.")?;
+            let session = sessions.get(id).ok_or("MongoDB 연결이 닫혔습니다. 다시 연결하세요.")?;
+            if session.profile.id != profile_id {
+                return Err("현재 MongoDB 연결을 다시 확인하세요.".into());
+            }
+            (session.client.clone(), session.profile.revision)
+        };
+        let store = self.store.clone();
+        let profile = profile_id.to_owned();
+        tokio::task::spawn_blocking(move || store.mongo_profile(&profile, revision)).await
+            .map_err(|_| "MongoDB 연결 설정을 확인할 수 없습니다.")??;
+        let page = Self::collection_page(client, database, doc! { "name": name }, 0).await?;
+        page.items.into_iter().find(|item| item.name == name)
+            .ok_or_else(|| "MongoDB 컬렉션을 찾을 수 없거나 조회 권한이 없습니다.".into())
+    }
+
+    async fn collection_page(
+        client: Client, database: &str, filter: Document, page: u32,
+    ) -> Result<MongoCatalogPage<MongoCollection>> {
         timeout(READ_TIMEOUT, async {
             let mut cursor = client
                 .database(database)

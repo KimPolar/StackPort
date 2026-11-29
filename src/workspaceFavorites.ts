@@ -1,19 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FolderEngine } from "./DatabaseFolderDialog";
 
 export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
 export type PostgresFavorite = { kind: "postgres_object"; profile_id: string; schema_name: string; object_name: string };
+export type NetworkObjectFavorite = { kind: "mysql_object" | "mongodb_object"; profile_id: string; schema_name: string; object_name: string };
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
-  | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite
+  | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
   | { kind: "database_folder"; folder_id: string };
 type Favorite = { scope: FavoriteScope; target: FavoriteTarget };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
   if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
-  return JSON.stringify([target.kind, target.profile_id, target.kind === "postgres_object" ? target.schema_name : "",
+  return JSON.stringify([target.kind, target.profile_id, "schema_name" in target ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }
 
@@ -77,3 +78,23 @@ export function useWorkspaceFavorites(projectId: string, desktop: boolean) {
 }
 
 export type WorkspaceFavorites = ReturnType<typeof useWorkspaceFavorites>;
+
+export function useOpenNetworkFavorite<T>({ target, sessionId, onOpen, onError, onHandled }: {
+  target: NetworkObjectFavorite | null; sessionId: string | undefined;
+  onOpen: (database: string, object: T) => void; onError: (error: string) => void;
+  onHandled: (target: NetworkObjectFavorite) => void;
+}) {
+  const opened = useEffectEvent(onOpen);
+  const failed = useEffectEvent(onError);
+  const handled = useEffectEvent(onHandled);
+  useEffect(() => {
+    if (!target || !sessionId) return;
+    let live = true;
+    const command = target.kind === "mysql_object" ? "resolve_mysql_catalog_object" : "resolve_mongo_catalog_collection";
+    void invoke<T>(command, { id: sessionId, profileId: target.profile_id, database: target.schema_name, name: target.object_name })
+      .then(object => { if (live) opened(target.schema_name, object); })
+      .catch(reason => { if (live) failed(String(reason)); })
+      .finally(() => { if (live) handled(target); });
+    return () => { live = false; };
+  }, [target, sessionId]);
+}
