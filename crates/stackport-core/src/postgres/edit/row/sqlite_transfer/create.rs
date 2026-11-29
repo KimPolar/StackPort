@@ -27,14 +27,15 @@ pub struct SqlitePostgresCreateInput {
     copy_primary_key: bool,
 }
 
-#[derive(Deserialize)]
-struct ColumnInput {
-    source: String,
-    target: String,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ColumnInput {
+    pub(super) source: String,
+    pub(super) target: String,
     data_type: Option<ColumnType>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ColumnType {
     Bigint,

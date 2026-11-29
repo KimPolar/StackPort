@@ -15,6 +15,7 @@ pub use edit::{EditGridChange, EditGridPreview, EditGridResult, EditGridSession}
 pub use edit::{RowChange, RowChangePreview, RowChangeResult, RowChangeSession, RowInsertField, RowPastePreview, RowPasteResult};
 pub use postgres::{PostgresRowChange, PostgresRowChangeOutcome};
 pub use postgres::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview, SqlitePostgresTransferInput, SqlitePostgresTransferPreview};
+pub use postgres::{SqlitePostgresSavedTransfer, SqlitePostgresTransferScope, SqlitePostgresTransferWrite};
 mod network;
 pub use network::{NetworkDiagnostics, NetworkManager};
 mod network_tools;
@@ -185,7 +186,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 52;
+const SCHEMA_VERSION: i64 = 53;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -476,6 +477,7 @@ impl Store {
                 tx.execute_batch(sql_templates::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(ssh_tunnel::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(postgres::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(redis::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mysql::SCHEMA).map_err(db_error)?;
@@ -553,6 +555,7 @@ impl Store {
                 if current < 20 {
                     tx.execute_batch(sql_templates::DIALECT_SCHEMA).map_err(db_error)?;
                 }
+                tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
                 database_folders::migrate(&tx)?;

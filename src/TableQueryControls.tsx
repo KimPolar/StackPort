@@ -49,22 +49,23 @@ function filterDraft(id: number, column: string, condition: Condition): FilterDr
   return base;
 }
 
-export function TableQueryControls({ columns, busy, apply, target, errorId, scope }: {
+export function TableQueryControls({ columns, busy, apply, target, errorId, scope, initialClauses = emptyTableQueryClauses }: {
   columns: string[];
   busy: boolean;
   apply: (query: TableQueryClauses) => void;
   target: TableQueryTarget;
   errorId?: string;
   scope?: { label: string; active: number };
+  initialClauses?: TableQueryClauses;
 }) {
-  const [conjunction, setConjunction] = useState<Conjunction>("all");
-  const [filters, setFilters] = useState<FilterDraft[]>([]);
-  const [sort, setSort] = useState<SortDraft[]>([]);
+  const [conjunction, setConjunction] = useState(initialClauses.conjunction);
+  const [filters, setFilters] = useState(() => initialClauses.filters.map(({ column, condition }, index) => filterDraft(index + 1, column, condition)));
+  const [sort, setSort] = useState(() => initialClauses.sort.map((item, index) => ({ ...item, id: initialClauses.filters.length + index + 1 })));
   const [presets, setPresets] = useState<{ target: TableQueryTarget; clauses: TableQueryClauses; valid: boolean } | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const presetsButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLElement>(null);
-  const id = useRef(0);
+  const id = useRef(initialClauses.filters.length + initialClauses.sort.length);
   const unusedSortColumn = columns.find(column => !sort.some(row => row.column === column));
 
   function addFilter() {

@@ -1,4 +1,5 @@
 pub(in crate::postgres) mod create;
+pub(crate) mod profiles;
 
 use super::{
     paste, Attribute, Client, Plan, PostgresCellChange, PostgresEditInput, Store, Zeroizing,
@@ -32,7 +33,8 @@ pub struct SqlitePostgresTransferInput {
     mapping: Vec<Mapping>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Mapping {
     source: String,
     target: String,

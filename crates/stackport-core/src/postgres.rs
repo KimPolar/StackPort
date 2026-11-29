@@ -30,6 +30,8 @@ pub use edit::{
 };
 pub use edit::row::{PostgresRowChange, PostgresRowChangeOutcome};
 pub use edit::row::sqlite_transfer::{SqlitePostgresTransferInput, SqlitePostgresTransferPreview};
+pub use edit::row::sqlite_transfer::profiles::{SqlitePostgresSavedTransfer, SqlitePostgresTransferScope, SqlitePostgresTransferWrite};
+pub(crate) use edit::row::sqlite_transfer::profiles::SCHEMA as TRANSFER_PROFILE_SCHEMA;
 pub use edit::row::sqlite_transfer::create::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview};
 pub use edit::grid::{PostgresGridEditChange, PostgresGridEditOutcome, PostgresGridEditPreview, PostgresGridEditSession};
 pub use export::PostgresExportOptions;

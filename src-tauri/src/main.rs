@@ -3200,6 +3200,22 @@ async fn delete_sql_parameter_set(store: State<'_, Store>, scope: SqlParameterSe
 }
 
 #[tauri::command]
+async fn list_sqlite_postgres_transfers(store: State<'_, Store>, scope: stackport_core::SqlitePostgresTransferScope)
+    -> Result<Vec<stackport_core::SqlitePostgresSavedTransfer>, String>
+{
+    let store = store.inner().clone();
+    worker(move || store.list_sqlite_postgres_transfers(&scope)).await
+}
+
+#[tauri::command]
+async fn write_sqlite_postgres_transfer(store: State<'_, Store>, scope: stackport_core::SqlitePostgresTransferScope,
+    write: stackport_core::SqlitePostgresTransferWrite) -> Result<Option<stackport_core::SqlitePostgresSavedTransfer>, String>
+{
+    let store = store.inner().clone();
+    worker(move || store.write_sqlite_postgres_transfer(&scope, write)).await
+}
+
+#[tauri::command]
 async fn list_table_query_presets(store: State<'_, Store>, target: TableQueryTarget) -> Result<Vec<TableQueryPreset>, String> {
     let store = store.inner().clone();
     worker(move || store.list_table_query_presets(&target)).await
@@ -3807,6 +3823,8 @@ fn main() {
             cancel_postgres_row_change,
             preview_postgres_row_paste,
             preview_sqlite_postgres_transfer,
+            list_sqlite_postgres_transfers,
+            write_sqlite_postgres_transfer,
             preview_sqlite_postgres_create_transfer,
             apply_postgres_row_paste,
             execute_postgres_sql,

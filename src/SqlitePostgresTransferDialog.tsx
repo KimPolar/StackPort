@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { TableQueryControls, emptyTableQueryClauses } from "./TableQueryControls";
+import { TableQueryControls, emptyTableQueryClauses, type TableQueryClauses } from "./TableQueryControls";
 import type { Cell } from "./sqlResults";
 import "./schemaComparison.css";
 
 export type SqlitePostgresTarget = {
-  id: string; profileName: string; location: string; environment: string;
+  id: string; profileName: string; location: string; environment: string; profileScope: TransferScope;
 } & ({ object: number; table: string; tableName: string } | { schemaId: number; schema: string });
 export type SqlitePostgresTransferResult = { rows: number; audit_warning: string | null; createdTable?: string };
+export type TransferScope = { profile_id: string; revision: number; schema: string };
+type TransferDestination =
+  | { mode: "existing"; table: string; mapping: { source: string; target: string }[] }
+  | { mode: "create"; table: string; columns: { source: string; target: string; data_type: string | null }[]; copy_primary_key: boolean };
+type TransferSettings = { profile_id: string; object: string; scope: TableQueryClauses; destination: TransferDestination; conflict: "abort" };
+export type SavedTransfer = { id: string; revision: number; name: string; source_current: boolean; settings: TransferSettings };
 type Profile = { id: string; name: string; project_name: string; environment: string };
 type Object = { name: string; kind: "table" | "view" };
 type SourceColumn = { name: string; declared_type: string; hidden: number; primary_key_position: number };
@@ -29,8 +35,66 @@ const types = [
   ["boolean", "boolean"], ["date", "date"], ["json", "json"], ["uuid", "uuid"],
 ];
 
-export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onClose, onApplied, onUnknown }: {
-  target: SqlitePostgresTarget; unavailable: string; onBusy: (busy: boolean) => void; onClose: () => void;
+export function SqlitePostgresTransfersDialog({ scope, unavailable, onOpen, onClose }: {
+  scope: TransferScope; unavailable: string; onOpen: (profile: SavedTransfer) => Promise<void>; onClose: () => void;
+}) {
+  const [saved, setSaved] = useState<SavedTransfer[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const working = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    void invoke<SavedTransfer[]>("list_sqlite_postgres_transfers", { scope })
+      .then(items => { if (live) setSaved(items); })
+      .catch(reason => { if (live) { setError(String(reason)); setSaved([]); } });
+    return () => { live = false; };
+  }, [scope, refresh]);
+
+  async function act(item: SavedTransfer, remove: boolean) {
+    if (working.current || unavailable) return;
+    working.current = true; setBusy(true); setError("");
+    try {
+      if (remove) {
+        await invoke("write_sqlite_postgres_transfer", { scope, write: { kind: "delete", id: item.id, revision: item.revision } });
+        setDeleting(null); setSaved(current => current?.filter(value => value.id !== item.id) ?? []);
+      } else await onOpen(item);
+    } catch (reason) {
+      setError(String(reason)); setDeleting(null);
+      if (remove) setRefresh(value => value + 1);
+    } finally { working.current = false; setBusy(false); }
+  }
+
+  return <Dialog title="저장된 SQLite 전송" busy={busy} onClose={onClose} className="schema-comparison-dialog">
+    <div className="schema-compare-body data-compare-body">
+      <p className="form-note">PostgreSQL 대상 스키마 <strong>{scope.schema}</strong></p>
+      {(unavailable || error) && <p className="form-error" role="alert">{unavailable || error}</p>}
+      {saved === null && <p className="form-note" role="status">전송 프로필을 불러오는 중…</p>}
+      {saved?.length === 0 && !error && <p className="form-note">SQLite 전송 창에서 전송 프로필을 저장하세요.</p>}
+      {saved?.map(item => <section key={item.id} className="schema-compare-details" aria-label={item.name}>
+        <strong>{item.name}</strong>
+        <p className="form-note">{item.settings.object || "(빈 이름)"} → {item.settings.destination.table} · {item.settings.destination.mode === "create" ? "새 테이블 생성" : "기존 테이블에 추가"}</p>
+        {!item.source_current && <p className="form-note">SQLite 원본 연결이 변경되었거나 보관되었습니다.</p>}
+        <div className="dialog-actions">
+          {deleting === item.id ? <>
+            <span>이 전송 프로필을 삭제하시겠습니까?</span>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setDeleting(null)}>취소</button>
+            <button type="button" className="danger" disabled={busy || Boolean(unavailable)} onClick={() => void act(item, true)}>프로필 삭제 확인</button>
+          </> : <>
+            <button type="button" className="secondary" disabled={busy || Boolean(unavailable)} onClick={() => setDeleting(item.id)}>프로필 삭제</button>
+            <button type="button" className="primary" disabled={busy || Boolean(unavailable) || !item.source_current}
+              onClick={() => void act(item, false)}>설정 열기</button>
+          </>}
+        </div>
+      </section>)}
+    </div>
+  </Dialog>;
+}
+
+export function SqlitePostgresTransferDialog({ target, initialProfile, unavailable, onBusy, onClose, onApplied, onUnknown }: {
+  target: SqlitePostgresTarget; initialProfile?: SavedTransfer; unavailable: string; onBusy: (busy: boolean) => void; onClose: () => void;
   onApplied: (result: SqlitePostgresTransferResult) => void; onUnknown: () => void;
 }) {
   const { id } = target;
@@ -49,6 +113,12 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
   const [newColumns, setNewColumns] = useState<NewColumn[]>([]);
   const [copyKey, setCopyKey] = useState(false);
   const [scope, setScope] = useState(emptyTableQueryClauses);
+  const [scopeVersion, setScopeVersion] = useState(0);
+  const [restoreError, setRestoreError] = useState("");
+  const [saved, setSaved] = useState(initialProfile);
+  const [profileName, setProfileName] = useState(initialProfile?.name ?? "");
+  const [saveOpen, setSaveOpen] = useState(Boolean(initialProfile));
+  const [saveNotice, setSaveNotice] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const [opening, setOpening] = useState(true);
@@ -61,6 +131,7 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
   const locked = useRef(false);
   const liveDialog = useRef(false);
   const createToken = useRef<string | null>(null);
+  const restore = useRef(initialProfile?.settings);
   const needsProd = target.environment === "PROD";
 
   useEffect(() => {
@@ -76,7 +147,9 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
       if (!live) return;
       setSession(value);
       setProfiles(available);
-      setProfileId(available[0]?.id ?? "");
+      const wanted = restore.current?.profile_id;
+      setProfileId(wanted ? available.find(item => item.id === wanted)?.id ?? "" : available[0]?.id ?? "");
+      if (wanted && !available.some(item => item.id === wanted)) setRestoreError("저장한 SQLite 연결을 열 수 없습니다. 원본 연결을 다시 선택하세요.");
     }).catch(reason => { if (live) setError(String(reason)); }).finally(() => { if (live) setOpening(false); });
     return () => {
       live = false;
@@ -93,7 +166,12 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
     void invoke<Object[]>("list_objects", { profileId }).then(values => {
       if (!live) return;
       setObjects(values);
-      setSource(values.find(item => item.name === tableName)?.name ?? values[0]?.name ?? null);
+      if (restore.current?.profile_id === profileId) {
+        const wanted = restore.current.object;
+        const match = values.find(item => item.name === wanted);
+        setSource(match?.name ?? null);
+        if (!match) setRestoreError("저장한 SQLite 테이블 또는 뷰가 없습니다. 원본 객체를 다시 선택하세요.");
+      } else setSource(values.find(item => item.name === tableName)?.name ?? values[0]?.name ?? null);
     }).catch(reason => { if (live) setError(String(reason)); }).finally(() => { if (live) setLoadingObjects(false); });
     return () => { live = false; };
   }, [profileId, tableName]);
@@ -107,6 +185,31 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
       const readable = info.columns.filter(column => column.hidden !== 1);
       setColumns(readable);
       const names = new Set(readable.map(column => column.name));
+      const settings = restore.current;
+      restore.current = undefined;
+      if (settings) {
+        setScope(settings.scope);
+        const destination = settings.destination;
+        const badFilter = [...settings.scope.filters, ...settings.scope.sort].some(item => !names.has(item.column));
+        let changed = badFilter;
+        if (destination.mode === "create") {
+          const mapped = new Set(destination.columns.map(column => column.source));
+          changed ||= destination.columns.some(column => !names.has(column.source)) || destination.copy_primary_key && !readable.some(column => column.primary_key_position > 0);
+          setNewTable(destination.table);
+          setNewColumns([
+            ...destination.columns.filter(column => names.has(column.source)).map(column => ({ ...column, dataType: column.data_type ?? "", selected: true })),
+            ...readable.filter(column => !mapped.has(column.name)).map(column => ({ source: column.name, target: column.name, dataType: "", selected: false })),
+          ]);
+          setCopyKey(destination.copy_primary_key);
+        } else if (session) {
+          const targets = new Set(session.columns.filter(column => column.editable).map(column => column.name));
+          const choices = new Map(destination.mapping.filter(field => names.has(field.source)).map(field => [field.target, field.source]));
+          changed ||= destination.mapping.some(field => !names.has(field.source) || !targets.has(field.target));
+          setMapping(session.columns.map(column => column.editable ? choices.get(column.name) ?? null : null));
+        }
+        if (changed) setRestoreError("저장한 매핑 또는 필터의 열을 사용할 수 없습니다. 현재 열을 기준으로 설정을 다시 시작하세요.");
+        return;
+      }
       if (creating) {
         setNewTable(source);
         setNewColumns(readable.map(column => ({ source: column.name, target: column.name, dataType: "", selected: true })));
@@ -119,7 +222,7 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
   }, [profileId, source, session, creating]);
 
   function invalidate() {
-    setPreview(null); setError(""); setConfirmed(false); setProduction("");
+    setPreview(null); setError(""); setSaveNotice(""); setConfirmed(false); setProduction("");
     if (createToken.current) {
       void invoke("cancel_postgres_row_change", { id, token: createToken.current }).catch(() => {});
       createToken.current = null;
@@ -127,21 +230,55 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
   }
 
   function changeSource(value: string | null) {
-    invalidate(); setColumns([]); setMapping([]); setNewColumns([]); setScope(emptyTableQueryClauses); setSource(value);
+    if (value === source && source !== null) return;
+    restore.current = undefined;
+    setRestoreError(""); invalidate(); setColumns([]); setMapping([]); setNewColumns([]); setScope(emptyTableQueryClauses); setSource(value);
+  }
+
+  function resetRestoredFields() {
+    if (source === null) return;
+    const names = new Set(columns.map(column => column.name));
+    setMapping(session?.columns.map(column => column.editable && names.has(column.name) ? column.name : null) ?? []);
+    setNewColumns(columns.map(column => ({ source: column.name, target: column.name, dataType: "", selected: true })));
+    setCopyKey(columns.some(column => column.primary_key_position > 0));
+    setScope(emptyTableQueryClauses); setScopeVersion(value => value + 1); setRestoreError(""); invalidate();
+  }
+
+  function settings(): TransferSettings | null {
+    if (source === null || restoreError) return null;
+    const destination: TransferDestination = creating
+      ? { mode: "create", table: newTable, copy_primary_key: copyKey, columns: selected.map(column => ({
+          source: column.source, target: column.target, data_type: column.dataType || null,
+        })) }
+      : { mode: "existing", table: tableName ?? "", mapping: session?.columns.flatMap((column, index) =>
+          mapping[index] == null ? [] : [{ source: mapping[index], target: column.name }]) ?? [] };
+    return { profile_id: profileId, object: source, scope, destination, conflict: "abort" };
+  }
+
+  async function saveProfile(replace: boolean) {
+    const input = settings();
+    if (locked.current || unavailable || !input || !mapped || !profileName.trim()) return;
+    locked.current = true; setBusy(true); setSaveNotice(""); setError("");
+    try {
+      const result = await invoke<SavedTransfer>("write_sqlite_postgres_transfer", { scope: target.profileScope,
+        write: { kind: "save", name: profileName, settings: input, existing: replace && saved ? { id: saved.id, revision: saved.revision } : null } });
+      setSaved(result); setProfileName(result.name); setSaveNotice("전송 프로필을 저장했습니다.");
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusy(false); locked.current = false; }
   }
 
   async function review() {
-    if (locked.current || unavailable || source === null || !creating && (!session || reviewFailed)) return;
+    const input = settings();
+    if (locked.current || unavailable || !input || !creating && (!session || reviewFailed)) return;
     locked.current = true;
     invalidate(); setReviewFailed(false); setBusy(true);
     try {
-      const common = { profile_id: profileId, object: source, scope };
-      if (creating) {
+      const { destination } = input;
+      const common = { profile_id: input.profile_id, object: input.object, scope: input.scope };
+      if (destination.mode === "create") {
         const response = await invoke<Preview>("preview_sqlite_postgres_create_transfer", {
-          id, input: { ...common, schema: targetSchema, table: newTable, copy_primary_key: copyKey,
-            columns: newColumns.filter(column => column.selected).map(column => ({
-              source: column.source, target: column.target, data_type: column.dataType || null,
-            })) },
+          id, input: { ...common, schema: targetSchema, table: destination.table,
+            copy_primary_key: destination.copy_primary_key, columns: destination.columns },
         });
         if (!liveDialog.current && response.token) {
           void invoke("cancel_postgres_row_change", { id, token: response.token }).catch(() => {});
@@ -150,9 +287,8 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
         createToken.current = response.token ?? null;
         setPreview(response);
       } else if (session) {
-        const fields = mapping.flatMap((name, index) => name === null ? [] : [{ source: name, target: session.columns[index].name }]);
         setPreview(await invoke<Preview>("preview_sqlite_postgres_transfer", {
-          id, token: session.token, input: { ...common, mapping: fields },
+          id, token: session.token, input: { ...common, mapping: destination.mapping },
         }));
       }
     } catch (reason) { setError(String(reason)); }
@@ -190,6 +326,8 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
       <p className="form-note">PostgreSQL 대상 <strong>{target.profileName} · {target.environment} · {destination}</strong> · {target.location}</p>
       {unavailable && <p className="form-error" role="alert">{unavailable}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
+      {restoreError && <div className="form-error" role="alert">{restoreError} {source !== null && !!columns.length &&
+        <button className="secondary small" type="button" onClick={resetRestoredFields}>현재 열로 다시 매핑</button>}</div>}
       {reviewFailed && <p className="form-note">{creating ? "다시 전송하려면 새 미리보기를 확인하세요." : "다시 전송하려면 이 창을 닫고 전송을 새로 시작하세요."}</p>}
       {(loading || busy) && <p role="status" className="form-note">{loading ? "연결과 열을 불러오는 중…" : "전송 작업을 확인하고 있습니다…"}</p>}
       {!loading && !profiles.length && !error && <p className="form-note">프로젝트에 SQLite 연결을 등록하세요.</p>}
@@ -197,16 +335,17 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
         <label className="field">SQLite 원본 연결<select value={profileId} disabled={busy || loading} onChange={event => {
           setObjects([]); changeSource(null); setProfileId(event.target.value);
         }}>
+          {!profileId && <option value="">원본 연결 선택</option>}
           {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.project_name} / {profile.name} · {profile.environment}</option>)}
         </select></label>
         <label className="field">SQLite 테이블 또는 뷰<select value={source === null ? "" : String(objects.findIndex(item => item.name === source))}
-          disabled={busy || loading || !objects.length} onChange={event => changeSource(objects[Number(event.target.value)]?.name ?? null)}>
-          {!objects.length && <option value="">선택할 객체 없음</option>}
+          disabled={busy || loading || !objects.length} onChange={event => changeSource(event.target.value === "" ? null : objects[Number(event.target.value)]?.name ?? null)}>
+          {source === null && <option value="">{objects.length ? "원본 객체 선택" : "선택할 객체 없음"}</option>}
           {objects.map((item, index) => <option key={item.name} value={index}>{item.name || "(빈 이름)"}{item.kind === "view" ? " · 뷰" : ""}</option>)}
         </select></label>
       </div>}
       {(session || creating) && source !== null && !!columns.length && <>
-        <TableQueryControls key={JSON.stringify([profileId, source])} columns={columns.map(column => column.name)}
+        <TableQueryControls key={JSON.stringify([profileId, source, scopeVersion])} columns={columns.map(column => column.name)} initialClauses={scope}
           busy={busy || loading} target={{ engine: "sqlite", profile_id: profileId, object: source }}
           scope={{ label: "SQLite 행 범위", active: scope.filters.length }} apply={value => { invalidate(); setScope(value); }} />
         {creating && <>
@@ -254,8 +393,22 @@ export function SqlitePostgresTransferDialog({ target, unavailable, onBusy, onCl
           </table>
         </div>}
         <div className="dialog-actions">
-          <button className="primary" type="button" disabled={Boolean(unavailable) || loading || busy || !mapped || reviewFailed && !creating} onClick={() => void review()}>전송 미리보기</button>
+          {!saveOpen && <button className="secondary" type="button" disabled={Boolean(unavailable) || loading || busy || !mapped || Boolean(restoreError)}
+            onClick={() => setSaveOpen(true)}>전송 프로필 저장</button>}
+          <button className="primary" type="button" disabled={Boolean(unavailable) || loading || busy || !mapped || Boolean(restoreError) || reviewFailed && !creating} onClick={() => void review()}>전송 미리보기</button>
         </div>
+        {saveOpen && <section className="schema-compare-details" aria-label="전송 프로필">
+          <p className="form-note">충돌이 발생하면 전체 전송을 취소합니다.</p>
+          <label className="field">전송 프로필 이름<input value={profileName} maxLength={128} disabled={busy}
+            onChange={event => { setProfileName(event.target.value); setSaveNotice(""); }} /></label>
+          <div className="dialog-actions">
+            {saved && <button type="button" className="secondary" disabled={Boolean(unavailable) || loading || busy || !mapped || Boolean(restoreError) || !profileName.trim()}
+              onClick={() => void saveProfile(true)}>프로필 업데이트</button>}
+            <button type="button" className="secondary" disabled={Boolean(unavailable) || loading || busy || !mapped || Boolean(restoreError) || !profileName.trim() || profileName.trim() === saved?.name}
+              onClick={() => void saveProfile(false)}>{saved ? "새 프로필로 저장" : "프로필 저장"}</button>
+          </div>
+          {saveNotice && <p className="form-note" role="status">{saveNotice}</p>}
+        </section>}
       </>}
       {preview && <section className="data-compare-results" aria-label="전송 미리보기 결과">
         <p role="status">{preview.row_count.toLocaleString("ko-KR")}행 · {preview.mapping.length}개 열 · 문제 {preview.issue_count.toLocaleString("ko-KR")}건</p>

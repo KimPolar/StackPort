@@ -20,7 +20,7 @@ import { gridGeometry, postgresPinLimit, postgresProjection, useGridLayout } fro
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
 import { RowChangeDialog, RowChangeFields, type RowChangeRequest, type RowChangeResult } from "./RowChangeDialog";
 import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./GridPasteDialog";
-import type { SqlitePostgresTarget, SqlitePostgresTransferResult } from "./SqlitePostgresTransferDialog";
+import type { SavedTransfer, SqlitePostgresTarget, SqlitePostgresTransferResult, TransferScope } from "./SqlitePostgresTransferDialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, selectionColumnWidth, useGridRowSelection } from "./GridRowSelection";
 import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValuePresentation";
 import { PostgresPager as Pager } from "./PostgresPager";
@@ -64,6 +64,7 @@ const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const number = new Intl.NumberFormat("ko-KR");
 const PostgresSchemaDiagramDialog = lazy(async () => ({ default: (await import("./PostgresSchemaDiagramDialog")).PostgresSchemaDiagramDialog }));
 const SqlitePostgresTransferDialog = lazy(async () => ({ default: (await import("./SqlitePostgresTransferDialog")).SqlitePostgresTransferDialog }));
+const SqlitePostgresTransfersDialog = lazy(async () => ({ default: (await import("./SqlitePostgresTransferDialog")).SqlitePostgresTransfersDialog }));
 
 function filterBindings(query: TableQueryClauses, types: number[]): PostgresBindings | undefined {
   if (!types.length) return undefined;
@@ -362,7 +363,8 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
   const [rowReport, setRowReport] = useState<RowChangeResult | null>(null);
   const [paste, setPaste] = useState<{ request: GridPasteRequest; trigger: HTMLButtonElement } | null>(null);
   const [pasteReport, setPasteReport] = useState<GridPasteResult | (SqlitePostgresTransferResult & { source: "transfer" }) | null>(null);
-  const [transfer, setTransfer] = useState<{ target: SqlitePostgresTarget; trigger: HTMLButtonElement } | null>(null);
+  const [transfer, setTransfer] = useState<{ target: SqlitePostgresTarget; trigger: HTMLButtonElement; saved?: SavedTransfer } | null>(null);
+  const [transferProfiles, setTransferProfiles] = useState<{ scope: TransferScope; schemaId: number; trigger: HTMLButtonElement } | null>(null);
   const [value, setValue] = useState<{ target: PostgresValueTarget; title: string; format: PostgresValueFormat | null; trigger: HTMLButtonElement } | null>(null);
   const [editNotice, setEditNotice] = useState("");
   const dataPanel = useRef<HTMLElement>(null);
@@ -541,12 +543,32 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
     const destination = create
       ? schema && { schemaId: schema.id, schema: schema.name }
       : object && result && { object: object.id, table: result.schema + "." + result.name, tableName: result.name };
-    if (!destination) return;
+    const schemaName = create ? schema?.name : result?.schema;
+    if (!destination || schemaName === undefined) return;
+    showTransfer(trigger, destination, schemaName);
+  }
+
+  function showTransfer(trigger: HTMLButtonElement, destination: { schemaId: number; schema: string } | { object: number; table: string; tableName: string }, schemaName: string, saved?: SavedTransfer) {
     const settings = profile.settings;
     setPasteReport(null); setRowReport(null); setEditNotice("");
-    setTransfer({ trigger, target: { ...destination, id,
+    setTransfer({ trigger, saved, target: { ...destination, id, profileScope: { profile_id: profile.id, revision: profile.revision, schema: schemaName },
       profileName: settings.name, environment: settings.environment,
       location: settings.username + "@" + endpoint(settings.host, settings.port) + "/" + settings.database } });
+  }
+
+  async function openSavedTransfer(saved: SavedTransfer) {
+    if (!transferProfiles || unavailable) return;
+    const { scope, schemaId, trigger } = transferProfiles;
+    const destination = saved.settings.destination;
+    if (destination.mode === "create") {
+      showTransfer(trigger, { schemaId, schema: scope.schema }, scope.schema, saved);
+    } else {
+      const hit = await invoke<PostgresDiagramTable>("resolve_postgres_catalog_object", { id, profileId: profile.id, schema: scope.schema, name: destination.table });
+      if (hit.kind !== "table" && hit.kind !== "partitioned") throw "저장한 전송 대상이 일반 테이블이 아닙니다.";
+      openObjectData(hit);
+      showTransfer(trigger, { object: hit.id, table: hit.schema + "." + hit.name, tableName: hit.name }, hit.schema, saved);
+    }
+    setTransferProfiles(null);
   }
 
   function closeTransfer(report?: SqlitePostgresTransferResult) {
@@ -597,6 +619,8 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
           onClick={() => onBackup({ selection: { kind: "schema", schema: schema.id }, label: `스키마 ${quoteIdentifier(schema.name)}` })}>스키마 백업</button>
         {gridEdit && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(unavailable)}
           onClick={event => openTransfer(event.currentTarget, true)}>SQLite에서 테이블 만들기</button>}
+        {gridEdit && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(unavailable)}
+          onClick={event => setTransferProfiles({ scope: { profile_id: profile.id, revision: profile.revision, schema: schema.name }, schemaId: schema.id, trigger: event.currentTarget })}>저장된 SQLite 전송</button>}
         {objects.error && <p className="error-banner" role="alert">{objects.error}</p>}
         {objects.loading && <p className="result-empty" role="status">객체 목록을 읽는 중…</p>}
         {objects.data && <>
@@ -782,8 +806,12 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       {paste && <GridPasteDialog request={paste.request} unavailable={unavailable} onClose={() => closeRowPaste()}
         onApplied={closeRowPaste} onUnknown={onEditUnknown} onBusy={onFileBusy} onExitGuard={onEditExitGuard} />}
       {transfer && <Suspense fallback={null}>
-        <SqlitePostgresTransferDialog target={transfer.target} unavailable={unavailable} onBusy={onFileBusy}
+        <SqlitePostgresTransferDialog target={transfer.target} initialProfile={transfer.saved} unavailable={unavailable} onBusy={onFileBusy}
           onClose={() => closeTransfer()} onApplied={closeTransfer} onUnknown={onEditUnknown} />
+      </Suspense>}
+      {transferProfiles && <Suspense fallback={null}>
+        <SqlitePostgresTransfersDialog scope={transferProfiles.scope} unavailable={unavailable} onOpen={openSavedTransfer}
+          onClose={() => { const { trigger } = transferProfiles; setTransferProfiles(null); requestAnimationFrame(() => trigger.focus()); }} />
       </Suspense>}
   </>;
 }

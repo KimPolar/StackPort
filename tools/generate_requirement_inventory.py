@@ -167,7 +167,8 @@ PARTIAL = {
     "SP-MG-006": "SQLite·PostgreSQL 기존 테이블에 추가, 한 트랜잭션의 커밋·제약 오류 시 전체 롤백, MongoDB 기존 컬렉션에 추가와 복제 세트의 전체 롤백, 독립 서버에서 첫 오류까지의 성공 건수 확인",
     "SP-MG-007": "인코딩, 구분 텍스트 따옴표·열 수, JSON 문법·중복 속성, XML DTD·처리 지시문·반복 필드, DB 타입·제약 위반 메시지 표시, MongoDB 중복 키·유효성 검사 오류 문서 위치 표시",
     "SP-MG-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake·MongoDB CSV·JSON 내보내기 스트리밍과 진행 건수, 중단·시간 제한, 완료 파일만 저장, PostgreSQL 스크립트 실행 중 JSON으로 행 기록 및 취소 시 임시 파일 정리. Snowflake 실제 계정 검증 대기",
-    "SP-MG-009": "등록된 SQLite 일반 테이블·뷰에서 PostgreSQL 기존·새 테이블로 검토한 값을 한 트랜잭션에 추가하고 반환 데이터 검증",
+    "SP-MG-009": "등록된 SQLite 일반 테이블·뷰에서 PostgreSQL 기존·새 테이블로 검토한 값을 한 트랜잭션에 추가하고 반환 데이터 검증, 이름을 지정한 전송 프로필 저장과 복원",
+    "SP-MG-025": "SQLite → PostgreSQL 연결·매핑·필터·전체 취소 충돌 정책·대상 테이블 설정 저장, 현재 구조로 다시 검토하는 수동 실행",
     "SP-MG-010": "SQLite 저장 타입으로 PostgreSQL 새 열 타입을 제안하고 정수 범위·실수 정확도·소수 반올림·문자열 길이·UTF-8·NULL 검증, 기존 대상 ID·시퀀스는 서버 기본값 사용",
     "SP-MG-011": "SQLite 전체 테이블·뷰 또는 조건부 행, 선택 열 및 대상 이름 매핑으로 PostgreSQL에 추가",
     "SP-MG-012": "SQLite 원본의 선택 열·타입·NOT NULL·선택 기본 키로 PostgreSQL 생성 SQL과 수동 이전용 원본 DDL을 표시하고 테이블 생성·삽입·검증을 한 트랜잭션에 실행",
@@ -308,6 +309,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/sqlite_data_sync.rs; crates/stackport-core/src/sqlite_data_sync/snapshot.rs; crates/stackport-core/src/sqlite_data_sync/plan.rs; crates/stackport-core/src/sqlite_data_sync/transaction.rs; crates/stackport-core/tests/sqlite_data_sync.rs; src/SqliteDataComparisonDialog.tsx; src-tauri/src/main.rs; tests/sqlite-data-sync-smoke.cjs"
             elif requirement_id in {"SP-MG-009", "SP-MG-010", "SP-MG-011", "SP-MG-012", "SP-AT-012"}:
                 evidence = "crates/stackport-core/src/postgres/edit/row/sqlite_transfer.rs; crates/stackport-core/src/postgres/edit/row/sqlite_transfer/create.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src/SqlitePostgresTransferDialog.tsx; src/PostgresWorkspace.tsx; src-tauri/src/main.rs; tests/sqlite-postgres-transfer-smoke.cjs; tests/sqlite-postgres-create-transfer-smoke.cjs"
+                if requirement_id == "SP-MG-009":
+                    evidence += "; crates/stackport-core/src/postgres/edit/row/sqlite_transfer/profiles.rs"
+            elif requirement_id == "SP-MG-025":
+                evidence = "crates/stackport-core/src/postgres/edit/row/sqlite_transfer/profiles.rs; src/SqlitePostgresTransferDialog.tsx; src/PostgresWorkspace.tsx; crates/stackport-core/tests/migration.rs; tests/sqlite-postgres-transfer-smoke.cjs; tests/sqlite-postgres-create-transfer-smoke.cjs"
             elif requirement_id in {"SP-MD-016", "SP-MD-020", "SP-MG-024"}:
                 evidence = "crates/stackport-core/src/schema_document.rs; crates/stackport-core/tests/schema.rs; src/SchemaDocumentDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
             elif requirement_id in {"SP-MG-001", "SP-MG-004", "SP-MG-006", "SP-MG-007", "SP-MG-026"}:

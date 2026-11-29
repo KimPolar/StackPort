@@ -175,11 +175,15 @@ impl TableQuery {
 
 impl TableQueryClauses {
     pub(crate) fn validate_preset(&self, sqlite: bool) -> Result<()> {
-        let mut seen = HashSet::new();
-        self.validate_count()?;
         if self.filters.is_empty() && self.sort.is_empty() {
             return Err("저장할 필터 또는 정렬을 추가하세요.".into());
         }
+        self.validate_saved(sqlite)
+    }
+
+    pub(crate) fn validate_saved(&self, sqlite: bool) -> Result<()> {
+        let mut seen = HashSet::new();
+        self.validate_count()?;
         let validate = |value: &FilterValue| -> Result<()> {
             bounded_filter_text(value.text())?;
             if sqlite {

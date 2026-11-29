@@ -3,7 +3,24 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 52;
+const CURRENT_WORKSPACE_VERSION: i64 = 53;
+
+#[test]
+fn v52_workspaces_keep_projects_when_adding_saved_transfers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("기존 전송 프로젝트").unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE postgres_sqlite_transfer_profiles; PRAGMA user_version=52;").unwrap();
+    drop(db);
+
+    let migrated = Store::open_existing(&path).unwrap();
+    assert_eq!(migrated.list_projects().unwrap()[0].id, project.id);
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM postgres_sqlite_transfer_profiles", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+}
 
 #[test]
 fn v50_workspaces_keep_local_batches_private_when_adding_http_batches() {
