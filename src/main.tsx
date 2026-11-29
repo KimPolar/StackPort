@@ -36,7 +36,7 @@ import {
 } from "./SqlTabs";
 import { ResultExportDialog, type ExportReport, type ExportSource } from "./ResultExportDialog";
 import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
-import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
+import type { WorkspaceCommand } from "./CommandPalette";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
 import { CodeTextarea } from "./CodeTextarea";
@@ -73,7 +73,7 @@ import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
-import { useWorkspaceFavorites, type FavoriteScope, type PostgresFavorite } from "./workspaceFavorites";
+import { useWorkspaceFavorites, workspaceTargetCommandId, type FavoriteScope, type PostgresFavorite } from "./workspaceFavorites";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
@@ -1504,42 +1504,42 @@ function App() {
       Icon: FolderOpen, run: () => setProjectId(item.id),
     });
     for (const item of profiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `sqlite:${item.id}`, title: item.name, group: "SQLite 연결", detail: item.environment,
+      id: workspaceTargetCommandId({ kind: "sqlite", profile_id: item.id }), title: item.name, group: "SQLite 연결", detail: item.environment,
       Icon: Database, run: () => selectSqliteProfile(item.id),
     });
     for (const item of postgresProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `postgres:${item.id}`, title: item.settings.name, group: "PostgreSQL 연결", detail: item.settings.environment,
+      id: workspaceTargetCommandId({ kind: "postgres", profile_id: item.id }), title: item.settings.name, group: "PostgreSQL 연결", detail: item.settings.environment,
       Icon: Database, run: () => selectPostgresProfile(item.id),
     });
     for (const item of redisProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `redis:${item.id}`, title: item.settings.name, group: "Redis 연결", detail: `DB ${item.settings.database} · ${item.settings.environment}`,
+      id: workspaceTargetCommandId({ kind: "redis", profile_id: item.id }), title: item.settings.name, group: "Redis 연결", detail: `DB ${item.settings.database} · ${item.settings.environment}`,
       Icon: Database, run: () => selectRedisProfile(item.id),
     });
     for (const item of mysqlProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `mysql:${item.id}`, title: item.settings.name, group: "MySQL 계열 연결", detail: `${item.settings.host} · ${item.settings.environment}`,
+      id: workspaceTargetCommandId({ kind: "mysql", profile_id: item.id }), title: item.settings.name, group: "MySQL 계열 연결", detail: `${item.settings.host} · ${item.settings.environment}`,
       Icon: Database, run: () => selectMysqlProfile(item.id),
     });
     for (const item of mongoProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `mongo:${item.id}`, title: item.settings.name, group: "MongoDB 연결", detail: `${mongoAddress(item.settings.uri)} · ${item.settings.environment}`,
+      id: workspaceTargetCommandId({ kind: "mongodb", profile_id: item.id }), title: item.settings.name, group: "MongoDB 연결", detail: `${mongoAddress(item.settings.uri)} · ${item.settings.environment}`,
       Icon: Database, run: () => selectMongoProfile(item.id),
     });
     for (const item of sqlServerProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `sql-server:${item.id}`, title: item.settings.name, group: "SQL Server 연결",
+      id: workspaceTargetCommandId({ kind: "sql_server", profile_id: item.id }), title: item.settings.name, group: "SQL Server 연결",
       detail: `${networkAddressText(item.settings)} / ${item.settings.database} · ${item.settings.environment}`,
       Icon: Database, run: () => selectSqlServerProfile(item.id),
     });
     for (const item of oracleProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `oracle:${item.id}`, title: item.settings.name, group: "Oracle Database 연결",
+      id: workspaceTargetCommandId({ kind: "oracle", profile_id: item.id }), title: item.settings.name, group: "Oracle Database 연결",
       detail: `${networkAddressText(item.settings)} / ${item.settings.service} · ${item.settings.environment}`,
       Icon: Database, run: () => selectOracleProfile(item.id),
     });
     for (const item of snowflakeProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `snowflake:${item.id}`, title: item.settings.name, group: "Snowflake 연결",
+      id: workspaceTargetCommandId({ kind: "snowflake", profile_id: item.id }), title: item.settings.name, group: "Snowflake 연결",
       detail: `${item.settings.host} / ${item.settings.database} · ${item.settings.environment}`,
       Icon: Database, run: () => selectSnowflakeProfile(item.id),
     });
     for (const item of sshProfiles.filter(item => item.project_id === projectId)) commands.push({
-      id: `ssh:${item.id}`, title: item.name, group: "SSH 연결", detail: item.environment,
+      id: workspaceTargetCommandId({ kind: "ssh", profile_id: item.id }), title: item.name, group: "SSH 연결", detail: item.environment,
       Icon: TerminalSquare, run: () => openSavedSsh(item),
     });
     if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:sql-history", title: "최근 SQL", group: "작업",
@@ -1557,7 +1557,7 @@ function App() {
       keywords: "data compare sync diff 행 동기화", Icon: ArrowLeftRight, run: () => setDataComparisonSource(profile.id) });
     if (profile?.project_id === projectId && !loading) {
       for (const item of objects) commands.push({
-        id: `object:${profile.id}:${item.name}`, title: item.name, group: item.kind === "view" ? "뷰" : "테이블",
+        id: workspaceTargetCommandId({ kind: "sqlite_object", profile_id: profile.id, object_name: item.name }), title: item.name, group: item.kind === "view" ? "뷰" : "테이블",
         detail: profile.name, keywords: `sqlite ${item.kind}`, Icon: Table2, run: () => openObject(item),
       });
     }
@@ -2097,6 +2097,8 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope}
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
+          onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
           onDatabaseExchange={setDatabaseExchange}
           sqlite={{ profiles, loadedId: profileId, active: sqliteWorkspace, objects, selected: sqliteWorkspace ? selectedObject?.name : undefined,
@@ -2122,8 +2124,6 @@ function App() {
         postgres={{ connected: postgresConnection !== null, query: postgresActivity }}
         openTerminal={() => showTool("terminal")} openRdp={() => showTool("rdp")} openTunnels={openTunnels} openPostgres={() => showTool("workspace")} />
     </div>
-    {paletteOpen && <CommandPalette commands={workspaceCommands()} recent={recentCommands}
-      onClose={() => setPaletteOpen(false)} onRun={runWorkspaceCommand} />}
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
       onCreateProject={() => { setQuickConnectOpen(false); openModal("project"); }} onClose={() => setQuickConnectOpen(false)} />}
     {appearanceOpen && <Dialog title="화면 설정" onClose={() => setAppearanceOpen(false)} busy={false}>

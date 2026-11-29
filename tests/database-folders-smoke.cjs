@@ -97,6 +97,12 @@ async function verify(page) {
   const favoriteFolder = (scope, title) => favorite(scope, { title: title + ' 폴더' });
   const databaseGroup = button('데이터베이스 연결 목록');
   const filter = explorer.getByRole('searchbox', name('탐색기 검색'));
+  const palette = page.getByRole('dialog', name('명령 팔레트'));
+  const paletteSearch = palette.getByRole('combobox', name('명령 검색'));
+  const openPalette = async query => {
+    await page.keyboard.press('Control+Shift+P');
+    await paletteSearch.fill(query);
+  };
   const favoriteButton = async (entry, scope) => {
     const actions = button(entry.label).locator('..').getByRole('button', { name: /연결 작업$/ });
     if (await actions.getAttribute('aria-expanded') !== 'true') await actions.press('Enter');
@@ -123,6 +129,13 @@ async function verify(page) {
   await filter.fill('프로젝트 서비스 검증 환경');
   await favoriteFolder('프로젝트', '검증 환경').click();
   assert.equal(await filter.inputValue(), '');
+  await openPalette('집중 모드 켜기');
+  await paletteSearch.press('Enter');
+  await explorer.waitFor({ state: 'hidden' });
+  await openPalette('프로젝트 즐겨찾기 서비스 검증 환경');
+  await palette.getByRole('option', { name: /검증 환경 폴더.*서비스 \/ 검증 환경/ }).waitFor();
+  await paletteSearch.press('Enter');
+  await button('검증 환경 폴더').and(explorer.locator(':focus')).waitFor();
   for (const entry of entries) {
     await (await favoriteButton(entry, '프로젝트')).click();
     await favorite('프로젝트', entry).waitFor();
@@ -132,6 +145,18 @@ async function verify(page) {
     await button(entry.label).and(explorer.locator('[aria-current="true"]')).waitFor();
     assert.equal(await button(entry.label).getAttribute('aria-current'), 'true');
   }
+  await openPalette('개인 프로젝트 캐시 서버');
+  const redisShortcut = palette.getByRole('option', { name: /캐시 서버.*개인.*프로젝트.*Redis/ });
+  await redisShortcut.waitFor();
+  assert.equal(await palette.getByRole('option').count(), 1);
+  await paletteSearch.press('Enter');
+  await button(redis.label).and(explorer.locator('[aria-current="true"]')).waitFor();
+  await openPalette('');
+  await palette.getByRole('option', { name: /캐시 서버/, selected: true }).waitFor();
+  await paletteSearch.fill(file);
+  await palette.getByText(/일치하는 명령이 없습니다/).waitFor();
+  await paletteSearch.press('Escape');
+  await palette.waitFor({ state: 'detached' });
   await filter.fill('MariaDB 배송 서버');
   await favorite('프로젝트', entries.find(entry => entry.title === 'MariaDB 배송 서버')).waitFor();
   await favorite('프로젝트', redis).waitFor({ state: 'hidden' });
@@ -213,7 +238,7 @@ async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   try {
     await verify(browser.contexts()[0].pages()[0]);
-    console.log('Windows database folders and favorites passed: all profile types, keyboard reveal of a nested folder, search, scope, rename and move, restart, project copy, and safe cleanup.');
+    console.log('Windows database folders, favorites, and palette passed: all profile types, nested folders from focus mode, deduplicated scopes, recency, protected local paths, project copy, and cleanup.');
   } finally {
     await browser.close();
   }

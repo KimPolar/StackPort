@@ -74,7 +74,7 @@ export function CommandPalette({ commands, recent, onClose, onRun }: {
       <Search size={16} aria-hidden />
       <input ref={input} role="combobox" aria-label="명령 검색" aria-controls="command-results" aria-expanded="true"
         aria-autocomplete="list" aria-activedescendant={activeCommand ? `command-option-${activeIndex}` : undefined}
-        placeholder="도구, 프로젝트, 연결, 테이블 검색" autoComplete="off" spellCheck={false}
+        placeholder="도구, 연결, 즐겨찾기 검색" autoComplete="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); }} onKeyDown={navigate} />
     </div>
     {results.length > 0 && <div className="command-group">

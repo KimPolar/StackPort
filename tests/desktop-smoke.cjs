@@ -179,6 +179,15 @@ async function main() {
   const differentObject = explorer.getByRole('button', { name: 'catalog_only', exact: true });
   await differentObject.waitFor();
   await people.waitFor({ state: 'hidden' });
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const commandSearch = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  await page.keyboard.press('Control+Shift+P');
+  await commandSearch.fill('개인 즐겨찾기 people');
+  await palette.getByRole('option', { name: /people.*테스트 DB.*즐겨찾기/ }).waitFor();
+  await commandSearch.press('Enter');
+  await explorer.locator('button.object-row[aria-current="true"]').getByText('people', { exact: true }).waitFor();
+  await explorer.getByRole('button', { name: '다른 카탈로그 DEV', exact: true }).click();
+  await differentObject.waitFor();
   await explorerSearch.fill('people');
   await explorer.getByRole('status').getByText('연결 0개 · 객체 0개 · 즐겨찾기 1개', { exact: true }).waitFor();
   await pinnedPeople.click();
@@ -195,8 +204,6 @@ async function main() {
   await explorer.getByRole('button', { name: '테스트 DB DEV', exact: true }).click();
   await people.click();
   await page.getByText('100개 행', { exact: true }).waitFor();
-  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
-  const commandSearch = palette.getByRole('combobox', { name: '명령 검색', exact: true });
   const paletteTrigger = page.getByRole('button', { name: '명령 팔레트', exact: true });
   await page.keyboard.press('Control+Shift+P');
   await commandSearch.waitFor();

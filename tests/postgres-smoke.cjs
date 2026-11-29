@@ -760,7 +760,12 @@ async function verify(browser, fixture, gateway, jump) {
   await explorerSearch.press('Escape');
   await disconnect();
   await postgresConnected.waitFor({ state: 'detached' });
-  await favoriteVisible.click();
+  await page.keyboard.press('Control+Shift+P');
+  const favoritePalette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const favoriteSearch = favoritePalette.getByRole('combobox', { name: '명령 검색', exact: true });
+  await favoriteSearch.fill('프로젝트 즐겨찾기 report.visible');
+  await favoritePalette.getByRole('option', { name: /report\.visible.*PG 검증.*즐겨찾기/ }).waitFor();
+  await favoriteSearch.press('Enter');
   await connection.waitFor();
   assert.equal(await connection.getByLabel('운영 환경 확인').inputValue(), '');
   await connection.getByLabel('PostgreSQL 암호').fill(password);

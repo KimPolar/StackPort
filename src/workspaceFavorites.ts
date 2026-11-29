@@ -17,6 +17,10 @@ export function favoriteKey(target: FavoriteTarget) {
     "object_name" in target ? target.object_name : ""]);
 }
 
+export function workspaceTargetCommandId(target: FavoriteTarget) {
+  return `target:${favoriteKey(target)}`;
+}
+
 export function useWorkspaceFavorites(projectId: string, desktop: boolean) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<{ projectId: string; message: string } | null>(null);

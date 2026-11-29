@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
   KeyRound, Pencil, Plus, RefreshCw, RotateCcw, Search, Star, Table2, TerminalSquare, Trash2, X, type LucideIcon,
@@ -21,7 +21,8 @@ import { useNativeRead, usePostgresRead } from "./usePostgresRead";
 import type { SshProfile } from "./ssh-profile-types";
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
-import { favoriteKey, favoriteScopeNames as scopeNames, type FavoriteScope, type FavoriteTarget, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
+import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
+import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import "./workspaceExplorer.css";
 
 type Project = { id: string; name: string };
@@ -37,6 +38,8 @@ type ExplorerProps = {
   favorites: WorkspaceFavorites;
   favoriteScope: FavoriteScope;
   onFavoriteScope: (scope: FavoriteScope) => void;
+  commandPalette?: ComponentProps<typeof CommandPalette>;
+  onRevealExplorer: () => void;
   sqlite: {
     profiles: SqliteProfile[]; loadedId: string; active: boolean; objects: DatabaseObject[];
     selected: string | undefined; loading: boolean; displayPath: (path: string) => string;
@@ -144,7 +147,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, commandPalette, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -292,6 +295,33 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       Icon: Database, open: () => sqlite.open(profile.id) };
   }
 
+  function commandsWithFavorites(commands: WorkspaceCommand[]) {
+    const originals = new Map(commands.map(command => [command.id, command]));
+    const targets = new Map<string, { target: FavoriteTarget; scopes: Set<FavoriteScope> }>();
+    for (const item of favorites.items) {
+      const id = workspaceTargetCommandId(item.target);
+      const known = targets.get(id);
+      if (known) known.scopes.add(item.scope);
+      else targets.set(id, { target: item.target, scopes: new Set([item.scope]) });
+    }
+    const shortcuts: WorkspaceCommand[] = [];
+    for (const [id, { target, scopes }] of targets) {
+      const entry = favoriteEntry(target);
+      if (!entry) continue;
+      const original = originals.get(id);
+      originals.delete(id);
+      const description = original ? [original.group, original.detail] : [entry.detail, entry.environment];
+      shortcuts.push({
+        id, title: original?.title ?? (target.kind === "database_folder" ? `${entry.name} 폴더` : entry.name),
+        group: "즐겨찾기",
+        detail: [...Array.from(scopes, scope => scopeNames[scope]), ...description].filter(Boolean).join(" · "),
+        keywords: ["favorite pinned 별표", original?.keywords].filter(Boolean).join(" "),
+        Icon: entry.Icon, run: entry.open,
+      });
+    }
+    return [...shortcuts, ...originals.values()];
+  }
+
   const visibleFavorites = favorites.items.flatMap(item => {
     if (!filtering && item.scope !== favoriteScope) return [];
     const entry = favoriteEntry(item.target);
@@ -339,6 +369,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   function openFavoriteFolder(folderId: string) {
+    onRevealExplorer();
     setQuery(""); setRemoteSearch(null);
     setDatabasesExpanded(true);
     expandFolderPath(folderId);
@@ -526,7 +557,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   const folders = folderBranches(null).rows;
-  return <aside className="explorer" id="workspace-explorer" aria-label="작업 공간 탐색기" hidden={hidden}>
+  return <><aside className="explorer" id="workspace-explorer" aria-label="작업 공간 탐색기" hidden={hidden}>
     <div className="explorer-fixed">
       <div className="explorer-top">
         <label className="select-label" htmlFor="project-select">프로젝트</label>
@@ -644,5 +675,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     {project && folderAction && <DatabaseFolderDialog key={`${projectId}:${folderAction.kind}`} projectId={projectId} action={folderAction}
       paths={paths} onClose={() => setFolderAction(null)} onChanged={finishFolderAction}
       onSubfolder={parentId => setFolderAction({ kind: "create", parentId })} />}
-  </aside>;
+  </aside>
+    {commandPalette && <CommandPalette {...commandPalette} commands={commandsWithFavorites(commandPalette.commands)} />}
+  </>;
 }
