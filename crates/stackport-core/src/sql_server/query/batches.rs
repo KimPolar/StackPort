@@ -58,7 +58,7 @@ pub(super) fn split(script: &str, first_line: u32, cursor: Option<u32>) -> Resul
     Ok(batches)
 }
 
-fn go(line: &str) -> Result<Option<usize>> {
+pub(super) fn go(line: &str) -> Result<Option<usize>> {
     let line = line.trim_start();
     let Some(prefix) = line.get(..2) else {
         return Ok(None);
@@ -95,11 +95,11 @@ pub(super) struct Lex {
 }
 
 impl Lex {
-    fn is_plain(&self) -> bool {
+    pub(super) fn is_plain(&self) -> bool {
         self.quote_end.is_none() && self.comments == 0
     }
 
-    fn scan(&mut self, line: &str) -> bool {
+    pub(super) fn scan(&mut self, line: &str) -> bool {
         self.scan_variables(line, |_| {})
     }
 

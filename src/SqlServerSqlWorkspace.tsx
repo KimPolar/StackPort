@@ -49,8 +49,8 @@ const attentionText = {
   unconfirmed: "서버의 중단 응답을 확인하지 못했습니다.",
 };
 const number = new Intl.NumberFormat("ko-KR");
-export function SqlServerSqlWorkspace({ id, projectId, database, connection, environment, tab }: {
-  id: string; projectId: string; database: string; connection: string; environment: string; tab: SqlTabEditor;
+export function SqlServerSqlWorkspace({ id, projectId, database, connection, environment, tab, onRunFile }: {
+  id: string; projectId: string; database: string; connection: string; environment: string; tab: SqlTabEditor; onRunFile: () => void;
 }) {
   const { text, onTextChange } = tab;
   const [hasSelection, setHasSelection] = useState(false);
@@ -163,6 +163,7 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
       <button type="button" className="secondary small" disabled={!ready || !hasSelection} onClick={() => void run("selection")}>선택 실행</button>
       <button type="button" className="secondary small" disabled={!ready} title="현재 배치 또는 선택 영역의 @P1~@P64에 값 입력"
         onClick={() => run(hasSelection ? "selection" : "batch", true)}><Braces size={14} aria-hidden /> 매개변수 실행</button>
+      <button type="button" className="secondary small" aria-haspopup="dialog" disabled={blocked} onClick={onRunFile}>SQL 파일 실행</button>
       {busy && <button type="button" className="secondary small" disabled={stopping} onClick={() => void stop()}>
         <Square size={14} aria-hidden /> 실행 중단
       </button>}

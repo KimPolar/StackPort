@@ -1,6 +1,8 @@
 mod batches;
+mod file;
 mod parameters;
 
+pub use file::{FileInput, FileProgress, FileReport};
 use super::{connect, Manager, Session, SqlClient, TIMEOUT};
 use crate::{insert_audit, AuditRecord, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
@@ -115,7 +117,7 @@ enum Transaction {
 struct QueryError {
     message: String,
     code: Option<u32>,
-    line: Option<u32>,
+    line: Option<u64>,
     procedure: Option<String>,
 }
 
@@ -144,9 +146,32 @@ struct Cell {
 pub(super) struct ActiveQuery {
     id: Uuid,
     stop: CancellationToken,
+    accepting_cancel: bool,
 }
 
 struct Registration<'a>(&'a Session);
+
+impl<'a> Registration<'a> {
+    fn claim(session: &'a Session, id: Uuid) -> Result<(Self, CancellationToken)> {
+        let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
+        if session.closed.load(Ordering::Acquire) {
+            return Err("SQL Server 연결이 닫혔습니다. 다시 연결하세요.".into());
+        }
+        if slot.is_some() {
+            return Err("이 연결에서 이미 SQL을 실행 중입니다.".into());
+        }
+        let stop = CancellationToken::new();
+        *slot = Some(ActiveQuery { id, stop: stop.clone(), accepting_cancel: true });
+        Ok((Self(session), stop))
+    }
+
+    fn stop_accepting_cancel(&self) -> bool {
+        let Ok(mut slot) = self.0.query.lock() else { return false; };
+        let Some(active) = slot.as_mut() else { return false; };
+        active.accepting_cancel = false;
+        active.stop.is_cancelled()
+    }
+}
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
@@ -171,7 +196,7 @@ impl Manager {
         let request_id = query_id(request_id)?;
         let session = self.session(id)?;
         let slot = session.query.lock().map_err(|_| STATE_ERROR)?;
-        let Some(active) = slot.as_ref().filter(|active| active.id == request_id) else {
+        let Some(active) = slot.as_ref().filter(|active| active.id == request_id && active.accepting_cancel) else {
             return Ok(false);
         };
         active.stop.cancel();
@@ -195,21 +220,7 @@ impl Manager {
         if session.profile.settings.environment == "PROD" {
             review_batches(&batches).require_production_confirmation("PROD", &input.confirmation)?;
         }
-        let stop = CancellationToken::new();
-        {
-            let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
-            if session.closed.load(Ordering::Acquire) {
-                return Err("SQL Server 연결이 닫혔습니다. 다시 연결하세요.".into());
-            }
-            if slot.is_some() {
-                return Err("이 연결에서 이미 SQL을 실행 중입니다.".into());
-            }
-            *slot = Some(ActiveQuery {
-                id: query_id,
-                stop: stop.clone(),
-            });
-        }
-        let registration = Registration(&session);
+        let (registration, stop) = Registration::claim(&session, query_id)?;
         let start = Instant::now();
         let mut outcome = execute(&session, &stop, &batches, bindings.as_ref()).await?;
         drop(registration);
@@ -323,7 +334,7 @@ async fn execute(
                         Ok(()) => { outcome.completed_batches += 1; continue 'repeat; }
                         Err(error) => {
                             outcome.status = Status::Failed;
-                            outcome.error = Some(sql_error(error, batch.first_line, bindings.is_some_and(|binding| binding.masked)));
+                            outcome.error = Some(sql_error(error, u64::from(batch.first_line), bindings.is_some_and(|binding| binding.masked)));
                             break 'script;
                         }
                     }
@@ -448,13 +459,13 @@ async fn read_preview(
     Ok(())
 }
 
-fn sql_error(error: Error, first_line: u32, masked: bool) -> QueryError {
+fn sql_error(error: Error, first_line: u64, masked: bool) -> QueryError {
     if let Error::Server(error) = error {
         let procedure = (!error.procedure().is_empty()).then(|| error.procedure().to_owned());
         let line = match (error.line(), procedure.is_some()) {
             (0, _) => None,
-            (line, true) => Some(line),
-            (line, false) => Some(first_line.saturating_add(line - 1)),
+            (line, true) => Some(u64::from(line)),
+            (line, false) => Some(first_line.saturating_add(u64::from(line - 1))),
         };
         QueryError {
             message: if masked {

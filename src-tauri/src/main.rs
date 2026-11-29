@@ -1513,6 +1513,17 @@ fn cancel_sql_server_query(manager: State<'_, sql_server::Manager>, id: String, 
 }
 
 #[tauri::command]
+async fn execute_sql_server_file(
+    manager: State<'_, sql_server::Manager>,
+    id: String,
+    request_id: String,
+    input: sql_server::FileInput,
+    progress: tauri::ipc::Channel<sql_server::FileProgress>,
+) -> Result<sql_server::FileReport, String> {
+    manager.execute_file(&id, &request_id, input, |update| { let _ = progress.send(update); }).await
+}
+
+#[tauri::command]
 async fn export_sql_server(manager: State<'_, sql_server::Manager>, id: String, request_id: String,
     object: i32, clauses: TableQueryClauses, options: sql_server::ExportOptions) -> Result<sql_server::ExportOutcome, String> {
     manager.export(&id, request_id, object, clauses, options).await
@@ -3536,6 +3547,7 @@ fn main() {
             sql_server_query_review,
             run_sql_server_query,
             cancel_sql_server_query,
+            execute_sql_server_file,
             export_sql_server,
             sql_server_export_progress,
             cancel_sql_server_export,

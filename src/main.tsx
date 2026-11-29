@@ -1739,6 +1739,7 @@ function App() {
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
+      onFileBusy={busy => { localFileBusy.current = busy; }}
       passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
     {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
       engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
@@ -2469,6 +2470,8 @@ const auditOperationNames: Record<string, string> = {
   "redis.key.delete.unconfirmed": "Redis 키 삭제 결과 미확인",
   "sql_server.sql.execute": "SQL Server SQL 실행", "sql_server.sql.execute.cancel": "SQL Server SQL 실행 중단",
   "sql_server.sql.execute.timeout": "SQL Server SQL 실행 시간 초과",
+  "sql_server.sql.file": "SQL Server SQL 파일 실행", "sql_server.sql.file.cancel": "SQL Server SQL 파일 실행",
+  "sql_server.sql.file.timeout": "SQL Server SQL 파일 실행",
   "oracle.sql.execute": "Oracle SQL 실행", "oracle.sql.execute.cancel": "Oracle SQL 실행 중단",
   "oracle.sql.execute.timeout": "Oracle SQL 실행 시간 초과",
   "snowflake.sql.execute": "Snowflake SQL 실행", "snowflake.sql.execute.cancel": "Snowflake SQL 실행 중단",
@@ -2556,12 +2559,12 @@ function AuditPanel({ onBack, backup }: { onBack: () => void; backup: BackupHist
     <div className="audit-card" aria-busy={loading}>
       {loading ? <p className="audit-empty">기록을 불러오는 중…</p> : page?.events.length ? <ul className="audit-list">{page.events.map(event => {
         const cancelled = event.operation === "sql_server.sql.execute.cancel" || event.operation === "oracle.sql.execute.cancel" ||
-          event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" || event.operation === "mysql.sql.file.cancel" ||
+          event.operation === "snowflake.sql.execute.cancel" || event.operation === "mysql.sql.script.cancel" || event.operation === "mysql.sql.file.cancel" || event.operation === "sql_server.sql.file.cancel" ||
           event.operation === "postgres.sql.script.cancel" || event.operation === "postgres.sql.file.cancel" || event.operation === "postgres.backup.schedule.cancel" || event.operation === "postgres.backup.sql.cancel" ||
           event.operation === "sqlite.sql.file.cancel" || event.operation === "sqlite.backup.sql.cancel" || event.operation === "sqlite.backup.cancel" || event.operation === "redis.backup.schedule.cancel" || event.operation === "mongo.backup.schedule.cancel" ||
           event.operation === "sql_server.backup.schedule.cancel" || event.operation === "oracle.backup.schedule.cancel" ||
           (event.operation.startsWith("sftp.") && event.operation.endsWith(".cancel"));
-        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "sqlite.backup.sql.timeout" || event.operation === "postgres.sql.file.timeout" || event.operation === "mysql.sql.file.timeout" ||
+        const timedOut = event.operation === "sqlite.sql.file.timeout" || event.operation === "sqlite.backup.sql.timeout" || event.operation === "postgres.sql.file.timeout" || event.operation === "mysql.sql.file.timeout" || event.operation === "sql_server.sql.file.timeout" ||
           event.operation === "postgres.backup.schedule.timeout" || event.operation === "postgres.backup.sql.timeout" || event.operation === "sqlite.backup.timeout" ||
           event.operation === "redis.backup.schedule.timeout" || event.operation === "mongo.backup.schedule.timeout" ||
           event.operation === "sql_server.backup.schedule.timeout" || event.operation === "oracle.backup.schedule.timeout";

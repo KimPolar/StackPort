@@ -1120,6 +1120,9 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sql_server.sql.execute" | "sql_server.sql.execute.cancel" | "sql_server.sql.execute.timeout" => {
             "sql-server-session-login-permissions"
         }
+        "sql_server.sql.file" | "sql_server.sql.file.cancel" | "sql_server.sql.file.timeout"
+            if record.environment == Some("PROD") => "sql-server-file-prod-confirmed",
+        "sql_server.sql.file" | "sql_server.sql.file.cancel" | "sql_server.sql.file.timeout" => "sql-server-file-login-permissions",
         "oracle.sql.execute" | "oracle.sql.execute.cancel" | "oracle.sql.execute.timeout"
             if record.environment == Some("PROD") => "oracle-session-prod-confirmed",
         "oracle.sql.execute" | "oracle.sql.execute.cancel" | "oracle.sql.execute.timeout" => {

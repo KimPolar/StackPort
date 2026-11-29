@@ -48,7 +48,7 @@ pub enum SqlFileEncoding {
 }
 
 impl SqlFileEncoding {
-    fn codec(self) -> &'static Encoding {
+    pub(crate) fn codec(self) -> &'static Encoding {
         match self {
             Self::Utf8 => UTF_8,
             Self::Utf16Le => UTF_16LE,
@@ -66,6 +66,33 @@ impl SqlFileEncoding {
             Self::EucKr | Self::Windows1252 => None,
         }
     }
+}
+
+pub(crate) fn detect_sql_encoding(
+    bytes: &[u8],
+    choice: Option<SqlFileEncoding>,
+) -> Result<(SqlFileEncoding, usize)> {
+    if bytes.starts_with(b"\xff\xfe\0\0") || bytes.starts_with(b"\0\0\xfe\xff") {
+        return Err("UTF-32 SQL 파일을 열려면 UTF-8 또는 UTF-16으로 변환하세요.".into());
+    }
+    let signature = Encoding::for_bom(bytes);
+    let encoding = choice.or_else(|| signature.map(|(codec, _)| {
+        if codec == UTF_16LE {
+            SqlFileEncoding::Utf16Le
+        } else if codec == UTF_16BE {
+            SqlFileEncoding::Utf16Be
+        } else {
+            SqlFileEncoding::Utf8
+        }
+    })).unwrap_or_default();
+    let offset = match signature {
+        Some((detected, _)) if detected != encoding.codec() => {
+            return Err(format!("파일 BOM은 {}입니다. 파일 인코딩을 확인하세요.", detected.name()));
+        }
+        Some((_, offset)) => offset,
+        None => 0,
+    };
+    Ok((encoding, offset))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -118,35 +145,8 @@ pub fn open_sql_file_with_encoding(
     if bytes.len() > MAX_BYTES {
         return Err(TOO_LARGE.into());
     }
-    if bytes.starts_with(b"\xff\xfe\0\0") || bytes.starts_with(b"\0\0\xfe\xff") {
-        return Err("UTF-32 SQL 파일을 열려면 UTF-8 또는 UTF-16으로 변환하세요.".into());
-    }
-    let signature = Encoding::for_bom(&bytes);
-    let encoding = choice
-        .or_else(|| {
-            signature.map(|(codec, _)| {
-                if codec == UTF_16LE {
-                    SqlFileEncoding::Utf16Le
-                } else if codec == UTF_16BE {
-                    SqlFileEncoding::Utf16Be
-                } else {
-                    SqlFileEncoding::Utf8
-                }
-            })
-        })
-        .unwrap_or_default();
+    let (encoding, offset) = detect_sql_encoding(&bytes, choice)?;
     let codec = encoding.codec();
-    let offset = if let Some((detected, offset)) = signature {
-        if detected != codec {
-            return Err(format!(
-                "파일 BOM은 {}입니다. 파일 인코딩을 확인하세요.",
-                detected.name()
-            ));
-        }
-        offset
-    } else {
-        0
-    };
     let source = codec
         .decode_without_bom_handling_and_without_replacement(&bytes[offset..])
         .ok_or_else(|| {
@@ -176,7 +176,7 @@ pub fn open_sql_file_with_encoding(
     Ok(SqlDocument {
         text,
         line_ending,
-        bom: signature.is_some(),
+        bom: offset != 0,
         encoding,
     })
 }

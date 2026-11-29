@@ -112,6 +112,10 @@ SQL Server 작업 공간의 **DB 복원**에서 서버 로컬 디스크의 일�
 
 결과는 앞 16개 집합을 각각 최대 100행·128열까지 표시합니다. 값당 텍스트 최대 2 KiB, 바이너리 최대 1 KiB와 전체 미리보기 저장 한도를 적용합니다. 제한에 도달한 뒤에도 실행 결과를 읽어 성공이나 오류를 확인합니다. 실행 시간·서버 오류 코드·줄 번호를 표시하며, 감사 로그에는 연결과 실행 결과만 기록합니다. 현재 편집기는 연결을 닫으면 초기화되며, 서버 정보 메시지·영향받은 행 집계는 구현 범위에 남아 있습니다.
 
+**SQL 편집기 → SQL 파일 실행**은 선택한 서버와 시작 데이터베이스에서 파일을 순서대로 읽어 실행합니다. BOM이 있으면 UTF-8 또는 UTF-16 LE/BE를 자동 감지하고, BOM이 없는 파일은 UTF-8로 읽습니다. 파일 인코딩에서 Windows-949와 Windows-1252 등도 직접 선택할 수 있습니다. `GO`로 배치를 나누며 `GO n`은 1~100회 반복합니다. 배치당 UTF-8 기준 최대 32 MiB, 실행 전체에 30분 한도를 적용합니다. sqlcmd의 파일 포함·서버 전환·셸 지시문은 지원 범위 밖입니다. [SQL Server GO](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go) · [sqlcmd 지시문](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-commands)
+
+파일을 실행할 때 별도의 TLS 연결에서 시작하며, `USE`가 있으면 연결의 현재 데이터베이스가 바뀔 수 있습니다. 읽기 진행률, 완료된 배치 수, 서버 오류 코드와 줄을 표시합니다. 파일을 보내기 전에 실패한 경우 같은 창에서 대상을 확인하고 재실행할 수 있습니다. 오류나 중단 뒤 다음 배치는 실행하지 않습니다. 종료 시 열린 트랜잭션의 롤백과 중단 응답을 확인하며, 이미 커밋된 변경은 유지됩니다. 드라이버에서 중단 응답을 확인하지 못하면 실행 연결을 닫고 중단 응답과 롤백 상태를 미확인으로 표시합니다. [SQL Server 트랜잭션 정리](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/understand-resolve-blocking)
+
 **매개변수 실행**은 선택한 SQL이나 커서가 있는 배치 하나에서 대문자 `@P1`~`@P64`를 찾아 입력 폼을 엽니다. 같은 번호는 한 번 입력하며 번호 사이를 건너뛸 수 있습니다. 문자열·인용 식별자·주석에 들어 있는 이름은 건너뜁니다. 유니코드 텍스트, 64비트 정수, 최대 38자리 소수, 부동소수점, `bit`, 16진수 바이너리와 `NULL`을 선택할 수 있습니다. 값은 실행할 때 `sp_executesql`의 별도 RPC 인자로 전달합니다. **값 숨기기**는 입력을 가리고 해당 실행에서 서버 오류 본문을 숨깁니다. [SQL Server sp_executesql](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql)
 
 SQL Server 테이블·뷰의 **결과 내보내기**는 적용된 필터와 정렬로 모든 결과 행과 공개된 열을 스트리밍합니다. UTF-8 CSV 또는 타입과 HEX 인코딩을 기록하는 버전형 JSON을 선택할 수 있습니다. 38자리 소수, 날짜·시간, 긴 유니코드 문자열, 바이너리, `NULL`과 빈 값을 보존합니다. 내보내기에는 같은 인증 및 TLS 설정을 적용한 별도 연결을 사용합니다. 로그인 암호는 현재 세션이 열린 동안만 메모리에 두고 세션을 닫을 때 지웁니다. 진행 행 수를 표시하고 중단할 수 있으며, 완료된 파일만 지정한 경로에 저장합니다. 성공 시 객체와 행 수를 작업 기록에 남깁니다. 제한 시간은 5분입니다. 열이 4,095개를 넘거나 한 행의 큰 값이 합계 32 MiB를 넘으면 내보내기를 중단합니다. `sql_variant`와 사용자 정의 CLR 타입 등 지원 범위 밖의 열은 이름과 타입을 오류에 표시합니다.
@@ -941,6 +945,8 @@ Windows의 MongoDB 8.0.38에서 제한 계정의 데이터베이스 범위, TLS 
 SQL Server 검사는 `tests/sql-server-smoke.cjs`를 사용합니다. `STACKPORT_SQL_SERVER_PORT`에 루프백 테스트 인스턴스의 TCP 포트, `STACKPORT_SQL_SERVER_CA`에 PEM CA 경로, `STACKPORT_SQL_SERVER_SA_PASSWORD`에 테스트 인스턴스의 관리자 암호를 지정합니다. 스크립트는 Node의 `tedious` 패키지로 실행마다 별도 데이터베이스, 테이블·뷰와 제한 계정을 생성합니다. 패키지 경로는 `STACKPORT_TEDIOUS_PATH`로 지정할 수 있습니다. 격리 인스턴스에서 검사하고, 앱의 디버깅 주소는 `STACKPORT_CDP_URL`에 지정합니다.
 
 서버가 TDS 8.0을 제공하면 `STACKPORT_SQL_SERVER_TEST_STRICT=1`을 지정해 엄격한 TLS 연결도 검사합니다.
+
+`STACKPORT_SQL_SERVER_FILE_ONLY=1`은 Windows 앱에서 큰 UTF-16 SQL 파일, 반복 배치와 수동 인코딩, 시작 전 재시도, 부분 커밋, 취소와 감사 기록을 확인합니다.
 
 격리 서버의 쓰기 가능한 백업 폴더를 `STACKPORT_SQL_SERVER_BACKUP_DIR`로 지정하면 백업·검증·앱 복원을 검사합니다. `STACKPORT_SQL_SERVER_BACKUP_ONLY=1`은 이 흐름만 실행합니다. 제한 계정의 권한, 기존 백업 세트 보존, 운영 확인, 체크섬 및 판독 검증, 검토 이후 생긴 DB·파일 이름 충돌을 확인합니다. Windows 저장 암호로 예약과 즉시 실행을 검증하고, 예약 파일을 새 DB로 복원한 뒤 온라인 상태와 파일 경로, 행 수·큰 정수·바이너리를 비교합니다.
 

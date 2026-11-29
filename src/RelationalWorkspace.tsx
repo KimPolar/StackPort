@@ -13,6 +13,7 @@ import { SqlServerObjectStructure, type SqlServerRelatedTable } from "./SqlServe
 import { SqlServerBackupDialog } from "./SqlServerBackupDialog";
 import { SqlServerRestoreDialog } from "./SqlServerRestoreDialog";
 import { SqlServerSqlWorkspace } from "./SqlServerSqlWorkspace";
+import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
 import { networkAddressText } from "./quickConnect";
@@ -36,9 +37,10 @@ type DataPage = {
 type Adapter = { engine: string; prefix: "sql_server" | "oracle" | "snowflake" };
 type Profile = { id: string; project_id: string; revision: number; settings: { name: string; host: string; port?: number; environment: string } };
 
-export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan }: Adapter & {
+export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy }: Adapter & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
   onBackupPlan?: () => void;
+  onFileBusy?: (busy: boolean) => void;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -116,7 +118,8 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
     </header>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
-    {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix} />}
+    {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix}
+      endpoint={endpoint} onFileBusy={onFileBusy} />}
     {session && prefix === "sql_server" && backupTool === "backup" && <SqlServerBackupDialog id={session.id}
       server={`${settings.name} · ${endpoint}`} database={session.database} environment={settings.environment}
       onClose={() => setBackupTool(null)} />}
@@ -145,37 +148,46 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
   </section>;
 }
 
-function RelationalViews(props: { session: Session; profile: Profile; editor: SqlEditorState } & Adapter) {
+function RelationalViews(props: {
+  session: Session; profile: Profile; editor: SqlEditorState; endpoint: string; onFileBusy?: (busy: boolean) => void;
+} & Adapter) {
   const [sqlVisible, setSqlVisible] = useState(false);
   const [sqlOpened, setSqlOpened] = useState(false);
+  const [fileRun, setFileRun] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(current => current + 1);
+  const { name, environment } = props.profile.settings;
   return <>
     <div className="mysql-sql-actions relational-workspace-views" role="group" aria-label={props.engine + " 작업 보기"}>
       <button type="button" className="secondary small" aria-pressed={!sqlVisible} onClick={() => setSqlVisible(false)}>객체 탐색</button>
       <button type="button" className="secondary small" aria-pressed={sqlVisible} onClick={() => { setSqlOpened(true); setSqlVisible(true); }}>SQL 편집기</button>
     </div>
-    <div hidden={sqlVisible}><Browse {...props} /></div>
+    <div hidden={sqlVisible}><Browse {...props} revision={revision} refresh={refresh} /></div>
     {sqlOpened && <div hidden={!sqlVisible}>
       <SqlWorkspaceTabs editor={props.editor} render={tab => props.prefix === "sql_server"
         ? <SqlServerSqlWorkspace id={props.session.id} projectId={props.profile.project_id} database={props.session.database}
-          connection={props.profile.settings.name} environment={props.profile.settings.environment} tab={tab} />
+          connection={name} environment={environment} tab={tab} onRunFile={() => setFileRun(true)} />
         : <RelationalScriptWorkspace id={props.session.id} projectId={props.profile.project_id} database={props.session.database}
           connection={props.profile.settings.name} environment={props.profile.settings.environment} engine={props.prefix} tab={tab} />} />
     </div>}
+    {fileRun && props.prefix === "sql_server" && <SqlFileExecutionDialog target={{ engine: "sql_server", id: props.session.id,
+      server: props.endpoint, database: props.session.database, name, environment }}
+      unavailable="" onBusy={props.onFileBusy} onApplied={refresh} onClose={() => setFileRun(false)} />}
   </>;
 }
 
-function Browse({ session, profile, engine, prefix }: { session: Session; profile: Profile } & Adapter) {
+function Browse({ session, profile, engine, prefix, revision, refresh }: {
+  session: Session; profile: Profile; revision: number; refresh: () => void;
+} & Adapter) {
   const [schema, setSchema] = useState("");
   const [object, setObject] = useState<ServerObject | null>(null);
   const [view, setView] = useState<ObjectView>("data");
-  const [revision, setRevision] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<"trigger" | "object" | null>(null);
   const schemaArgs = useMemo(() => ({ id: session.id }), [session.id]);
   const objectArgs = useMemo(() => ({ id: session.id, schema }), [session.id, schema]);
-  const refresh = () => setRevision(current => current + 1);
 
   useEffect(() => {
     if (searchOpen || pendingFocus.current === null) return;

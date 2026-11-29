@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -649,7 +650,8 @@ async function verifyBindForm(pane, editor, grid) {
   const page = pane.page();
   await page.getByRole('button', { name: '최근 SQL', exact: true }).click();
   const history = page.getByRole('dialog', { name: '최근 SQL', exact: true });
-  await history.getByRole('list', { name: '실행 기록 목록' }).getByText('선택 영역 · 완료', { exact: true }).waitFor();
+  await history.getByRole('list', { name: '실행 기록 목록' })
+    .getByRole('button', { name: /^선택 영역 · 완료/, pressed: true }).waitFor();
   await history.getByRole('button', { name: 'SQL 원문 표시', exact: true }).click();
   assert.equal(await history.getByLabel('실행한 SQL 원문', { exact: true }).textContent(), "SELECT @P3 AS entered, @P7 AS amount;");
   await history.getByRole('button', { name: '닫기', exact: true }).click();
@@ -757,6 +759,142 @@ async function verifyMockBindEditor(page) {
     pane.getByRole('table', { name: 'SQL Server SQL 결과 표', exact: true }));
 }
 
+async function verifySqlFile(page, folder) {
+  const { withAdmin } = require('./sql-server-fixture.cjs');
+  const admin = sql => withAdmin({ port, ca }, async execute => {
+    await execute('USE [' + database + ']');
+    return (await execute(sql)).map(row => row.map(column => column.value));
+  });
+  await admin('GRANT CREATE TABLE TO [' + account + ']; GRANT ALTER, SELECT, INSERT ON SCHEMA::[archive] TO [' + account + '];');
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const project = await command('create_project', { name: 'SQL Server SQL 파일 검증' });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await chooseDatabase(page, 'SQL Server');
+  const create = page.getByRole('dialog', { name: 'SQL Server 연결 추가', exact: true });
+  await create.getByLabel('연결 이름').fill('SQL 파일 연결');
+  await create.getByLabel('호스트 이름 또는 IP').fill('localhost');
+  await create.getByLabel('포트').fill(String(port));
+  await create.getByLabel('데이터베이스 이름').fill(database);
+  await create.getByLabel('로그인 이름').fill(account);
+  await create.getByLabel('환경').selectOption('PROD');
+  await create.getByLabel('CA 인증서 경로 (선택)').fill(ca);
+  await create.getByRole('button', { name: '저장', exact: true }).click();
+  const workspace = page.getByRole('region', { name: 'SQL Server 작업 공간', exact: true });
+  await workspace.getByRole('button', { name: 'SQL Server 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'SQL Server 연결', exact: true });
+  await login.getByLabel('SQL Server 암호').fill(secret);
+  await login.getByLabel('운영 환경 확인').fill('PROD');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await workspace.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+
+  const fileRun = workspace.getByRole('button', { name: 'SQL 파일 실행', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'SQL Server SQL 파일 실행', exact: true });
+  const run = dialog.getByRole('button', { name: '파일 실행', exact: true });
+  const close = () => dialog.getByText('닫기', { exact: true }).click();
+  const retry = dialog.getByRole('button', { name: '다시 실행 검토', exact: true });
+  async function execute(file, encoding = 'auto') {
+    await dialog.getByLabel('실행할 SQL 파일').fill(file);
+    await dialog.getByLabel('파일 인코딩').selectOption(encoding);
+    await dialog.getByRole('checkbox', { name: '대상 데이터베이스와 신뢰할 수 있는 SQL 파일을 확인했습니다.' }).check();
+    assert.equal(await run.isDisabled(), true);
+    await dialog.getByLabel('운영 확인 문구 PROD').fill('PROD');
+    await run.click();
+  }
+  const sql = (name, content) => {
+    const file = path.join(folder, name + '.sql');
+    fs.writeFileSync(file, content);
+    return file;
+  };
+
+  await fileRun.click();
+  await dialog.getByText('시작 DB ' + database, { exact: false }).waitFor();
+  await execute(sql('unsupported-client', ':r second-file.sql\nGO\n'));
+  await dialog.getByText(/sqlcmd 지시문은 SQL 파일 실행에서 지원하지 않습니다/).waitFor();
+  await retry.click();
+
+  const value = 'x'.repeat(10240);
+  const content = [
+    'CREATE TABLE [archive].[stream_rows] (id int PRIMARY KEY, label nvarchar(max), payload nvarchar(max), bytes varbinary(16));',
+    'GO',
+    'DECLARE @id int = (SELECT ISNULL(MAX(id), 0) + 1 FROM [archive].[stream_rows]);',
+    "INSERT [archive].[stream_rows] VALUES (@id, N'반복', NULL, NULL);",
+    'GO 2 /* repeat */',
+    ...Array.from({ length: 110 }, (_, index) => "INSERT [archive].[stream_rows] VALUES (" + (index + 10) + ", NULL, N'" + value + "', NULL);\r\nGO"),
+    'BEGIN TRANSACTION;',
+    'GO',
+    '/* outer\r\n/* nested */\r\nGO\r\n*/',
+    "INSERT [archive].[stream_rows] VALUES (500, N'한글🚀\r\nGO\r\n끝', NULL, 0x00ff);",
+    'GO',
+    'COMMIT TRANSACTION;',
+    'GO',
+  ].join('\r\n');
+  const utf16 = Buffer.from('\ufeff' + content, 'utf16le');
+  assert.ok(utf16.length > 2 * 1024 * 1024);
+  await execute(sql('ssms-utf16', utf16));
+  await dialog.getByText('SQL 파일 실행 완료', { exact: true }).waitFor();
+  await dialog.getByText('116개 배치 처리', { exact: false }).waitFor();
+  assert.deepEqual(await admin('SELECT COUNT(*), SUM(CONVERT(int,DATALENGTH(payload))) FROM [archive].[stream_rows];'), [[113, 2252800]]);
+  assert.deepEqual(await admin('SELECT label, CONVERT(varchar(32),bytes,2) FROM [archive].[stream_rows] WHERE id=500;'),
+    [['한글🚀\r\nGO\r\n끝', '00FF']]);
+  await close();
+
+  await fileRun.click();
+  const win1252 = Buffer.concat([Buffer.from("INSERT [archive].[stream_rows] VALUES (501, N'caf"), Buffer.from([0xe9]), Buffer.from("', NULL, NULL);\nGO")]);
+  await execute(sql('legacy-western', win1252), 'windows-1252');
+  await dialog.getByText('SQL 파일 실행 완료', { exact: true }).waitFor();
+  assert.deepEqual(await admin('SELECT label FROM [archive].[stream_rows] WHERE id=501;'), [['café']]);
+  await close();
+
+  const insert = id => 'INSERT [archive].[stream_rows] VALUES (' + id + ', NULL, NULL, NULL);';
+  await fileRun.click();
+  await execute(sql('partial-commit', [
+    insert(901), 'GO',
+    'BEGIN TRANSACTION;', insert(902), 'GO',
+    insert(901), 'GO',
+    insert(903), 'GO',
+  ].join('\n')));
+  await dialog.getByText('SQL 파일 실행 실패', { exact: true }).waitFor();
+  await dialog.getByText(/6행.*오류 2627/).waitFor();
+  await dialog.getByText(/열린 트랜잭션의 롤백을 확인했습니다/).waitFor();
+  assert.deepEqual(await admin('SELECT id FROM [archive].[stream_rows] WHERE id >= 900 ORDER BY id;'), [[901]]);
+  assert.equal(await retry.count(), 0);
+  await close();
+
+  await fileRun.click();
+  await execute(sql('cancel-file', [
+    'BEGIN TRANSACTION;', insert(991), 'GO',
+    "WAITFOR DELAY '00:00:25'; -- stackport-file-cancel", 'GO',
+    insert(992), 'GO',
+  ].join('\n')));
+  await dialog.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
+  let inFlight = false;
+  for (let attempt = 0; attempt < 30 && !inFlight; attempt++) {
+    [[inFlight]] = await admin("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.session_id <> @@SPID AND t.text LIKE N'%stackport-file-cancel%') THEN 1 ELSE 0 END;");
+    if (!inFlight) await delay(100);
+  }
+  assert.ok(inFlight);
+  const stopping = performance.now();
+  await dialog.getByRole('button', { name: '실행 중단', exact: true }).click();
+  await dialog.getByText('SQL 파일 실행 중단', { exact: true }).waitFor();
+  const reply = dialog.getByText(/^서버가 실행 중단을 확인했습니다\.|^서버의 중단 응답을 확인하지 못했습니다\./);
+  await reply.waitFor();
+  if ((await reply.textContent()).includes('확인하지 못했습니다')) {
+    await dialog.getByText(/열린 트랜잭션의 롤백을 확인하지 못했습니다/).waitFor();
+  }
+  assert.deepEqual(await admin('SELECT COUNT(*) FROM [archive].[stream_rows] WHERE id >= 990;'), [[0]]);
+  assert.ok(performance.now() - stopping < 10_000, 'Cancellation must release the open transaction without waiting for the original batch to complete.');
+  await close();
+  const entries = (await command('list_audit_events', {})).events.filter(event => event.operation.startsWith('sql_server.sql.file'));
+  assert.equal(entries.filter(event => event.outcome === 'succeeded').length, 2);
+  assert.equal(entries.filter(event => event.operation === 'sql_server.sql.file.cancel').length, 1);
+  assert.ok(entries.every(event => event.policy === 'sql-server-file-prod-confirmed'));
+  assert.doesNotMatch(JSON.stringify(entries), /ssms-utf16|stream_rows|WAITFOR|legacy-western|stackport-file-cancel/);
+  assert.deepEqual(errors, []);
+}
+
 async function main() {
   if (process.env.STACKPORT_SQL_SERVER_TEST_MOCK_BIND_EDITOR === '1') {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
@@ -775,6 +913,11 @@ async function main() {
   const exportFolder = fs.mkdtempSync(path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), 'stackport-sql-export-'));
   try {
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_SQL_SERVER_FILE_ONLY === '1') {
+      await verifySqlFile(page, exportFolder);
+      console.log('SQL Server Windows SQL file streaming passed (large UTF-16 script, repeated GO, encodings, partial commits, rollback, cancellation and audit).');
+      return;
+    }
     if (!onlyBackup) {
       await verify(page, hidden, exportFolder);
       console.log(`SQL Server Windows E2E passed (${testStrict ? 'required and strict TLS' : 'required TLS'}, object search, keys and indexes, table DDL round-trip, view definitions, permissions, data filters and paging, CSV and JSON streaming and cancellation, T-SQL execution, rollback, and typed parameter binding).`);

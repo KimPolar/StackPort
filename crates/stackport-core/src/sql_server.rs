@@ -14,7 +14,7 @@ pub use crate::credential_store::CredentialStatus;
 pub use backup::{BackupCapabilities, BackupOptions, BackupOutcome, BackupPreview, BackupProgress, RestoreOptions, RestorePreview, VerifyInput};
 pub(crate) use backup::{backup_destination, schedule::{confirm_plan, inspect_plan_source}};
 pub use profiles::{Authentication, Encryption, Profile, ProfileSettings};
-pub use query::{QueryInput, QueryOutcome};
+pub use query::{FileInput, FileProgress, FileReport, QueryInput, QueryOutcome};
 pub use structure::{Structure, StructureSection};
 
 use crate::{Result, Store};
