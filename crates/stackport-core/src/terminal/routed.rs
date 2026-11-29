@@ -3,7 +3,7 @@ use super::{
     TerminalManager, TerminalState, CHUNK_SIZE, OUTPUT_CHUNKS,
 };
 use crate::{
-    sftp::prepare_session_channel,
+    sftp::{prepare_session, PreparedSftp},
     ssh,
     ssh_transport::{self, SshAddress, SshRoute},
     Result, SftpManager, SftpOpenError, SftpOpened, SshCredentials, SshManager, SshProfile, SshRouteHop, SshRouteResult,
@@ -50,28 +50,31 @@ impl SftpReconnect {
     }
 
     async fn prepare(self, shell: Arc<SshRoute>) -> std::result::Result<InitialFiles, SftpOpenError> {
-        let rejection = match prepare_session_channel(&shell).await {
-            Ok(channel) => return Ok(InitialFiles { channel, separate: None }),
-            Err(error) if error.channel_rejected() => error,
+        let rejection = match prepare_session(&shell).await {
+            Ok(prepared) => return Ok(InitialFiles { prepared, separate: None }),
+            Err(error) if error.retry_separately() && !shell.is_closed() => error,
             Err(error) => return Err(error),
         };
         let address = SshAddress { host: &self.host, port: self.port, username: &self.username };
         let route = shell
             .reconnect_destination(self.manager, address, self.credentials)
-            .await
-            .map_err(|error| rejection.with_reconnect_error(error))?;
-        match prepare_session_channel(&route).await {
-            Ok(channel) => Ok(InitialFiles { channel, separate: Some(Arc::new(route)) }),
+            .await;
+        let route = match route {
+            Ok(route) => route,
+            Err(error) => return Err(rejection.with_reconnect_error(error)),
+        };
+        match prepare_session(&route).await {
+            Ok(prepared) => Ok(InitialFiles { prepared, separate: Some(Arc::new(route)) }),
             Err(error) => {
                 route.close().await;
-                Err(error)
+                Err(rejection.with_reconnect_error(error.into_message()))
             }
         }
     }
 }
 
 struct InitialFiles {
-    channel: Channel<Msg>,
+    prepared: PreparedSftp,
     separate: Option<Arc<SshRoute>>,
 }
 
@@ -83,16 +86,16 @@ struct RemoteFiles {
 }
 
 impl RemoteFiles {
-    async fn take_initial_channel(&mut self) -> std::result::Result<Option<Channel<Msg>>, SftpOpenError> {
+    async fn take_initial_session(&mut self) -> std::result::Result<Option<PreparedSftp>, SftpOpenError> {
         if self.closed {
             return Err("SSH 터미널이 닫혔습니다.".into());
         }
         let Some(initial) = &mut self.initial else { return Ok(None); };
         let result = initial.await;
         self.initial = None;
-        let InitialFiles { channel, separate } = result.map_err(|_| "SSH 터미널이 닫혔습니다.")??;
+        let InitialFiles { prepared, separate } = result.map_err(|_| "SSH 터미널이 닫혔습니다.")??;
         self.separate = separate;
-        Ok(Some(channel))
+        Ok(Some(prepared))
     }
 
     async fn close(&mut self) {
@@ -179,19 +182,19 @@ impl TerminalManager {
             let remote = remote.as_ref().ok_or("이 터미널에서 공유 SFTP 연결을 열 수 없습니다.")?;
             (remote.profile.clone(), Arc::clone(&remote.route), Arc::clone(&remote.files))
         };
-        let (channel, route, separate) = {
+        let (prepared, route, separate) = {
             let mut file_state = file_state.lock().await;
-            let mut channel = file_state.take_initial_channel().await?;
+            let mut prepared = file_state.take_initial_session().await?;
             if file_state.separate.as_ref().is_some_and(|route| route.is_closed()) {
                 file_state.separate = None;
-                channel = None;
+                prepared = None;
             }
             match &file_state.separate {
-                Some(route) => (channel, Arc::clone(route), true),
-                None => (channel, shell, false),
+                Some(route) => (prepared, Arc::clone(route), true),
+                None => (prepared, shell, false),
             }
         };
-        files.open_on_terminal(profile, route, channel, separate).await
+        files.open_on_terminal(profile, route, prepared, separate).await
     }
 
     pub async fn open_routed_ssh(

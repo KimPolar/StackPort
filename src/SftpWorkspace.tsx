@@ -23,7 +23,7 @@ type Session = { id: string; directory: Directory | null; initial_directory_erro
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
 type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean };
-type PausedTerminal = { message?: string; channelRejected?: boolean };
+type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair; result: Promise<FolderComparison> }
   | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
@@ -123,8 +123,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         setActivePane("remote");
       } catch (error) {
         if (!current) return;
-        const detail = error as { channel_rejected?: boolean; message?: string } | null;
-        pauseTerminal(terminalFiles.terminalId, { message: detail?.message ?? String(error), channelRejected: detail?.channel_rejected === true });
+        const detail = error as { retry_separately?: boolean; message?: string } | null;
+        pauseTerminal(terminalFiles.terminalId, { message: detail?.message ?? String(error), retrySeparately: detail?.retry_separately === true });
       } finally {
         if (current) setAttaching(false);
       }
@@ -308,7 +308,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     {!linked && terminalFiles && pausedReason && <div className="files-header-actions">
       <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>
-      {pausedReason.channelRejected && <button type="button" className="secondary small" disabled={connecting || attaching}
+      {pausedReason.retrySeparately && <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName })}>별도 SFTP 연결</button>}
     </div>}
     {!remote && !attaching && <div className="results-card files-setup">

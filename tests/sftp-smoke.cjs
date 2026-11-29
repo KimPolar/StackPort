@@ -318,6 +318,7 @@ function makeHost() {
 async function startHost(host, identity, port = 0, terminal = false) {
   const clients = new Set();
   const stats = { passwords: 0, signatures: 0, subsystem: 0, ptys: [], windowChanges: [], rejectPty: false, rejectSftp: false, dropSftp: false,
+    sharedSftpFailure: '', sharedSftpFailures: 0,
     interactiveMode: '', interactiveRequests: 0, interactiveAnswers: 0 };
   const uploads = { files: new Map(), behavior: '', aliases: new Map(), unavailableDirectories: new Set(), comparisonDirectories: new Map(), moves: 0, moveCollision: false,
     deletions: 0, edits: 0, editRace: null, advertiseEdit: true, advertisePermissions: true,
@@ -361,6 +362,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
       context.reject(['password', 'publickey']);
     });
     let openedSession = false;
+    let openedShell = false;
     client.on('ready', () => client.on('session', (accept, reject) => {
       if (stats.singleSession && openedSession) {
         stats.channelRejections = (stats.channelRejections ?? 0) + 1;
@@ -385,6 +387,8 @@ async function startHost(host, identity, port = 0, terminal = false) {
       });
       session.on('shell', acceptShell => {
         const stream = acceptShell();
+        openedShell = true;
+        session.once('close', () => { openedShell = false; });
         if (terminal) {
           stream.write('ROUTED_SHELL_READY\r\n');
           let input = '';
@@ -411,18 +415,20 @@ async function startHost(host, identity, port = 0, terminal = false) {
       });
       session.on('sftp', (acceptSftp, rejectSftp) => {
         stats.subsystem++;
+        const sharedFailure = openedShell ? stats.sharedSftpFailure : '';
+        if (sharedFailure) stats.sharedSftpFailures++;
         const outgoing = session._chanInfo.outgoing;
         client._protocol.channelWindowAdjust(outgoing.id, 64 * 1024);
         if (stats.stallSftp) {
           session.once('close', () => { stats.stalledSftpClosed = true; });
           return;
         }
-        if (stats.rejectSftp) return rejectSftp();
+        if (stats.rejectSftp || sharedFailure === 'reject') return rejectSftp();
         const diagnostic = Buffer.from('SFTP server startup notice\n');
         outgoing.window -= diagnostic.length;
         client._protocol.channelExtData(outgoing.id, diagnostic, 1);
         const channel = acceptSftp();
-        if (stats.dropSftp) return channel.end();
+        if (stats.dropSftp || sharedFailure === 'drop') return channel.end();
         sftpChannel(channel, uploads);
       });
     }));
@@ -686,7 +692,7 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   await page.getByRole('tab', { name: reopenedName, exact: true }).waitFor({ state: 'detached' });
   await verifyHopsClosed(first, second);
 
-  target.stats.singleSession = true;
+  target.stats.sharedSftpFailure = 'reject';
   async function reopenWithFiles(name) {
     await page.getByRole('button', { name: '최근 닫은 탭', exact: true }).click();
     await page.getByRole('dialog', { name: '터미널 탭 관리', exact: true }).getByRole('button', { name: `${name} 다시 열기`, exact: true }).click();
@@ -701,7 +707,7 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   await workspace.getByText('대시보드.txt', { exact: true }).waitFor();
   assert.deepEqual([first.stats.attempts, second.stats.attempts, target.stats.passwords],
     [beforeFallback[0] + 1, beforeFallback[1] + 1, beforeFallback[2] + 2]);
-  assert.equal(target.stats.channelRejections, 1);
+  assert.equal(target.stats.sharedSftpFailures, 1);
   await closeTab();
   await verifyHopsClosed(first, second);
   assert.equal(target.clients.size, 0);
@@ -709,6 +715,8 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   const replacement = await startHost(makeHost(), identity);
   const logins = target.stats.passwords;
   try {
+    target.stats.sharedSftpFailure = '';
+    target.stats.singleSession = true;
     target.stats.onChannelRejection = () => { second.stats.forwardPort = replacement.port; };
     await reopenWithFiles(linkedName);
     await workspace.getByRole('alert').getByText(/별도 SFTP 연결에 실패했습니다.*호스트 키 검증/).waitFor();
@@ -798,7 +806,7 @@ async function main() {
       await verifySeparateSftp(page, command, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH open SFTP automatically, including single-session servers. Initial directory recovery, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery after an automatic reconnect failure passed.');
+      console.log('Saved and direct SSH open SFTP automatically, including shared channel refusal, subsystem refusal, and closure during protocol startup. Initial directory recovery, startup stderr, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1188,8 +1196,9 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   const retry = workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기' });
   server.stats.rejectSftp = true;
   await open('password');
-  await workspace.getByRole('alert').getByText(/서브시스템 요청을 거부/).waitFor();
-  assert.equal(await workspace.getByRole('button', { name: '별도 SFTP 연결' }).count(), 0);
+  await workspace.getByRole('alert').getByText(/서브시스템 요청을 거부.*별도 SFTP 연결에 실패/).waitFor();
+  assert.equal(await workspace.getByRole('button', { name: '별도 SFTP 연결' }).count(), 1);
+  assert.equal(server.stats.passwords, 2, 'An automatic fallback must attempt a second transport only once.');
   await input.focus();
   await page.keyboard.press('Enter');
   await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
@@ -1208,8 +1217,8 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   server.stats.stallSftp = false;
   await retry.click();
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
-  assert.equal(server.stats.passwords, 1);
-  assert.equal(server.stats.subsystem, 4);
+  assert.equal(server.stats.passwords, 2);
+  assert.equal(server.stats.subsystem, 5);
 
   const name = '함께 연 파일.txt';
   const filePath = `/home/stackport/${name}`;
@@ -1235,11 +1244,11 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
   await retry.click();
   await remote.getByText(name, { exact: true }).waitFor();
-  assert.equal(server.stats.passwords, 1);
+  assert.equal(server.stats.passwords, 2);
   await closeTerminal();
   await open('private_key');
   await remote.getByText(name, { exact: true }).waitFor();
-  assert.equal(server.stats.passwords, 1);
+  assert.equal(server.stats.passwords, 2);
   assert.equal(server.stats.signatures, 1);
   await closeTerminal();
 }
@@ -1272,17 +1281,20 @@ async function verifySeparateSftp(page, command, server) {
     for (let i = 0; server.clients.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(server.clients.size, 0, 'Closing the terminal must close both transports.');
   }
-  server.stats.singleSession = true;
   try {
-    for (const saved of [true, false]) {
+    for (const [saved, sharedFailure] of [[true, 'reject'], [false, 'drop'], [false, '']]) {
+      server.stats.singleSession = !sharedFailure;
+      server.stats.sharedSftpFailure = sharedFailure;
       const previous = { ...server.stats };
       await openTerminal(saved);
       await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
       await remote.getByText('대시보드.txt', { exact: true }).waitFor();
       assert.equal(await separate.count(), 0);
-      assert.equal(server.stats.channelRejections - (previous.channelRejections ?? 0), 1);
+      assert.equal((server.stats.channelRejections ?? 0) - (previous.channelRejections ?? 0), sharedFailure ? 0 : 1);
+      assert.equal(server.stats.sharedSftpFailures - previous.sharedSftpFailures, sharedFailure ? 1 : 0);
       assert.equal(server.stats.passwords - previous.passwords, 2);
-      assert.equal(server.stats.subsystem - previous.subsystem, 1);
+      const subsystemAttempts = sharedFailure ? 2 : 1;
+      assert.equal(server.stats.subsystem - previous.subsystem, subsystemAttempts);
       await page.locator('[role=tabpanel]:visible .xterm-helper-textarea').focus();
       await page.keyboard.press('Enter');
       await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
@@ -1292,7 +1304,7 @@ async function verifySeparateSftp(page, command, server) {
       await retry.click();
       await remote.getByText('대시보드.txt', { exact: true }).waitFor();
       assert.equal(server.stats.passwords - previous.passwords, 2);
-      assert.equal(server.stats.subsystem - previous.subsystem, 2);
+      assert.equal(server.stats.subsystem - previous.subsystem, subsystemAttempts + 1);
       await closeTerminal();
     }
 
@@ -1328,6 +1340,7 @@ async function verifySeparateSftp(page, command, server) {
     }
   } finally {
     server.stats.singleSession = false;
+    server.stats.sharedSftpFailure = '';
   }
 }
 
