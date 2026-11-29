@@ -3,7 +3,33 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 42;
+const CURRENT_WORKSPACE_VERSION: i64 = 43;
+
+#[test]
+fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    Store::open(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
+    db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
+        VALUES ('old-batch', ?1, '이전 배치', 'partial_success', 1, 3)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
+    db.execute_batch("INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name,
+        profile_name, engine, environment, status, run_id, started_at, finished_at) VALUES
+        ('old-batch', 0, 'done', 2, '프로젝트', '완료된 계획', 'SQLite', 'DEV', 'succeeded', 'run-id', 1, 2),
+        ('old-batch', 1, 'skipped', 3, '프로젝트', '미실행 계획', 'SQLite', 'DEV', 'skipped', NULL, NULL, 3);").unwrap();
+    drop(db);
+
+    let store = Store::open_existing(&path).unwrap();
+    let batch = serde_json::to_value(store.backup_batch_status("old-batch").unwrap()).unwrap();
+    assert_eq!(batch["succeeded_count"], 1);
+    assert_eq!(batch["items"][0]["run_id"], "run-id");
+    assert_eq!(batch["items"][0]["unstarted"], false);
+    assert_eq!(batch["items"][1]["unstarted"], true);
+    assert!(batch["resumed_batch_id"].is_null());
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+}
 
 #[test]
 fn v41_workspace_gains_batch_templates_and_retains_batch_history() {
@@ -11,7 +37,7 @@ fn v41_workspace_gains_batch_templates_and_retains_batch_history() {
     let path = dir.path().join("workspace.sqlite");
     Store::open(&path).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_batch_template_versions; DROP TABLE backup_batch_templates; PRAGMA user_version=41;").unwrap();
+    db.execute_batch("DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_template_versions; DROP TABLE backup_batch_templates; PRAGMA user_version=41;").unwrap();
     db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
         VALUES ('existing-batch', ?1, '기존 배치', 'failed', 1, 2)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
     drop(db);
@@ -30,7 +56,7 @@ fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {
     let project = store.create_project("기존 프로젝트").unwrap();
     let token = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
+    db.execute_batch("DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
     drop(db);
 
     let migrated = Store::open_existing(&path).unwrap();

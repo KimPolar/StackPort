@@ -42,6 +42,11 @@ pub(super) const SCHEMA: &str = "
         message TEXT,
         PRIMARY KEY (batch_id, position),
         UNIQUE (batch_id, profile_id)
+    );
+    CREATE TABLE IF NOT EXISTS backup_batch_continuations (
+        source_id TEXT PRIMARY KEY NOT NULL REFERENCES backup_batches(id),
+        resumed_id TEXT NOT NULL UNIQUE REFERENCES backup_batches(id),
+        CHECK(source_id <> resumed_id)
     );";
 
 #[derive(Deserialize)]
@@ -62,6 +67,8 @@ pub(super) struct BackupBatchPlan {
 pub struct BackupBatch {
     #[serde(flatten)]
     pub summary: BackupBatchSummary,
+    source_batch_id: Option<String>,
+    resumed_batch_id: Option<String>,
     items: Vec<BackupBatchItem>,
 }
 
@@ -91,12 +98,18 @@ struct BackupBatchItem {
     started_at: Option<i64>,
     finished_at: Option<i64>,
     message: Option<String>,
+    unstarted: bool,
 }
 
 #[derive(Serialize)]
 pub struct BackupBatchPage {
     entries: Vec<BackupBatchSummary>,
     next_before: Option<i64>,
+}
+
+enum BatchRequest<'a> {
+    New(BackupBatchInput),
+    Resume(&'a str),
 }
 
 #[derive(Clone, Copy)]
@@ -156,13 +169,42 @@ impl Store {
         tunnels: Option<&SshTunnelManager>,
         started: impl FnOnce(&str),
     ) -> Result<BackupBatch> {
-        let name = valid_name(&input.name)?;
+        let name = valid_name(&input.name)?.to_owned();
         if !(2..=MAX_STEPS).contains(&input.items.len()) {
             return Err(format!(
                 "배치에 서로 다른 백업 계획 2~{MAX_STEPS}개를 선택하세요."
             ));
         }
+        let input = BackupBatchInput { name, ..input };
+        self.execute_backup_batch(BatchRequest::New(input), confirmation, tunnels, started)
+    }
+
+    pub fn resume_backup_batch(
+        &self,
+        source_id: &str,
+        confirmation: &str,
+        tunnels: Option<&SshTunnelManager>,
+        started: impl FnOnce(&str),
+    ) -> Result<BackupBatch> {
+        self.execute_backup_batch(
+            BatchRequest::Resume(source_id),
+            confirmation,
+            tunnels,
+            started,
+        )
+    }
+
+    fn execute_backup_batch(
+        &self,
+        request: BatchRequest<'_>,
+        confirmation: &str,
+        tunnels: Option<&SshTunnelManager>,
+        started: impl FnOnce(&str),
+    ) -> Result<BackupBatch> {
         let workspace = self.backup_workspace_path()?;
+        if matches!(request, BatchRequest::Resume(_)) {
+            self.recover_backup_batches(&workspace)?;
+        }
         let id = Uuid::new_v4().to_string();
         let lock = batch_lock_path(&workspace, &id);
         let lease = BatchLease {
@@ -176,12 +218,18 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
+        let (input, source_id) = match request {
+            BatchRequest::New(input) => (input, None),
+            BatchRequest::Resume(source_id) => {
+                (resume_input(&tx, &workspace, source_id)?, Some(source_id))
+            }
+        };
         let mut plans = list_plans(&tx, &workspace, None)?
             .into_iter()
             .map(|plan| (plan.profile_id.clone(), plan))
             .collect::<HashMap<_, _>>();
         tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at) VALUES (?1, ?2, ?3, 'running', ?4)",
-            params![id, workspace, name, unix_now()?]).map_err(db_error)?;
+            params![id, workspace, input.name, unix_now()?]).map_err(db_error)?;
         for (position, item) in input.items.iter().enumerate() {
             let plan = plans
                 .remove(&item.profile_id)
@@ -205,6 +253,13 @@ impl Store {
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment],
             ).map_err(db_error)?;
+        }
+        if let Some(source_id) = source_id {
+            tx.execute(
+                "INSERT INTO backup_batch_continuations (source_id, resumed_id) VALUES (?1, ?2)",
+                params![source_id, id],
+            )
+            .map_err(db_error)?;
         }
         tx.commit().map_err(db_error)?;
         started(&id);
@@ -408,13 +463,38 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
 
 fn read_batch(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
     let tx = db.unchecked_transaction().map_err(db_error)?;
-    let summary = tx.query_row(&format!("SELECT {SUMMARY_COLUMNS} FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"),
-        params![id, workspace], summary).optional().map_err(db_error)?.ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
+    let batch = read_batch_snapshot(&tx, workspace, id)?;
+    tx.commit().map_err(db_error)?;
+    Ok(batch)
+}
+
+fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
+    let (summary, source_batch_id, resumed_batch_id) = db
+        .query_row(
+            &format!(
+                "SELECT {SUMMARY_COLUMNS},
+          (SELECT source_id FROM backup_batch_continuations WHERE resumed_id=b.id),
+          (SELECT resumed_id FROM backup_batch_continuations WHERE source_id=b.id)
+         FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"
+            ),
+            params![id, workspace],
+            |row| Ok((summary(row)?, row.get(8)?, row.get(9)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
     let items = {
-        let mut query = tx.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
+        let mut query = db.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
             status, run_id, started_at, finished_at, message FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
         let rows = query
             .query_map([id], |row| {
+                let status: String = row.get(7)?;
+                let run_id: Option<String> = row.get(8)?;
+                let started_at: Option<i64> = row.get(9)?;
+                // Admission assigns both fields before handing work to a backup engine.
+                let unstarted = matches!(status.as_str(), "skipped" | "rejected")
+                    && run_id.is_none()
+                    && started_at.is_none();
                 Ok(BackupBatchItem {
                     position: row.get(0)?,
                     profile_id: row.get(1)?,
@@ -423,17 +503,48 @@ fn read_batch(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch>
                     profile_name: row.get(4)?,
                     engine: row.get(5)?,
                     environment: row.get(6)?,
-                    status: row.get(7)?,
-                    run_id: row.get(8)?,
-                    started_at: row.get(9)?,
+                    status,
+                    run_id,
+                    started_at,
                     finished_at: row.get(10)?,
                     message: row.get(11)?,
+                    unstarted,
                 })
             })
             .map_err(db_error)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?
     };
-    tx.commit().map_err(db_error)?;
-    Ok(BackupBatch { summary, items })
+    Ok(BackupBatch {
+        summary,
+        source_batch_id,
+        resumed_batch_id,
+        items,
+    })
+}
+
+fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<BackupBatchInput> {
+    let batch = read_batch_snapshot(db, workspace, source_id)?;
+    if batch.summary.status == "running" {
+        return Err("배치의 실행이 끝난 뒤 이어서 실행할 수 있습니다.".into());
+    }
+    if batch.resumed_batch_id.is_some() {
+        return Err("이미 이어서 실행한 배치입니다. 이어진 배치의 결과를 확인하세요.".into());
+    }
+    let items = batch
+        .items
+        .into_iter()
+        .filter(|item| item.unstarted)
+        .map(|item| BackupBatchPlan {
+            profile_id: item.profile_id,
+            revision: item.plan_revision,
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Err("이어서 실행할 미실행 항목이 없습니다.".into());
+    }
+    Ok(BackupBatchInput {
+        name: batch.summary.name,
+        items,
+    })
 }

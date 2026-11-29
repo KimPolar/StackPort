@@ -79,6 +79,14 @@ pub(crate) async fn run_backup_batch(app: AppHandle, store: State<'_, Store>, in
 }
 
 #[tauri::command]
+pub(crate) async fn resume_backup_batch(app: AppHandle, store: State<'_, Store>, source_id: String, confirmation: String, progress: Channel<String>) -> Result<BackupBatch, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.resume_backup_batch(&source_id, &confirmation, Some(app.state::<SshTunnelManager>().inner()), |id| {
+        let _ = progress.send(id.to_owned());
+    })).await
+}
+
+#[tauri::command]
 pub(crate) async fn cancel_backup_batch(store: State<'_, Store>, id: String) -> Result<bool, String> {
     let store = store.inner().clone();
     super::worker(move || store.cancel_backup_batch(&id)).await

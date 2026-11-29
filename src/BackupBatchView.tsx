@@ -12,9 +12,9 @@ type Summary = {
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
-type Batch = Summary & { items: {
+type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; items: {
   position: number; profile_name: string; project_name: string; engine: string; environment: string;
-  plan_revision: number; status: ItemStatus; message: string | null;
+  plan_revision: number; status: ItemStatus; message: string | null; unstarted: boolean;
 }[] };
 type Page = { entries: Summary[]; next_before: number | null };
 
@@ -28,6 +28,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [name, setName] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(false);
+  const [reviewResume, setReviewResume] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
@@ -47,6 +48,11 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const production = reviewed.some(plan => plan.environment === "PROD");
   const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
   const detailPending = detail?.id !== selectedId || detail.status === "running";
+  const unstarted = detail?.items.filter(item => item.unstarted) ?? [];
+  const sourceId = detail?.source_batch_id;
+  const resumedId = detail?.resumed_batch_id;
+  const canResume = detail && detail.status !== "running" && !resumedId && unstarted.length > 0;
+  const resumeProduction = unstarted.some(item => item.environment === "PROD");
 
   useEffect(() => {
     let active = true;
@@ -66,7 +72,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }, [before, refresh]);
 
   useEffect(() => {
-    if (!selectedId || !detailPending) return;
+    if (!selectedId) return;
     let active = true;
     let loading = false;
     async function load() {
@@ -79,11 +85,12 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       finally { loading = false; }
     }
     void load();
-    const timer = window.setInterval(() => void load(), 1500);
+    const timer = detailPending ? window.setInterval(() => void load(), 1500) : undefined;
     return () => { active = false; window.clearInterval(timer); };
   }, [selectedId, refresh, detailPending]);
 
   async function prepare(loaded: BackupBatchTemplate | null = null) {
+    setReviewResume(false);
     setCreating(true);
     setFormError("");
     setFormNotice("");
@@ -128,7 +135,11 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function select(id: string) {
-    if (id === selectedId) return;
+    if (id === selectedId) {
+      setRefresh(value => value + 1);
+      return;
+    }
+    setReviewResume(false);
     setDetail(null);
     setDetailError("");
     setSelectedId(id);
@@ -137,26 +148,36 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting || reviewed.length < 2 || needsTemplateReview || (production && confirmation !== "PROD")) return;
+    await executeBatch(progress => invoke<Batch>("run_backup_batch", { input: batchInput(), confirmation, progress }), setFormError);
+  }
+
+  async function resume(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting || !canResume || (resumeProduction && confirmation !== "PROD")) return;
+    await executeBatch(progress => invoke<Batch>("resume_backup_batch", { sourceId: detail.id, confirmation, progress }), setDetailError);
+  }
+
+  async function executeBatch(start: (progress: Channel<string>) => Promise<Batch>, onError: (error: string) => void) {
     setSubmitting(true);
     setFormError("");
+    setDetailError("");
     onFileBusy(true);
     const progress = new Channel<string>(id => {
       select(id);
       setCreating(false);
+      setReviewResume(false);
       setCursors([null]);
       setRefresh(value => value + 1);
     });
     try {
-      const result = await invoke<Batch>("run_backup_batch", {
-        input: batchInput(),
-        confirmation, progress,
-      });
+      const result = await start(progress);
       setSelectedId(result.id);
       setDetail(result);
       setRefresh(value => value + 1);
       setCreating(false);
+      setReviewResume(false);
       setName("");
-    } catch (cause) { setFormError(String(cause)); }
+    } catch (cause) { onError(String(cause)); }
     finally {
       progress.onmessage = () => {};
       setSubmitting(false);
@@ -240,8 +261,17 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     {detail && <section className="audit-card" aria-label="배치 항목 결과">
       <header className="backup-batch-result-heading">
         <div><strong>{detail.name}</strong> <span aria-live="polite">{batchStatus[detail.status]}</span></div>
-        {detail.status === "running" && <button type="button" className="secondary small" disabled={cancelling || detail.cancel_requested}
-          onClick={() => void stop(detail.id)}>{detail.cancel_requested ? "중단 처리 중…" : "배치 중단"}</button>}
+        <div className="backup-batch-toolbar">
+          {sourceId && <button type="button" className="secondary small" onClick={() => select(sourceId)}>이전 배치 보기</button>}
+          {resumedId && <button type="button" className="secondary small" onClick={() => select(resumedId)}>이어진 배치 보기</button>}
+          {detail.status === "running" && <button type="button" className="secondary small" disabled={cancelling || detail.cancel_requested}
+            onClick={() => void stop(detail.id)}>{detail.cancel_requested ? "중단 처리 중…" : "배치 중단"}</button>}
+          {canResume && !reviewResume && <button type="button" className="secondary small" disabled={submitting || creating} onClick={() => {
+            setReviewResume(true);
+            setConfirmation("");
+            setDetailError("");
+          }}>미실행 항목 이어서 실행</button>}
+        </div>
       </header>
       <ol className="audit-list">
         {detail.items.map(item => <li key={item.position} className="backup-history-entry">
@@ -253,6 +283,20 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         </li>)}
       </ol>
     </section>}
+    {canResume && reviewResume && <form className="backup-batch-form" aria-label="미실행 항목 검토" onSubmit={event => void resume(event)}>
+      <p className="form-note">아래 항목을 새 배치에서 순서대로 실행합니다. 이전 배치의 결과는 기록에 남습니다.</p>
+      <ol className="audit-list">
+        {unstarted.map(item => <li key={item.position} className="backup-history-entry">
+          <strong>{item.profile_name}</strong>
+          <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.plan_revision}</p>
+        </li>)}
+      </ol>
+      {resumeProduction && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
+      <div className="backup-batch-toolbar">
+        <button type="submit" className="primary small" disabled={submitting || (resumeProduction && confirmation !== "PROD")}>이어서 실행</button>
+        <button type="button" className="secondary small" disabled={submitting} onClick={() => { setReviewResume(false); setDetailError(""); }}>닫기</button>
+      </div>
+    </form>}
     {templateLibrary && <BackupBatchTemplateDialog onClose={() => setTemplateLibrary(false)} onApply={loaded => {
       setTemplateLibrary(false);
       void prepare(loaded);

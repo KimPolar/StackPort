@@ -650,6 +650,8 @@ Invoke-RestMethod -Method Post -Uri "$base/runs/$($run.run_id)/cancel" -Headers 
 
 배치는 개별 백업과 동시 실행 한도 및 중복 실행 방지를 공유합니다. 이미 실행 중인 계획이나 한도를 넘긴 항목에는 시작 실패를 기록합니다. **배치 중단**을 요청하면 대기 항목을 건너뛰고 진행 중인 항목에 중단을 요청합니다. 실행 프로세스가 사라지면 다음 조회에서 현재 항목을 완료 확인 필요로, 대기 항목을 건너뜀으로 기록합니다. 이미 성공한 항목의 기록과 백업 파일은 보존됩니다.
 
+종료된 배치의 **미실행 항목 이어서 실행**에서 대상과 기존 계획 버전을 확인합니다. 실행 ID와 시작 시각이 없는 **건너뜀** 및 **시작 실패** 항목만 기존 순서대로 새 배치에 넣습니다. 이미 시작한 작업은 별도로 결과를 확인해야 합니다. 대상 버전이 바뀌었으면 해당 연결의 백업 계획을 다시 검토해 별도로 실행할 수 있습니다. 운영 항목이 남아 있으면 `PROD`를 입력합니다. 배치마다 한 번 이어서 실행할 수 있고, 두 실행의 상세 화면에서 서로의 결과를 열 수 있습니다.
+
 CLI는 `backup plans`에서 확인한 `profile_id`와 `revision`을 UTF-8 JSON 파일로 받습니다. 열린 SSH 터널이 필요한 PostgreSQL 계획은 데스크톱에서 실행합니다.
 
 ```json
@@ -661,9 +663,10 @@ CLI는 `backup plans`에서 확인한 `profile_id`와 `revision`을 UTF-8 JSON �
 & $cli backup batch list
 & $cli backup batch status $batchId
 & $cli backup batch cancel $batchId
+& $cli backup batch resume $batchId --confirm PROD
 ```
 
-`run`은 전체 결과를 JSON으로 출력합니다. 전체 성공은 종료 코드 `0`이며 부분 성공·실패·중단은 `1`입니다. 실행 중에는 다른 터미널에서 `list`로 확인한 ID를 `status`와 `cancel`에 전달할 수 있습니다. 이전 이력은 `list --before ROWID`에 이전 응답의 `next_before`를 사용해 조회합니다.
+`run`과 `resume`은 전체 결과를 JSON으로 출력합니다. 전체 성공은 종료 코드 `0`이며 부분 성공·실패·중단은 `1`입니다. 실행 중에는 다른 터미널에서 `list`로 확인한 ID를 `status`와 `cancel`에 전달할 수 있습니다. `status`의 `unstarted`는 실행이 시작되지 않은 항목을, `source_batch_id`와 `resumed_batch_id`는 이어진 이력을 나타냅니다. 이전 이력은 `list --before ROWID`에 이전 응답의 `next_before`를 사용해 조회합니다.
 
 ### 백업 배치 템플릿
 

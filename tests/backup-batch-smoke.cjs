@@ -105,8 +105,25 @@ async function main() {
     await result.getByRole('listitem').nth(1).getByText('건너뜀', { exact: true }).waitFor();
     assert.equal(fs.readdirSync(first.folder).length, 1);
     assert.equal(fs.readdirSync(second.folder).length, 1);
+
+    await result.getByRole('button', { name: '미실행 항목 이어서 실행', exact: true }).click();
+    const resume = view.getByRole('form', { name: '미실행 항목 검토' });
+    assert.equal(await resume.getByRole('listitem').count(), 1);
+    await resume.getByText('개발 백업', { exact: true }).waitFor();
+    assert.equal(await resume.getByLabel('운영 환경 확인').count(), 0);
+    await resume.getByRole('button', { name: '이어서 실행', exact: true }).click();
+    await result.getByRole('button', { name: '이전 배치 보기', exact: true }).waitFor();
+    await result.getByText('성공', { exact: true }).waitFor();
+    assert.equal(await result.getByRole('listitem').count(), 1);
+    assert.equal(fs.readdirSync(first.folder).length, 1);
+    assert.equal(fs.readdirSync(second.folder).length, 2);
+    await result.getByRole('button', { name: '이전 배치 보기', exact: true }).click();
+    await result.getByRole('listitem').nth(1).getByText('건너뜀', { exact: true }).waitFor();
+    assert.equal(await result.getByRole('button', { name: '미실행 항목 이어서 실행', exact: true }).count(), 0);
+    await result.getByRole('button', { name: '이어진 배치 보기', exact: true }).click();
+    await result.getByRole('listitem').getByText('개발 백업', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch saved and reused a template, preserved earlier versions, duplicated a selected version, and skipped the pending plan on cancellation.');
+    console.log('Desktop backup batch preserved template versions, stopped a batch, resumed only the unstarted item, and linked the original and resumed results.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

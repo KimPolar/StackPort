@@ -31,6 +31,7 @@ const USAGE: &str = "StackPort CLI\n\
       batch list [--before ROWID]             배치 실행 기록 조회\n\
       batch status BATCH_ID                   항목별 입력과 결과 조회\n\
       batch cancel BATCH_ID                   배치 중단 요청\n\
+      batch resume BATCH_ID [--confirm PROD]  시작하지 않은 항목을 이어서 실행\n\
       template list                           저장된 배치 템플릿 목록\n\
       template save --file FILE               배치 입력 JSON을 템플릿으로 저장\n\
       template update ID --revision N --file FILE\n\
@@ -85,6 +86,10 @@ enum Command {
     ListBatches(Option<i64>),
     BatchStatus(String),
     CancelBatch(String),
+    ResumeBatch {
+        id: String,
+        production: bool,
+    },
     Template(TemplateCommand),
 }
 
@@ -217,6 +222,14 @@ fn parse(args: &[&str]) -> Result<Command> {
         ))),
         ["backup", "batch", "status", id] => Ok(Command::BatchStatus((*id).into())),
         ["backup", "batch", "cancel", id] => Ok(Command::CancelBatch((*id).into())),
+        ["backup", "batch", "resume", id] => Ok(Command::ResumeBatch {
+            id: (*id).into(),
+            production: false,
+        }),
+        ["backup", "batch", "resume", id, "--confirm", "PROD"] => Ok(Command::ResumeBatch {
+            id: (*id).into(),
+            production: true,
+        }),
         ["backup", "template", arguments @ ..] => Ok(Command::Template(parse_template(arguments)?)),
         ["backup", "serve", "--port", port] => Ok(Command::Serve(
             port.parse()
@@ -390,6 +403,16 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             let requested = store.cancel_backup_batch(&id)?;
             json(&serde_json::json!({ "batch_id": id, "requested": requested }))?;
             return Ok(if requested { 0 } else { 3 });
+        }
+        Command::ResumeBatch { id, production } => {
+            let run = store.resume_backup_batch(
+                &id,
+                if production { "PROD" } else { "" },
+                None,
+                |_| {},
+            )?;
+            json(&run)?;
+            return Ok(u8::from(run.summary.status != "succeeded"));
         }
         Command::Template(command) => return execute_template(store, command),
     }

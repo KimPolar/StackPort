@@ -197,7 +197,7 @@ fn plan(root: &Path, store: &Store, name: &str, env: &str) -> (Profile, Connecti
 }
 
 #[test]
-fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
+fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let store = Store::open(root.join("workspace.sqlite")).unwrap();
@@ -215,6 +215,12 @@ fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
     let manifest = manifest.to_str().unwrap();
     let args = ["run", "--file", manifest, "--confirm", "PROD"];
     let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let reject = |args: &[&str], expected: &str| {
+        let output = cli(root, args).output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains(expected), "{error}");
+    };
 
     input("검토할 배치", &second.id, 1);
     assert_eq!(
@@ -244,6 +250,10 @@ fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
     assert_eq!(partial["items"][1]["status"], "succeeded");
     assert_eq!(partial["items"][1]["profile_id"], second.id);
     assert_ne!(partial["items"][0]["run_id"], partial["items"][1]["run_id"]);
+    reject(
+        &["resume", partial["id"].as_str().unwrap()],
+        "미실행 항목이 없습니다",
+    );
     let copy = fs::read_dir(&second_output)
         .unwrap()
         .next()
@@ -259,14 +269,14 @@ fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
     drop(copy);
     fs::rename(missing, &first_output).unwrap();
 
-    let running = || {
+    let running = |position: usize| {
         let deadline = Instant::now() + WAIT;
         loop {
             let page = execute(&["list"], 0);
             if page["entries"][0]["status"] == "running" {
                 let id = page["entries"][0]["id"].as_str().unwrap();
                 let detail = execute(&["status", id], 0);
-                if detail["items"][0]["status"] == "running" {
+                if detail["items"][position]["status"] == "running" {
                     return detail;
                 }
             }
@@ -277,9 +287,10 @@ fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
     input("중단할 배치", &second.id, 1);
     locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
     let worker = Worker::spawn(root, &args);
-    let active = running();
+    let active = running(0);
     assert_eq!(active["items"][1]["status"], "pending");
     let id = active["id"].as_str().unwrap();
+    reject(&["resume", id], "배치의 실행이 끝난 뒤");
     assert_eq!(execute(&["cancel", id], 0)["requested"], true);
     assert_eq!(execute(&["cancel", id], 3)["requested"], false);
     locked_source.execute_batch("ROLLBACK;").unwrap();
@@ -288,23 +299,80 @@ fn cli_batches_preserve_independent_results_and_stop_without_resuming() {
     assert_eq!(cancelled["items"][0]["status"], "cancelled");
     assert_eq!(cancelled["items"][1]["status"], "skipped");
     assert!(cancelled["items"][1]["run_id"].is_null());
+    assert_eq!(cancelled["items"][1]["unstarted"], true);
 
-    input("프로세스 중지", &second.id, 1);
+    let first_resume = Worker::spawn(root, &["resume", id]);
+    let competing_resume = Worker::spawn(root, &["resume", id]);
+    let first_resume = first_resume.finish();
+    let competing_resume = competing_resume.finish();
+    let (accepted, refused) = if first_resume.status.success() {
+        (first_resume, competing_resume)
+    } else {
+        (competing_resume, first_resume)
+    };
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("이미 이어서 실행한 배치"));
+    let resumed = result(accepted, 0);
+    assert_eq!(resumed["source_batch_id"], id);
+    assert_eq!(resumed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["items"][0]["profile_id"], second.id);
+    let original = execute(&["status", id], 0);
+    assert_eq!(original["resumed_batch_id"], resumed["id"]);
+    assert_eq!(original["items"], cancelled["items"]);
+    assert_eq!(fs::read_dir(&second_output).unwrap().count(), 2);
+
+    let (third, _, third_output) = plan(root, &store, "셋째 계획", "PROD");
+    let crash_input = json!({ "name": "프로세스 중지", "items": [
+        { "profile_id": second.id, "revision": 1 },
+        { "profile_id": first.id, "revision": 1 },
+        { "profile_id": third.id, "revision": 1 },
+    ] });
+    fs::write(manifest, serde_json::to_vec(&crash_input).unwrap()).unwrap();
     locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
     let worker = Worker::spawn(root, &args);
-    let active = running();
+    let active = running(1);
+    assert_eq!(active["items"][0]["status"], "succeeded");
     drop(worker);
     locked_source.execute_batch("ROLLBACK;").unwrap();
-    let interrupted = execute(&["status", active["id"].as_str().unwrap()], 0);
-    assert_eq!(interrupted["status"], "interrupted");
-    assert_eq!(interrupted["items"][0]["status"], "interrupted");
-    assert_eq!(interrupted["items"][1]["status"], "skipped");
+    let id = active["id"].as_str().unwrap();
+    reject(&["resume", id], "PROD를 입력");
+    let interrupted = execute(&["status", id], 0);
+    assert_eq!(interrupted["status"], "partial_success");
+    assert_eq!(
+        interrupted["items"][0]["run_id"],
+        active["items"][0]["run_id"]
+    );
+    assert_eq!(interrupted["items"][1]["status"], "interrupted");
+    assert_eq!(interrupted["items"][2]["status"], "skipped");
+    assert!(interrupted["resumed_batch_id"].is_null());
     let child = store
-        .automation_backup_status(active["items"][0]["run_id"].as_str().unwrap())
+        .automation_backup_status(active["items"][1]["run_id"].as_str().unwrap())
         .unwrap();
     assert_eq!(child.status, "interrupted");
+    let recovered = execute(&["resume", id, "--confirm", "PROD"], 0);
+    assert_eq!(recovered["items"].as_array().unwrap().len(), 1);
+    assert_eq!(recovered["items"][0]["profile_id"], third.id);
+    assert_eq!(execute(&["status", id], 0)["items"], interrupted["items"]);
     assert_eq!(fs::read_dir(&first_output).unwrap().count(), 0);
-    assert_eq!(fs::read_dir(&second_output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&second_output).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&third_output).unwrap().count(), 1);
+
+    input("계획을 변경할 배치", &second.id, 1);
+    locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let worker = Worker::spawn(root, &args);
+    let active = running(0);
+    let id = active["id"].as_str().unwrap();
+    execute(&["cancel", id], 0);
+    locked_source.execute_batch("ROLLBACK;").unwrap();
+    result(worker.finish(), 1);
+    let changed: BackupPlanWrite = serde_json::from_value(json!({
+        "revision": 1, "directory": second_output, "prefix": "new-plan", "retention_days": 7,
+    }))
+    .unwrap();
+    store.save_sqlite_backup_plan(&second.id, changed).unwrap();
+    reject(&["resume", id], "백업 계획을 다시 검토");
+    assert!(execute(&["status", id], 0)["resumed_batch_id"].is_null());
+    assert_eq!(fs::read_dir(&second_output).unwrap().count(), 3);
     assert!(!fs::read_dir(root).unwrap().any(|entry| entry
         .unwrap()
         .file_name()
