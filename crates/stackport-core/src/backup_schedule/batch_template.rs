@@ -1,6 +1,8 @@
 use super::{
     automation::list_plans,
-    batch::{dependency_order, sequential, validate_parallelism, BackupBatchPlan, MAX_STEPS},
+    batch::{
+        dependency_order, sequential, validate_parallelism, BackupBatchPlan, BatchPrefix, MAX_STEPS,
+    },
     unix_now, BackupBatch, BackupBatchInput,
 };
 use crate::{db_error, local_file, valid_name, Result, SshTunnelManager, Store};
@@ -58,6 +60,8 @@ struct TemplatePlan {
     depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     on_failure_of: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix: Option<BatchPrefix>,
 }
 
 #[derive(Serialize)]
@@ -232,6 +236,7 @@ impl Store {
                         revision: plan.revision,
                         depends_on: plan.depends_on,
                         on_failure_of: plan.on_failure_of,
+                        prefix: plan.prefix,
                     })
                     .collect(),
             },
@@ -266,6 +271,14 @@ fn review_plans(
                     plan.profile_name
                 ));
             }
+            if let Some(prefix) = &item.prefix {
+                prefix.validate_for_plan(
+                    db,
+                    &item.profile_id,
+                    &plan.profile_name,
+                    &item.depends_on,
+                )?;
+            }
             Ok(TemplatePlan {
                 profile_id: plan.profile_id,
                 revision: plan.revision,
@@ -275,6 +288,7 @@ fn review_plans(
                 environment: plan.environment,
                 depends_on: item.depends_on,
                 on_failure_of: item.on_failure_of,
+                prefix: item.prefix,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -320,6 +334,9 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
             || !matches!(item.environment.as_str(), "DEV" | "STAGING" | "PROD")
         {
             return Err("템플릿에 유효하지 않거나 중복된 백업 계획이 있습니다.".into());
+        }
+        if let Some(prefix) = &item.prefix {
+            prefix.preview(&item.depends_on)?;
         }
     }
     dependency_order(file.items.iter().map(|item| {

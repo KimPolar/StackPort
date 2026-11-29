@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
-import { BackupBatchTemplateDialog, type BackupBatchTemplate } from "./BackupBatchTemplateDialog";
+import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BatchPrefix } from "./BackupBatchTemplateDialog";
+import { displayFilePath } from "./fileBrowse";
 
 type Plan = {
   profile_id: string; revision: number; project_name: string; profile_name: string;
@@ -19,6 +20,8 @@ type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: strin
   position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
   plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; on_failure_of: string[];
   branch_not_selected: boolean; resumable: boolean;
+  run_id: string | null; effective_prefix: string | null;
+  output: { path: string; size_bytes: string | null; sha256: string | null; server: boolean } | null;
 }[] };
 type Page = { entries: Summary[]; next_before: number | null };
 
@@ -30,6 +33,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [dependencies, setDependencies] = useState<Record<string, Record<string, RequiredOutcome>>>({});
+  const [prefixes, setPrefixes] = useState<Record<string, BatchPrefix | undefined>>({});
   const [name, setName] = useState("");
   const [maxParallelism, setMaxParallelism] = useState(1);
   const [confirmation, setConfirmation] = useState("");
@@ -54,6 +58,11 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const production = reviewed.some(plan => plan.environment === "PROD");
   const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
   const missingDependency = reviewed.some(plan => Object.keys(dependencies[plan.profile_id] ?? {}).some(id => !selection.includes(id)));
+  const invalidPrefix = reviewed.some(plan => {
+    const prefix = prefixes[plan.profile_id];
+    return prefix?.source === "literal" ? !/^[A-Za-z0-9_-]{1,40}$/.test(prefix.value)
+      : prefix?.source === "previous_run" && dependencies[plan.profile_id]?.[prefix.profile_id] !== "succeeded";
+  });
   const detailPending = detail?.id !== selectedId || detail.status === "running";
   const resumable = detail?.items.filter(item => item.resumable) ?? [];
   const sourceId = detail?.source_batch_id;
@@ -109,6 +118,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       ...(item.depends_on ?? []).map(id => [id, "succeeded"] as const),
       ...(item.on_failure_of ?? []).map(id => [id, "failed"] as const),
     ])]) ?? []));
+    setPrefixes(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, item.prefix]) ?? []));
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
     setMaxParallelism(loaded?.definition.max_parallelism ?? 1);
@@ -131,7 +141,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       const conditions = Object.entries(dependencies[plan.profile_id] ?? {});
       return { profile_id: plan.profile_id, revision: plan.revision,
         depends_on: conditions.filter(([, outcome]) => outcome === "succeeded").map(([id]) => id),
-        on_failure_of: conditions.filter(([, outcome]) => outcome === "failed").map(([id]) => id) };
+        on_failure_of: conditions.filter(([, outcome]) => outcome === "failed").map(([id]) => id),
+        prefix: prefixes[plan.profile_id] };
     }) };
   }
 
@@ -140,7 +151,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   async function saveTemplate() {
-    if (submitting || !name.trim() || reviewed.length < 2 || missingDependency) return;
+    if (submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix) return;
     setSubmitting(true);
     setFormError("");
     setFormNotice("");
@@ -168,7 +179,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || (production && confirmation !== "PROD")) return;
+    if (submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || (production && confirmation !== "PROD")) return;
     await executeBatch(progress => invoke<Batch>("run_backup_batch", { input: batchInput(), confirmation, progress }), setFormError);
   }
 
@@ -240,6 +251,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         <legend>백업 계획 선택</legend>
         {selection.length > 1 && <p className="form-note">선행 계획의 결과가 지정한 조건을 모두 충족하면 실행합니다.</p>}
         {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
+        {invalidPrefix && <p className="form-error" role="alert">접두어는 영문·숫자·하이픈·밑줄 1~40자 또는 성공 후로 지정한 선행 계획의 실행 ID를 사용하세요.</p>}
         {!plans && !formError && <p role="status">백업 계획을 불러오는 중…</p>}
         {plans?.length === 0 && <p className="form-note">연결에서 백업 계획을 저장하세요.</p>}
         {plans && plans.length > 0 && <ul className="backup-batch-plans">
@@ -248,6 +260,9 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
             const required = dependencies[plan.profile_id] ?? {};
             const conditionCount = Object.keys(required).length;
             const choices = [...new Set([...selection.filter(id => id !== plan.profile_id), ...Object.keys(required)])];
+            const successSources = choices.filter(id => required[id] === "succeeded" && selection.includes(id));
+            const prefix = prefixes[plan.profile_id];
+            const updatePrefix = (value?: BatchPrefix) => setPrefixes(current => ({ ...current, [plan.profile_id]: value }));
             return <li key={plan.profile_id}>
               <label>
                 <input type="checkbox" checked={index >= 0} disabled={plan.requires_review || (index < 0 && selection.length >= limit)}
@@ -275,14 +290,34 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
                   </select>
                 </label>)}
               </details>}
+              {index >= 0 && <details className="backup-batch-prerequisites">
+                <summary aria-label={`${plan.profile_name} 파일 이름 접두어`}>파일 이름 접두어</summary>
+                <label>적용 방식<select aria-label={`${plan.profile_name} 접두어 방식`} value={prefix?.source ?? ""} onChange={event => {
+                  switch (event.target.value) {
+                    case "literal": updatePrefix({ source: "literal", value: "" }); break;
+                    case "previous_run": updatePrefix({ source: "previous_run", profile_id: successSources[0] ?? "" }); break;
+                    default: updatePrefix();
+                  }
+                }}>
+                  <option value="">백업 계획 설정</option><option value="literal">직접 입력</option>
+                  <option value="previous_run" disabled={!successSources.length && prefix?.source !== "previous_run"}>선행 실행 ID</option>
+                </select></label>
+                {prefix?.source === "literal" && <label>접두어<input aria-label={`${plan.profile_name} 접두어 값`} maxLength={40}
+                  value={prefix.value} onChange={event => updatePrefix({ source: "literal", value: event.target.value })} /></label>}
+                {prefix?.source === "previous_run" && <label>선행 백업<select aria-label={`${plan.profile_name} 접두어 선행 백업`}
+                  value={prefix.profile_id} onChange={event => updatePrefix({ source: "previous_run", profile_id: event.target.value })}>
+                  {!successSources.includes(prefix.profile_id) && <option value={prefix.profile_id}>선행 계획을 다시 지정하세요</option>}
+                  {successSources.map(id => <option key={id} value={id}>{planName(id)}</option>)}
+                </select></label>}
+              </details>}
             </li>;
           })}
         </ul>}
       </fieldset>
       {production && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <div className="backup-batch-toolbar">
-        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || (production && confirmation !== "PROD")}>배치 실행</button>
-        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency}
+        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix}
           onClick={() => void saveTemplate()}>{template ? "새 버전 저장" : "템플릿으로 저장"}</button>
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setCreating(false); setFormError(""); }}>닫기</button>
         <span className="form-note">{reviewed.length}개 선택</span>
@@ -335,6 +370,16 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
             {item.on_failure_of.length > 0 && <p>실패 시 실행 · {item.on_failure_of.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
           </div></div>
           {item.message && !item.branch_not_selected && <p className="backup-history-message">{item.message}</p>}
+          {item.output && <details className="backup-history-detail">
+            <summary>{item.output.server ? "서버 백업 파일" : "백업 파일"}</summary>
+            <dl>
+              <dt>경로</dt><dd><code>{displayFilePath(item.output.path)}</code></dd>
+              {item.run_id && <><dt>실행 ID</dt><dd><code>{item.run_id}</code></dd></>}
+              {item.effective_prefix && <><dt>접두어</dt><dd><code>{item.effective_prefix}</code></dd></>}
+              {item.output.size_bytes !== null && <><dt>크기</dt><dd>{item.output.size_bytes} 바이트</dd></>}
+              {item.output.sha256 && <><dt>SHA-256</dt><dd><code>{item.output.sha256}</code></dd></>}
+            </dl>
+          </details>}
         </li>)}
       </ol>
     </section>}

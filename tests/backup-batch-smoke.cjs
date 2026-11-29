@@ -44,6 +44,8 @@ async function main() {
     const result = view.getByRole('region', { name: '배치 항목 결과' });
     const dependency = form.getByLabel('개발 백업 선행 계획');
     const prerequisite = dependency.locator('..').getByRole('combobox', { name: '운영 백업 실행 조건', exact: true });
+    const prefix = form.getByLabel('개발 백업 파일 이름 접두어');
+    const prefixMode = prefix.locator('..').getByRole('combobox', { name: '개발 백업 접두어 방식', exact: true });
     const prepare = async (name, condition = 'succeeded') => {
       await view.getByRole('button', { name: '새 배치', exact: true }).click();
       await form.getByLabel('배치 이름').fill(name);
@@ -61,6 +63,9 @@ async function main() {
       return submit;
     };
     const firstSubmit = await prepare('두 계획 확인');
+    await prefix.click();
+    await prefixMode.selectOption('previous_run');
+    await prefix.click();
     await form.getByRole('button', { name: '템플릿으로 저장', exact: true }).click();
     await form.getByText('템플릿 저장 완료 · v1', { exact: true }).waitFor();
     await firstSubmit.click();
@@ -72,6 +77,10 @@ async function main() {
     await completed.nth(0).getByText('운영 백업', { exact: true }).waitFor();
     await completed.nth(1).getByText('개발 백업', { exact: true }).waitFor();
     await completed.nth(1).getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
+    await completed.nth(1).getByText('백업 파일', { exact: true }).click();
+    await completed.nth(1).getByText('SHA-256', { exact: true }).waitFor();
+    await completed.nth(1).getByText('접두어', { exact: true }).waitFor();
+    assert.match(fs.readdirSync(second.folder)[0], /^[a-f0-9]{8}-[a-f0-9-]{27}-/);
     for (const { folder } of [first, second]) {
       const [file] = fs.readdirSync(folder);
       const copy = new DatabaseSync(path.join(folder, file), { readOnly: true });
@@ -90,6 +99,7 @@ async function main() {
     };
     await openTemplate('두 계획 확인 · v1 · 2개');
     await library.getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
+    await library.getByText('파일 이름 접두어 · 선행 실행 ID (운영 백업)', { exact: true }).waitFor();
     await library.getByText('동시 실행 최대 2개', { exact: true }).waitFor();
     await library.getByRole('button', { name: '배치에 불러오기', exact: true }).click();
     assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
@@ -98,6 +108,10 @@ async function main() {
     assert.equal(await prerequisite.inputValue(), 'succeeded');
     await prerequisite.selectOption('');
     await dependency.click();
+    await prefix.click();
+    assert.equal(await prefixMode.inputValue(), 'previous_run');
+    await prefixMode.selectOption('');
+    await prefix.click();
     const development = form.getByRole('checkbox', { name: /^개발 백업/ });
     await development.uncheck();
     await development.check();
@@ -162,7 +176,7 @@ async function main() {
       assert.equal(fs.readdirSync(second.folder).length, 3);
     } finally { fs.renameSync(unavailable, first.folder); }
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch preserved settings and continuation, skipped an unused branch, and ran its fallback after a confirmed failure.');
+    console.log('Desktop backup batch resolved a prior run ID as a file prefix, displayed its output, and preserved branch and continuation behavior.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

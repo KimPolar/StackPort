@@ -304,6 +304,120 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 }
 
 #[test]
+fn batch_prefix_inputs_and_artifact_outputs_are_scoped_and_retained() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let workspace = root.join("workspace.sqlite");
+    let store = Store::open(&workspace).unwrap();
+    let (first, _, first_folder) = plan(root, &store, "기본 백업", "DEV");
+    let (second, _, second_folder) = plan(root, &store, "연결 백업", "DEV");
+    let file = root.join("inputs.json");
+    let manifest = file.to_str().unwrap();
+    let run = ["run", "--file", manifest];
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let template =
+        |args: &[&str]| result(backup_command(root, "template", args).output().unwrap(), 0);
+    let write = |value: &Value| fs::write(&file, serde_json::to_vec(value).unwrap()).unwrap();
+    let reject = |input: &Value, message: &str| {
+        write(input);
+        let error = cli(root, &run).output().unwrap();
+        assert_eq!(error.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&error.stderr).contains(message));
+    };
+    let definition = json!({ "name": "백업 입력 출력", "max_parallelism": 2, "items": [
+        { "profile_id": first.id, "revision": 1, "prefix": { "source": "literal", "value": "batch-2026" } },
+        { "profile_id": second.id, "revision": 1, "depends_on": [first.id],
+          "prefix": { "source": "previous_run", "profile_id": first.id } },
+    ] });
+    let mut unsafe_name = definition.clone();
+    unsafe_name["items"][0]["prefix"]["value"] = json!("../unapproved");
+    reject(&unsafe_name, "백업 이름 접두어");
+    let mut missing_edge = definition.clone();
+    missing_edge["items"][1]["depends_on"] = json!([]);
+    reject(&missing_edge, "성공 후로 지정");
+    assert!(execute(&["list"], 0)["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    write(&definition);
+    let saved = template(&["save", "--file", manifest]);
+    let template_id = saved["id"].as_str().unwrap();
+    let exported = template(&["export", template_id, "--revision", "1"]);
+    assert_eq!(
+        exported["items"][1]["prefix"],
+        definition["items"][1]["prefix"]
+    );
+    write(&exported);
+    assert_eq!(
+        template(&["import", "--file", manifest])["definition"],
+        exported
+    );
+
+    let completed = template(&["run", template_id, "--revision", "1"]);
+    let batch_id = completed["id"].as_str().unwrap();
+    let first_run = completed["items"][0]["run_id"].as_str().unwrap();
+    assert_eq!(completed["items"][0]["effective_prefix"], "batch-2026");
+    assert_eq!(completed["items"][1]["effective_prefix"], first_run);
+    for (index, prefix) in [(0, "batch-2026"), (1, first_run)] {
+        let output = &completed["items"][index]["output"];
+        let file = Path::new(output["path"].as_str().unwrap());
+        assert!(file
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("{prefix}-")));
+        assert_eq!(
+            output["size_bytes"],
+            fs::metadata(file).unwrap().len().to_string()
+        );
+        assert_eq!(output["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(output["server"], false);
+    }
+
+    // Older batch rows can still resolve output through their scoped run record.
+    let db = Connection::open(&workspace).unwrap();
+    db.execute(
+        "UPDATE backup_batch_items SET output=NULL WHERE batch_id=?1 AND position=0",
+        [batch_id],
+    )
+    .unwrap();
+    assert_eq!(
+        execute(&["status", batch_id], 0)["items"][0]["output"],
+        completed["items"][0]["output"]
+    );
+    drop(db);
+
+    let ordinary = result(
+        backup_command(root, "run", &[&first.id, "--revision", "1"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert!(Path::new(ordinary["path"].as_str().unwrap())
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("batch-fixture-"));
+    let changed: BackupPlanWrite = serde_json::from_value(json!({
+        "revision": 1, "directory": second_folder, "prefix": "default", "file_name_template": "{engine}-{date}", "retention_days": 7,
+    })).unwrap();
+    store.save_sqlite_backup_plan(&second.id, changed).unwrap();
+    let mut no_variable = definition;
+    no_variable["items"][1]["revision"] = json!(2);
+    reject(&no_variable, "파일 이름 규칙에 {prefix}");
+    assert_eq!(fs::read_dir(first_folder).unwrap().count(), 2);
+
+    store.delete_profile(&second.id).unwrap();
+    let persisted = execute(&["status", batch_id], 0);
+    assert_eq!(
+        persisted["items"][1]["output"],
+        completed["items"][1]["output"]
+    );
+    assert_eq!(persisted["items"][1]["effective_prefix"], first_run);
+}
+
+#[test]
 fn batch_failure_branches_follow_confirmed_outcomes_and_survive_continuation() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -681,7 +795,8 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     let crash_input = json!({ "name": "프로세스 중지", "items": [
         { "profile_id": second.id, "revision": 1 },
         { "profile_id": first.id, "revision": 1 },
-        { "profile_id": third.id, "revision": 1, "depends_on": [second.id] },
+        { "profile_id": third.id, "revision": 1, "depends_on": [second.id],
+          "prefix": { "source": "previous_run", "profile_id": second.id } },
         { "profile_id": fallback.id, "revision": 1, "on_failure_of": [first.id] },
     ] });
     fs::write(manifest, serde_json::to_vec(&crash_input).unwrap()).unwrap();
@@ -713,6 +828,10 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     assert_eq!(recovered["items"].as_array().unwrap().len(), 1);
     assert_eq!(recovered["items"][0]["profile_id"], third.id);
     assert_eq!(recovered["items"][0]["depends_on"], json!([]));
+    assert_eq!(
+        recovered["items"][0]["effective_prefix"],
+        active["items"][0]["run_id"]
+    );
     assert_eq!(execute(&["status", id], 0)["items"], interrupted["items"]);
     assert_eq!(fs::read_dir(&first_output).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&second_output).unwrap().count(), 3);

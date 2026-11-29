@@ -1,6 +1,6 @@
 use super::{
-    automation::list_plans, backup_lock, request_backup_cancellation, unix_now, BackupRun,
-    BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
+    automation::list_plans, backup_lock, file_name, read_plan, request_backup_cancellation,
+    unix_now, BackupRun, BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
 };
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -53,6 +53,9 @@ pub(super) const SCHEMA: &str = "
         depends_on TEXT NOT NULL DEFAULT '[]' CHECK(json_type(depends_on)='array'),
         on_failure_of TEXT NOT NULL DEFAULT '[]' CHECK(json_type(on_failure_of)='array'),
         branch_not_selected INTEGER NOT NULL DEFAULT 0 CHECK(branch_not_selected IN (0,1)),
+        prefix_input TEXT CHECK(prefix_input IS NULL OR json_type(prefix_input)='object'),
+        effective_prefix TEXT,
+        output TEXT CHECK(output IS NULL OR json_type(output)='object'),
         PRIMARY KEY (batch_id, position),
         UNIQUE (batch_id, profile_id)
     );
@@ -93,6 +96,54 @@ pub(super) struct BackupBatchPlan {
     pub(super) depends_on: Vec<String>,
     #[serde(default)]
     pub(super) on_failure_of: Vec<String>,
+    pub(super) prefix: Option<BatchPrefix>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum BatchPrefix {
+    Literal { value: String },
+    PreviousRun { profile_id: String },
+}
+
+impl BatchPrefix {
+    pub(super) fn preview(&self, depends_on: &[String]) -> Result<&str> {
+        match self {
+            Self::Literal { value } => {
+                file_name::validate_prefix(value)?;
+                Ok(value)
+            }
+            Self::PreviousRun { profile_id } if depends_on.contains(profile_id) => {
+                Ok("00000000-0000-0000-0000-000000000000")
+            }
+            Self::PreviousRun { .. } => {
+                Err("실행 ID를 사용하려면 해당 선행 계획의 조건을 성공 후로 지정하세요.".into())
+            }
+        }
+    }
+
+    pub(super) fn validate_for_plan(
+        &self,
+        db: &Connection,
+        profile_id: &str,
+        profile_name: &str,
+        depends_on: &[String],
+    ) -> Result<()> {
+        let prefix = self.preview(depends_on)?;
+        let saved = read_plan(db, profile_id)?.ok_or("백업 계획을 저장하세요.")?;
+        if !saved.file_name_template.contains("{prefix}") {
+            return Err(format!("{profile_name}의 파일 이름 규칙에 {{prefix}}를 넣어야 배치 접두어를 사용할 수 있습니다."));
+        }
+        file_name::validate_template(&saved.file_name_template, prefix)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct BatchOutput {
+    pub(super) path: String,
+    pub(super) size_bytes: Option<String>,
+    pub(super) sha256: Option<String>,
+    pub(super) server: bool,
 }
 
 #[derive(Serialize)]
@@ -135,6 +186,9 @@ struct BackupBatchItem {
     depends_on: Vec<String>,
     on_failure_of: Vec<String>,
     branch_not_selected: bool,
+    prefix: Option<BatchPrefix>,
+    effective_prefix: Option<String>,
+    output: Option<BatchOutput>,
     unstarted: bool,
     resumable: bool,
 }
@@ -214,6 +268,7 @@ fn readiness(item: &BackupBatchPlan, outcomes: &HashMap<&str, StepOutcome>) -> R
 pub(super) struct BatchStep<'a> {
     id: &'a str,
     position: usize,
+    pub(super) prefix: Option<&'a str>,
 }
 
 impl BatchStep<'_> {
@@ -229,10 +284,16 @@ impl BatchStep<'_> {
         Ok(())
     }
 
-    pub(super) fn started(self, db: &Connection, run_id: &str, at: i64) -> Result<()> {
+    pub(super) fn started(
+        self,
+        db: &Connection,
+        run_id: &str,
+        at: i64,
+        effective_prefix: &str,
+    ) -> Result<()> {
         crate::require_changed(db.execute(
-            "UPDATE backup_batch_items SET status='running', run_id=?3, started_at=?4 WHERE batch_id=?1 AND position=?2 AND status='pending'",
-            params![self.id, self.position, run_id, at],
+            "UPDATE backup_batch_items SET status='running', run_id=?3, started_at=?4, effective_prefix=?5 WHERE batch_id=?1 AND position=?2 AND status='pending'",
+            params![self.id, self.position, run_id, at, effective_prefix],
         ).map_err(db_error)?, "배치 항목의 시작을 기록하지 못했습니다.")
     }
 
@@ -242,10 +303,16 @@ impl BatchStep<'_> {
         status: &str,
         at: i64,
         message: Option<&str>,
+        output: Option<BatchOutput>,
     ) -> Result<()> {
+        let output = output
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "백업 결과를 기록하지 못했습니다.")?;
         crate::require_changed(db.execute(
-            "UPDATE backup_batch_items SET status=?3, finished_at=?4, message=?5 WHERE batch_id=?1 AND position=?2 AND status='running'",
-            params![self.id, self.position, status, at, message],
+            "UPDATE backup_batch_items SET status=?3, finished_at=?4, message=?5, output=?6 WHERE batch_id=?1 AND position=?2 AND status='running'",
+            params![self.id, self.position, status, at, message, output],
         ).map_err(db_error)?, "배치 항목의 결과를 기록하지 못했습니다.")
     }
 
@@ -365,12 +432,21 @@ impl Store {
                     "열린 SSH 터널이 필요한 백업 계획은 데스크톱 앱에서 실행하세요.".into(),
                 );
             }
+            if let Some(input_prefix) = &item.prefix {
+                input_prefix.validate_for_plan(
+                    &tx,
+                    &item.profile_id,
+                    &plan.profile_name,
+                    &item.depends_on,
+                )?;
+            }
             tx.execute(
-                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of, prefix_input)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment,
                     serde_json::to_string(&item.depends_on).map_err(|_| "선행 백업 계획을 기록하지 못했습니다.")?,
-                    serde_json::to_string(&item.on_failure_of).map_err(|_| "실패 분기 조건을 기록하지 못했습니다.")?],
+                    serde_json::to_string(&item.on_failure_of).map_err(|_| "실패 분기 조건을 기록하지 못했습니다.")?,
+                    item.prefix.as_ref().map(serde_json::to_string).transpose().map_err(|_| "배치 접두어를 기록하지 못했습니다.")?],
             ).map_err(db_error)?;
         }
         if let Some(source_id) = source_id {
@@ -398,6 +474,7 @@ impl Store {
     ) -> Result<()> {
         let mut pending = order.into_iter().map(Some).collect::<Vec<_>>();
         let mut outcomes = HashMap::new();
+        let mut successful_runs = HashMap::new();
         let mut retry_at = Instant::now();
         let coordinator = thread::current();
         thread::scope(|scope| {
@@ -414,12 +491,23 @@ impl Store {
                         continue;
                     }
                     let (position, index, worker) = running.swap_remove(current);
-                    let step = BatchStep { id, position };
+                    let step = BatchStep {
+                        id,
+                        position,
+                        prefix: None,
+                    };
                     let outcome = worker
                         .join()
                         .map_err(|_| "백업 단계의 실행 스레드가 종료되었습니다.")?;
                     let outcome = match outcome {
-                        Ok(Some(run)) => StepOutcome::recorded(&run.status, false),
+                        Ok(Some(run)) => {
+                            let outcome = StepOutcome::recorded(&run.status, false);
+                            if outcome == StepOutcome::Succeeded {
+                                successful_runs
+                                    .insert(input.items[index].profile_id.as_str(), run.id);
+                            }
+                            outcome
+                        }
                         Ok(None) if input.max_parallelism > 1 => {
                             pending[position] = Some(index);
                             retry_at = Instant::now() + BATCH_POLL;
@@ -446,7 +534,11 @@ impl Store {
                     for (position, next) in pending.iter_mut().enumerate() {
                         let Some(index) = *next else { continue };
                         let item = &input.items[index];
-                        let step = BatchStep { id, position };
+                        let step = BatchStep {
+                            id,
+                            position,
+                            prefix: None,
+                        };
                         let decision = readiness(item, &outcomes);
                         if matches!(decision, Readiness::Blocked | Readiness::NotSelected) {
                             let not_selected = matches!(decision, Readiness::NotSelected);
@@ -460,9 +552,23 @@ impl Store {
                             && Instant::now() >= retry_at
                             && matches!(decision, Readiness::Ready)
                         {
+                            let prefix = match &item.prefix {
+                                Some(BatchPrefix::Literal { value }) => Some(value.clone()),
+                                Some(BatchPrefix::PreviousRun { profile_id }) => Some(
+                                    successful_runs
+                                        .get(profile_id.as_str())
+                                        .ok_or("선행 백업의 실행 ID를 찾을 수 없습니다.")?
+                                        .clone(),
+                                ),
+                                None => None,
+                            };
                             let coordinator = &coordinator;
                             let worker = thread::Builder::new()
                                 .spawn_scoped(scope, move || {
+                                    let step = BatchStep {
+                                        prefix: prefix.as_deref(),
+                                        ..step
+                                    };
                                     let result = self.run_automation_backup(
                                         &item.profile_id,
                                         item.revision,
@@ -709,14 +815,24 @@ fn read_batch(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch>
     Ok(batch)
 }
 
-fn read_dependency_ids(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<String>> {
-    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|error| {
+fn decode_json<T: serde::de::DeserializeOwned>(value: &str, index: usize) -> rusqlite::Result<T> {
+    serde_json::from_str(value).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
             Box::new(error),
         )
     })
+}
+
+fn read_optional_json<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<String>>(index)?
+        .as_deref()
+        .map(|value| decode_json(value, index))
+        .transpose()
 }
 
 fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
@@ -735,11 +851,16 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         .map_err(db_error)?
         .ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
     let mut items = {
-        let mut query = db.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
-            status, run_id, started_at, finished_at, message, depends_on, on_failure_of, branch_not_selected
-            FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
+        let mut query = db.prepare("SELECT i.position, i.profile_id, i.plan_revision, i.project_name, i.profile_name, i.engine, i.environment,
+            i.status, i.run_id, i.started_at, i.finished_at, i.message, i.depends_on, i.on_failure_of, i.branch_not_selected,
+            i.prefix_input, i.effective_prefix, i.output, r.path, CAST(r.size_bytes AS TEXT), a.sha256, r.server_artifact IS NOT NULL
+            FROM backup_batch_items i
+            LEFT JOIN backup_runs r ON i.output IS NULL AND i.status='succeeded' AND r.status='succeeded'
+                AND r.id=i.run_id AND r.profile_id=i.profile_id AND r.workspace_path=?2
+            LEFT JOIN backup_artifacts a ON a.run_id=r.id
+            WHERE i.batch_id=?1 ORDER BY i.position").map_err(db_error)?;
         let rows = query
-            .query_map([id], |row| {
+            .query_map(params![id, workspace], |row| {
                 let status: String = row.get(7)?;
                 let run_id: Option<String> = row.get(8)?;
                 let started_at: Option<i64> = row.get(9)?;
@@ -747,6 +868,15 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
                 let unstarted = matches!(status.as_str(), "skipped" | "rejected")
                     && run_id.is_none()
                     && started_at.is_none();
+                let mut output = read_optional_json(row, 17)?;
+                if let (None, Some(path)) = (&output, row.get::<_, Option<String>>(18)?) {
+                    output = Some(BatchOutput {
+                        path,
+                        size_bytes: row.get(19)?,
+                        sha256: row.get(20)?,
+                        server: row.get(21)?,
+                    });
+                }
                 Ok(BackupBatchItem {
                     position: row.get(0)?,
                     profile_id: row.get(1)?,
@@ -760,9 +890,12 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
                     started_at,
                     finished_at: row.get(10)?,
                     message: row.get(11)?,
-                    depends_on: read_dependency_ids(row, 12)?,
-                    on_failure_of: read_dependency_ids(row, 13)?,
+                    depends_on: decode_json(&row.get::<_, String>(12)?, 12)?,
+                    on_failure_of: decode_json(&row.get::<_, String>(13)?, 13)?,
                     branch_not_selected: row.get(14)?,
+                    prefix: read_optional_json(row, 15)?,
+                    effective_prefix: row.get(16)?,
+                    output,
                     unstarted,
                     resumable: false,
                 })
@@ -813,25 +946,49 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
             )
         })
         .collect::<HashMap<_, _>>();
+    let completed_runs = batch
+        .items
+        .iter()
+        .filter_map(|item| {
+            item.run_id
+                .as_ref()
+                .map(|id| (item.profile_id.clone(), id.clone()))
+        })
+        .collect::<HashMap<_, _>>();
     let items = batch
         .items
         .into_iter()
         .filter(|item| item.resumable)
-        .map(|item| BackupBatchPlan {
-            profile_id: item.profile_id,
-            revision: item.plan_revision,
-            depends_on: item
-                .depends_on
-                .into_iter()
-                .filter(|id| outcomes.get(id) != Some(&StepOutcome::Succeeded))
-                .collect(),
-            on_failure_of: item
-                .on_failure_of
-                .into_iter()
-                .filter(|id| outcomes.get(id) != Some(&StepOutcome::Failed))
-                .collect(),
+        .map(|item| {
+            let prefix = match item.prefix {
+                Some(BatchPrefix::PreviousRun { profile_id })
+                    if outcomes.get(&profile_id) == Some(&StepOutcome::Succeeded) =>
+                {
+                    let value = completed_runs
+                        .get(&profile_id)
+                        .ok_or("이전 백업의 실행 ID를 찾을 수 없습니다.")?
+                        .clone();
+                    Some(BatchPrefix::Literal { value })
+                }
+                prefix => prefix,
+            };
+            Ok(BackupBatchPlan {
+                profile_id: item.profile_id,
+                revision: item.plan_revision,
+                depends_on: item
+                    .depends_on
+                    .into_iter()
+                    .filter(|id| outcomes.get(id) != Some(&StepOutcome::Succeeded))
+                    .collect(),
+                on_failure_of: item
+                    .on_failure_of
+                    .into_iter()
+                    .filter(|id| outcomes.get(id) != Some(&StepOutcome::Failed))
+                    .collect(),
+                prefix,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     if items.is_empty() {
         return Err("이어서 실행할 미실행 항목이 없습니다.".into());
     }

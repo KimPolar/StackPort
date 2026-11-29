@@ -204,6 +204,17 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN branch_not_selected INTEGER NOT NULL DEFAULT 0
             CHECK(branch_not_selected IN (0,1));").map_err(db_error)?;
     }
+    if !has_column("backup_batch_items", "prefix_input")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN prefix_input TEXT
+            CHECK(prefix_input IS NULL OR json_type(prefix_input)='object');").map_err(db_error)?;
+    }
+    if !has_column("backup_batch_items", "effective_prefix")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN effective_prefix TEXT;").map_err(db_error)?;
+    }
+    if !has_column("backup_batch_items", "output")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN output TEXT
+            CHECK(output IS NULL OR json_type(output)='object');").map_err(db_error)?;
+    }
     if !has_column("backup_batches", "max_parallelism")? {
         db.execute_batch("ALTER TABLE backup_batches ADD COLUMN max_parallelism INTEGER NOT NULL DEFAULT 1
             CHECK(max_parallelism BETWEEN 1 AND 4);").map_err(db_error)?;
@@ -1108,8 +1119,9 @@ impl Store {
         let trigger_kind = trigger.kind;
         let retry_attempt = trigger.retry_attempt;
         let run_id = Uuid::new_v4();
+        let effective_prefix = batch_step.and_then(|step| step.prefix).unwrap_or(&plan.prefix);
         let file_name = file_name::backup_file_name(
-            &plan.file_name_template, &plan.prefix, now, engine, trigger_kind, run_id,
+            &plan.file_name_template, effective_prefix, now, engine, trigger_kind, run_id,
         )?;
         let id = run_id.to_string();
         let destination = if let Some(scope) = &plan.oracle_scope {
@@ -1128,7 +1140,7 @@ impl Store {
         ).map_err(db_error)?;
         let api = manual.and_then(|manual| manual.api);
         if let Some(step) = batch_step {
-            step.started(&tx, &id, now)?;
+            step.started(&tx, &id, now, effective_prefix)?;
         }
         if let Some(api) = api {
             automation_auth::run_audit(&tx, "backup.api.run.start", api.grant, &profile_id, &id, "started")?;
@@ -1254,7 +1266,13 @@ impl Store {
             );
         }
         if let Some(step) = batch_step {
-            step.finished(&tx, status, finished_at, message.as_deref())?;
+            let output = (status == "succeeded").then(|| batch::BatchOutput {
+                path: path.to_string(),
+                size_bytes: size_bytes.map(|size| size.to_string()),
+                sha256: artifact.as_ref().map(|file| file.sha256.clone()),
+                server: server_artifact.is_some(),
+            });
+            step.finished(&tx, status, finished_at, message.as_deref(), output)?;
         }
         tx.commit().map_err(db_error)?;
         Ok(Some(BackupRun {

@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatBackupTime } from "./BackupPlanDialog";
 
+export type BatchPrefix = { source: "literal"; value: string } | { source: "previous_run"; profile_id: string };
+
 export type BackupBatchTemplate = {
   id: string; revision: number; current_revision: number; reviewed: boolean; recorded_at: number;
   definition: { name: string; max_parallelism?: number; items: {
     profile_id: string; revision: number; project_name: string; profile_name: string; engine: string; environment: string;
     depends_on?: string[];
     on_failure_of?: string[];
+    prefix?: BatchPrefix;
   }[] };
 };
 type Summary = { id: string; revision: number; name: string; reviewed: boolean; recorded_at: number; item_count: number };
@@ -103,14 +106,21 @@ export function BackupBatchTemplateDialog({ onApply, onClose }: { onApply: (temp
         </select></label>
         {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
         <ol className="audit-list backup-template-items" aria-label="버전의 백업 계획">
-          {preview.definition.items.map(item => <li key={item.profile_id} className="backup-history-row"><div>
-            <strong>{item.profile_name}</strong>
-            <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.revision}</p>
-            {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
-              preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
-            {item.on_failure_of?.length ? <p>실패 시 실행 · {item.on_failure_of.map(id =>
-              preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
-          </div></li>)}
+          {preview.definition.items.map(item => {
+            const prefix = item.prefix;
+            const prefixSource = prefix?.source === "previous_run" ? prefix.profile_id : null;
+            const prefixLabel = prefixSource ? `선행 실행 ID (${preview.definition.items.find(plan => plan.profile_id === prefixSource)?.profile_name ?? prefixSource})`
+              : prefix?.source === "literal" ? prefix.value : "";
+            return <li key={item.profile_id} className="backup-history-row"><div>
+              <strong>{item.profile_name}</strong>
+              <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.revision}</p>
+              {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
+                preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
+              {item.on_failure_of?.length ? <p>실패 시 실행 · {item.on_failure_of.map(id =>
+                preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
+              {prefixLabel && <p>파일 이름 접두어 · {prefixLabel}</p>}
+            </div></li>;
+          })}
         </ol>
         <div className="backup-batch-toolbar">
           <button type="button" className="primary small" disabled={busy} onClick={() => onApply(preview)}>배치에 불러오기</button>
