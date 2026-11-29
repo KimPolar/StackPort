@@ -868,10 +868,22 @@ async function verifySqlTemplates(page, editor, sqlTabs) {
 
   await page.getByRole('button', { name: '명령 팔레트', exact: true }).click();
   const command = page.getByRole('combobox', { name: '명령 검색', exact: true });
-  await command.fill('SQL 템플릿');
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  await command.fill('saved_value');
+  await palette.getByText(/일치하는 명령이 없습니다/).waitFor();
+  await command.fill('상태 확인');
+  await palette.getByRole('option', { name: /상태 확인.*SQL 템플릿/ }).waitFor();
   await command.press('Enter');
-  await library.getByLabel('템플릿 검색', { exact: true }).fill('보관한');
-  await list.getByRole('button', { name: /보관한 조회/ }).waitFor();
+  await list.getByRole('button', { name: /상태 확인/, pressed: true }).waitFor();
+  assert.equal(await preview.textContent(), 'SELECT 1 AS status;');
+  await library.getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByRole('button', { name: '명령 팔레트', exact: true }).click();
+  await command.fill('즐겨찾기 보고서 SQLite');
+  await palette.getByRole('option', { name: /보관한 조회.*보고서.*SQLite.*프로젝트 즐겨찾기/ }).waitFor();
+  await command.press('Enter');
+  await list.getByRole('button', { name: /보관한 조회/, pressed: true }).waitFor();
+  assert.equal(await preview.textContent(), snippet);
+  assert.equal(await sqlTabs.getByRole('tab', { name: '보관한 조회', exact: true }).count(), 0);
   await library.getByRole('button', { name: '새 탭에서 열기', exact: true }).click();
   const opened = sqlTabs.getByRole('tab', { name: '보관한 조회', exact: true });
   assert.equal(await opened.getAttribute('aria-selected'), 'true');

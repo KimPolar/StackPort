@@ -2,21 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Star, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
-import type { SqlHistoryLanguage } from "./sqlHistory";
-
-export type SqlTemplateDialect = "common" | SqlHistoryLanguage;
-const dialects: Record<SqlTemplateDialect, { label: string; parameter?: string }> = {
-  common: { label: "공통 SQL" },
-  sqlite: { label: "SQLite", parameter: ":value" },
-  postgres: { label: "PostgreSQL", parameter: "$1" },
-  mysql: { label: "MySQL · MariaDB", parameter: "?" },
-  tsql: { label: "SQL Server", parameter: "@P1" },
-  oracle: { label: "Oracle Database", parameter: ":value" },
-  snowflake: { label: "Snowflake", parameter: "?" },
-};
+import { sqlTemplateDialects as dialects, type SqlTemplateDialect, type SqlTemplateSummary as Summary } from "./sqlTemplateMetadata";
 const dialectOptions = Object.entries(dialects).map(([value, { label }]) => <option key={value} value={value}>{label}</option>);
 
-type Summary = { id: string; name: string; folder: string; favorite: boolean; revision: number; dialect: SqlTemplateDialect };
 type Template = Summary & { sql: string };
 type Input = Pick<Template, "name" | "folder" | "favorite" | "sql" | "dialect">;
 type Mode = { kind: "browse" } | { kind: "edit"; original: Summary | null; input: Input } | { kind: "delete"; original: Summary };
@@ -27,12 +15,13 @@ const browse = { kind: "browse" } as const;
 
 function summaryOf({ sql: _sql, ...summary }: Template): Summary { return summary; }
 
-export function SqlTemplateLibrary({ projectId, projectName, source, selection, dialect, openTarget, onOpen, onClose }: {
+export function SqlTemplateLibrary({ projectId, projectName, source, selection, dialect, initialTemplateId, openTarget, onOpen, onClose }: {
   projectId: string;
   projectName: string;
   source: string;
   selection: boolean;
   dialect: SqlTemplateDialect;
+  initialTemplateId?: string;
   openTarget: string | null;
   onOpen: (template: { name: string; sql: string }) => void;
   onClose: () => void;
@@ -46,7 +35,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
   const [folder, setFolder] = useState("all");
   const [dialectFilter, setDialectFilter] = useState("all");
   const [favorites, setFavorites] = useState(false);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(initialTemplateId ?? "");
   const [preview, setPreview] = useState<Template | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [error, setError] = useState("");
@@ -60,7 +49,8 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
     && (dialectFilter === "all" || dialectFilter === item.dialect)
     && (!query || `${item.name} ${item.folder}`.toLocaleLowerCase().includes(query)))
     .sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
-  const selected = visible.find(item => item.id === selectedId) ?? visible[0];
+  const missingTemplate = Boolean(initialTemplateId && selectedId === initialTemplateId && catalog && !catalog.some(item => item.id === initialTemplateId));
+  const selected = visible.find(item => item.id === selectedId) ?? (missingTemplate ? undefined : visible[0]);
   const selectedKey = selected?.id;
   const selectedRevision = selected?.revision;
   const current = preview && preview.id === selectedKey && preview.revision === selectedRevision ? preview : null;
@@ -193,10 +183,12 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
       {mode.kind === "delete" ? <>
         <p className="confirm-copy" id="sql-template-delete-description"><strong>{mode.original.name}</strong> 템플릿을 이 프로젝트에서 삭제합니다.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
+        {missingTemplate && <p className="form-error" role="alert">선택한 템플릿을 찾을 수 없습니다.</p>}
         <div className="dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={() => changeMode(browse)}>취소</button>
           <button type="button" className="danger" disabled={busy} onClick={() => void mutate(async () => {
             await invoke("delete_sql_template", { projectId, id: mode.original.id, revision: mode.original.revision });
             setCatalog(items => items?.filter(item => item.id !== mode.original.id) ?? null);
+            setSelectedId("");
             changeMode(browse);
           })}>템플릿 삭제 확인</button></div>
       </> : <>
@@ -253,7 +245,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
                   <button type="button" className="secondary small" disabled={busy} onClick={() =>
                     changeMode({ kind: "delete", original: current })}>템플릿 삭제</button>
                 </div>
-              </> : <p role="status" className="form-note">SQL 본문을 불러오는 중…</p>}
+              </> : selectedKey && <p role="status" className="form-note">SQL 본문을 불러오는 중…</p>}
           </div>
         </div>}
       </>}

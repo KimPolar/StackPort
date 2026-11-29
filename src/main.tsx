@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -28,7 +28,8 @@ import { SqlParameterFields, type SqlParameter, type SqlParameterValue } from ".
 import { SqliteQueryPlan, type QueryPlan } from "./SqliteQueryPlan";
 import { SqlFileDialog } from "./SqlFileDialog";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
-import type { SqlTemplateDialect } from "./SqlTemplateLibrary";
+import { sqlTemplateDialects, type SqlTemplateDialect, type SqlTemplateSummary } from "./sqlTemplateMetadata";
+import { useNativeRead } from "./usePostgresRead";
 import {
   addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty, SqlTabStrip,
   sqlDocumentEditorId, sqlTabButtonId, sqlTabId, sqlTabPanelId, sqlTabTitle,
@@ -193,6 +194,8 @@ function App() {
   const [resumeReadError, setResumeReadError] = useState(false);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [projectId, setProjectId] = useState("");
+  const templateCatalogArgs = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
+  const paletteTemplates = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs);
   const favorites = useWorkspaceFavorites(projectId, desktop);
   const [favoriteScope, setFavoriteScope] = useState<FavoriteScope>("personal");
   const [postgresObjectRequest, setPostgresObjectRequest] = useState<PostgresFavorite | null>(null);
@@ -260,6 +263,7 @@ function App() {
   }, [sqlTabSets, sqlFileAction]);
   const [templateLibrary, setTemplateLibrary] = useState<{
     projectId: string; profileId: string | null; source: string; selection: boolean; dialect: SqlTemplateDialect;
+    initialTemplateId?: string;
   } | null>(null);
   const [sqlHistory, setSqlHistory] = useState<SqlHistoryEntry[]>([]);
   const [sqlHistoryProfile, setSqlHistoryProfile] = useState<string | null>(null);
@@ -927,23 +931,23 @@ function App() {
     else if (sqlDraft) setSqlFileAction({ mode, draft: { ...sqlDraft, ...sqlTarget } });
   }
 
-  function openSqlTemplates() {
+  function openSqlTemplates(initialTemplateId?: string) {
     if (networkSqlTarget && networkSqlEditor) {
       const editor = document.getElementById(postgresProfile ? "postgres-sql-editor" : sqlDocumentEditorId(networkSqlEditor.tabs.activeId));
       if (editor instanceof HTMLTextAreaElement && editor.getClientRects().length) {
-        showSqlTemplates(editor, networkSqlTarget, networkSqlLanguage);
+        showSqlTemplates(editor, networkSqlTarget, networkSqlLanguage, "", initialTemplateId);
         return;
       }
     }
     const target = sqliteWorkspace ? sqlTarget : null;
-    showSqlTemplates(target && sqlEditorOpen ? sqlEditor.current : null, target, target ? "sqlite" : "common", target ? sql : "");
+    showSqlTemplates(target && sqlEditorOpen ? sqlEditor.current : null, target, target ? "sqlite" : "common", target ? sql : "", initialTemplateId);
   }
 
-  function showSqlTemplates(editor: HTMLTextAreaElement | null, target: SqlTarget | null, dialect: SqlTemplateDialect, fallback = "") {
+  function showSqlTemplates(editor: HTMLTextAreaElement | null, target: SqlTarget | null, dialect: SqlTemplateDialect, fallback = "", initialTemplateId?: string) {
     if (!desktop || !project) return;
     const selection = !!editor && editor.selectionStart !== editor.selectionEnd;
     const source = selection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : editor?.value ?? fallback;
-    setTemplateLibrary({ projectId: project.id, profileId: target?.profileId ?? null, source, selection, dialect });
+    setTemplateLibrary({ projectId: project.id, profileId: target?.profileId ?? null, source, selection, dialect, initialTemplateId });
   }
 
   function openSqlTemplate(template: { name: string; sql: string }) {
@@ -1498,6 +1502,11 @@ function App() {
       );
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
+      for (const template of paletteTemplates.data ?? []) commands.push({
+        id: `sql-template:${template.id}`, title: template.name, group: "SQL 템플릿",
+        detail: [template.folder, sqlTemplateDialects[template.dialect].label, template.favorite ? "프로젝트 즐겨찾기" : ""].filter(Boolean).join(" · "),
+        keywords: "저장 쿼리 saved query template", Icon: FileCode2, run: () => openSqlTemplates(template.id),
+      });
     }
     for (const item of projects) commands.push({
       id: `project:${item.id}`, title: item.name, group: "프로젝트",
@@ -1711,7 +1720,7 @@ function App() {
       {profile && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={querying}
         onClick={() => setSQLiteFileRun(profile)}>SQL 파일 실행</button>}
       <button type="button" className="secondary small" disabled={!sqlDraft} onClick={() => openSqlFileDialog("save")}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
-      <button type="button" className="secondary small" onClick={openSqlTemplates}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
+      <button type="button" className="secondary small" onClick={() => openSqlTemplates()}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
       <button type="button" className="secondary small" onClick={openSqlHistory}><History size={14} aria-hidden /> 최근 SQL</button>
       <button type="button" className="secondary small" onClick={openSqlBuilder}><Table2 size={14} aria-hidden /> 쿼리 빌더</button>
       {sqlDraft && <button type="button" className="secondary small" title="F12" disabled={!sql.trim()} onClick={openSqlDefinition}>정의 보기</button>}
@@ -2097,7 +2106,8 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope}
-          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog: paletteTemplates,
+            onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
           onDatabaseExchange={setDatabaseExchange}
@@ -2263,6 +2273,7 @@ function App() {
     {templateLibrary && project && templateLibrary.projectId === project.id && <React.Suspense fallback={null}>
       <SqlTemplateLibrary key={project.id} projectId={project.id} projectName={project.name}
         source={templateLibrary.source} selection={templateLibrary.selection} dialect={templateLibrary.dialect}
+        initialTemplateId={templateLibrary.initialTemplateId}
         openTarget={templateTarget?.profileName ?? null} onOpen={openSqlTemplate} onClose={() => setTemplateLibrary(null)} />
     </React.Suspense>}
     {historyTarget && sqlHistoryProfile === historyTarget.profileId && <React.Suspense fallback={null}>

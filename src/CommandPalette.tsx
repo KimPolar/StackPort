@@ -14,9 +14,10 @@ export type WorkspaceCommand = {
 
 const resultLimit = 50;
 
-export function CommandPalette({ commands, recent, onClose, onRun }: {
+export function CommandPalette({ commands, recent, templateCatalog, onClose, onRun }: {
   commands: WorkspaceCommand[];
   recent: string[];
+  templateCatalog?: { loading: boolean; error: string };
   onClose: () => void;
   onRun: (command: WorkspaceCommand) => void;
 }) {
@@ -74,7 +75,7 @@ export function CommandPalette({ commands, recent, onClose, onRun }: {
       <Search size={16} aria-hidden />
       <input ref={input} role="combobox" aria-label="명령 검색" aria-controls="command-results" aria-expanded="true"
         aria-autocomplete="list" aria-activedescendant={activeCommand ? `command-option-${activeIndex}` : undefined}
-        placeholder="도구, 연결, 즐겨찾기 검색" autoComplete="off" spellCheck={false}
+        placeholder="도구, 연결, 즐겨찾기, SQL 템플릿 검색" autoComplete="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); }} onKeyDown={navigate} />
     </div>
     {results.length > 0 && <div className="command-group">
@@ -91,7 +92,9 @@ export function CommandPalette({ commands, recent, onClose, onRun }: {
         {index === activeIndex && <ArrowUpRight className="command-return" size={14} aria-hidden />}
       </li>)}
     </ul>
-    {!results.length && <p className="command-empty" role="status">일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요.</p>}
+    {templateCatalog?.error && <p className="command-empty" role="alert">SQL 템플릿을 불러오지 못했습니다. {templateCatalog.error}</p>}
+    {!results.length && <p className="command-empty" role="status">{templateCatalog?.loading
+      ? "저장한 SQL 템플릿을 불러오는 중…" : "일치하는 명령이 없습니다. 다른 검색어를 입력해 보세요."}</p>}
     <div className="command-hints"><span><kbd>↑</kbd> <kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span></div>
   </dialog>;
 }
