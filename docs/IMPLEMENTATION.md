@@ -644,6 +644,17 @@ Invoke-RestMethod -Method Post -Uri "$base/runs/$($run.run_id)/cancel" -Headers 
 
 시작 요청은 저장된 계획의 현재 `revision`을 요구하고 운영 환경에서는 `confirmation`에 `PROD`를 입력합니다. 실행이 작업 공간에 기록되면 HTTP `202`와 `run_id`를 반환합니다. 상태 조회에는 상태·시각·중단 가능 여부가 포함됩니다. 중단 응답의 `requested`는 접수 여부이며 최종 결과는 상태 조회에서 확인합니다. 인증 실패는 `401`, 권한 부족은 `403`, 조회·중단 대상 없음은 `404`, 시작 또는 중단을 접수할 수 없는 상태는 `409`로 응답합니다. 토큰 발급·회수와 실행·중단 접수는 감사 로그에 남습니다. 감사 로그와 API 상태 응답에는 토큰 원문을 기록하지 않습니다.
 
+배치는 `POST /v1/backup/batches`의 `batch`에 실행할 배치 JSON을 넣어 시작합니다. 모든 계획은 토큰의 프로젝트에 속해야 하며, 운영 계획이 있으면 요청의 `confirmation`에 `PROD`를 지정합니다. 접수 응답은 `202`, `batch_id`, 상태 URL을 담은 `Location` 헤더를 반환합니다. `GET /v1/backup/batches/{id}`는 같은 프로젝트에서 API로 접수한 배치의 단계별 실행 상태와 이메일·Webhook 전송 상태를 보여 줍니다. `POST /v1/backup/batches/{id}/cancel`로 중단을 요청할 수 있습니다. 서버에 전달된 변수와 계획별 파일 경로, 오류 원문은 API 상태 응답에서 제외합니다.
+
+```powershell
+$items = $plans | Select-Object -First 2 | ForEach-Object { @{ profile_id = $_.profile_id; revision = $_.revision } }
+$body = @{ batch = @{ name = '프로젝트 백업'; items = @($items) }; confirmation = 'PROD' } | ConvertTo-Json -Depth 5
+$batch = Invoke-RestMethod -Method Post -Uri "$base/batches" -Headers $headers -ContentType 'application/json' -Body $body
+Invoke-RestMethod -Uri "$base/batches/$($batch.batch_id)" -Headers $headers
+```
+
+배치의 각 단계는 시작 직전에 토큰이 만료되거나 회수됐는지 다시 확인합니다. 새 단계의 시작이 거부된 경우에도 먼저 시작한 백업은 제어 정책에 따라 결과를 기록합니다. 배치 접수와 중단은 프로젝트 감사 로그에서 확인할 수 있습니다.
+
 ### 여러 연결의 백업 배치
 
 **작업 기록 → 백업 실행 → 백업 배치 → 새 배치**에서 현재 작업 공간의 백업 계획을 2~32개 선택합니다. 계획별 **선행 계획**에서 **성공 후** 또는 **실패 후**를 지정합니다. 해당 계획은 선택한 조건이 모두 충족됐을 때 실행됩니다. **실패 후**는 선행 백업의 결과가 실패로 기록됐을 때만 실행하며, 시작 실패·중단·시간 초과·완료 확인 필요 상태에서는 대기하던 분기를 건너뜁니다. 기본 백업이 성공하면 실패 분기는 **조건 미충족**으로 남고 전체 성공 판정에 영향을 주지 않습니다. 순환 의존성은 실행 전에 거부합니다.

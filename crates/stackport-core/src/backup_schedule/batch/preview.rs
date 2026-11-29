@@ -61,7 +61,7 @@ pub fn preview_backup_batch_in_workspace(
             "배치를 미리 보려면 현재 버전의 StackPort 작업 공간을 열어 주세요 (버전 {version})."
         ));
     }
-    let batch = prepare_batch(&tx, &workspace.to_string_lossy(), &input)?;
+    let batch = prepare_batch(&tx, &workspace.to_string_lossy(), &input, None)?;
     let workspace_limit = execution_policy(&tx)?.max_concurrent;
     let mut steps = Vec::with_capacity(batch.steps.len());
     for PreparedStep {

@@ -1,9 +1,11 @@
+mod api;
 mod preview;
 
 use super::{
     automation::list_plans, backup_lock, batch_email, batch_webhook, file_name, read_plan,
-    request_backup_cancellation, unix_now, variables, AutomationBackupPlan, BackupPlan, BackupRun,
-    BackupVariables, PlanEngine, BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
+    request_backup_cancellation, unix_now, variables, ApiAdmission, AutomationBackupPlan, BackupGrant,
+    BackupPlan, BackupRun, BackupScope, BackupVariables, PlanEngine, BACKUP_CAPACITY_REACHED,
+    MAX_CONCURRENT_BACKUPS,
 };
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -17,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+pub use api::BackupApiBatch;
+pub(super) use api::SCHEMA as API_SCHEMA;
 pub use preview::{preview_backup_batch_in_workspace, BackupBatchPreview};
 
 pub(super) const MAX_STEPS: usize = 32;
@@ -253,6 +257,13 @@ enum BatchRequest<'a> {
     Resume(&'a str),
 }
 
+#[derive(Clone, Copy)]
+struct BatchExecution<'a> {
+    confirmation: &'a str,
+    tunnels: Option<&'a SshTunnelManager>,
+    grant: Option<&'a BackupGrant>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StepOutcome {
     Succeeded,
@@ -394,7 +405,11 @@ impl Store {
         started: impl FnOnce(&str),
     ) -> Result<BackupBatch> {
         input.validate_new()?;
-        self.execute_backup_batch(BatchRequest::New(input), confirmation, tunnels, started)
+        self.execute_backup_batch(
+            BatchRequest::New(input),
+            BatchExecution { confirmation, tunnels, grant: None },
+            started,
+        )
     }
 
     pub fn resume_backup_batch(
@@ -406,8 +421,7 @@ impl Store {
     ) -> Result<BackupBatch> {
         self.execute_backup_batch(
             BatchRequest::Resume(source_id),
-            confirmation,
-            tunnels,
+            BatchExecution { confirmation, tunnels, grant: None },
             started,
         )
     }
@@ -415,8 +429,7 @@ impl Store {
     fn execute_backup_batch(
         &self,
         request: BatchRequest<'_>,
-        confirmation: &str,
-        tunnels: Option<&SshTunnelManager>,
+        execution: BatchExecution<'_>,
         started: impl FnOnce(&str),
     ) -> Result<BackupBatch> {
         let workspace = self.backup_workspace_path()?;
@@ -436,13 +449,18 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
+        if let Some(grant) = execution.grant {
+            grant.require(&tx, &workspace, BackupScope::Start)?;
+        }
         let (mut input, source_id) = match request {
             BatchRequest::New(input) => (input, None),
             BatchRequest::Resume(source_id) => {
                 (resume_input(&tx, &workspace, source_id)?, Some(source_id))
             }
         };
-        let prepared = prepare_batch(&tx, &workspace, &input)?;
+        let prepared = prepare_batch(
+            &tx, &workspace, &input, execution.grant.map(|grant| grant.project_id.as_str()),
+        )?;
         input.variables = prepared.variables;
         tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism, resolved_variables)
             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6)",
@@ -452,10 +470,10 @@ impl Store {
         for (position, step) in prepared.steps.iter().enumerate() {
             let item = &input.items[step.index];
             let plan = &step.plan;
-            if plan.environment == "PROD" && confirmation != "PROD" {
+            if plan.environment == "PROD" && execution.confirmation != "PROD" {
                 return Err("운영 환경을 포함한 배치를 실행하려면 PROD를 입력하세요.".into());
             }
-            if plan.requires_desktop_tunnel && tunnels.is_none() {
+            if plan.requires_desktop_tunnel && execution.tunnels.is_none() {
                 return Err(
                     "열린 SSH 터널이 필요한 백업 계획은 데스크톱 앱에서 실행하세요.".into(),
                 );
@@ -478,10 +496,13 @@ impl Store {
         }
         batch_webhook::queue(&tx, &workspace, &id)?;
         batch_email::queue(&tx, &workspace, &id)?;
+        if let Some(grant) = execution.grant {
+            api::record_admission(&tx, grant, &id, input.items.len())?;
+        }
         tx.commit().map_err(db_error)?;
         started(&id);
         let order = prepared.steps.into_iter().map(|step| step.index).collect();
-        self.run_batch_steps(&db, &id, &input, order, confirmation, tunnels)?;
+        self.run_batch_steps(&db, &id, &input, order, execution)?;
         finish_batch(&db, &id, false)?;
         let mut batch = read_batch(&db, &workspace, &id)?;
         if batch.webhook.is_some() || batch.email.is_some() {
@@ -516,8 +537,7 @@ impl Store {
         id: &str,
         input: &BackupBatchInput,
         order: Vec<usize>,
-        confirmation: &str,
-        tunnels: Option<&SshTunnelManager>,
+        execution: BatchExecution<'_>,
     ) -> Result<()> {
         let mut pending = order.into_iter().map(Some).collect::<Vec<_>>();
         let mut outcomes = HashMap::new();
@@ -623,13 +643,18 @@ impl Store {
                                         prefix: prefix.as_deref(),
                                         ..step
                                     };
+                                    let approved = execution.grant.map(|grant| ApiAdmission {
+                                        grant,
+                                        confirmation: execution.confirmation,
+                                        accepted: &|_| {},
+                                    });
                                     let result = self.run_automation_backup(
                                         &item.profile_id,
                                         item.revision,
-                                        confirmation,
-                                        None,
+                                        execution.confirmation,
+                                        approved,
                                         Some(step),
-                                        tunnels,
+                                        execution.tunnels,
                                     );
                                     coordinator.unpark();
                                     result
@@ -692,30 +717,9 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let changed = tx.execute(
-            "UPDATE backup_batches SET cancel_requested=1 WHERE id=?1 AND workspace_path=?2 AND status='running' AND NOT cancel_requested",
-            params![id, workspace],
-        ).map_err(db_error)?;
-        if changed == 0 {
-            return Ok(false);
-        }
-        tx.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3 WHERE batch_id=?1 AND status='pending'",
-            params![id, unix_now()?, STOPPED]).map_err(db_error)?;
-        let running = {
-            let mut query = tx.prepare("SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'").map_err(db_error)?;
-            let runs = query
-                .query_map([id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(db_error)?;
-            runs.collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(db_error)?
-        };
-        for (profile, run) in running {
-            request_backup_cancellation(&tx, &workspace, &profile, &run)?;
-        }
+        let changed = request_batch_cancellation(&tx, &workspace, id)?;
         tx.commit().map_err(db_error)?;
-        Ok(true)
+        Ok(changed)
     }
 
     fn recover_backup_batches(&self, workspace: &str) -> Result<()> {
@@ -784,6 +788,28 @@ const ACTIVE_BATCHES: &str =
     UNION SELECT b.id FROM backup_email_deliveries e JOIN backup_batches b ON b.id=e.batch_id
     WHERE b.workspace_path=?1 AND e.status IN ('pending','sending')";
 
+fn request_batch_cancellation(db: &Connection, workspace: &str, id: &str) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE backup_batches SET cancel_requested=1 WHERE id=?1 AND workspace_path=?2 AND status='running' AND NOT cancel_requested",
+        params![id, workspace],
+    ).map_err(db_error)?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    db.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3 WHERE batch_id=?1 AND status='pending'",
+        params![id, unix_now()?, STOPPED]).map_err(db_error)?;
+    let mut query = db.prepare("SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'").map_err(db_error)?;
+    let running = query
+        .query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?;
+    for (profile, run) in running {
+        request_backup_cancellation(db, workspace, &profile, &run)?;
+    }
+    Ok(true)
+}
+
 struct PreparedBatch {
     validated_at: i64,
     variables: BackupVariables,
@@ -798,13 +824,13 @@ struct PreparedStep {
     destination_example: PathBuf,
 }
 
-fn prepare_batch(db: &Connection, workspace: &str, input: &BackupBatchInput) -> Result<PreparedBatch> {
+fn prepare_batch(db: &Connection, workspace: &str, input: &BackupBatchInput, project: Option<&str>) -> Result<PreparedBatch> {
     validate_parallelism(input.max_parallelism)?;
     let variables = input.resolve_variables(db)?;
     let order = dependency_order(input.items.iter().map(|item| {
         (item.profile_id.as_str(), item.depends_on.as_slice(), item.on_failure_of.as_slice())
     }))?;
-    let mut plans = list_plans(db, workspace, None)?
+    let mut plans = list_plans(db, workspace, project)?
         .into_iter()
         .map(|plan| (plan.profile_id.clone(), plan))
         .collect::<HashMap<_, _>>();

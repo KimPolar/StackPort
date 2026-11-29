@@ -10,7 +10,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stackport_core::{
-    backup_schedule::{BackupGrant, BackupScope, MAX_CONCURRENT_BACKUPS},
+    backup_schedule::{BackupBatchInput, BackupGrant, BackupScope, MAX_CONCURRENT_BACKUPS},
     Result, Store,
 };
 use std::{cell::RefCell, convert::Infallible, net::Ipv4Addr, sync::Arc, time::Duration};
@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 type Reply = Response<Full<Bytes>>;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY: usize = 4096;
+const MAX_BATCH_BODY: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 
 struct Server {
@@ -36,9 +37,19 @@ struct Server {
 
 enum Route {
     Plans,
-    Start(String),
-    Status(String),
-    Cancel(String),
+    Start(StartTarget),
+    Status(Job),
+    Cancel(Job),
+}
+
+enum StartTarget {
+    Run(String),
+    Batch,
+}
+
+enum Job {
+    Run(String),
+    Batch(String),
 }
 
 impl Route {
@@ -50,11 +61,22 @@ impl Route {
         match (request.method(), segments.as_slice()) {
             (&Method::GET, ["", "v1", "backup", "plans"]) => Some(Self::Plans),
             (&Method::POST, ["", "v1", "backup", "plans", id, "runs"]) => {
-                Some(Self::Start(uuid(id)?))
+                Some(Self::Start(StartTarget::Run(uuid(id)?)))
             }
-            (&Method::GET, ["", "v1", "backup", "runs", id]) => Some(Self::Status(uuid(id)?)),
+            (&Method::GET, ["", "v1", "backup", "runs", id]) => {
+                Some(Self::Status(Job::Run(uuid(id)?)))
+            }
             (&Method::POST, ["", "v1", "backup", "runs", id, "cancel"]) => {
-                Some(Self::Cancel(uuid(id)?))
+                Some(Self::Cancel(Job::Run(uuid(id)?)))
+            }
+            (&Method::POST, ["", "v1", "backup", "batches"]) => {
+                Some(Self::Start(StartTarget::Batch))
+            }
+            (&Method::GET, ["", "v1", "backup", "batches", id]) => {
+                Some(Self::Status(Job::Batch(uuid(id)?)))
+            }
+            (&Method::POST, ["", "v1", "backup", "batches", id, "cancel"]) => {
+                Some(Self::Cancel(Job::Batch(uuid(id)?)))
             }
             _ => None,
         }
@@ -78,6 +100,7 @@ fn uuid(value: &str) -> Option<String> {
 
 pub(super) fn serve(store: Store, port: u16) -> Result<()> {
     store.recover_automation_backup_runs()?;
+    store.recover_automation_backup_batches()?;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -108,7 +131,11 @@ async fn listen(store: Store, port: u16) -> Result<()> {
         loop {
             sleep(Duration::from_secs(5)).await;
             let store = maintenance.clone();
-            let _ = spawn_blocking(move || store.recover_automation_backup_runs()).await;
+            let _ = spawn_blocking(move || {
+                let _ = store.recover_automation_backup_runs();
+                let _ = store.recover_automation_backup_batches();
+            })
+            .await;
         }
     });
     loop {
@@ -167,26 +194,34 @@ impl Server {
         }
         let store = self.store.clone();
         match route {
-            Route::Start(profile_id) => self.start(request, profile_id, grant).await,
+            Route::Start(target) => self.start(request, target, grant).await,
             Route::Plans => {
                 match spawn_blocking(move || store.list_approved_backup_plans(&grant)).await {
                     Ok(Ok(plans)) => response(StatusCode::OK, &plans),
                     _ => unavailable(),
                 }
             }
-            Route::Status(id) => {
-                match spawn_blocking(move || store.approved_backup_status(&grant, &id)).await {
-                    Ok(Ok(Some(run))) => response(StatusCode::OK, &run),
-                    Ok(Ok(None)) => missing(),
-                    _ => unavailable(),
-                }
-            }
-            Route::Cancel(id) => {
-                match spawn_blocking(move || store.cancel_approved_backup(&grant, &id)).await {
+            Route::Status(job) => spawn_blocking(move || match job {
+                Job::Run(id) => status_reply(store.approved_backup_status(&grant, &id)),
+                Job::Batch(id) => status_reply(store.approved_backup_batch_status(&grant, &id)),
+            })
+            .await
+            .unwrap_or_else(|_| unavailable()),
+            Route::Cancel(job) => {
+                let conflict = match &job {
+                    Job::Run(_) => "run_not_cancellable",
+                    Job::Batch(_) => "batch_not_cancellable",
+                };
+                let cancelled = spawn_blocking(move || match job {
+                    Job::Run(id) => store.cancel_approved_backup(&grant, &id),
+                    Job::Batch(id) => store.cancel_approved_backup_batch(&grant, &id),
+                })
+                .await;
+                match cancelled {
                     Ok(Ok(Some(true))) => {
                         response(StatusCode::ACCEPTED, &json!({ "requested": true }))
                     }
-                    Ok(Ok(Some(false))) => error(StatusCode::CONFLICT, "run_not_cancellable"),
+                    Ok(Ok(Some(false))) => error(StatusCode::CONFLICT, conflict),
                     Ok(Ok(None)) => missing(),
                     _ => unavailable(),
                 }
@@ -197,7 +232,7 @@ impl Server {
     async fn start(
         &self,
         request: Request<Incoming>,
-        profile_id: String,
+        target: StartTarget,
         grant: BackupGrant,
     ) -> Reply {
         let content_type = single_header(&request, header::CONTENT_TYPE).unwrap_or_default();
@@ -210,9 +245,11 @@ impl Server {
         {
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "json_required");
         }
+        let is_batch = matches!(target, StartTarget::Batch);
+        let max_body = if is_batch { MAX_BATCH_BODY } else { MAX_BODY };
         let body = match timeout(
             REQUEST_TIMEOUT,
-            Limited::new(request.into_body(), MAX_BODY).collect(),
+            Limited::new(request.into_body(), max_body).collect(),
         )
         .await
         {
@@ -223,12 +260,9 @@ impl Server {
             Ok(Err(_)) => return error(StatusCode::BAD_REQUEST, "invalid_body"),
             Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "body_timeout"),
         };
-        let Ok(input) = serde_json::from_slice::<StartRun>(&body) else {
+        let Some(work) = StartWork::parse(target, &body) else {
             return error(StatusCode::BAD_REQUEST, "invalid_backup_request");
         };
-        if input.revision <= 0 || !matches!(input.confirmation.as_deref(), None | Some("PROD")) {
-            return error(StatusCode::BAD_REQUEST, "invalid_backup_request");
-        }
         let Ok(permit) = self.jobs.clone().try_acquire_owned() else {
             return unavailable();
         };
@@ -245,27 +279,53 @@ impl Server {
                     let _ = send.send(Some(id.to_owned()));
                 }
             };
-            let _ = store.run_approved_automation_backup_plan(
-                &grant,
-                &profile_id,
-                input.revision,
-                input.confirmation.as_deref().unwrap_or_default(),
-                &accepted,
-            );
+            match work {
+                StartWork::Run(profile_id, input) => {
+                    let _ = store.run_approved_automation_backup_plan(
+                        &grant,
+                        &profile_id,
+                        input.revision,
+                        input.confirmation.as_deref().unwrap_or_default(),
+                        &accepted,
+                    );
+                }
+                StartWork::Batch(input) => {
+                    let _ = store.run_approved_backup_batch(
+                        &grant,
+                        input.batch,
+                        input.confirmation.as_deref().unwrap_or_default(),
+                        accepted,
+                    );
+                }
+            }
             if let Some(send) = sender.into_inner() {
                 let _ = send.send(None);
             }
         });
         match admitted.await {
             Ok(Some(id)) => {
-                let mut reply = response(StatusCode::ACCEPTED, &json!({ "run_id": id }));
+                let (field, collection) = if is_batch {
+                    ("batch_id", "batches")
+                } else {
+                    ("run_id", "runs")
+                };
+                let mut reply = response(StatusCode::ACCEPTED, &json!({ (field): id }));
                 reply.headers_mut().insert(
                     header::LOCATION,
-                    format!("/v1/backup/runs/{id}").parse().expect("UUID path"),
+                    format!("/v1/backup/{collection}/{id}")
+                        .parse()
+                        .expect("UUID path"),
                 );
                 reply
             }
-            Ok(None) => error(StatusCode::CONFLICT, "backup_not_admitted"),
+            Ok(None) => error(
+                StatusCode::CONFLICT,
+                if is_batch {
+                    "batch_not_admitted"
+                } else {
+                    "backup_not_admitted"
+                },
+            ),
             Err(_) => unavailable(),
         }
     }
@@ -276,6 +336,43 @@ impl Server {
 struct StartRun {
     revision: i64,
     confirmation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartBatch {
+    batch: BackupBatchInput,
+    confirmation: Option<String>,
+}
+
+enum StartWork {
+    Run(String, StartRun),
+    Batch(StartBatch),
+}
+
+impl StartWork {
+    fn parse(target: StartTarget, body: &[u8]) -> Option<Self> {
+        match target {
+            StartTarget::Run(profile) => {
+                let input: StartRun = serde_json::from_slice(body).ok()?;
+                (input.revision > 0 && matches!(input.confirmation.as_deref(), None | Some("PROD")))
+                    .then_some(Self::Run(profile, input))
+            }
+            StartTarget::Batch => {
+                let input: StartBatch = serde_json::from_slice(body).ok()?;
+                matches!(input.confirmation.as_deref(), None | Some("PROD"))
+                    .then_some(Self::Batch(input))
+            }
+        }
+    }
+}
+
+fn status_reply(result: Result<Option<impl Serialize>>) -> Reply {
+    match result {
+        Ok(Some(status)) => response(StatusCode::OK, &status),
+        Ok(None) => missing(),
+        Err(_) => unavailable(),
+    }
 }
 
 fn single_header(request: &Request<Incoming>, name: header::HeaderName) -> Option<&str> {

@@ -172,7 +172,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 50;
+const SCHEMA_VERSION: i64 = 51;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -1021,7 +1021,8 @@ impl Store {
 fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
     let policy = match record.operation {
         "backup.api.token.issue" | "backup.api.token.revoke"
-        | "backup.api.run.start" | "backup.api.run.cancel" => "project-scoped-backup-token",
+        | "backup.api.run.start" | "backup.api.run.cancel"
+        | "backup.api.batch.start" | "backup.api.batch.cancel" => "project-scoped-backup-token",
         "mysql.backup" | "mysql.backup.cancel" => "mysql-native-sql-no-overwrite",
         "mysql.restore" | "mysql.restore.partial" | "mysql.restore.unconfirmed" if record.environment == Some("PROD") => "mysql-native-new-database-prod-reviewed",
         "mysql.restore" | "mysql.restore.partial" | "mysql.restore.unconfirmed" => "mysql-native-new-database-reviewed",

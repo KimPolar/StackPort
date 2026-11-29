@@ -14,7 +14,7 @@ mod variables;
 
 pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
-pub use batch::{preview_backup_batch_in_workspace, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchPreview};
+pub use batch::{preview_backup_batch_in_workspace, BackupApiBatch, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchPreview};
 pub use batch_email::{BackupEmailSettings, BackupEmailWrite};
 pub use batch_template::{BackupBatchTemplate, BackupBatchTemplateFile, BackupBatchTemplateSummary};
 pub use batch_webhook::{BackupWebhookSettings, BackupWebhookWrite};
@@ -193,6 +193,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(backup_artifact::SCHEMA).map_err(db_error)?;
     db.execute_batch(automation_auth::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch::SCHEMA).map_err(db_error)?;
+    db.execute_batch(batch::API_SCHEMA).map_err(db_error)?;
     db.execute_batch(batch_webhook::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch_email::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch_template::SCHEMA).map_err(db_error)?;

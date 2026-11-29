@@ -222,8 +222,8 @@ impl Store {
 
 #[derive(Serialize)]
 pub(super) struct Delivery {
-    status: String,
-    finished_at: Option<i64>,
+    pub(super) status: String,
+    pub(super) finished_at: Option<i64>,
     message: Option<String>,
 }
 

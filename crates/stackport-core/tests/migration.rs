@@ -3,7 +3,29 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 50;
+const CURRENT_WORKSPACE_VERSION: i64 = 51;
+
+#[test]
+fn v50_workspaces_keep_local_batches_private_when_adding_http_batches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("기존 배치 프로젝트").unwrap();
+    let token = store.issue_backup_token(&project.id, &[BackupScope::Read, BackupScope::Cancel], 3600).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE backup_api_batches; PRAGMA user_version=50;").unwrap();
+    db.execute("INSERT INTO backup_batches(id, workspace_path, name, status, started_at, finished_at)
+        VALUES ('local-batch', ?1, '기존 로컬 배치', 'succeeded', 1, 2)",
+        [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
+    drop(db);
+    let migrated = Store::open_existing(&path).unwrap();
+    assert!(migrated.backup_batch_status("local-batch").is_ok());
+    let grant = migrated.authenticate_backup_token(token.credential()).unwrap().unwrap();
+    assert!(migrated.approved_backup_batch_status(&grant, "local-batch").unwrap().is_none());
+    assert!(migrated.cancel_approved_backup_batch(&grant, "local-batch").unwrap().is_none());
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+}
 
 #[test]
 fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
@@ -17,6 +39,7 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
         ALTER TABLE backup_batch_items DROP COLUMN output;
         ALTER TABLE backup_batches DROP COLUMN resolved_variables; DROP TABLE backup_variable_settings;
         DROP TABLE backup_webhook_deliveries; DROP TABLE backup_webhook_settings;
+        DROP TABLE backup_api_batches;
         DROP TABLE backup_email_deliveries; DROP TABLE backup_email_settings;
         DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
     db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
@@ -75,7 +98,7 @@ fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {
     let project = store.create_project("기존 프로젝트").unwrap();
     let token = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_email_deliveries; DROP TABLE backup_webhook_deliveries; DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
+    db.execute_batch("DROP TABLE backup_api_batches; DROP TABLE backup_email_deliveries; DROP TABLE backup_webhook_deliveries; DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
     drop(db);
 
     let migrated = Store::open_existing(&path).unwrap();

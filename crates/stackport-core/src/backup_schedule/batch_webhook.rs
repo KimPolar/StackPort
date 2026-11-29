@@ -78,9 +78,9 @@ impl Settings {
 
 #[derive(Serialize)]
 pub(super) struct Delivery {
-    status: String,
-    http_status: Option<u16>,
-    finished_at: Option<i64>,
+    pub(super) status: String,
+    pub(super) http_status: Option<u16>,
+    pub(super) finished_at: Option<i64>,
     message: Option<String>,
 }
 
