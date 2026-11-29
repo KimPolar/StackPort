@@ -1,4 +1,7 @@
-use super::{automation::list_plans, backup_lock, request_backup_cancellation, unix_now};
+use super::{
+    automation::list_plans, backup_lock, request_backup_cancellation, unix_now, BackupRun,
+    BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
+};
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -7,6 +10,8 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -15,6 +20,7 @@ const PAGE_SIZE: usize = 40;
 const ABANDONED: &str = "배치 실행 프로세스가 종료되었습니다. 작업 결과를 확인하세요.";
 const STOPPED: &str = "배치 중단 요청으로 시작하지 않았습니다.";
 const DEPENDENCY_SKIPPED: &str = "선행 백업 계획이 성공하지 않아 시작하지 않았습니다.";
+const BATCH_POLL: Duration = Duration::from_millis(100);
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS backup_batches (
@@ -24,7 +30,8 @@ pub(super) const SCHEMA: &str = "
         status TEXT NOT NULL CHECK(status IN ('running','succeeded','partial_success','failed','cancelled','interrupted')),
         cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
         started_at INTEGER NOT NULL,
-        finished_at INTEGER
+        finished_at INTEGER,
+        max_parallelism INTEGER NOT NULL DEFAULT 1 CHECK(max_parallelism BETWEEN 1 AND 4)
     );
     CREATE INDEX IF NOT EXISTS backup_active_batches ON backup_batches(workspace_path) WHERE status='running';
     CREATE TABLE IF NOT EXISTS backup_batch_items (
@@ -56,6 +63,21 @@ pub(super) const SCHEMA: &str = "
 pub struct BackupBatchInput {
     pub(super) name: String,
     pub(super) items: Vec<BackupBatchPlan>,
+    #[serde(default = "sequential")]
+    pub(super) max_parallelism: u8,
+}
+
+pub(super) fn sequential() -> u8 {
+    1
+}
+
+pub(super) fn validate_parallelism(limit: u8) -> Result<()> {
+    if !(1..=MAX_CONCURRENT_BACKUPS).contains(&limit) {
+        return Err(format!(
+            "배치 동시 실행 한도는 1~{MAX_CONCURRENT_BACKUPS}개로 지정하세요."
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -86,6 +108,7 @@ pub struct BackupBatchSummary {
     finished_at: Option<i64>,
     item_count: u32,
     succeeded_count: u32,
+    max_parallelism: u8,
 }
 
 #[derive(Serialize)]
@@ -240,6 +263,7 @@ impl Store {
                 (resume_input(&tx, &workspace, source_id)?, Some(source_id))
             }
         };
+        validate_parallelism(input.max_parallelism)?;
         let order = dependency_order(
             input
                 .items
@@ -250,8 +274,8 @@ impl Store {
             .into_iter()
             .map(|plan| (plan.profile_id.clone(), plan))
             .collect::<HashMap<_, _>>();
-        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at) VALUES (?1, ?2, ?3, 'running', ?4)",
-            params![id, workspace, input.name, unix_now()?]).map_err(db_error)?;
+        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism) VALUES (?1, ?2, ?3, 'running', ?4, ?5)",
+            params![id, workspace, input.name, unix_now()?, input.max_parallelism]).map_err(db_error)?;
         for (position, &index) in order.iter().enumerate() {
             let item = &input.items[index];
             let plan = plans
@@ -287,45 +311,112 @@ impl Store {
         }
         tx.commit().map_err(db_error)?;
         started(&id);
-        let mut succeeded = HashSet::new();
-        for (position, index) in order.into_iter().enumerate() {
-            let item = &input.items[index];
-            let stopped = db
-                .query_row(
-                    "SELECT cancel_requested FROM backup_batches WHERE id=?1",
-                    [&id],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(db_error)?;
-            if stopped {
-                break;
-            }
-            let step = BatchStep { id: &id, position };
-            if !item
-                .depends_on
-                .iter()
-                .all(|id| succeeded.contains(id.as_str()))
-            {
-                step.dependency_skipped(&db)?;
-                continue;
-            }
-            match self.run_automation_backup(
-                &item.profile_id,
-                item.revision,
-                confirmation,
-                None,
-                Some(step),
-                tunnels,
-            ) {
-                Ok(run) if run.status == "succeeded" => {
-                    succeeded.insert(item.profile_id.as_str());
-                }
-                Ok(_) => {}
-                Err(error) => step.rejected(&db, &error)?,
-            }
-        }
+        self.run_batch_steps(&db, &id, &input, order, confirmation, tunnels)?;
         finish_batch(&db, &id, false)?;
         read_batch(&db, &workspace, &id)
+    }
+
+    fn run_batch_steps(
+        &self,
+        db: &Connection,
+        id: &str,
+        input: &BackupBatchInput,
+        order: Vec<usize>,
+        confirmation: &str,
+        tunnels: Option<&SshTunnelManager>,
+    ) -> Result<()> {
+        let mut pending = order.into_iter().map(Some).collect::<Vec<_>>();
+        let mut outcomes = HashMap::new();
+        let mut retry_at = Instant::now();
+        let coordinator = thread::current();
+        thread::scope(|scope| {
+            let mut running = Vec::<(
+                usize,
+                usize,
+                thread::ScopedJoinHandle<'_, Result<Option<BackupRun>>>,
+            )>::new();
+            loop {
+                let mut current = 0;
+                while current < running.len() {
+                    if !running[current].2.is_finished() {
+                        current += 1;
+                        continue;
+                    }
+                    let (position, index, worker) = running.swap_remove(current);
+                    let step = BatchStep { id, position };
+                    let outcome = worker
+                        .join()
+                        .map_err(|_| "백업 단계의 실행 스레드가 종료되었습니다.")?;
+                    let succeeded = match outcome {
+                        Ok(Some(run)) => run.status == "succeeded",
+                        Ok(None) if input.max_parallelism > 1 => {
+                            pending[position] = Some(index);
+                            retry_at = Instant::now() + BATCH_POLL;
+                            continue;
+                        }
+                        Ok(None) => {
+                            step.rejected(db, BACKUP_CAPACITY_REACHED)?;
+                            false
+                        }
+                        Err(error) => {
+                            step.rejected(db, &error)?;
+                            false
+                        }
+                    };
+                    outcomes.insert(input.items[index].profile_id.as_str(), succeeded);
+                }
+
+                let (stopped, workspace_limit) = db.query_row(
+                    "SELECT b.cancel_requested, p.max_concurrent FROM backup_batches b, backup_execution_policy p WHERE b.id=?1 AND p.id=1",
+                    [id], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, u8>(1)?)),
+                ).map_err(db_error)?;
+                if !stopped {
+                    let limit = usize::from(input.max_parallelism.min(workspace_limit));
+                    for (position, next) in pending.iter_mut().enumerate() {
+                        let Some(index) = *next else { continue };
+                        let item = &input.items[index];
+                        let step = BatchStep { id, position };
+                        if item
+                            .depends_on
+                            .iter()
+                            .any(|id| outcomes.get(id.as_str()) == Some(&false))
+                        {
+                            step.dependency_skipped(db)?;
+                            outcomes.insert(item.profile_id.as_str(), false);
+                            *next = None;
+                        } else if running.len() < limit
+                            && Instant::now() >= retry_at
+                            && item
+                                .depends_on
+                                .iter()
+                                .all(|id| outcomes.get(id.as_str()) == Some(&true))
+                        {
+                            let coordinator = &coordinator;
+                            let worker = thread::Builder::new()
+                                .spawn_scoped(scope, move || {
+                                    let result = self.run_automation_backup(
+                                        &item.profile_id,
+                                        item.revision,
+                                        confirmation,
+                                        None,
+                                        Some(step),
+                                        tunnels,
+                                    );
+                                    coordinator.unpark();
+                                    result
+                                })
+                                .map_err(|_| "백업 단계의 실행 스레드를 시작할 수 없습니다.")?;
+                            running.push((position, index, worker));
+                            *next = None;
+                        }
+                    }
+                }
+                if running.is_empty() && (stopped || pending.iter().all(Option::is_none)) {
+                    return Ok(());
+                }
+                thread::park_timeout(BATCH_POLL);
+            }
+        })
     }
 
     pub fn list_backup_batches(&self, before: Option<i64>) -> Result<BackupBatchPage> {
@@ -341,7 +432,7 @@ impl Store {
         )).map_err(db_error)?;
         let rows = query
             .query_map(params![workspace, before, PAGE_SIZE + 1], |row| {
-                Ok((row.get(8)?, summary(row)?))
+                Ok((row.get(9)?, summary(row)?))
             })
             .map_err(db_error)?;
         let mut records = rows
@@ -381,11 +472,17 @@ impl Store {
         }
         tx.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3 WHERE batch_id=?1 AND status='pending'",
             params![id, unix_now()?, STOPPED]).map_err(db_error)?;
-        let running = tx.query_row(
-            "SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'",
-            [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        ).optional().map_err(db_error)?;
-        if let Some((profile, run)) = running {
+        let running = {
+            let mut query = tx.prepare("SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'").map_err(db_error)?;
+            let runs = query
+                .query_map([id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_error)?;
+            runs.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_error)?
+        };
+        for (profile, run) in running {
             request_backup_cancellation(&tx, &workspace, &profile, &run)?;
         }
         tx.commit().map_err(db_error)?;
@@ -519,7 +616,7 @@ fn finish_batch(db: &Connection, id: &str, orphan: bool) -> Result<()> {
 const SUMMARY_COLUMNS: &str =
     "b.id, b.name, b.status, b.cancel_requested, b.started_at, b.finished_at,
     (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id),
-    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.status='succeeded')";
+    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.status='succeeded'), b.max_parallelism";
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
     Ok(BackupBatchSummary {
@@ -531,6 +628,7 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
         finished_at: row.get(5)?,
         item_count: row.get(6)?,
         succeeded_count: row.get(7)?,
+        max_parallelism: row.get(8)?,
     })
 }
 
@@ -551,7 +649,7 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
          FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"
             ),
             params![id, workspace],
-            |row| Ok((summary(row)?, row.get(8)?, row.get(9)?)),
+            |row| Ok((summary(row)?, row.get(9)?, row.get(10)?)),
         )
         .optional()
         .map_err(db_error)?
@@ -651,5 +749,6 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
     Ok(BackupBatchInput {
         name: batch.summary.name,
         items,
+        max_parallelism: batch.summary.max_parallelism,
     })
 }

@@ -40,6 +40,7 @@ const DEFAULT_RETRY_DELAY_MINUTES: u16 = 1;
 const DEFAULT_POSTGRES_TIMEOUT_SECONDS: u32 = 30 * 60;
 const MAX_TIMEOUT_SECONDS: u32 = 86_400;
 pub const MAX_CONCURRENT_BACKUPS: u8 = 4;
+const BACKUP_CAPACITY_REACHED: &str = "작업 공간의 동시 백업 실행 한도에 도달했습니다. 완료된 뒤 다시 시도하세요.";
 const LATEST_START: i64 = 4_102_444_800; // 2100-01-01 UTC
 const NO_CALENDAR_OCCURRENCE: &str = "2100년까지 실행할 수 있는 달력 일정이 없습니다.";
 
@@ -194,6 +195,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     if !has_column("backup_batch_items", "depends_on")? {
         db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'
             CHECK(json_type(depends_on)='array');").map_err(db_error)?;
+    }
+    if !has_column("backup_batches", "max_parallelism")? {
+        db.execute_batch("ALTER TABLE backup_batches ADD COLUMN max_parallelism INTEGER NOT NULL DEFAULT 1
+            CHECK(max_parallelism BETWEEN 1 AND 4);").map_err(db_error)?;
     }
     if !has_column("backup_plans", "postgres_tunnel")? {
         db.execute_batch("ALTER TABLE backup_plans ADD COLUMN postgres_tunnel TEXT
@@ -897,8 +902,7 @@ impl Store {
     }
 
     fn run_manual_backup(&self, manual: ManualBackup<'_>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
-        self.process_backup(Some(manual), unix_now()?, tunnels)?
-            .ok_or_else(|| "작업 공간의 동시 백업 실행 한도에 도달했습니다. 완료된 뒤 다시 시도하세요.".into())
+        require_backup_capacity(self.process_backup(Some(manual), unix_now()?, tunnels)?)
     }
 
     pub fn pause_sqlite_backup_plan(
@@ -1528,6 +1532,10 @@ fn execution_policy(db: &Connection) -> Result<BackupExecutionPolicy> {
 
 fn execution_policy_from_row(row: &Row<'_>) -> rusqlite::Result<BackupExecutionPolicy> {
     Ok(BackupExecutionPolicy { revision: row.get(0)?, max_concurrent: row.get(1)?, max_supported: MAX_CONCURRENT_BACKUPS })
+}
+
+fn require_backup_capacity(run: Option<BackupRun>) -> Result<BackupRun> {
+    run.ok_or_else(|| BACKUP_CAPACITY_REACHED.into())
 }
 
 fn has_running_backups(db: &Connection, workspace: &str) -> Result<bool> {

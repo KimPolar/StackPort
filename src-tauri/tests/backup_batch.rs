@@ -147,8 +147,12 @@ struct Worker(Option<Child>);
 
 impl Worker {
     fn spawn(root: &Path, args: &[&str]) -> Self {
+        Self::start(cli(root, args))
+    }
+
+    fn start(mut command: Command) -> Self {
         Self(Some(
-            cli(root, args)
+            command
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -208,7 +212,7 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
     let file = root.join("pipeline.json");
     let manifest = file.to_str().unwrap();
     let run_args = ["run", "--file", manifest];
-    let mut definition = json!({ "name": "선행 조건 확인", "items": [
+    let mut definition = json!({ "name": "선행 조건 확인", "max_parallelism": 3, "items": [
         { "profile_id": second.id, "revision": 1, "depends_on": [first.id] },
         { "profile_id": last.id, "revision": 1, "depends_on": [first.id, second.id] },
         { "profile_id": first.id, "revision": 1 },
@@ -242,6 +246,7 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
     let saved = template(&["save", "--file", manifest]);
     let template_id = saved["id"].as_str().unwrap();
     let exported = template(&["export", template_id, "--revision", "1"]);
+    assert_eq!(exported["max_parallelism"], 3);
     assert_eq!(
         exported["items"][1]["depends_on"],
         json!([first.id, second.id])
@@ -278,6 +283,7 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 
     fs::rename(missing, first_output).unwrap();
     let success = template(&["run", template_id, "--revision", "1"]);
+    assert_eq!(success["max_parallelism"], 3);
     let ids = success["items"]
         .as_array()
         .unwrap()
@@ -295,6 +301,133 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
     );
     assert_eq!(fs::read_dir(second_output).unwrap().count(), 1);
     assert_eq!(fs::read_dir(last_output).unwrap().count(), 1);
+}
+
+#[test]
+fn batch_parallelism_obeys_shared_capacity_and_cancels_every_active_plan() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = Store::open(root.join("workspace.sqlite")).unwrap();
+    let (first, first_db, _) = plan(root, &store, "첫 백업", "DEV");
+    let (second, second_db, _) = plan(root, &store, "둘째 백업", "DEV");
+    let (third, third_db, _) = plan(root, &store, "후속 백업", "DEV");
+    let (fourth, _, _) = plan(root, &store, "대기 백업", "DEV");
+    let first_state =
+        || serde_json::to_value(store.sqlite_backup_plan(&first.id).unwrap()).unwrap();
+    let revision = first_state()["execution_policy"]["revision"]
+        .as_i64()
+        .unwrap();
+    store.set_backup_concurrency(revision, 2).unwrap();
+    let file = root.join("parallel.json");
+    let args = ["run", "--file", file.to_str().unwrap()];
+    let write = |limit: u8, items: Value| {
+        fs::write(
+            &file,
+            serde_json::to_vec(&json!({
+                "name": "병렬 배치", "max_parallelism": limit, "items": items,
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let items = json!([
+        { "profile_id": first.id, "revision": 1 },
+        { "profile_id": second.id, "revision": 1 },
+        { "profile_id": third.id, "revision": 1, "depends_on": [first.id] },
+        { "profile_id": fourth.id, "revision": 1 },
+    ]);
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    write(5, items.clone());
+    assert_eq!(cli(root, &args).output().unwrap().status.code(), Some(1));
+    assert!(execute(&["list"], 0)["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    write(4, items);
+    for db in [&first_db, &second_db, &third_db] {
+        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    }
+    let worker = Worker::spawn(root, &args);
+    let wait_for = |statuses: &[&str], other_than: Option<&str>| {
+        let end = Instant::now() + WAIT;
+        loop {
+            let page = execute(&["list"], 0);
+            if let Some(id) = page["entries"][0]["id"]
+                .as_str()
+                .filter(|id| Some(*id) != other_than)
+            {
+                let detail = execute(&["status", id], 0);
+                let entries = detail["items"].as_array().unwrap();
+                if entries.len() == statuses.len()
+                    && entries
+                        .iter()
+                        .zip(statuses)
+                        .all(|(item, status)| item["status"] == *status)
+                {
+                    return detail;
+                }
+            }
+            assert!(
+                Instant::now() < end,
+                "parallel batch did not reach {statuses:?}"
+            );
+            sleep(Duration::from_millis(50));
+        }
+    };
+    let active = wait_for(&["running", "running", "pending", "pending"], None);
+    let id = active["id"].as_str().unwrap();
+    assert_eq!(active["max_parallelism"], 4);
+    first_db.execute_batch("ROLLBACK;").unwrap();
+    wait_for(&["succeeded", "running", "running", "pending"], None);
+    assert_eq!(execute(&["cancel", id], 0)["requested"], true);
+    for db in [&second_db, &third_db] {
+        db.execute_batch("ROLLBACK;").unwrap();
+    }
+    let cancelled = result(worker.finish(), 1);
+    assert_eq!(cancelled["items"][1]["status"], "cancelled");
+    assert_eq!(cancelled["items"][2]["status"], "cancelled");
+    assert_eq!(cancelled["items"][3]["status"], "skipped");
+    let resumed = execute(&["resume", id], 0);
+    assert_eq!(resumed["max_parallelism"], 4);
+    assert_eq!(resumed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["items"][0]["profile_id"], fourth.id);
+
+    let revision = first_state()["execution_policy"]["revision"]
+        .as_i64()
+        .unwrap();
+    store.set_backup_concurrency(revision, 1).unwrap();
+    first_db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let ambient = Worker::start(backup_command(root, "run", &[&first.id, "--revision", "1"]));
+    let deadline = Instant::now() + WAIT;
+    while !first_state()["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|run| run["status"] == "running")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the independent worker did not start"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    write(
+        2,
+        json!([
+            { "profile_id": second.id, "revision": 1 },
+            { "profile_id": third.id, "revision": 1 },
+        ]),
+    );
+    let queued = Worker::spawn(root, &args);
+    let waiting = wait_for(&["pending", "pending"], resumed["id"].as_str());
+    sleep(Duration::from_millis(350));
+    let current = execute(&["status", waiting["id"].as_str().unwrap()], 0);
+    assert_eq!(current["status"], "running");
+    assert_eq!(current["items"][0]["status"], "pending");
+    assert_eq!(current["items"][1]["status"], "pending");
+    first_db.execute_batch("ROLLBACK;").unwrap();
+    result(ambient.finish(), 0);
+    assert_eq!(result(queued.finish(), 0)["succeeded_count"], 2);
 }
 
 #[test]

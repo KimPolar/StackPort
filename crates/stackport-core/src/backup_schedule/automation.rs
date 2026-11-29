@@ -236,7 +236,14 @@ impl Store {
         revision: i64,
         confirmation: &str,
     ) -> Result<BackupRun> {
-        self.run_automation_backup(profile_id, revision, confirmation, None, None, None)
+        super::require_backup_capacity(self.run_automation_backup(
+            profile_id,
+            revision,
+            confirmation,
+            None,
+            None,
+            None,
+        )?)
     }
 
     pub fn run_approved_automation_backup_plan(
@@ -247,7 +254,7 @@ impl Store {
         confirmation: &str,
         accepted: &dyn Fn(&str),
     ) -> Result<BackupRun> {
-        self.run_automation_backup(
+        super::require_backup_capacity(self.run_automation_backup(
             profile_id,
             revision,
             confirmation,
@@ -258,7 +265,7 @@ impl Store {
             }),
             None,
             None,
-        )
+        )?)
     }
 
     pub(super) fn run_automation_backup(
@@ -269,7 +276,7 @@ impl Store {
         api: Option<ApiAdmission<'_>>,
         batch: Option<super::batch::BatchStep<'_>>,
         tunnels: Option<&SshTunnelManager>,
-    ) -> Result<BackupRun> {
+    ) -> Result<Option<BackupRun>> {
         let db = self.connect()?;
         if let Some(api) = api {
             api.grant
@@ -327,14 +334,15 @@ impl Store {
             }
             _ => return Err("백업 계획의 연결 버전을 확인할 수 없습니다.".into()),
         }
-        self.run_manual_backup(
-            ManualBackup {
+        self.process_backup(
+            Some(ManualBackup {
                 profile_id,
                 revision,
                 source_revision: source_revision.map(|saved| (engine, saved)),
                 api,
                 batch,
-            },
+            }),
+            super::unix_now()?,
             tunnels,
         )
     }

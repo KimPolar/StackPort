@@ -1,6 +1,6 @@
 use super::{
     automation::list_plans,
-    batch::{dependency_order, BackupBatchPlan, MAX_STEPS},
+    batch::{dependency_order, sequential, validate_parallelism, BackupBatchPlan, MAX_STEPS},
     unix_now, BackupBatch, BackupBatchInput,
 };
 use crate::{db_error, local_file, valid_name, Result, SshTunnelManager, Store};
@@ -37,6 +37,12 @@ pub struct BackupBatchTemplateFile {
     format_version: u32,
     name: String,
     items: Vec<TemplatePlan>,
+    #[serde(default = "sequential", skip_serializing_if = "is_sequential")]
+    max_parallelism: u8,
+}
+
+fn is_sequential(value: &u8) -> bool {
+    *value == sequential()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -215,6 +221,7 @@ impl Store {
         self.run_backup_batch(
             BackupBatchInput {
                 name: file.name,
+                max_parallelism: file.max_parallelism,
                 items: file
                     .items
                     .into_iter()
@@ -271,6 +278,7 @@ fn review_plans(
         format_version: FILE_VERSION,
         name: input.name,
         items,
+        max_parallelism: input.max_parallelism,
     })
 }
 
@@ -297,6 +305,7 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
     }
     file.name = validate_name(&file.name)?.to_owned();
     validate_count(file.items.len())?;
+    validate_parallelism(file.max_parallelism)?;
     let mut ids = HashSet::new();
     for item in &file.items {
         if item.revision < 1

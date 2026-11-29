@@ -10,6 +10,7 @@ type Plan = {
 type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
+  max_parallelism: number;
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
 type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; items: {
@@ -27,6 +28,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [selection, setSelection] = useState<string[]>([]);
   const [dependencies, setDependencies] = useState<Record<string, string[]>>({});
   const [name, setName] = useState("");
+  const [maxParallelism, setMaxParallelism] = useState(1);
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(false);
   const [reviewResume, setReviewResume] = useState(false);
@@ -103,6 +105,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     setDependencies(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, item.depends_on ?? []]) ?? []));
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
+    setMaxParallelism(loaded?.definition.max_parallelism ?? 1);
     try {
       const current = await invoke<Plan[]>("list_batch_backup_plans");
       if (loaded) {
@@ -118,7 +121,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function batchInput() {
-    return { name, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision, depends_on: dependencies[plan.profile_id] ?? [] })) };
+    return { name, max_parallelism: maxParallelism, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision, depends_on: dependencies[plan.profile_id] ?? [] })) };
   }
 
   function planName(id: string) {
@@ -215,9 +218,16 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       {template?.reviewed === false && <p className="form-note">계획을 확인한 뒤 새 버전으로 저장하면 실행할 수 있습니다.</p>}
       {formNotice && <p className="form-note" role="status">{formNotice}</p>}
       <label className="field">배치 이름<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
+      <label className="field">배치 동시 실행 한도
+        <select value={maxParallelism} disabled={submitting} onChange={event => setMaxParallelism(Number(event.target.value))}>
+          <option value={1}>1개 (순차 실행)</option><option value={2}>최대 2개</option>
+          <option value={3}>최대 3개</option><option value={4}>최대 4개</option>
+        </select>
+      </label>
+      {maxParallelism > 1 && <p className="form-note">백업 계획의 작업 공간 동시 백업 한도도 함께 적용됩니다.</p>}
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
-        {selection.length > 1 && <p className="form-note">선행 계획이 성공하면 해당 계획을 실행합니다. 실행 가능한 계획끼리는 선택 순서를 따릅니다.</p>}
+        {selection.length > 1 && <p className="form-note">선행 계획이 성공하면 해당 계획을 실행합니다. 실행할 수 있는 계획부터 선택 순서대로 시작을 요청합니다.</p>}
         {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
         {!plans && !formError && <p role="status">백업 계획을 불러오는 중…</p>}
         {plans?.length === 0 && <p className="form-note">연결에서 백업 계획을 저장하세요.</p>}
@@ -284,7 +294,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     {selectedId && !detail && !detailError && <p role="status">배치 항목을 불러오는 중…</p>}
     {detail && <section className="audit-card" aria-label="배치 항목 결과">
       <header className="backup-batch-result-heading">
-        <div><strong>{detail.name}</strong> <span aria-live="polite">{batchStatus[detail.status]}</span></div>
+        <div><strong>{detail.name}</strong> <span aria-live="polite">{batchStatus[detail.status]}</span>
+          {detail.max_parallelism > 1 && <span className="form-note"> · 동시 실행 최대 {detail.max_parallelism}개</span>}</div>
         <div className="backup-batch-toolbar">
           {sourceId && <button type="button" className="secondary small" onClick={() => select(sourceId)}>이전 배치 보기</button>}
           {resumedId && <button type="button" className="secondary small" onClick={() => select(resumedId)}>이어진 배치 보기</button>}

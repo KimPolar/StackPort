@@ -47,6 +47,9 @@ async function main() {
     const prepare = async name => {
       await view.getByRole('button', { name: '새 배치', exact: true }).click();
       await form.getByLabel('배치 이름').fill(name);
+      const limit = form.getByLabel('배치 동시 실행 한도');
+      assert.equal(await limit.inputValue(), '1');
+      await limit.selectOption('2');
       await form.getByRole('checkbox', { name: /^개발 백업/ }).check();
       await form.getByRole('checkbox', { name: /^운영 백업/ }).check();
       await dependency.click();
@@ -63,6 +66,7 @@ async function main() {
     await firstSubmit.click();
     await result.getByText('두 계획 확인', { exact: true }).waitFor();
     await result.getByText('성공', { exact: true }).waitFor();
+    await result.getByText(/동시 실행 최대 2개/).waitFor();
     const completed = result.getByRole('listitem');
     assert.equal(await completed.count(), 2);
     await completed.nth(0).getByText('운영 백업', { exact: true }).waitFor();
@@ -86,8 +90,10 @@ async function main() {
     };
     await openTemplate('두 계획 확인 · v1 · 2개');
     await library.getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
+    await library.getByText('동시 실행 최대 2개', { exact: true }).waitFor();
     await library.getByRole('button', { name: '배치에 불러오기', exact: true }).click();
     assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
+    assert.equal(await form.getByLabel('배치 동시 실행 한도').inputValue(), '2');
     await dependency.click();
     assert.equal(await prerequisite.isChecked(), true);
     await prerequisite.uncheck();
@@ -128,6 +134,7 @@ async function main() {
     await resume.getByRole('button', { name: '이어서 실행', exact: true }).click();
     await result.getByRole('button', { name: '이전 배치 보기', exact: true }).waitFor();
     await result.getByText('성공', { exact: true }).waitFor();
+    await result.getByText(/동시 실행 최대 2개/).waitFor();
     assert.equal(await result.getByRole('listitem').count(), 1);
     assert.equal(fs.readdirSync(first.folder).length, 1);
     assert.equal(fs.readdirSync(second.folder).length, 2);
@@ -137,7 +144,7 @@ async function main() {
     await result.getByRole('button', { name: '이어진 배치 보기', exact: true }).click();
     await result.getByRole('listitem').getByText('개발 백업', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch ordered prerequisites, preserved them in template history, and resumed eligible work after cancellation.');
+    console.log('Desktop backup batch preserved prerequisites and parallelism across templates, history, and continuation.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

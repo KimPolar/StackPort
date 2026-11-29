@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 44;
+const CURRENT_WORKSPACE_VERSION: i64 = 45;
 
 #[test]
 fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
@@ -11,7 +11,8 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     let path = dir.path().join("workspace.sqlite");
     Store::open(&path).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE backup_batch_items DROP COLUMN depends_on; DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
+    db.execute_batch("ALTER TABLE backup_batch_items DROP COLUMN depends_on; ALTER TABLE backup_batches DROP COLUMN max_parallelism;
+        DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
     db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
         VALUES ('old-batch', ?1, '이전 배치', 'partial_success', 1, 3)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
     db.execute_batch("INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name,
@@ -23,6 +24,7 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     let store = Store::open_existing(&path).unwrap();
     let batch = serde_json::to_value(store.backup_batch_status("old-batch").unwrap()).unwrap();
     assert_eq!(batch["succeeded_count"], 1);
+    assert_eq!(batch["max_parallelism"], 1);
     assert_eq!(batch["items"][0]["run_id"], "run-id");
     assert_eq!(batch["items"][0]["unstarted"], false);
     assert_eq!(batch["items"][1]["unstarted"], true);
