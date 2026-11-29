@@ -2450,6 +2450,7 @@ const auditOperationNames: Record<string, string> = {
   "postgres.row.paste": "PostgreSQL 행 붙여넣기",
   "postgres.row.import": "PostgreSQL 파일 가져오기",
   "postgres.transfer.sqlite": "SQLite → PostgreSQL 데이터 전송",
+  "postgres.transfer.sqlite.create": "SQLite → PostgreSQL 새 테이블 전송",
   "sqlite.schema.export": "SQLite 데이터 사전 저장",
   "sqlite.schema.sync": "SQLite 스키마 변경 적용",
   "sqlite.data.sync": "SQLite 데이터 동기화",

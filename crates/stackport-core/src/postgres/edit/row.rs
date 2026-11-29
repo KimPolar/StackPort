@@ -52,6 +52,7 @@ struct FieldChange {
 enum Action {
     Insert(Vec<FieldChange>),
     Paste(RowBatchSource, Option<paste::PasteRows>),
+    CreateSqlite(sqlite_transfer::create::Target, paste::PasteRows),
     Delete(PostgresRowStamp),
 }
 
@@ -83,6 +84,7 @@ impl Plan {
     fn batch_source(&self) -> Option<RowBatchSource> {
         match self.action {
             Action::Paste(source, _) => Some(source),
+            Action::CreateSqlite(..) => Some(RowBatchSource::File),
             _ => None,
         }
     }
@@ -124,6 +126,7 @@ impl Plan {
         match self.action {
             Action::Insert(_) | Action::Paste(..) => check_insert(&current),
             Action::Delete(_) => check_delete(&current),
+            Action::CreateSqlite(..) => Err("새 테이블의 전송 미리보기를 다시 여세요.".into()),
         }
     }
 }
@@ -318,6 +321,7 @@ pub(in crate::postgres) async fn apply(
     let (operation, count) = match &plan.action {
         Action::Insert(_) => ("postgres.row.insert", 1),
         Action::Delete(_) => ("postgres.row.delete", 1),
+        Action::CreateSqlite(_, batch) => ("postgres.transfer.sqlite.create", batch.count()),
         Action::Paste(RowBatchSource::Clipboard, Some(batch)) => {
             ("postgres.row.paste", batch.count())
         }
@@ -378,7 +382,9 @@ pub(in crate::postgres) async fn apply(
         }
         Err(error) => {
             let _ = record("failed").await;
-            if let Some(source) = plan.batch_source() {
+            if matches!(plan.action, Action::CreateSqlite(..)) {
+                Err(format!("테이블 생성과 데이터 전송을 롤백했습니다. {error}"))
+            } else if let Some(source) = plan.batch_source() {
                 Err(format!("{} 전체를 롤백했습니다. {error}", source.name()))
             } else {
                 Err(error)
@@ -398,6 +404,12 @@ async fn write<'a>(
         .start()
         .await
         .map_err(write_error)?;
+    if let Action::CreateSqlite(target, batch) = &plan.action {
+        sqlite_transfer::create::write(&tx, target, &plan.columns, batch)
+            .await
+            .map_err(|error| format!("테이블 생성과 데이터 전송을 롤백했습니다. {error}"))?;
+        return Ok((tx, Vec::new()));
+    }
     tx.batch_execute(&format!(
         "LOCK TABLE ONLY {} IN ROW EXCLUSIVE MODE",
         plan.table
@@ -414,6 +426,7 @@ async fn write<'a>(
             Vec::new()
         }
         Action::Paste(_, None) => return Err("추가할 행을 먼저 미리 보세요.".into()),
+        Action::CreateSqlite(..) => unreachable!("handled before locking an existing table"),
         Action::Delete(stamp) => {
             let mut values = stamp.values();
             let predicate = key_predicate(plan.object, &plan.key);

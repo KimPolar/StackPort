@@ -167,9 +167,10 @@ PARTIAL = {
     "SP-MG-006": "SQLite·PostgreSQL 기존 테이블에 추가, 한 트랜잭션의 커밋·제약 오류 시 전체 롤백, MongoDB 기존 컬렉션에 추가와 복제 세트의 전체 롤백, 독립 서버에서 첫 오류까지의 성공 건수 확인",
     "SP-MG-007": "인코딩, 구분 텍스트 따옴표·열 수, JSON 문법·중복 속성, XML DTD·처리 지시문·반복 필드, DB 타입·제약 위반 메시지 표시, MongoDB 중복 키·유효성 검사 오류 문서 위치 표시",
     "SP-MG-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake·MongoDB CSV·JSON 내보내기 스트리밍과 진행 건수, 중단·시간 제한, 완료 파일만 저장, PostgreSQL 스크립트 실행 중 JSON으로 행 기록 및 취소 시 임시 파일 정리. Snowflake 실제 계정 검증 대기",
-    "SP-MG-009": "등록된 SQLite 일반 테이블·뷰에서 PostgreSQL 기존 테이블로 검토한 값을 한 트랜잭션에 추가하고 반환 데이터 검증",
-    "SP-MG-010": "SQLite 저장 타입으로 정수 범위·실수 정확도·소수 반올림·문자열 길이·UTF-8·NULL을 검사하고 PostgreSQL ID·시퀀스 열은 서버 기본값 사용",
+    "SP-MG-009": "등록된 SQLite 일반 테이블·뷰에서 PostgreSQL 기존·새 테이블로 검토한 값을 한 트랜잭션에 추가하고 반환 데이터 검증",
+    "SP-MG-010": "SQLite 저장 타입으로 PostgreSQL 새 열 타입을 제안하고 정수 범위·실수 정확도·소수 반올림·문자열 길이·UTF-8·NULL 검증, 기존 대상 ID·시퀀스는 서버 기본값 사용",
     "SP-MG-011": "SQLite 전체 테이블·뷰 또는 조건부 행, 선택 열 및 대상 이름 매핑으로 PostgreSQL에 추가",
+    "SP-MG-012": "SQLite 원본의 선택 열·타입·NOT NULL·선택 기본 키로 PostgreSQL 생성 SQL과 수동 이전용 원본 DDL을 표시하고 테이블 생성·삽입·검증을 한 트랜잭션에 실행",
     "SP-MG-013": "SQLite 기준·대상 스키마의 객체와 선언 속성 차이, 한쪽 객체 생성·삭제와 뷰 재정의 SQL 초안",
     "SP-MG-014": "SQLite 새 일반 테이블·뷰와 출력 열이 같은 뷰의 재정의를 선택 검토한 뒤 대상 백업과 트랜잭션 적용",
     "SP-MG-015": "SQLite 일반 테이블 한 쌍의 기본·사용자 복합 키 기반 차이 집계와 전체 차이 행의 타입·값 비교 및 탐색",
@@ -234,7 +235,7 @@ PARTIAL = {
     "SP-AT-018": "실제 MongoDB 서버에서 제한 계정·TLS·BSON 문서 조회, 문서 편집 및 동시 변경 차단, 표본 스키마 분석, 단계별 집계 미리보기와 파이프라인 저장·교환, 실제 Redis 서버에서 ACL·TLS·논리 DB·SCAN, 여섯 타입 조회·편집, 바이너리 입력, TTL 설정·해제, 선택 삭제의 동시 변경 차단, Pub/Sub 구독·발행·재연결·결과 미확인 검증. Redis JSON 명령 감지·검토·동시 변경 응답은 RESP 테스트로 확인하며 모듈 활성 서버 검증 대기",
     "SP-AT-010": "SQLite·PostgreSQL의 기본 키 기반 다중 셀·행 미리보기·적용·취소·롤백·동시 수정 검사, PostgreSQL 행 수준 보안과 커밋 제약 오류에서 전체 롤백, MySQL·MariaDB 복합 키·미리보기·적용·취소·롤백·동시 변경 확인",
     "SP-AT-011": "SQLite 바인딩·실행 계획·페이지·취소·시간 초과, PostgreSQL 타입별 바인딩·예상/실제 계획·SSH 경유 서버 취소, MySQL·MariaDB 매개변수 계획·실제 분석·요청 중단 확인",
-    "SP-AT-012": "Windows 앱에서 SQLite 뷰의 64비트 정수·고정 소수·Unicode·바이너리·NULL·빈 값·날짜·UUID·JSON을 실제 PostgreSQL 값과 대조하고 길이·정밀도 문제와 중복 키 롤백 확인",
+    "SP-AT-012": "Windows 앱의 SQLite→PostgreSQL 기존·새 테이블 전송에서 값과 타입 대조, 길이·정밀도 오류, 복합 기본 키와 생성 SQL 확인, 중복 키의 새 테이블 롤백 및 미리보기 이후 이름 충돌 검증",
     "SP-AT-014": "Windows SQLite 단방향·양방향, 13번째 행 이동, 수동 선택·대상 우선, 범위 충돌과 제외 열 보존, 운영 확인·양쪽 백업·재검증. 코어에서 제약 오류 시 두 파일 롤백과 WAL 처리 검증",
     "SP-AT-007": "Windows 로컬 CMD·PowerShell 입출력과 종료 정리",
     "SP-AT-001": "SSH 동일 알고리즘 키 변경 차단·명시적 재확인·교체 후 이전 키 차단",
@@ -305,8 +306,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/sqlite_data_sync/plan.rs; crates/stackport-core/src/sqlite_data_sync/transaction.rs; crates/stackport-core/tests/sqlite_data_sync.rs; src/SqliteDataComparisonDialog.tsx; tests/sqlite-data-sync-smoke.cjs"
             elif requirement_id in {"SP-MG-015", "SP-MG-016", "SP-MG-017", "SP-AT-014"}:
                 evidence = "crates/stackport-core/src/sqlite_data_sync.rs; crates/stackport-core/src/sqlite_data_sync/snapshot.rs; crates/stackport-core/src/sqlite_data_sync/plan.rs; crates/stackport-core/src/sqlite_data_sync/transaction.rs; crates/stackport-core/tests/sqlite_data_sync.rs; src/SqliteDataComparisonDialog.tsx; src-tauri/src/main.rs; tests/sqlite-data-sync-smoke.cjs"
-            elif requirement_id in {"SP-MG-009", "SP-MG-010", "SP-MG-011", "SP-AT-012"}:
-                evidence = "crates/stackport-core/src/postgres/edit/row/sqlite_transfer.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src/SqlitePostgresTransferDialog.tsx; src/PostgresWorkspace.tsx; src-tauri/src/main.rs; tests/sqlite-postgres-transfer-smoke.cjs; tests/postgres-smoke.cjs"
+            elif requirement_id in {"SP-MG-009", "SP-MG-010", "SP-MG-011", "SP-MG-012", "SP-AT-012"}:
+                evidence = "crates/stackport-core/src/postgres/edit/row/sqlite_transfer.rs; crates/stackport-core/src/postgres/edit/row/sqlite_transfer/create.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src/SqlitePostgresTransferDialog.tsx; src/PostgresWorkspace.tsx; src-tauri/src/main.rs; tests/sqlite-postgres-transfer-smoke.cjs; tests/sqlite-postgres-create-transfer-smoke.cjs"
             elif requirement_id in {"SP-MD-016", "SP-MD-020", "SP-MG-024"}:
                 evidence = "crates/stackport-core/src/schema_document.rs; crates/stackport-core/tests/schema.rs; src/SchemaDocumentDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
             elif requirement_id in {"SP-MG-001", "SP-MG-004", "SP-MG-006", "SP-MG-007", "SP-MG-026"}:

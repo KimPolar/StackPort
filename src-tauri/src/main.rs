@@ -2690,6 +2690,13 @@ async fn preview_sqlite_postgres_transfer(
 }
 
 #[tauri::command]
+async fn preview_sqlite_postgres_create_transfer(
+    postgres: State<'_, PostgresManager>, id: String, input: stackport_core::SqlitePostgresCreateInput,
+) -> Result<stackport_core::SqlitePostgresCreatePreview, String> {
+    postgres.preview_sqlite_create_transfer(&id, input).await
+}
+
+#[tauri::command]
 async fn apply_postgres_row_paste(postgres: State<'_, PostgresManager>, id: String, token: String, approval: String, confirmation: String) -> Result<PostgresRowChangeOutcome, String> {
     postgres.apply_row_paste(&id, &token, &approval, &confirmation).await
 }
@@ -3800,6 +3807,7 @@ fn main() {
             cancel_postgres_row_change,
             preview_postgres_row_paste,
             preview_sqlite_postgres_transfer,
+            preview_sqlite_postgres_create_transfer,
             apply_postgres_row_paste,
             execute_postgres_sql,
             postgres_script_review,

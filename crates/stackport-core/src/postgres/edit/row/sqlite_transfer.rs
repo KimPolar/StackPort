@@ -1,3 +1,5 @@
+pub(in crate::postgres) mod create;
+
 use super::{
     paste, Attribute, Client, Plan, PostgresCellChange, PostgresEditInput, Store, Zeroizing,
 };
@@ -7,7 +9,7 @@ use crate::{
     edit::{RowBatchSource, RowPastePreview},
     open_schema_db, quote_identifier as quote,
     table_query::TableQueryDialect,
-    Result, TableQueryClauses,
+    ColumnInfo, Result, TableQueryClauses,
 };
 use rusqlite::{
     limits::Limit,
@@ -38,7 +40,9 @@ struct Mapping {
 
 pub(in crate::postgres) struct Source {
     mapping: Vec<Mapping>,
-    declared_types: Vec<String>,
+    columns: Vec<ColumnInfo>,
+    primary_key_columns: usize,
+    manual_ddl: Vec<String>,
     rows: Vec<Vec<SourceValue>>,
 }
 
@@ -75,6 +79,10 @@ pub(in crate::postgres) fn read_source(
     store: &Store,
     input: SqlitePostgresTransferInput,
 ) -> Result<Source> {
+    read(store, input, false)
+}
+
+fn read(store: &Store, input: SqlitePostgresTransferInput, include_ddl: bool) -> Result<Source> {
     let source = RowBatchSource::File;
     let limits = source.limits();
     source.validate(1, input.mapping.len(), 0)?;
@@ -100,7 +108,7 @@ pub(in crate::postgres) fn read_source(
         .map(|column| (column.name.as_str(), column))
         .collect();
     let mut target_names = HashSet::new();
-    let mut declared_types = Vec::new();
+    let mut selected_columns = Vec::new();
     let mut projection = Vec::new();
     for field in &input.mapping {
         if !target_names.insert(&field.target) {
@@ -109,7 +117,7 @@ pub(in crate::postgres) fn read_source(
         let column = available
             .get(field.source.as_str())
             .ok_or("매핑한 SQLite 열을 찾을 수 없습니다.")?;
-        declared_types.push(column.declared_type.clone());
+        selected_columns.push((*column).clone());
         projection.push(format!("sp_source.{}", quote(&column.name)));
     }
     let mut keys: Vec<_> = columns
@@ -117,6 +125,34 @@ pub(in crate::postgres) fn read_source(
         .filter(|column| column.primary_key_position > 0)
         .collect();
     keys.sort_by_key(|column| column.primary_key_position);
+    let manual_ddl = if include_ddl {
+        let mut definitions: Vec<_> = object
+            .ddl
+            .as_deref()
+            .into_iter()
+            .map(|sql| preview_ddl(sql))
+            .collect();
+        let mut statement = db
+            .prepare(
+                "SELECT substr(sql, 1, 4097) FROM main.sqlite_schema
+             WHERE tbl_name = ?1 AND type IN ('index','trigger') AND sql IS NOT NULL
+             ORDER BY type, name LIMIT 17",
+            )
+            .map_err(db_error)?;
+        let mut extras = statement.query([&object.name]).map_err(db_error)?;
+        let mut count = 0;
+        while let Some(row) = extras.next().map_err(db_error)? {
+            if count == 16 {
+                definitions.push("-- 나머지 정의는 SQLite 원본에서 확인하세요.".into());
+                break;
+            }
+            definitions.push(preview_ddl(&row.get::<_, String>(0).map_err(db_error)?));
+            count += 1;
+        }
+        definitions
+    } else {
+        Vec::new()
+    };
     let mut params = Vec::new();
     let scope = input.scope.suffix(
         TableQueryDialect::Sqlite,
@@ -164,9 +200,20 @@ pub(in crate::postgres) fn read_source(
     ensure_identity(&source_file, &profile.path)?;
     Ok(Source {
         mapping: input.mapping,
-        declared_types,
+        columns: selected_columns,
+        primary_key_columns: keys.len(),
+        manual_ddl,
         rows,
     })
+}
+
+fn preview_ddl(sql: &str) -> String {
+    let mut chars = sql.chars();
+    let mut preview: String = chars.by_ref().take(4096).collect();
+    if chars.next().is_some() {
+        preview.push_str("\n-- 전체 정의는 SQLite 원본에서 확인하세요.");
+    }
+    preview
 }
 
 pub(super) fn sequence_default(column: &Attribute) -> bool {
@@ -190,12 +237,8 @@ pub(in crate::postgres) async fn preview(
     plan: &mut Plan,
     source: Source,
 ) -> Result<SqlitePostgresTransferPreview> {
-    let Source {
-        mapping,
-        declared_types,
-        rows,
-    } = source;
-    let fields: Vec<_> = mapping
+    let fields: Vec<_> = source
+        .mapping
         .iter()
         .map(|field| {
             plan.columns
@@ -204,23 +247,7 @@ pub(in crate::postgres) async fn preview(
                 .ok_or_else(|| "매핑한 PostgreSQL 열을 찾을 수 없습니다.".into())
         })
         .collect::<Result<_>>()?;
-    let mut response = SqlitePostgresTransferPreview {
-        row_count: rows.len(),
-        mapping: mapping
-            .iter()
-            .zip(declared_types)
-            .zip(&fields)
-            .map(|((item, source_type), column)| TransferColumn {
-                source: item.source.clone(),
-                source_type,
-                target: item.target.clone(),
-                target_type: column.data_type.clone(),
-            })
-            .collect(),
-        issues: Vec::new(),
-        issue_count: 0,
-        approved: None,
-    };
+    let mut response = source.report(&fields);
     for column in &fields {
         if !insertable(column) {
             response.issue(None, Some(&column.name), "값 보존을 지원하는 대상 열을 선택하세요. ID나 시퀀스 열은 서버 기본값을 사용합니다.");
@@ -231,17 +258,61 @@ pub(in crate::postgres) async fn preview(
             response.issue(None, Some(&column.name), "필수 대상 열을 매핑하세요.");
         }
     }
-    if rows.is_empty() {
+    if source.rows.is_empty() {
         response.issue(None, None, "조건에 일치하는 SQLite 행이 없습니다.");
     }
     if response.issue_count > 0 {
         return Ok(response);
     }
 
+    let changes = convert_rows(source.rows, &fields, &mut response);
+    if response.issue_count > 0 {
+        return Ok(response);
+    }
+    let targets = source
+        .mapping
+        .into_iter()
+        .map(|field| field.target)
+        .collect();
+    match paste::preview(client, plan, targets, changes).await {
+        Ok(preview) => response.approved = Some(preview),
+        Err(reason) => response.issue(None, None, &reason),
+    }
+    Ok(response)
+}
+
+impl Source {
+    fn report(&self, fields: &[&Attribute]) -> SqlitePostgresTransferPreview {
+        SqlitePostgresTransferPreview {
+            row_count: self.rows.len(),
+            mapping: self
+                .mapping
+                .iter()
+                .zip(&self.columns)
+                .zip(fields)
+                .map(|((item, source), column)| TransferColumn {
+                    source: item.source.clone(),
+                    source_type: source.declared_type.clone(),
+                    target: item.target.clone(),
+                    target_type: column.data_type.clone(),
+                })
+                .collect(),
+            issues: Vec::new(),
+            issue_count: 0,
+            approved: None,
+        }
+    }
+}
+
+fn convert_rows(
+    rows: Vec<Vec<SourceValue>>,
+    fields: &[&Attribute],
+    response: &mut SqlitePostgresTransferPreview,
+) -> Vec<Vec<PostgresCellChange>> {
     let mut changes = Vec::with_capacity(rows.len());
     for (row, values) in rows.into_iter().enumerate() {
         let mut converted = Vec::with_capacity(fields.len());
-        for (value, column) in values.into_iter().zip(&fields) {
+        for (value, column) in values.into_iter().zip(fields) {
             match convert(value, column) {
                 Ok(input) => converted.push(PostgresCellChange {
                     column: column.name.clone(),
@@ -252,15 +323,7 @@ pub(in crate::postgres) async fn preview(
         }
         changes.push(converted);
     }
-    if response.issue_count > 0 {
-        return Ok(response);
-    }
-    let targets = mapping.into_iter().map(|field| field.target).collect();
-    match paste::preview(client, plan, targets, changes).await {
-        Ok(preview) => response.approved = Some(preview),
-        Err(reason) => response.issue(None, None, &reason),
-    }
-    Ok(response)
+    changes
 }
 
 impl SqlitePostgresTransferPreview {

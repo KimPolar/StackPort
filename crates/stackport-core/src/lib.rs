@@ -14,7 +14,7 @@ pub use edit::{EditCellChange, EditField, EditInput, EditKey, EditPreview, EditR
 pub use edit::{EditGridChange, EditGridPreview, EditGridResult, EditGridSession};
 pub use edit::{RowChange, RowChangePreview, RowChangeResult, RowChangeSession, RowInsertField, RowPastePreview, RowPasteResult};
 pub use postgres::{PostgresRowChange, PostgresRowChangeOutcome};
-pub use postgres::{SqlitePostgresTransferInput, SqlitePostgresTransferPreview};
+pub use postgres::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview, SqlitePostgresTransferInput, SqlitePostgresTransferPreview};
 mod network;
 pub use network::{NetworkDiagnostics, NetworkManager};
 mod network_tools;
@@ -1128,6 +1128,8 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "postgres.row.insert" | "postgres.row.delete" | "postgres.row.paste" | "postgres.row.import" => "postgres-row-change-confirmed",
         "postgres.transfer.sqlite" if record.environment == Some("PROD") => "postgres-sqlite-transfer-exact-prod-confirmed",
         "postgres.transfer.sqlite" => "postgres-sqlite-transfer-exact",
+        "postgres.transfer.sqlite.create" if record.environment == Some("PROD") => "postgres-sqlite-create-transfer-prod-confirmed",
+        "postgres.transfer.sqlite.create" => "postgres-sqlite-create-transfer",
         "postgres.edit.grid" if record.environment == Some("PROD") => "postgres-grid-update-prod-confirmed",
         "postgres.edit.grid" => "postgres-grid-update-confirmed",
         "sql_server.sql.execute" | "sql_server.sql.execute.cancel" | "sql_server.sql.execute.timeout"

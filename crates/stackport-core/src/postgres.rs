@@ -30,6 +30,7 @@ pub use edit::{
 };
 pub use edit::row::{PostgresRowChange, PostgresRowChangeOutcome};
 pub use edit::row::sqlite_transfer::{SqlitePostgresTransferInput, SqlitePostgresTransferPreview};
+pub use edit::row::sqlite_transfer::create::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview};
 pub use edit::grid::{PostgresGridEditChange, PostgresGridEditOutcome, PostgresGridEditPreview, PostgresGridEditSession};
 pub use export::PostgresExportOptions;
 pub use grid_layout::PostgresGridLayout;

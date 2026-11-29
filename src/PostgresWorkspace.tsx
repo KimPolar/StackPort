@@ -213,7 +213,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
     {session && <>
       {online && <div className="postgres-server" role="status">TLS 연결됨 · PostgreSQL {session.version} · {session.username}@{session.database} · {session.encoding} · {session.timezone}{session.tunnel && ` · SSH 터널 ${session.tunnel}`}</div>}
       <div hidden={view !== "catalog"}>
-        <PostgresBrowse key={session.id} id={session.id} profile={profile} onFileBusy={onFileBusy} onEditExitGuard={onEditExitGuard}
+        <PostgresBrowse key={session.id} id={session.id} profile={profile} gridEdit={session.grid_edit} onFileBusy={onFileBusy} onEditExitGuard={onEditExitGuard}
           objectRequest={objectRequest} onObjectHandled={onObjectHandled} favorites={favorites} favoriteScope={favoriteScope}
           unavailable={loss} onReconnectFocus={() => connectButton.current?.focus()}
           onEditUnknown={() => {
@@ -325,9 +325,9 @@ function ConnectDialog({ profile, preferredRoute, onClose, onOpened, onOpenTunne
   </dialog>;
 }
 
-function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy, onEditUnknown, onEditExitGuard, unavailable, onReconnectFocus,
+function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, onFileBusy, onEditUnknown, onEditExitGuard, unavailable, onReconnectFocus,
   objectRequest, onObjectHandled, favorites, favoriteScope }: {
-  id: string; profile: PostgresProfile; onOpenSql: (source: string) => void;
+  id: string; profile: PostgresProfile; gridEdit: boolean; onOpenSql: (source: string) => void;
   onExport: (target: PostgresExportTarget) => void; onFileBusy: (busy: boolean) => void;
   onBackup: (target: PostgresBackupTarget) => void;
   onEditUnknown: () => void;
@@ -340,6 +340,7 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
   const [schemaPage, setSchemaPage] = useState(0);
   const [schema, setSchema] = useState<Schema | null>(null);
   const [objectPage, setObjectPage] = useState(0);
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -375,7 +376,7 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
   const pageArgs = useMemo(() => object && !unavailable && gridRequested ? { id, object: object.id, rowPage, columnPage, query: tableQuery, layout: projection } : null,
     [id, object, rowPage, columnPage, tableQuery, projection, unavailable, gridRequested]);
   const schemas = useRead<SchemaPage>("postgres_schemas", schemaArgs);
-  const objects = useRead<ObjectPage>("postgres_objects", objectArgs);
+  const objects = useRead<ObjectPage>("postgres_objects", objectArgs, catalogRefresh);
   const page = useRead<Page>("postgres_page", pageArgs, refresh);
   const result = page.data;
   const rowSelection = useGridRowSelection(result, result?.rows.length ?? 0);
@@ -535,19 +536,35 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
     });
   }
 
-  function openTransfer(trigger: HTMLButtonElement) {
-    if (!object || !result || unavailable) return;
+  function openTransfer(trigger: HTMLButtonElement, create = false) {
+    if (unavailable) return;
+    const destination = create
+      ? schema && { schemaId: schema.id, schema: schema.name }
+      : object && result && { object: object.id, table: result.schema + "." + result.name, tableName: result.name };
+    if (!destination) return;
     const settings = profile.settings;
     setPasteReport(null); setRowReport(null); setEditNotice("");
-    setTransfer({ trigger, target: { id, object: object.id, table: result.schema + "." + result.name, tableName: result.name,
+    setTransfer({ trigger, target: { ...destination, id,
       profileName: settings.name, environment: settings.environment,
       location: settings.username + "@" + endpoint(settings.host, settings.port) + "/" + settings.database } });
   }
 
   function closeTransfer(report?: SqlitePostgresTransferResult) {
     const trigger = transfer?.trigger;
+    const target = transfer?.target;
     setTransfer(null);
-    if (report) { setPasteReport({ ...report, source: "transfer" }); setRefresh(value => value + 1); }
+    if (report) {
+      const completed = { ...report, source: "transfer" as const };
+      setPasteReport(completed);
+      if (report.createdTable !== undefined && target && "schema" in target) {
+        const name = report.createdTable;
+        setCatalogRefresh(value => value + 1);
+        void invoke<PostgresDiagramTable>("resolve_postgres_catalog_object", { id, profileId: profile.id, schema: target.schema, name })
+          .then(hit => { openObjectData(hit); setPasteReport(completed); })
+          .catch(reason => setNavigationError(String(reason)))
+          .finally(() => { setSearch(name); setQuery(name); setObjectPage(0); });
+      } else setRefresh(value => value + 1);
+    }
     requestAnimationFrame(() => {
       if (unavailable) onReconnectFocus();
       else if (!report && trigger?.isConnected) trigger.focus();
@@ -578,6 +595,8 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
           <button type="submit" className="secondary small">검색</button></form>
         <button type="button" className="secondary small" aria-haspopup="dialog"
           onClick={() => onBackup({ selection: { kind: "schema", schema: schema.id }, label: `스키마 ${quoteIdentifier(schema.name)}` })}>스키마 백업</button>
+        {gridEdit && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(unavailable)}
+          onClick={event => openTransfer(event.currentTarget, true)}>SQLite에서 테이블 만들기</button>}
         {objects.error && <p className="error-banner" role="alert">{objects.error}</p>}
         {objects.loading && <p className="result-empty" role="status">객체 목록을 읽는 중…</p>}
         {objects.data && <>
@@ -645,7 +664,9 @@ function PostgresBrowse({ id, profile, onOpenSql, onExport, onBackup, onFileBusy
       <div hidden={structureOpen}>
         {grid.error && <p className="form-note" role="status">{grid.error}</p>}
         {editNotice && <p className="success-banner" role="status">{editNotice}</p>}
-        {pasteReport && <p className="success-banner" role="status">행 {pasteReport.rows}개 {pasteReport.source === "file" ? "가져오기 완료" : pasteReport.source === "transfer" ? "전송 및 검증 완료" : "붙여넣기 완료"}
+        {pasteReport && <p className="success-banner" role="status">
+          {pasteReport.source === "transfer" && pasteReport.createdTable !== undefined ? "테이블 생성 · " : ""}
+          행 {pasteReport.rows}개 {pasteReport.source === "file" ? "가져오기 완료" : pasteReport.source === "transfer" ? "전송 및 검증 완료" : "붙여넣기 완료"}
           {pasteReport.audit_warning && <strong className="audit-warning">{pasteReport.audit_warning}</strong>}</p>}
         {rowReport && <div className="row-change-report">
           <p className="success-banner" role="status">{rowReport.fields.length ? "행 1개 추가 완료" : "행 1개 삭제 완료"}

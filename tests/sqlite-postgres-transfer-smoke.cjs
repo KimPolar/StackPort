@@ -138,6 +138,7 @@ async function verify(page, fixture, root) {
         approval: importReview.approval, confirmation: 'PROD' });
       assert.equal(imported.result.rows, 1);
       assert.deepEqual(await query("SELECT amount::text, note FROM report.migration_fixture WHERE value_key=55"), [['2.125', '대상 기본값']]);
+      await require('./sqlite-postgres-create-transfer-smoke.cjs').verifyCreate({ page, command, connection, source, sqlite, query, project, settings: input });
       assert.deepEqual(errors, []);
       console.log('Windows SQLite to PostgreSQL transfer and PostgreSQL file batch regression passed: filtered view, verified types and values, precision and length checks, PROD, defaults, rollback and audit.');
     } finally {

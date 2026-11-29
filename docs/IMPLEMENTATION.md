@@ -328,6 +328,12 @@ SQLite 저장 타입을 기준으로 PostgreSQL 정수·유한 실수·숫자·�
 
 사용자가 승인한 스냅샷의 값만 기존 테이블에 추가합니다. 운영 대상에는 PROD 확인이 필요합니다. PostgreSQL 트랜잭션에서 적용 건수와 반환된 매핑 값의 타입 및 바이너리 내용을 미리보기와 대조한 뒤 커밋합니다. 제약 오류나 검증 실패가 발생하면 해당 작업의 삽입을 롤백합니다. 서버가 발급한 시퀀스 값은 롤백 후에도 건너뛸 수 있습니다. 작업 기록에는 대상 테이블과 처리 건수를 남깁니다. [PostgreSQL RETURNING](https://www.postgresql.org/docs/18/dml-returning.html) · [PostgreSQL 시퀀스와 숫자 타입](https://www.postgresql.org/docs/18/datatype-numeric.html)
 
+**SQLite에서 테이블 만들기**는 그리드 편집을 허용한 PostgreSQL 연결에서 대상 스키마를 선택한 뒤 사용합니다. 새 테이블 이름과 포함할 열, 대상 열 이름과 타입을 지정하면 **전송 미리보기**에 생성 SQL과 변환 값이 표시됩니다. 타입 자동 선택은 조건에 맞는 SQLite 행의 실제 저장 타입을 기준으로 하며, NULL만 있거나 결과가 비어 있으면 선언된 타입을 참고합니다. 타입이 섞여 호환되지 않으면 열이나 범위를 다시 선택할 수 있습니다. 포함한 열의 NOT NULL과 선택한 원본 기본 키의 열·순서를 반영합니다. 결과가 0행일 때는 구조만 생성할 수 있습니다. [PostgreSQL CREATE TABLE](https://www.postgresql.org/docs/18/sql-createtable.html)
+
+**수동 이전에 참고할 SQLite 원본 SQL**에서 원본 테이블 또는 뷰 정의와 인덱스·트리거의 SQL을 확인합니다. 원본의 외래 키, UNIQUE·CHECK, 기본값, 정렬 규칙, 인덱스, 자동 번호 및 생성식은 이 정의를 참고해 별도로 적용합니다. 생성 열을 선택하면 현재 값이 일반 열로 복사되며, 뷰는 현재 조회 결과를 일반 테이블로 복사합니다.
+
+PostgreSQL 대상 스키마의 USAGE·CREATE 권한과 객체 이름 충돌을 미리보기와 적용 시점에 검사합니다. 테이블 생성, 열·기본 키 대조, 삽입, 저장된 값과 행 수 검증을 한 트랜잭션에서 수행하고, 적용 실패 시 생성과 삽입을 함께 롤백합니다. PostgreSQL 식별자 길이 한도는 서버에서 읽습니다. [PostgreSQL 트랜잭션](https://www.postgresql.org/docs/18/tutorial-transactions.html) · [PostgreSQL 식별자](https://www.postgresql.org/docs/18/sql-syntax-lexical.html)
+
 JSON 가져오기는 일반 객체 배열과 StackPort의 SQLite·PostgreSQL 결과 JSON 버전 1을 지원합니다. 같은 1,000행·64열·4 MiB 한도를 적용합니다. 객체 배열의 속성 이름으로 열을 제안하고, 중복 속성 이름을 발견하면 해당 레코드를 표시합니다. 결과 JSON의 열 이름과 순서를 그대로 두므로 이름이 겹치는 열도 위치별로 매핑할 수 있습니다. 속성이 빠진 값은 대상의 기본값을 사용하고, 명시적 `null`과 빈 문자열을 구분합니다. 숫자 토큰과 중첩 객체·배열의 원문을 JavaScript 숫자로 변환하지 않고 전달합니다. PostgreSQL 열은 서버의 대상 타입으로 검증합니다. [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)
 
 SQLite의 **원본 형식 유지**는 64비트 정수, 내보낸 실수, 불리언의 정수 표현과 BLOB을 각각의 저장 타입으로 넘깁니다. 일반 JSON의 소수와 64비트 범위를 넘는 정수는 원문을 문자열로 보존하며, 필요한 열은 직접 실수나 정수 입력으로 바꿀 수 있습니다. SQLite가 선택한 타입이나 값을 바꾸면 전체를 롤백합니다. StackPort 결과 JSON의 BLOB·`bytea`는 바이트로 복원할 수 있습니다. SQLite BLOB은 셀당 2,048바이트까지 지원하며 PostgreSQL은 서버에서 표시한 값의 미리보기 길이 제한을 적용합니다. [PostgreSQL 바이너리 타입](https://www.postgresql.org/docs/18/datatype-binary.html)

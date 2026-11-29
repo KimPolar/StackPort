@@ -4,9 +4,9 @@ use crate::postgres::edit::{
     PostgresCellChange, PostgresEditInput, ServerValue,
 };
 use crate::{
-    edit::RowPastePreview,
+    edit::{RowBatchSource, RowPastePreview},
     postgres::{edit::Attribute, parameters::Value},
-    quote_identifier as quote, Result,
+    quote_identifier as quote, Cell, Result,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -35,25 +35,9 @@ pub(in crate::postgres) async fn preview(
         .batch_source()
         .ok_or("여러 행 추가 작업을 다시 여세요.")?;
     let row_count = rows.len();
-    source.validate(
-        row_count,
-        columns.len(),
-        rows.iter()
-            .flatten()
-            .filter_map(|change| match &change.input {
-                PostgresEditInput::Text { value } => Some(value.len()),
-                _ => None,
-            })
-            .sum(),
-    )?;
-    let limits = source.limits();
-    let operation = source.name();
+    source.validate(row_count, columns.len(), 0)?;
     let tx = read_transaction(client).await?;
     plan.recheck(&tx).await?;
-    if plan.sqlite_transfer {
-        tx.batch_execute("SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 3; SET LOCAL DateStyle = 'ISO, YMD'")
-            .await.map_err(pg_error)?;
-    }
     let mapped: HashSet<_> = columns.iter().map(String::as_str).collect();
     if mapped.len() != columns.len() {
         return Err("같은 대상 열을 두 번 선택했습니다.".into());
@@ -75,6 +59,46 @@ pub(in crate::postgres) async fn preview(
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let (batch, rows) = normalize(&tx, source, &fields, &rows, plan.sqlite_transfer).await?;
+    tx.commit().await.map_err(pg_error)?;
+    let approval = Uuid::new_v4();
+    plan.approval = Some(approval);
+    plan.action = Action::Paste(source, Some(batch));
+    Ok(RowPastePreview {
+        approval: approval.to_string(),
+        columns,
+        rows,
+        row_count,
+    })
+}
+
+pub(super) async fn normalize(
+    tx: &Transaction<'_>,
+    source: RowBatchSource,
+    fields: &[&Attribute],
+    rows: &[Vec<PostgresCellChange>],
+    verify_values: bool,
+) -> Result<(PasteRows, Vec<Vec<Option<Cell>>>)> {
+    let row_count = rows.len();
+    let columns: Vec<_> = fields.iter().map(|field| field.name.clone()).collect();
+    source.validate(
+        row_count.max(1),
+        columns.len(),
+        rows.iter()
+            .flatten()
+            .filter_map(|change| match &change.input {
+                PostgresEditInput::Text { value } => Some(value.len()),
+                _ => None,
+            })
+            .sum(),
+    )?;
+    let limits = source.limits();
+    let operation = source.name();
+    let mapped: HashSet<_> = columns.iter().map(String::as_str).collect();
+    if verify_values {
+        tx.batch_execute("SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 3; SET LOCAL DateStyle = 'ISO, YMD'")
+            .await.map_err(pg_error)?;
+    }
     let aliases = (0..fields.len())
         .map(|index| format!("f{index}"))
         .collect::<Vec<_>>();
@@ -97,7 +121,7 @@ pub(in crate::postgres) async fn preview(
         let chunk = source_rows
             .by_ref()
             .take(32)
-            .map(|(index, row)| prepare_row(index, row, &fields, &mapped, operation, &mut bindings))
+            .map(|(index, row)| prepare_row(index, row, fields, &mapped, operation, &mut bindings))
             .collect::<Result<Vec<_>>>()?;
         let tuples = chunk
             .iter()
@@ -106,7 +130,7 @@ pub(in crate::postgres) async fn preview(
             .join(", ");
         let sql = format!("SELECT {projected} FROM (VALUES {tuples}) AS entries(ordinal, {aliases}) ORDER BY ordinal");
         let last = first + chunk.len() - 1;
-        let converted = query(&tx, &sql, &bindings)
+        let converted = query(tx, &sql, &bindings)
             .await
             .map_err(|error| format!("{operation} {first}~{last}행 · {error}"))?;
         if converted.len() != chunk.len() {
@@ -127,7 +151,7 @@ pub(in crate::postgres) async fn preview(
                         format!("{operation} {index}행 · {} · {error}", columns[position])
                     })?
                     .value;
-                if plan.sqlite_transfer
+                if verify_values
                     && !super::sqlite_transfer::preserved(
                         fields[position].type_oid,
                         &rows[index - 1][position].input,
@@ -159,23 +183,14 @@ pub(in crate::postgres) async fn preview(
             approved.push(values);
         }
     }
-    tx.commit().await.map_err(pg_error)?;
-    let approval = Uuid::new_v4();
-    plan.approval = Some(approval);
-    plan.action = Action::Paste(
-        source,
-        Some(PasteRows {
-            columns: columns.clone(),
+    Ok((
+        PasteRows {
+            columns,
             rows: approved,
-            verify_values: plan.sqlite_transfer,
-        }),
-    );
-    Ok(RowPastePreview {
-        approval: approval.to_string(),
-        columns,
-        rows: previews,
-        row_count,
-    })
+            verify_values,
+        },
+        previews,
+    ))
 }
 
 fn prepare_row(
@@ -217,6 +232,9 @@ fn prepare_row(
 }
 
 pub(super) async fn apply(tx: &Transaction<'_>, table: &str, batch: &PasteRows) -> Result<()> {
+    if batch.rows.is_empty() {
+        return Ok(());
+    }
     let mut bindings = Vec::new();
     let tuples = batch
         .rows

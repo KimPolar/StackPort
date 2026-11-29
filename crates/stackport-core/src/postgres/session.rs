@@ -1587,16 +1587,7 @@ impl PostgresManager {
         .map_err(|_| "행 작업 정보를 읽는 시간이 초과되었습니다.")??;
         let token = plan.token;
         *pending = Some(plan);
-        let session = Arc::downgrade(&session);
-        tokio::spawn(async move {
-            tokio::time::sleep(edit::LIFETIME).await;
-            if let Some(session) = session.upgrade() {
-                let mut pending = session.row_edit.lock().await;
-                if pending.as_ref().is_some_and(|plan| plan.token == token) {
-                    pending.take();
-                }
-            }
-        });
+        expire_row_plan(&session, token);
         Ok(response)
     }
 
@@ -1674,6 +1665,28 @@ impl PostgresManager {
             let plan = checked_row_change(&mut pending, token)?;
             row_edit::sqlite_transfer::preview(&mut client, plan, source).await
         }).await.map_err(|_| "SQLite 데이터 전송 검토 시간이 초과되었습니다.")?
+    }
+
+    pub async fn preview_sqlite_create_transfer(
+        &self, id: &str, input: super::SqlitePostgresCreateInput,
+    ) -> Result<super::SqlitePostgresCreatePreview> {
+        use row_edit::sqlite_transfer::create;
+        let session = self.edit_session(id)?;
+        let mut pending = session.row_edit.lock().await;
+        pending.take();
+        let store = self.store.clone();
+        let (preview, plan) = timeout(Duration::from_secs(30), async {
+            let draft = tokio::task::spawn_blocking(move || create::read_draft(&store, input))
+                .await.map_err(|_| "SQLite 원본을 읽지 못했습니다.")??;
+            let mut client = session.client.lock().await;
+            create::preview(&mut client, draft).await
+        }).await.map_err(|_| "새 테이블의 전송 검토 시간이 초과되었습니다.")??;
+        if let Some(plan) = plan {
+            let token = plan.token;
+            *pending = Some(plan);
+            expire_row_plan(&session, token);
+        }
+        Ok(preview)
     }
 
     pub async fn apply_row_paste(
@@ -1764,6 +1777,19 @@ fn checked_grid_edit(
     pending.as_mut()
         .filter(|plan| plan.token == token && plan.created.elapsed() < edit::LIFETIME)
         .ok_or_else(|| edit::EXPIRED.into())
+}
+
+fn expire_row_plan(session: &Arc<Session>, token: Uuid) {
+    let session = Arc::downgrade(session);
+    tokio::spawn(async move {
+        tokio::time::sleep(edit::LIFETIME).await;
+        if let Some(session) = session.upgrade() {
+            let mut pending = session.row_edit.lock().await;
+            if pending.as_ref().is_some_and(|plan| plan.token == token) {
+                pending.take();
+            }
+        }
+    });
 }
 
 fn checked_row_change(
