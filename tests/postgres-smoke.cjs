@@ -743,6 +743,7 @@ async function verify(browser, fixture, gateway, jump) {
   }
   await connect();
   await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
+  await verifyPostgresPalette(page);
   await page.getByRole('button', { name: '네트워크', exact: true }).click();
   await explorerSearch.fill('report.visible');
   const serverSearch = explorer.getByRole('button', { name: 'PostgreSQL PG 검증에서 객체 검색', exact: true });
@@ -2798,6 +2799,58 @@ async function verifyRowPastes({ command, page, id, peer, findObject, readOnly }
   }
 }
 
+async function verifyPostgresPalette(page) {
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const search = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  const find = palette.getByRole('button', { name: '연결에서 객체 검색', exact: true });
+  await page.keyboard.press('Control+Shift+P');
+  await search.fill('restricted.hidden_object');
+  await find.click();
+  await palette.getByRole('status').filter({ hasText: /^일치하는 테이블이나 뷰가 없습니다\.$/ }).waitFor();
+
+  await search.fill('archive.object_search_');
+  const first = palette.getByRole('option', { name: /object_search_00.*archive/ });
+  assert.equal(await first.count(), 0);
+  await find.press('Enter');
+  await first.waitFor();
+  await palette.getByRole('button', { name: '다음 객체 페이지', exact: true }).click();
+  const last = palette.getByRole('option', { name: /object_search_40.*archive/ });
+  await last.waitFor();
+  assert.equal(await first.count(), 0);
+  assert.equal(await search.evaluate(element => element === document.activeElement), true);
+  await search.press('Enter');
+  await palette.waitFor({ state: 'detached' });
+  const result = page.getByRole('region', { name: 'PostgreSQL 조회 결과', exact: true });
+  await result.getByText('archive.object_search_40', { exact: true }).waitFor();
+  await result.getByRole('table', { name: 'PostgreSQL 데이터', exact: true }).getByText('1', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'PostgreSQL 조회 결과');
+}
+
+async function verifyPostgresPaletteOnly(browser, fixture) {
+  const page = browser.contexts()[0].pages()[0];
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const project = await command('create_project', { name: 'PostgreSQL 팔레트 검증' });
+  await command('create_postgres_profile', { projectId: project.id, input: {
+    name: 'PG 팔레트', host: 'localhost', port: fixture.port, database: 'postgres', username: 'fixture_reader', environment: 'PROD', ca_path: fixture.ca,
+  } });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await page.getByRole('button', { name: 'PostgreSQL PG 팔레트 열기', exact: true }).click();
+  await page.getByRole('button', { name: 'PostgreSQL 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'PostgreSQL 연결', exact: true });
+  await login.getByLabel('PostgreSQL 암호').fill(password);
+  await login.getByLabel('운영 환경 확인').fill('PROD');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
+  await verifyPostgresPalette(page);
+  await page.getByRole('button', { name: 'PostgreSQL 연결 끊기', exact: true }).click();
+  await page.keyboard.press('Control+Shift+P');
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  await palette.getByRole('combobox').fill('archive.object_search_40');
+  assert.equal(await palette.getByRole('button', { name: '연결에서 객체 검색', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+}
+
 async function main() {
   const fixture = await startPostgres();
   let withoutPreload;
@@ -2805,6 +2858,12 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_POSTGRES_PALETTE_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await verifyPostgresPaletteOnly(browser, fixture);
+      console.log('PostgreSQL Windows palette passed (explicit search, catalog permissions, paging, keyboard opening and disconnect).');
+      return;
+    }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await require('./sqlite-postgres-transfer-smoke.cjs').verify(browser.contexts()[0].pages()[0], fixture, root);

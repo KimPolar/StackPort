@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource, type RelationalCatalogObject as ServerObject } from "./catalogPalette";
 import { Dialog } from "./Dialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { OracleDataPumpDialog } from "./OracleDataPumpDialog";
@@ -22,8 +23,6 @@ import "./mysqlWorkspace.css";
 
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
 type CatalogPage<T> = { items: T[]; has_next: boolean };
-type ServerObject = { id: number | string; schema: string; name: string; kind: "table" | "view" | "materialized_view" };
-const objectKind = { table: "테이블", view: "뷰", materialized_view: "구체화 뷰" };
 type ObjectView = "data" | "columns" | "structure" | "definition";
 type SearchField = "name" | "column";
 type SearchInput = { schema: string | null; field: SearchField; kind: ServerObject["kind"] | null; term: string; page: number };
@@ -37,10 +36,13 @@ type DataPage = {
 type Adapter = { engine: string; prefix: "sql_server" | "oracle" | "snowflake" };
 type Profile = { id: string; project_id: string; revision: number; settings: { name: string; host: string; port?: number; environment: string } };
 
-export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy }: Adapter & {
+export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,
+  catalogObjectRequest, publishCatalogSource }: Adapter & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
   onBackupPlan?: () => void;
   onFileBusy?: (busy: boolean) => void;
+  catalogObjectRequest: CatalogObjectRequest | null;
+  publishCatalogSource: PublishCatalogSource;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -57,6 +59,11 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
   const usesToken = prefix === "snowflake";
   const production = settings.environment === "PROD";
   const endpoint = settings.port === undefined ? settings.host : networkAddressText({ host: settings.host, port: settings.port });
+  const source = useMemo<CatalogSource | null>(() => session && ({ id: session.id, engine: prefix, profileId: profile.id, revision: profile.revision }),
+    [session, prefix, profile.id, profile.revision]);
+  useCatalogSource(source, publishCatalogSource);
+  const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "relational"
+    ? catalogObjectRequest.object.item : null;
 
   useEffect(() => {
     mounted.current = true;
@@ -119,7 +126,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
     {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix}
-      endpoint={endpoint} onFileBusy={onFileBusy} />}
+      endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} />}
     {session && prefix === "sql_server" && backupTool === "backup" && <SqlServerBackupDialog id={session.id}
       server={`${settings.name} · ${endpoint}`} database={session.database} environment={settings.environment}
       onClose={() => setBackupTool(null)} />}
@@ -150,6 +157,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
 
 function RelationalViews(props: {
   session: Session; profile: Profile; editor: SqlEditorState; endpoint: string; onFileBusy?: (busy: boolean) => void;
+  catalogObject: ServerObject | null;
 } & Adapter) {
   const [sqlVisible, setSqlVisible] = useState(false);
   const [sqlOpened, setSqlOpened] = useState(false);
@@ -157,12 +165,13 @@ function RelationalViews(props: {
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(current => current + 1);
   const { name, environment } = props.profile.settings;
+  useEffect(() => { if (props.catalogObject) setSqlVisible(false); }, [props.catalogObject]);
   return <>
     <div className="mysql-sql-actions relational-workspace-views" role="group" aria-label={props.engine + " 작업 보기"}>
       <button type="button" className="secondary small" aria-pressed={!sqlVisible} onClick={() => setSqlVisible(false)}>객체 탐색</button>
       <button type="button" className="secondary small" aria-pressed={sqlVisible} onClick={() => { setSqlOpened(true); setSqlVisible(true); }}>SQL 편집기</button>
     </div>
-    <div hidden={sqlVisible}><Browse {...props} revision={revision} refresh={refresh} /></div>
+    <div hidden={sqlVisible}><Browse {...props} visible={!sqlVisible} revision={revision} refresh={refresh} /></div>
     {sqlOpened && <div hidden={!sqlVisible}>
       <SqlWorkspaceTabs editor={props.editor} render={tab => props.prefix === "sql_server"
         ? <SqlServerSqlWorkspace id={props.session.id} projectId={props.profile.project_id} database={props.session.database}
@@ -176,8 +185,8 @@ function RelationalViews(props: {
   </>;
 }
 
-function Browse({ session, profile, engine, prefix, revision, refresh }: {
-  session: Session; profile: Profile; revision: number; refresh: () => void;
+function Browse({ session, profile, engine, prefix, revision, refresh, catalogObject, visible }: {
+  session: Session; profile: Profile; revision: number; refresh: () => void; catalogObject: ServerObject | null; visible: boolean;
 } & Adapter) {
   const [schema, setSchema] = useState("");
   const [object, setObject] = useState<ServerObject | null>(null);
@@ -190,11 +199,11 @@ function Browse({ session, profile, engine, prefix, revision, refresh }: {
   const objectArgs = useMemo(() => ({ id: session.id, schema }), [session.id, schema]);
 
   useEffect(() => {
-    if (searchOpen || pendingFocus.current === null) return;
+    if (!visible || searchOpen || pendingFocus.current === null) return;
     const destination = pendingFocus.current === "object" ? detailHeading : searchTrigger;
     destination.current?.focus();
     pendingFocus.current = null;
-  }, [searchOpen, object, view]);
+  }, [visible, searchOpen, object, view]);
 
   function openObject(hit: ServerObject, nextView: ObjectView) {
     setSchema(hit.schema);
@@ -203,6 +212,8 @@ function Browse({ session, profile, engine, prefix, revision, refresh }: {
     pendingFocus.current = "object";
     setSearchOpen(false);
   }
+  const openCatalogObject = useEffectEvent((hit: ServerObject) => openObject(hit, "data"));
+  useEffect(() => { if (catalogObject) openCatalogObject(catalogObject); }, [catalogObject]);
 
   return <div className="mysql-layout">
     {searchOpen && <ObjectSearchDialog session={session} schema={schema} engine={engine} prefix={prefix}

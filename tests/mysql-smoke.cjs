@@ -178,7 +178,27 @@ async function fixture() {
   }
 }
 
-async function verify(page, server) {
+async function verifyCatalogPalette(page, workspace) {
+  await workspace.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+  await page.keyboard.press('Control+Shift+P');
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const search = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  const find = palette.getByRole('button', { name: '연결에서 객체 검색', exact: true });
+  await search.fill('catalog_parent');
+  await palette.getByText(`${engine} 검증 · visible_db · PROD`, { exact: true }).waitFor();
+  await find.click();
+  await palette.getByRole('status').filter({ hasText: /^일치하는 테이블이나 뷰가 없습니다\.$/ }).waitFor();
+  await search.fill('order');
+  await find.press('Enter');
+  await palette.getByRole('option', { name: /order_view.*visible_db.*뷰/ }).waitFor();
+  await palette.getByRole('option', { name: /orders`daily.*visible_db.*테이블/ }).waitFor();
+  await search.press('Enter');
+  await palette.waitFor({ state: 'detached' });
+  await workspace.getByRole('heading', { name: 'order_view', exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'order_view');
+}
+
+async function verify(page, server, paletteOnly = false) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.setDefaultTimeout(15_000);
@@ -199,6 +219,23 @@ async function verify(page, server) {
   await create.waitFor({ state: 'detached' });
   const workspace = page.getByRole('region', { name: 'MySQL 작업 공간', exact: true });
   await workspace.getByRole('heading', { name: new RegExp(engine + ' 검증') }).waitFor();
+  async function connectWorkspace() {
+    await workspace.getByRole('button', { name: 'MySQL 연결', exact: true }).click();
+    const login = page.getByRole('dialog', { name: 'MySQL 계열 연결', exact: true });
+    const connect = login.getByRole('button', { name: '연결', exact: true });
+    assert.equal(await connect.isDisabled(), true);
+    await login.getByLabel('MySQL 암호').fill(secret);
+    await login.getByLabel('운영 환경 확인').fill('PROD');
+    await connect.click();
+    await login.waitFor({ state: 'detached' });
+  }
+  if (paletteOnly) {
+    await connectWorkspace();
+    await verifyCatalogPalette(page, workspace);
+    await workspace.getByRole('button', { name: 'MySQL 연결 끊기', exact: true }).click();
+    assert.deepEqual(errors, []);
+    return;
+  }
 
   const [profile] = await command('list_mysql_profiles', { projectId: project.id });
   assert.doesNotMatch(JSON.stringify(profile), new RegExp(secret));
@@ -255,14 +292,8 @@ async function verify(page, server) {
   await command('close_mysql', { id });
   await assert.rejects(command('mysql_databases', { id, search: '', page: 0 }), /연결이 닫혔습니다/);
 
-  await workspace.getByRole('button', { name: 'MySQL 연결', exact: true }).click();
-  const login = page.getByRole('dialog', { name: 'MySQL 계열 연결', exact: true });
-  const connect = login.getByRole('button', { name: '연결', exact: true });
-  assert.equal(await connect.isDisabled(), true);
-  await login.getByLabel('MySQL 암호').fill(secret);
-  await login.getByLabel('운영 환경 확인').fill('PROD');
-  await connect.click();
-  await login.waitFor({ state: 'detached' });
+  await connectWorkspace();
+  await verifyCatalogPalette(page, workspace);
   const list = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰', exact: true });
   await list.getByRole('button', { name: /orders`daily/ }).click();
   await workspace.getByRole('table', { name: 'MySQL 열 구조', exact: true }).getByText('PRI', { exact: true }).waitFor();
@@ -1856,6 +1887,11 @@ async function main() {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_MYSQL_PALETTE_ONLY === '1') {
+      await verify(page, server, true);
+      console.log(engine + ' Windows palette passed (active database, table and view results, keyboard opening and focus).');
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {
       await verifySqlFile(page, server);
       console.log(engine + ' Windows SQL file streaming passed (large UTF-8 script, native dump, SQL modes, partial commit, retry, cancellation and audit).');

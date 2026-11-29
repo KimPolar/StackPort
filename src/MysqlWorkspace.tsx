@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity, Archive, ArchiveRestore, Code2, Database, Download, Plug, RefreshCw, ShieldCheck, Table2 } from "lucide-react";
 import { BackupPlanDialog } from "./BackupPlanDialog";
+import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource } from "./catalogPalette";
 import { Dialog } from "./Dialog";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
 import { DatabasePreviewGrid, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
@@ -43,9 +44,10 @@ type Sample = {
   edit?: { rows: (MysqlRowStamp | null)[]; keys: string[]; columns: string[] };
 };
 
-export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, onFileBusy }: {
+export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource }: {
   profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
+  catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
 }) {
   const settings = profile.settings;
   const [session, setSession] = useState<Session | null>(null);
@@ -77,6 +79,8 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   const [editTarget, setEditTarget] = useState<MysqlEditTarget | null>(null);
   const [editReport, setEditReport] = useState<MysqlEditOutcome | null>(null);
   const [revision, setRevision] = useState(0);
+  const objectHeading = useRef<HTMLHeadingElement>(null);
+  const pendingCatalogFocus = useRef(false);
   const active = useRef<string | null>(null);
   const preferredRoute = useRef<Route | null>(null);
   const mounted = useRef(false);
@@ -85,6 +89,12 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   const sqlOpen = mode === "sql";
   const monitorOpen = mode === "monitor";
   const nativeToolsUnavailable = session?.tunnel ? "백업과 복원은 직접 연결에서 사용할 수 있습니다." : undefined;
+  const source = useMemo<CatalogSource | null>(() => session && database ? {
+    id: session.id, engine: "mysql", profileId: profile.id, revision: profile.revision, database,
+  } : null, [session, database, profile.id, profile.revision]);
+  useCatalogSource(source, publishCatalogSource);
+  const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "mysql"
+    ? catalogObjectRequest.object : null;
 
   const routeArgs = useMemo(() => login ? { profileId: profile.id, revision: profile.revision } : null,
     [login, profile.id, profile.revision]);
@@ -162,6 +172,21 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
     if (targetDatabase !== database) chooseDatabase(targetDatabase);
     chooseObject(target);
   }
+
+  const openCatalogObject = useEffectEvent((targetDatabase: string, item: MysqlObjectInfo) => {
+    followRelation(targetDatabase, item);
+    setMode("objects");
+  });
+  useEffect(() => {
+    if (!catalogObject) return;
+    pendingCatalogFocus.current = true;
+    openCatalogObject(catalogObject.schema, catalogObject.item);
+  }, [catalogObject]);
+  useEffect(() => {
+    if (!pendingCatalogFocus.current || !catalogObject || object !== catalogObject.item || mode !== "objects") return;
+    pendingCatalogFocus.current = false;
+    objectHeading.current?.focus();
+  }, [catalogObject, object, mode]);
 
   async function connect(event: FormEvent) {
     event.preventDefault();
@@ -282,7 +307,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       </div>
       <div className="mysql-detail">
       <section className="results-card" aria-label="MySQL 객체 상세" hidden={sqlOpen}>
-        <div className="panel-heading"><h2>{object?.name ?? "객체 상세"}</h2>{object?.engine && <span>{object.engine}</span>}</div>
+        <div className="panel-heading"><h2 ref={objectHeading} tabIndex={-1}>{object?.name ?? "객체 상세"}</h2>{object?.engine && <span>{object.engine}</span>}</div>
         {!object && <p className="result-empty">데이터베이스에서 테이블이나 뷰를 선택하세요.</p>}
         {object && <>
           <div className="mysql-views" aria-label="객체 보기" role="group">

@@ -21,11 +21,13 @@ async function verify(page) {
     const fetchNative = window.fetch.bind(window);
     const routes = new Map([
       'open_snowflake', 'snowflake_schemas', 'snowflake_objects', 'close_snowflake',
+      'snowflake_search_objects', 'snowflake_columns', 'snowflake_data',
       'snowflake_credential_status', 'forget_snowflake_token',
       'run_snowflake_query', 'cancel_snowflake_query',
     ].map(name => [bridge.convertFileSrc(name, 'ipc'), name]));
     let pending;
     let storedToken = false;
+    const view = { id: '["PUBLIC","REPORTING_VIEW"]', schema: 'PUBLIC', name: 'REPORTING_VIEW', kind: 'view' };
     const plan = (value, line) => ({
       line, query_id: '00000000-0000-4000-8000-000000000001', warning: null,
       data: {
@@ -52,7 +54,16 @@ async function verify(page) {
       if (name === 'snowflake_credential_status') return { supported: true, stored: storedToken, usable: storedToken };
       if (name === 'forget_snowflake_token') { storedToken = false; return; }
       if (name === 'snowflake_schemas') return { items: ['PUBLIC'], has_next: false };
-      if (name === 'snowflake_objects') return { items: [], has_next: false };
+      if (name === 'snowflake_objects') return { items: [view], has_next: false };
+      if (name === 'snowflake_search_objects') {
+        const expected = { schema: null, kind: null, field: 'name', term: 'REPORTING_VIEW', page: 0 };
+        if (args.id !== 'snowflake-fixture' || JSON.stringify(args.input) !== JSON.stringify(expected)) throw new Error('Wrong catalog search scope');
+        return { items: [view], has_next: false };
+      }
+      if (name === 'snowflake_columns' || name === 'snowflake_data') {
+        if (args.id !== 'snowflake-fixture' || args.object !== view.id) throw new Error('Wrong selected object');
+        return name === 'snowflake_columns' ? { items: [], has_next: false } : { columns: [], rows: [], stable_order: false };
+      }
       if (name === 'close_snowflake') return;
       if (name === 'cancel_snowflake_query') {
         if (pending?.id !== args.requestId) return false;
@@ -138,6 +149,19 @@ async function verify(page) {
   const mode = workspace.getByRole('group', { name: 'Snowflake 작업 보기', exact: true });
   const showEditor = mode.getByRole('button', { name: 'SQL 편집기', exact: true });
   const browse = mode.getByRole('button', { name: '객체 탐색', exact: true });
+  await showEditor.click();
+  await page.keyboard.press('Control+Shift+P');
+  const objectPalette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const objectSearch = objectPalette.getByRole('combobox', { name: '명령 검색', exact: true });
+  await objectSearch.fill('REPORTING_VIEW');
+  const objectHit = objectPalette.getByRole('option', { name: /REPORTING_VIEW.*PUBLIC.*뷰/ });
+  assert.equal(await objectHit.count(), 0);
+  await objectPalette.getByRole('button', { name: '연결에서 객체 검색', exact: true }).click();
+  await objectHit.waitFor();
+  await objectSearch.press('Enter');
+  await objectPalette.waitFor({ state: 'detached' });
+  await workspace.getByRole('heading', { name: 'REPORTING_VIEW', exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'REPORTING_VIEW');
   await showEditor.click();
   await verifySqlDocumentTabs(page, workspace, 'Snowflake SQL 문장');
   const pane = workspace.getByRole('region', { name: 'Snowflake SQL 편집기', exact: true });
@@ -307,7 +331,7 @@ async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
   try {
     await verify(browser.contexts()[0].pages()[0]);
-    console.log(`Snowflake ${auth} token controls and editor passed with mocked IPC.`);
+    console.log(`Snowflake ${auth} token controls, catalog palette and editor passed with mocked IPC.`);
   } finally {
     await browser.close();
   }

@@ -38,6 +38,7 @@ import {
 import { ResultExportDialog, type ExportReport, type ExportSource } from "./ResultExportDialog";
 import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
 import type { WorkspaceCommand } from "./CommandPalette";
+import type { CatalogObject, CatalogObjectRequest, CatalogSource } from "./catalogPalette";
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
@@ -185,6 +186,8 @@ function App() {
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
   const [postgresConnection, setPostgresConnection] = useState<PostgresConnection | null>(null);
+  const [catalogSource, setCatalogSource] = useState<CatalogSource | null>(null);
+  const [catalogObjectRequest, setCatalogObjectRequest] = useState<CatalogObjectRequest | null>(null);
   const [postgresActivity, setPostgresActivity] = useState<QueryActivity>(null);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [workspaceCopyOpen, setWorkspaceCopyOpen] = useState(false);
@@ -234,6 +237,12 @@ function App() {
   const [snowflakeAction, setSnowflakeAction] = useState<SnowflakeProfileAction | null>(null);
   const snowflakeId = networkProfile?.engine === "snowflake" ? networkProfile.id : "";
   const snowflakeProfile = snowflakeProfiles.find(item => item.id === snowflakeId && item.project_id === projectId);
+  const postgresCatalogSource = useMemo<CatalogSource | null>(() => postgresConnection && { ...postgresConnection, engine: "postgres" }, [postgresConnection]);
+  const catalogProfile = postgresProfile ?? mysqlProfile ?? sqlServerProfile ?? oracleProfile ?? snowflakeProfile;
+  const activeCatalog = postgresProfile ? postgresCatalogSource : catalogSource;
+  const availableCatalog = activeCatalog && catalogProfile?.id === activeCatalog.profileId && catalogProfile.revision === activeCatalog.revision
+    ? { source: activeCatalog, name: catalogProfile.settings.name, environment: catalogProfile.settings.environment, open: openCatalogObject }
+    : undefined;
   const sqliteWorkspace = !postgresProfile && !redisProfile && !mysqlProfile && !mongoProfile && !sqlServerProfile && !oracleProfile && !snowflakeProfile;
   const [sshProfiles, setSshProfiles] = useState<SshProfile[]>([]);
   const [sshProfileDialog, setSshProfileDialog] = useState<{ mode: SshProfileMode; profile?: SshProfile; initial?: SshProfileDraft } | null>(null);
@@ -1307,6 +1316,16 @@ function App() {
     setPostgresObjectRequest({ ...target });
   }
 
+  function openCatalogObject(object: CatalogObject) {
+    if (!availableCatalog) return;
+    if (object.engine === "postgres") {
+      openPostgresObject({ kind: "postgres_object", profile_id: availableCatalog.source.profileId, schema_name: object.schema, object_name: object.name });
+    } else {
+      setCatalogObjectRequest({ sessionId: availableCatalog.source.id, object });
+      showTool("workspace");
+    }
+  }
+
   function savePostgresProfile(saved: PostgresProfile | null) {
     if (!postgresAction) return;
     const previous = "profile" in postgresAction ? postgresAction.profile.id : null;
@@ -1749,20 +1768,24 @@ function App() {
     </div>}
     {mysqlProfile && networkSqlEditor && <div hidden={historyOpen}>
       <MysqlWorkspace key={`${mysqlProfile.id}:${mysqlProfile.revision}`} profile={mysqlProfile} editor={networkSqlEditor}
+        catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
         onOpenTunnels={openTunnels} displayPath={displayPath} onFileBusy={busy => { localFileBusy.current = busy; }} />
     </div>}
     {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile} displayPath={displayPath}
       onBusy={busy => { localFileBusy.current = busy; }} /></div>}
     {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
       engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       onFileBusy={busy => { localFileBusy.current = busy; }}
       passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
     {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
       engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined}
       onBackupPlan={() => setOracleBackupPlan(oracleProfile)} /></div>}
     {snowflakeProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${snowflakeProfile.id}:${snowflakeProfile.revision}`} editor={networkSqlEditor}
       engine="Snowflake" prefix="snowflake" profile={snowflakeProfile} database={snowflakeProfile.settings.database}
+      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
       tokenLabel={snowflakeProfile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} /></div>}
     {postgresProfile && networkSqlEditor && <div hidden={historyOpen}>
       <PostgresWorkspace key={`${postgresProfile.id}:${postgresProfile.revision}`} profile={postgresProfile} onEditExitGuard={setGridEditExitGuard}
@@ -2110,6 +2133,7 @@ function App() {
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog: paletteTemplates,
+            catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
