@@ -4,6 +4,8 @@ const { DatabaseSync } = require('node:sqlite');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const data = process.env.STACKPORT_DATA_DIR;
@@ -193,8 +195,80 @@ async function main() {
       await result.getByRole('listitem').nth(1).getByText('실패 시 실행 · 운영 백업', { exact: true }).waitFor();
       assert.equal(fs.readdirSync(second.folder).length, 3);
     } finally { fs.renameSync(unavailable, first.folder); }
+    const requests = [];
+    const receiver = createServer((request, response) => {
+      const chunks = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        requests.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks).toString('utf8') });
+        if (requests.length === 1) response.writeHead(204);
+        else if (requests.length === 2) response.writeHead(302, { Location: '/unexpected' });
+        else response.writeHead(500);
+        response.end();
+      });
+    });
+    receiver.listen(0, '127.0.0.1');
+    await once(receiver, 'listening');
+    try {
+      const initial = await command('backup_webhook_settings');
+      assert.equal(initial.enabled, false);
+      const openWebhook = view.getByRole('button', { name: '백업 결과 Webhook', exact: true });
+      const webhook = page.getByRole('dialog', { name: '백업 결과 Webhook', exact: true });
+      await openWebhook.click();
+      await webhook.getByLabel('수신 주소').fill(`http://127.0.0.1:${receiver.address().port}/backup`);
+      const token = 'stackport-fixture-webhook-token';
+      await webhook.getByLabel('인증 토큰').fill(token);
+      await webhook.getByLabel('배치 결과 전송').check();
+      await webhook.getByRole('button', { name: '저장', exact: true }).click();
+      await webhook.getByText('Webhook 설정을 저장했습니다.', { exact: true }).waitFor();
+      assert.equal(await webhook.getByLabel('인증 토큰').inputValue(), '');
+      const saved = await command('backup_webhook_settings');
+      assert.equal(saved.token_saved, true);
+      assert.equal(JSON.stringify(saved).includes(token), false);
+      await webhook.getByRole('button', { name: '닫기', exact: true }).click();
+
+      for (const [name, delivery] of [['전송 승인 확인', 'Webhook 전송 완료 · HTTP 204'], ['전송 리디렉션 차단', /Webhook 전송 실패 · HTTP 302/]]) {
+        await (await prepare(name)).click();
+        await result.getByText(name, { exact: true }).waitFor();
+        await result.getByText('성공', { exact: true }).waitFor();
+        await result.getByText(delivery).waitFor();
+      }
+      assert.equal(requests.length, 2);
+      for (const request of requests) {
+        assert.equal(request.method, 'POST');
+        assert.equal(request.url, '/backup');
+        assert.equal(request.headers.authorization, `Bearer ${token}`);
+        const payload = JSON.parse(request.body);
+        assert.equal(request.headers['idempotency-key'], payload.batch_id);
+        assert.equal(payload.event, 'backup.batch.finished');
+        assert.equal(payload.status, 'succeeded');
+        assert.equal(payload.succeeded_count, 2);
+        assert.deepEqual(Object.keys(payload).sort(), [
+          'batch_id', 'event', 'finished_at', 'item_count', 'not_selected_count', 'started_at', 'status', 'succeeded_count',
+        ]);
+      }
+
+      await openWebhook.click();
+      await webhook.getByLabel('배치 결과 전송').uncheck();
+      await webhook.getByLabel('저장한 토큰 삭제').check();
+      await webhook.getByRole('button', { name: '저장', exact: true }).click();
+      await webhook.getByText('Webhook 설정을 저장했습니다.', { exact: true }).waitFor();
+      assert.equal((await command('backup_webhook_settings')).token_saved, false);
+      assert.equal(await webhook.getByRole('alert').count(), 0);
+      await webhook.getByRole('button', { name: '닫기', exact: true }).click();
+    } finally {
+      try {
+        const current = await command('backup_webhook_settings');
+        if (current.enabled || current.token_saved) await command('save_backup_webhook_settings', {
+          input: { revision: current.revision, endpoint: '', enabled: false, clear_token: true },
+        });
+      } finally {
+        receiver.closeAllConnections();
+        await new Promise(resolve => receiver.close(resolve));
+      }
+    }
     assert.deepEqual(errors, []);
-    console.log('Desktop configured workspace variables, overrode them in a batch, displayed the applied values, and preserved the template.');
+    console.log('Desktop batch workflow passed, including vault-backed webhook delivery, explicit payload fields, and redirect refusal.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

@@ -4,7 +4,7 @@ use stackport_core::{
         AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchTemplate, BackupBatchTemplateSummary,
         BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
-        BackupVariables, BackupWorkspaceVariables, MAX_CONCURRENT_BACKUPS,
+        BackupVariables, BackupWebhookSettings, BackupWebhookWrite, BackupWorkspaceVariables, MAX_CONCURRENT_BACKUPS,
     },
     BackupTunnelRoute, PostgresProfile, SshTunnelManager, Store,
 };
@@ -50,6 +50,18 @@ impl Scheduler {
 pub(crate) async fn list_backup_history(store: State<'_, Store>, filter: BackupHistoryFilter, before: Option<BackupHistoryCursor>) -> Result<BackupHistoryPage, String> {
     let store = store.inner().clone();
     super::worker(move || store.list_backup_history(filter, before)).await
+}
+
+#[tauri::command]
+pub(crate) async fn backup_webhook_settings(store: State<'_, Store>) -> Result<BackupWebhookSettings, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.backup_webhook_settings()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_backup_webhook_settings(store: State<'_, Store>, input: BackupWebhookWrite) -> Result<BackupWebhookSettings, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.save_backup_webhook_settings(input)).await
 }
 
 #[tauri::command]

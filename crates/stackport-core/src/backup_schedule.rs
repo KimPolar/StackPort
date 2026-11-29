@@ -3,6 +3,7 @@ mod automation;
 mod automation_auth;
 mod batch;
 mod batch_template;
+mod batch_webhook;
 mod calendar;
 mod execution;
 mod file_name;
@@ -14,6 +15,7 @@ pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
 pub use batch::{BackupBatch, BackupBatchInput, BackupBatchPage};
 pub use batch_template::{BackupBatchTemplate, BackupBatchTemplateFile, BackupBatchTemplateSummary};
+pub use batch_webhook::{BackupWebhookSettings, BackupWebhookWrite};
 pub use calendar::{preview_backup_calendar, BackupCalendar, CalendarOccurrence};
 pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_oracle_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
 pub(crate) use execution::{RunControl, Stop};
@@ -189,6 +191,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(backup_artifact::SCHEMA).map_err(db_error)?;
     db.execute_batch(automation_auth::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch::SCHEMA).map_err(db_error)?;
+    db.execute_batch(batch_webhook::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch_template::SCHEMA).map_err(db_error)?;
     db.execute_batch(variables::SCHEMA).map_err(db_error)?;
     let has_column = |table, column| db.query_row(

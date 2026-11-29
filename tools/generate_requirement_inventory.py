@@ -13,11 +13,12 @@ PARTIAL = {
     "SP-AU-001": "앱에 저장된 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 연결의 검증된 백업을 수동 또는 예약 실행",
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 휴일·제외 날짜 처리, 제외·밀린 예약 이력",
     "SP-AU-004": "백업 단계별 연결과 성공·실패 분기, 순환 검증, 순차·병렬 실행, 접두어 직접 입력과 선행 실행 ID 전달, 백업 파일 출력 이력, 템플릿과 재개",
-    "SP-AU-005": "백업 접두어 일반 변수의 Windows 사용자 환경·작업 공간·배치 우선순위, 데스크톱과 CLI 편집, 참조 값 이력과 재개 시 값 보존",
+    "SP-AU-005": "백업 접두어 일반 변수의 Windows 사용자 환경·작업 공간·배치 우선순위와 재개, 배치 알림 인증 토큰의 Windows 자격 증명 관리자 저장",
     "SP-AU-006": "여러 앱이 공유하는 작업 공간별 백업 동시 실행 한도 1~4개와 동일 연결 중복 차단, 계획별 0~5회·1~1,440분 재시도, SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 시간 제한·취소와 예정분·대기 재시도 중지, SQL Server와 Oracle에서 결과 미확인 시 계획 중지",
     "SP-AU-007": "Windows 앱이 실행 중일 때 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약을 처리하고, 앱이 닫힌 동안 지난 예약을 다음 실행에서 한 번 처리",
     "SP-AU-008": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 대기·실행 중·성공·실패·취소·시간 초과·건너뜀·완료 확인 필요, 예정 및 시작 시각·실행 시간·파일 크기·원인 이력, SQL Server 백업 세트와 Oracle 덤프 세트 ID",
-    "SP-AU-009": "Windows 상태 표시줄에 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약 백업 및 재시도의 성공·실패 알림",
+    "SP-AU-009": "Windows 상태 표시줄의 예약 백업 결과 알림, 작업 공간별 백업 배치 Webhook과 전송 이력, Windows 인증 토큰 및 제한된 결과 본문",
+    "SP-AU-017": "백업 Webhook 인증 토큰의 Windows 보관, 설정 조회와 이력에서 토큰 제외, 허용한 결과 필드만 본문으로 전송, 리디렉션 차단",
     "SP-AU-010": "데스크톱과 Windows CLI에서 서로 다른 프로젝트의 저장된 백업 계획을 순차 실행, 항목별 검토 버전·실행 ID·결과 및 부분 성공 기록, 중단과 실행 프로세스 종료 시 남은 항목 건너뛰기",
     "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 버전 이력과 복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
     "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 성공·실패 결과 인정, 확정 실패에 대한 사전 지정 대체 백업, 원본 이력과 계획 버전 보존",
@@ -439,6 +440,11 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx"
             if requirement_id == "SP-AU-005":
                 evidence = "crates/stackport-core/src/backup_schedule/variables.rs; crates/stackport-core/src/backup_schedule/batch.rs; src/BackupWorkspaceVariablesDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
+            if requirement_id in {"SP-AU-005", "SP-AU-009", "SP-AU-017"}:
+                webhook_evidence = "crates/stackport-core/src/backup_schedule/batch_webhook.rs; src/BackupWebhookDialog.tsx"
+                if requirement_id != "SP-AU-005":
+                    webhook_evidence += "; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
+                evidence = webhook_evidence if requirement_id == "SP-AU-017" else evidence + "; " + webhook_evidence
             if requirement_id == "SP-AU-011":
                 evidence = "crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-BK-012":

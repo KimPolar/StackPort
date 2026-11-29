@@ -304,6 +304,74 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 }
 
 #[test]
+fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let (first, first_db, _) = plan(root, &store, "전송 설정 검사", "DEV");
+    let (second, _, _) = plan(root, &store, "다음 백업", "DEV");
+    let save = |revision, endpoint: &str, enabled| {
+        store.save_backup_webhook_settings(
+            serde_json::from_value(
+                json!({ "revision": revision, "endpoint": endpoint, "enabled": enabled }),
+            )
+            .unwrap(),
+        )
+    };
+    assert!(save(1, "http://192.0.2.1/receiver", true).is_err());
+    assert!(save(1, "https://user:secret@example.invalid/receiver", true).is_err());
+    assert!(save(1, "https://example.invalid/receiver?token=invalid", true).is_err());
+    save(1, "http://127.0.0.1:1/receiver", true).unwrap();
+    assert!(save(1, "http://127.0.0.1:1/receiver", false).is_err());
+    let file = root.join("webhook-batch.json");
+    fs::write(
+        &file,
+        serde_json::to_vec(&json!({ "name": "전송 설정 변경", "items": [
+        { "profile_id": first.id, "revision": 1 }, { "profile_id": second.id, "revision": 1 },
+    ] }))
+        .unwrap(),
+    )
+    .unwrap();
+    first_db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let worker = Worker::spawn(root, &["run", "--file", file.to_str().unwrap()]);
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let deadline = Instant::now() + WAIT;
+    let id = loop {
+        if let Some(id) = execute(&["list"], 0)["entries"][0]["id"].as_str() {
+            let active = execute(&["status", id], 0);
+            if active["items"][0]["status"] == "running" {
+                assert_eq!(active["webhook"]["status"], "pending");
+                break id.to_owned();
+            }
+        }
+        assert!(Instant::now() < deadline, "the first backup did not start");
+        sleep(Duration::from_millis(50));
+    };
+    save(2, "", false).unwrap();
+    first_db.execute_batch("ROLLBACK;").unwrap();
+    let finished = result(worker.finish(), 0);
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(finished["webhook"]["status"], "skipped");
+    assert!(finished["webhook"]["http_status"].is_null());
+
+    // Simulate the durable state left by termination after committing a claim.
+    let db = Connection::open(path).unwrap();
+    db.execute(
+        "UPDATE backup_webhook_deliveries SET status='sending' WHERE batch_id=?1",
+        [&id],
+    )
+    .unwrap();
+    let recovered = execute(&["status", &id], 0);
+    assert_eq!(recovered["status"], "succeeded");
+    assert_eq!(recovered["webhook"]["status"], "unknown");
+    assert_eq!(
+        execute(&["status", &id], 0)["webhook"],
+        recovered["webhook"]
+    );
+}
+
+#[test]
 fn backup_variables_resolve_by_scope_and_keep_the_original_batch_values_on_resume() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

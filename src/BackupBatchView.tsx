@@ -4,6 +4,7 @@ import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanD
 import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BatchPrefix } from "./BackupBatchTemplateDialog";
 import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariables, parseBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 import { displayFilePath } from "./fileBrowse";
+import { BackupWebhookDialog } from "./BackupWebhookDialog";
 
 type Plan = {
   profile_id: string; revision: number; project_name: string; profile_name: string;
@@ -17,7 +18,9 @@ type Summary = {
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
 type RequiredOutcome = "succeeded" | "failed";
-type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; resolved_variables: BackupVariables; items: {
+type WebhookDelivery = { status: keyof typeof deliveryStatus; http_status: number | null; message: string | null };
+type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; resolved_variables: BackupVariables;
+  webhook: WebhookDelivery | null; items: {
   position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
   plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; on_failure_of: string[];
   branch_not_selected: boolean; resumable: boolean;
@@ -28,6 +31,7 @@ type Page = { entries: Summary[]; next_before: number | null };
 
 const batchStatus = { running: "실행 중", succeeded: "성공", partial_success: "부분 성공", failed: "실패", cancelled: "중단됨", interrupted: "완료 확인 필요" };
 const itemStatus = { ...backupRunStatus, pending: "대기", rejected: "시작 실패" };
+const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delivered: "전송 완료", failed: "전송 실패", unknown: "수신 확인 필요", skipped: "전송 건너뜀" };
 const limit = 32;
 
 export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; onFileBusy: (busy: boolean) => void }) {
@@ -37,6 +41,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [prefixes, setPrefixes] = useState<Record<string, BatchPrefix | undefined>>({});
   const [variableText, setVariableText] = useState("");
   const [workspaceVariablesOpen, setWorkspaceVariablesOpen] = useState(false);
+  const [webhookOpen, setWebhookOpen] = useState(false);
   const [name, setName] = useState("");
   const [maxParallelism, setMaxParallelism] = useState(1);
   const [confirmation, setConfirmation] = useState("");
@@ -71,7 +76,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     }
   });
   const variableDraft = parseBackupVariables(variableText);
-  const detailPending = detail?.id !== selectedId || detail.status === "running";
+  const detailPending = detail?.id !== selectedId || detail.status === "running"
+    || detail.webhook?.status === "pending" || detail.webhook?.status === "sending";
   const resumable = detail?.items.filter(item => item.resumable) ?? [];
   const sourceId = detail?.source_batch_id;
   const resumedId = detail?.resumed_batch_id;
@@ -242,6 +248,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>새 배치</button>
       <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(true)}>배치 템플릿</button>
       <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
+      <button type="button" className="secondary small" onClick={() => setWebhookOpen(true)}>백업 결과 Webhook</button>
     </div>
     {formError && <p className="form-error" role="alert">{formError}</p>}
     {creating && <form className="backup-batch-form" aria-label="새 백업 배치" onSubmit={event => void run(event)}>
@@ -381,6 +388,11 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
           }}>미실행 항목 이어서 실행</button>}
         </div>
       </header>
+      {detail.webhook && <p className="form-note backup-batch-delivery" role="status">
+        Webhook {deliveryStatus[detail.webhook.status]}
+        {detail.webhook.http_status !== null && ` · HTTP ${detail.webhook.http_status}`}
+        {detail.webhook.message && ` · ${detail.webhook.message}`}
+      </p>}
       {Object.keys(detail.resolved_variables).length > 0 && <details className="backup-history-detail backup-batch-variable-result">
         <summary>적용한 일반 변수</summary>
         <pre>{formatBackupVariables(detail.resolved_variables)}</pre>
@@ -427,5 +439,6 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       void prepare(loaded);
     }} />}
     {workspaceVariablesOpen && <BackupWorkspaceVariablesDialog onClose={() => setWorkspaceVariablesOpen(false)} />}
+    {webhookOpen && <BackupWebhookDialog onClose={() => setWebhookOpen(false)} />}
   </section>;
 }

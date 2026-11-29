@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 48;
+const CURRENT_WORKSPACE_VERSION: i64 = 49;
 
 #[test]
 fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
@@ -16,6 +16,7 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
         ALTER TABLE backup_batch_items DROP COLUMN prefix_input; ALTER TABLE backup_batch_items DROP COLUMN effective_prefix;
         ALTER TABLE backup_batch_items DROP COLUMN output;
         ALTER TABLE backup_batches DROP COLUMN resolved_variables; DROP TABLE backup_variable_settings;
+        DROP TABLE backup_webhook_deliveries; DROP TABLE backup_webhook_settings;
         DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
     db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
         VALUES ('old-batch', ?1, '이전 배치', 'partial_success', 1, 3)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
@@ -30,6 +31,7 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     assert_eq!(batch["succeeded_count"], 1);
     assert_eq!(batch["max_parallelism"], 1);
     assert_eq!(batch["resolved_variables"], serde_json::json!({}));
+    assert!(batch["webhook"].is_null());
     let variables = serde_json::to_value(store.backup_workspace_variables().unwrap()).unwrap();
     assert_eq!(variables, serde_json::json!({"revision": 1, "variables": {}}));
     assert_eq!(batch["items"][0]["run_id"], "run-id");
@@ -71,7 +73,7 @@ fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {
     let project = store.create_project("기존 프로젝트").unwrap();
     let token = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
+    db.execute_batch("DROP TABLE backup_webhook_deliveries; DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
     drop(db);
 
     let migrated = Store::open_existing(&path).unwrap();

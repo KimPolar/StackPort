@@ -1,7 +1,7 @@
 use super::{
-    automation::list_plans, backup_lock, file_name, read_plan, request_backup_cancellation,
-    unix_now, variables, BackupRun, BackupVariables, BACKUP_CAPACITY_REACHED,
-    MAX_CONCURRENT_BACKUPS,
+    automation::list_plans, backup_lock, batch_webhook, file_name, read_plan,
+    request_backup_cancellation, unix_now, variables, BackupRun, BackupVariables,
+    BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
 };
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -176,6 +176,7 @@ pub struct BackupBatch {
     source_batch_id: Option<String>,
     resumed_batch_id: Option<String>,
     resolved_variables: BackupVariables,
+    webhook: Option<batch_webhook::Delivery>,
     items: Vec<BackupBatchItem>,
 }
 
@@ -485,11 +486,29 @@ impl Store {
             )
             .map_err(db_error)?;
         }
+        batch_webhook::queue(&tx, &workspace, &id)?;
         tx.commit().map_err(db_error)?;
         started(&id);
         self.run_batch_steps(&db, &id, &input, order, confirmation, tunnels)?;
         finish_batch(&db, &id, false)?;
-        read_batch(&db, &workspace, &id)
+        let mut batch = read_batch(&db, &workspace, &id)?;
+        if batch.webhook.is_some() {
+            let summary = &batch.summary;
+            let result = batch_webhook::BatchResult {
+                event: "backup.batch.finished",
+                batch_id: &summary.id,
+                status: &summary.status,
+                started_at: summary.started_at,
+                finished_at: summary.finished_at,
+                item_count: summary.item_count,
+                succeeded_count: summary.succeeded_count,
+                not_selected_count: summary.not_selected_count,
+            };
+            if let Ok(delivery) = batch_webhook::deliver(self, &mut db, &workspace, result) {
+                batch.webhook = delivery;
+            }
+        }
+        Ok(batch)
     }
 
     fn run_batch_steps(
@@ -702,8 +721,13 @@ impl Store {
 
     fn recover_backup_batches(&self, workspace: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let active: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM backup_batches WHERE workspace_path=?1 AND status='running')",
-            [workspace], |row| row.get(0)).map_err(db_error)?;
+        let active: bool = db
+            .query_row(
+                &format!("SELECT EXISTS({ACTIVE_BATCHES})"),
+                [workspace],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
         if !active {
             return Ok(());
         }
@@ -711,11 +735,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let ids = {
-            let mut query = tx
-                .prepare(
-                    "SELECT id FROM backup_batches WHERE workspace_path=?1 AND status='running'",
-                )
-                .map_err(db_error)?;
+            let mut query = tx.prepare(ACTIVE_BATCHES).map_err(db_error)?;
             let rows = query
                 .query_map([workspace], |row| row.get::<_, String>(0))
                 .map_err(db_error)?;
@@ -746,6 +766,7 @@ impl Store {
                 finished_at=?2, message=?3 WHERE batch_id=?1 AND status IN ('pending','running')",
                 params![id, unix_now()?, ABANDONED]).map_err(db_error)?;
             finish_batch(&tx, &id, interrupted != 0)?;
+            batch_webhook::abandon(&tx, &id)?;
             leases.push(BatchLease { file, path });
         }
         tx.commit().map_err(db_error)?;
@@ -755,6 +776,11 @@ impl Store {
         Ok(())
     }
 }
+
+const ACTIVE_BATCHES: &str =
+    "SELECT id FROM backup_batches WHERE workspace_path=?1 AND status='running'
+    UNION SELECT b.id FROM backup_webhook_deliveries w JOIN backup_batches b ON b.id=w.batch_id
+    WHERE b.workspace_path=?1 AND w.status IN ('pending','sending')";
 
 pub(super) fn dependency_order<'a>(
     plans: impl IntoIterator<Item = (&'a str, &'a [String], &'a [String])>,
@@ -961,6 +987,7 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         source_batch_id,
         resumed_batch_id,
         resolved_variables,
+        webhook: batch_webhook::read_delivery(db, id)?,
         items,
     })
 }
