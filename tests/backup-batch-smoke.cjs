@@ -43,8 +43,8 @@ async function main() {
     const form = view.getByRole('form', { name: '새 백업 배치' });
     const result = view.getByRole('region', { name: '배치 항목 결과' });
     const dependency = form.getByLabel('개발 백업 선행 계획');
-    const prerequisite = dependency.locator('..').getByRole('checkbox', { name: '운영 백업', exact: true });
-    const prepare = async name => {
+    const prerequisite = dependency.locator('..').getByRole('combobox', { name: '운영 백업 실행 조건', exact: true });
+    const prepare = async (name, condition = 'succeeded') => {
       await view.getByRole('button', { name: '새 배치', exact: true }).click();
       await form.getByLabel('배치 이름').fill(name);
       const limit = form.getByLabel('배치 동시 실행 한도');
@@ -53,7 +53,7 @@ async function main() {
       await form.getByRole('checkbox', { name: /^개발 백업/ }).check();
       await form.getByRole('checkbox', { name: /^운영 백업/ }).check();
       await dependency.click();
-      await prerequisite.check();
+      await prerequisite.selectOption(condition);
       await dependency.click();
       const submit = form.getByRole('button', { name: '배치 실행', exact: true });
       assert.equal(await submit.isDisabled(), true);
@@ -95,8 +95,8 @@ async function main() {
     assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
     assert.equal(await form.getByLabel('배치 동시 실행 한도').inputValue(), '2');
     await dependency.click();
-    assert.equal(await prerequisite.isChecked(), true);
-    await prerequisite.uncheck();
+    assert.equal(await prerequisite.inputValue(), 'succeeded');
+    await prerequisite.selectOption('');
     await dependency.click();
     const development = form.getByRole('checkbox', { name: /^개발 백업/ });
     await development.uncheck();
@@ -143,8 +143,26 @@ async function main() {
     assert.equal(await result.getByRole('button', { name: '미실행 항목 이어서 실행', exact: true }).count(), 0);
     await result.getByRole('button', { name: '이어진 배치 보기', exact: true }).click();
     await result.getByRole('listitem').getByText('개발 백업', { exact: true }).waitFor();
+
+    const branch = await prepare('실패 분기 확인', 'failed');
+    await branch.click();
+    await result.getByText('실패 분기 확인', { exact: true }).waitFor();
+    await result.getByText('성공', { exact: true }).waitFor();
+    await result.getByRole('listitem').nth(1).getByText('조건 미충족', { exact: true }).waitFor();
+    assert.equal(fs.readdirSync(second.folder).length, 2);
+
+    const unavailable = `${first.folder}-unavailable`;
+    fs.renameSync(first.folder, unavailable);
+    try {
+      const fallback = await prepare('실제 실패 후 실행', 'failed');
+      await fallback.click();
+      await result.getByText('실제 실패 후 실행', { exact: true }).waitFor();
+      await result.getByText('부분 성공', { exact: true }).waitFor();
+      await result.getByRole('listitem').nth(1).getByText('실패 시 실행 · 운영 백업', { exact: true }).waitFor();
+      assert.equal(fs.readdirSync(second.folder).length, 3);
+    } finally { fs.renameSync(unavailable, first.folder); }
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch preserved prerequisites and parallelism across templates, history, and continuation.');
+    console.log('Desktop backup batch preserved settings and continuation, skipped an unused branch, and ran its fallback after a confirmed failure.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

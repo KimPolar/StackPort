@@ -56,6 +56,8 @@ struct TemplatePlan {
     environment: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    on_failure_of: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -229,6 +231,7 @@ impl Store {
                         profile_id: plan.profile_id,
                         revision: plan.revision,
                         depends_on: plan.depends_on,
+                        on_failure_of: plan.on_failure_of,
                     })
                     .collect(),
             },
@@ -271,6 +274,7 @@ fn review_plans(
                 engine: plan.engine.into(),
                 environment: plan.environment,
                 depends_on: item.depends_on,
+                on_failure_of: item.on_failure_of,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -318,11 +322,13 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
             return Err("템플릿에 유효하지 않거나 중복된 백업 계획이 있습니다.".into());
         }
     }
-    dependency_order(
-        file.items
-            .iter()
-            .map(|item| (item.profile_id.as_str(), item.depends_on.as_slice())),
-    )?;
+    dependency_order(file.items.iter().map(|item| {
+        (
+            item.profile_id.as_str(),
+            item.depends_on.as_slice(),
+            item.on_failure_of.as_slice(),
+        )
+    }))?;
     Ok(())
 }
 

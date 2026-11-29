@@ -19,7 +19,9 @@ pub(super) const MAX_STEPS: usize = 32;
 const PAGE_SIZE: usize = 40;
 const ABANDONED: &str = "배치 실행 프로세스가 종료되었습니다. 작업 결과를 확인하세요.";
 const STOPPED: &str = "배치 중단 요청으로 시작하지 않았습니다.";
-const DEPENDENCY_SKIPPED: &str = "선행 백업 계획이 성공하지 않아 시작하지 않았습니다.";
+const DEPENDENCY_SKIPPED: &str =
+    "선행 백업 계획의 결과가 실행 조건을 충족하지 않아 시작하지 않았습니다.";
+const BRANCH_NOT_SELECTED: &str = "분기 조건에 해당하지 않아 실행하지 않았습니다.";
 const BATCH_POLL: Duration = Duration::from_millis(100);
 
 pub(super) const SCHEMA: &str = "
@@ -49,6 +51,8 @@ pub(super) const SCHEMA: &str = "
         finished_at INTEGER,
         message TEXT,
         depends_on TEXT NOT NULL DEFAULT '[]' CHECK(json_type(depends_on)='array'),
+        on_failure_of TEXT NOT NULL DEFAULT '[]' CHECK(json_type(on_failure_of)='array'),
+        branch_not_selected INTEGER NOT NULL DEFAULT 0 CHECK(branch_not_selected IN (0,1)),
         PRIMARY KEY (batch_id, position),
         UNIQUE (batch_id, profile_id)
     );
@@ -87,6 +91,8 @@ pub(super) struct BackupBatchPlan {
     pub(super) revision: i64,
     #[serde(default)]
     pub(super) depends_on: Vec<String>,
+    #[serde(default)]
+    pub(super) on_failure_of: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +115,7 @@ pub struct BackupBatchSummary {
     item_count: u32,
     succeeded_count: u32,
     max_parallelism: u8,
+    not_selected_count: u32,
 }
 
 #[derive(Serialize)]
@@ -126,6 +133,8 @@ struct BackupBatchItem {
     finished_at: Option<i64>,
     message: Option<String>,
     depends_on: Vec<String>,
+    on_failure_of: Vec<String>,
+    branch_not_selected: bool,
     unstarted: bool,
     resumable: bool,
 }
@@ -139,6 +148,66 @@ pub struct BackupBatchPage {
 enum BatchRequest<'a> {
     New(BackupBatchInput),
     Resume(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepOutcome {
+    Succeeded,
+    Failed,
+    NotSelected,
+    Unavailable,
+}
+
+impl StepOutcome {
+    fn recorded(status: &str, branch_not_selected: bool) -> Self {
+        match status {
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "skipped" if branch_not_selected => Self::NotSelected,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+enum Readiness {
+    Waiting,
+    Ready,
+    Blocked,
+    NotSelected,
+}
+
+fn conditions<'a>(
+    depends_on: &'a [String],
+    on_failure_of: &'a [String],
+) -> impl Iterator<Item = (&'a str, StepOutcome)> {
+    depends_on
+        .iter()
+        .map(|id| (id.as_str(), StepOutcome::Succeeded))
+        .chain(
+            on_failure_of
+                .iter()
+                .map(|id| (id.as_str(), StepOutcome::Failed)),
+        )
+}
+
+fn readiness(item: &BackupBatchPlan, outcomes: &HashMap<&str, StepOutcome>) -> Readiness {
+    let mut waiting = false;
+    let mut not_selected = false;
+    for (id, expected) in conditions(&item.depends_on, &item.on_failure_of) {
+        match outcomes.get(id) {
+            None => waiting = true,
+            Some(&actual) if actual == expected => {}
+            Some(StepOutcome::NotSelected | StepOutcome::Succeeded) => not_selected = true,
+            Some(_) => return Readiness::Blocked,
+        }
+    }
+    if not_selected {
+        Readiness::NotSelected
+    } else if waiting {
+        Readiness::Waiting
+    } else {
+        Readiness::Ready
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -189,11 +258,11 @@ impl BatchStep<'_> {
         Ok(())
     }
 
-    fn dependency_skipped(self, db: &Connection) -> Result<()> {
+    fn dependency_skipped(self, db: &Connection, branch_not_selected: bool) -> Result<()> {
         db.execute(
-            "UPDATE backup_batch_items SET status='skipped', finished_at=?3, message=?4
+            "UPDATE backup_batch_items SET status='skipped', finished_at=?3, message=?4, branch_not_selected=?5
               WHERE batch_id=?1 AND position=?2 AND status='pending'",
-            params![self.id, self.position, unix_now()?, DEPENDENCY_SKIPPED],
+            params![self.id, self.position, unix_now()?, if branch_not_selected { BRANCH_NOT_SELECTED } else { DEPENDENCY_SKIPPED }, branch_not_selected],
         )
         .map_err(db_error)?;
         Ok(())
@@ -264,12 +333,13 @@ impl Store {
             }
         };
         validate_parallelism(input.max_parallelism)?;
-        let order = dependency_order(
-            input
-                .items
-                .iter()
-                .map(|item| (item.profile_id.as_str(), item.depends_on.as_slice())),
-        )?;
+        let order = dependency_order(input.items.iter().map(|item| {
+            (
+                item.profile_id.as_str(),
+                item.depends_on.as_slice(),
+                item.on_failure_of.as_slice(),
+            )
+        }))?;
         let mut plans = list_plans(&tx, &workspace, None)?
             .into_iter()
             .map(|plan| (plan.profile_id.clone(), plan))
@@ -296,10 +366,11 @@ impl Store {
                 );
             }
             tx.execute(
-                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment,
-                    serde_json::to_string(&item.depends_on).map_err(|_| "선행 백업 계획을 기록하지 못했습니다.")?],
+                    serde_json::to_string(&item.depends_on).map_err(|_| "선행 백업 계획을 기록하지 못했습니다.")?,
+                    serde_json::to_string(&item.on_failure_of).map_err(|_| "실패 분기 조건을 기록하지 못했습니다.")?],
             ).map_err(db_error)?;
         }
         if let Some(source_id) = source_id {
@@ -347,8 +418,8 @@ impl Store {
                     let outcome = worker
                         .join()
                         .map_err(|_| "백업 단계의 실행 스레드가 종료되었습니다.")?;
-                    let succeeded = match outcome {
-                        Ok(Some(run)) => run.status == "succeeded",
+                    let outcome = match outcome {
+                        Ok(Some(run)) => StepOutcome::recorded(&run.status, false),
                         Ok(None) if input.max_parallelism > 1 => {
                             pending[position] = Some(index);
                             retry_at = Instant::now() + BATCH_POLL;
@@ -356,14 +427,14 @@ impl Store {
                         }
                         Ok(None) => {
                             step.rejected(db, BACKUP_CAPACITY_REACHED)?;
-                            false
+                            StepOutcome::Unavailable
                         }
                         Err(error) => {
                             step.rejected(db, &error)?;
-                            false
+                            StepOutcome::Unavailable
                         }
                     };
-                    outcomes.insert(input.items[index].profile_id.as_str(), succeeded);
+                    outcomes.insert(input.items[index].profile_id.as_str(), outcome);
                 }
 
                 let (stopped, workspace_limit) = db.query_row(
@@ -376,20 +447,18 @@ impl Store {
                         let Some(index) = *next else { continue };
                         let item = &input.items[index];
                         let step = BatchStep { id, position };
-                        if item
-                            .depends_on
-                            .iter()
-                            .any(|id| outcomes.get(id.as_str()) == Some(&false))
-                        {
-                            step.dependency_skipped(db)?;
-                            outcomes.insert(item.profile_id.as_str(), false);
+                        let decision = readiness(item, &outcomes);
+                        if matches!(decision, Readiness::Blocked | Readiness::NotSelected) {
+                            let not_selected = matches!(decision, Readiness::NotSelected);
+                            step.dependency_skipped(db, not_selected)?;
+                            outcomes.insert(
+                                item.profile_id.as_str(),
+                                StepOutcome::recorded("skipped", not_selected),
+                            );
                             *next = None;
                         } else if running.len() < limit
                             && Instant::now() >= retry_at
-                            && item
-                                .depends_on
-                                .iter()
-                                .all(|id| outcomes.get(id.as_str()) == Some(&true))
+                            && matches!(decision, Readiness::Ready)
                         {
                             let coordinator = &coordinator;
                             let worker = thread::Builder::new()
@@ -432,7 +501,7 @@ impl Store {
         )).map_err(db_error)?;
         let rows = query
             .query_map(params![workspace, before, PAGE_SIZE + 1], |row| {
-                Ok((row.get(9)?, summary(row)?))
+                Ok((row.get(10)?, summary(row)?))
             })
             .map_err(db_error)?;
         let mut records = rows
@@ -546,17 +615,17 @@ impl Store {
 }
 
 pub(super) fn dependency_order<'a>(
-    plans: impl IntoIterator<Item = (&'a str, &'a [String])>,
+    plans: impl IntoIterator<Item = (&'a str, &'a [String], &'a [String])>,
 ) -> Result<Vec<usize>> {
     let plans = plans.into_iter().collect::<Vec<_>>();
-    let ids = plans.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
+    let ids = plans.iter().map(|(id, _, _)| *id).collect::<HashSet<_>>();
     if ids.len() != plans.len() {
         return Err("서로 다른 활성 백업 계획을 선택하세요.".into());
     }
-    for &(id, dependencies) in &plans {
+    for &(id, depends_on, on_failure_of) in &plans {
         let mut seen = HashSet::new();
-        if dependencies.iter().any(|dependency| {
-            dependency == id || !ids.contains(dependency.as_str()) || !seen.insert(dependency)
+        if conditions(depends_on, on_failure_of).any(|(dependency, _)| {
+            dependency == id || !ids.contains(dependency) || !seen.insert(dependency)
         }) {
             return Err("선행 계획에는 배치에 포함된 다른 계획을 중복 없이 지정하세요.".into());
         }
@@ -564,14 +633,13 @@ pub(super) fn dependency_order<'a>(
     let mut ordered = Vec::with_capacity(plans.len());
     let mut ready = HashSet::new();
     while ordered.len() < plans.len() {
-        let (index, &(id, _)) = plans
+        let (index, &(id, _, _)) = plans
             .iter()
             .enumerate()
-            .find(|(_, (id, dependencies))| {
+            .find(|(_, (id, depends_on, on_failure_of))| {
                 !ready.contains(id)
-                    && dependencies
-                        .iter()
-                        .all(|dependency| ready.contains(dependency.as_str()))
+                    && conditions(depends_on, on_failure_of)
+                        .all(|(dependency, _)| ready.contains(dependency))
             })
             .ok_or("선행 백업 계획이 서로를 기다리지 않도록 순환 의존성을 제거하세요.")?;
         ready.insert(id);
@@ -604,7 +672,7 @@ fn batch_lock_path(workspace: &str, id: &str) -> PathBuf {
 fn finish_batch(db: &Connection, id: &str, orphan: bool) -> Result<()> {
     db.execute(
         "UPDATE backup_batches SET finished_at=?2, status=CASE
-          WHEN NOT EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status<>'succeeded') THEN 'succeeded'
+          WHEN NOT EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status<>'succeeded' AND NOT branch_not_selected) THEN 'succeeded'
           WHEN EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status='succeeded') THEN 'partial_success'
           WHEN ?3 OR EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status='interrupted') THEN 'interrupted'
           WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END WHERE id=?1 AND status='running'",
@@ -616,7 +684,8 @@ fn finish_batch(db: &Connection, id: &str, orphan: bool) -> Result<()> {
 const SUMMARY_COLUMNS: &str =
     "b.id, b.name, b.status, b.cancel_requested, b.started_at, b.finished_at,
     (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id),
-    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.status='succeeded'), b.max_parallelism";
+    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.status='succeeded'), b.max_parallelism,
+    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.branch_not_selected)";
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
     Ok(BackupBatchSummary {
@@ -629,6 +698,7 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
         item_count: row.get(6)?,
         succeeded_count: row.get(7)?,
         max_parallelism: row.get(8)?,
+        not_selected_count: row.get(9)?,
     })
 }
 
@@ -637,6 +707,16 @@ fn read_batch(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch>
     let batch = read_batch_snapshot(&tx, workspace, id)?;
     tx.commit().map_err(db_error)?;
     Ok(batch)
+}
+
+fn read_dependency_ids(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
 
 fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
@@ -649,27 +729,20 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
          FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"
             ),
             params![id, workspace],
-            |row| Ok((summary(row)?, row.get(9)?, row.get(10)?)),
+            |row| Ok((summary(row)?, row.get(10)?, row.get(11)?)),
         )
         .optional()
         .map_err(db_error)?
         .ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
     let mut items = {
         let mut query = db.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
-            status, run_id, started_at, finished_at, message, depends_on FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
+            status, run_id, started_at, finished_at, message, depends_on, on_failure_of, branch_not_selected
+            FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
         let rows = query
             .query_map([id], |row| {
                 let status: String = row.get(7)?;
                 let run_id: Option<String> = row.get(8)?;
                 let started_at: Option<i64> = row.get(9)?;
-                let depends_on =
-                    serde_json::from_str(&row.get::<_, String>(12)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            12,
-                            rusqlite::types::Type::Text,
-                            Box::new(error),
-                        )
-                    })?;
                 // Admission assigns both fields before handing work to a backup engine.
                 let unstarted = matches!(status.as_str(), "skipped" | "rejected")
                     && run_id.is_none()
@@ -687,7 +760,9 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
                     started_at,
                     finished_at: row.get(10)?,
                     message: row.get(11)?,
-                    depends_on,
+                    depends_on: read_dependency_ids(row, 12)?,
+                    on_failure_of: read_dependency_ids(row, 13)?,
+                    branch_not_selected: row.get(14)?,
                     unstarted,
                     resumable: false,
                 })
@@ -696,16 +771,21 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?
     };
-    let mut checkpoint = HashSet::new();
+    let mut outcomes = HashMap::new();
+    let mut candidates = HashSet::new();
     for item in &mut items {
         item.resumable = item.unstarted
-            && item
-                .depends_on
-                .iter()
-                .all(|id| checkpoint.contains(id.as_str()));
-        if item.status == "succeeded" || item.resumable {
-            checkpoint.insert(item.profile_id.as_str());
+            && !item.branch_not_selected
+            && conditions(&item.depends_on, &item.on_failure_of).all(|(id, expected)| {
+                candidates.contains(id) || outcomes.get(id) == Some(&expected)
+            });
+        if item.resumable {
+            candidates.insert(item.profile_id.as_str());
         }
+        outcomes.insert(
+            item.profile_id.as_str(),
+            StepOutcome::recorded(&item.status, item.branch_not_selected),
+        );
     }
     Ok(BackupBatch {
         summary,
@@ -723,12 +803,16 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
     if batch.resumed_batch_id.is_some() {
         return Err("이미 이어서 실행한 배치입니다. 이어진 배치의 결과를 확인하세요.".into());
     }
-    let satisfied = batch
+    let outcomes = batch
         .items
         .iter()
-        .filter(|item| item.status == "succeeded")
-        .map(|item| item.profile_id.clone())
-        .collect::<HashSet<_>>();
+        .map(|item| {
+            (
+                item.profile_id.clone(),
+                StepOutcome::recorded(&item.status, item.branch_not_selected),
+            )
+        })
+        .collect::<HashMap<_, _>>();
     let items = batch
         .items
         .into_iter()
@@ -739,7 +823,12 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
             depends_on: item
                 .depends_on
                 .into_iter()
-                .filter(|id| !satisfied.contains(id))
+                .filter(|id| outcomes.get(id) != Some(&StepOutcome::Succeeded))
+                .collect(),
+            on_failure_of: item
+                .on_failure_of
+                .into_iter()
+                .filter(|id| outcomes.get(id) != Some(&StepOutcome::Failed))
                 .collect(),
         })
         .collect::<Vec<_>>();

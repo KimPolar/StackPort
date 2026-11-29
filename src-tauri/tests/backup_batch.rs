@@ -304,6 +304,127 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 }
 
 #[test]
+fn batch_failure_branches_follow_confirmed_outcomes_and_survive_continuation() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = Store::open(root.join("workspace.sqlite")).unwrap();
+    let (primary, _, primary_folder) = plan(root, &store, "기본 백업", "DEV");
+    let (checkpoint, checkpoint_db, _) = plan(root, &store, "사전 백업", "DEV");
+    let (fallback, _, fallback_folder) = plan(root, &store, "대체 백업", "DEV");
+    let (followup, _, followup_folder) = plan(root, &store, "후속 백업", "DEV");
+    let file = root.join("branches.json");
+    let manifest = file.to_str().unwrap();
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let template = |args: &[&str], code| {
+        result(
+            backup_command(root, "template", args).output().unwrap(),
+            code,
+        )
+    };
+    let write = |value: &Value| fs::write(&file, serde_json::to_vec(value).unwrap()).unwrap();
+    let mut definition = json!({ "name": "백업 실패 분기", "items": [
+        { "profile_id": primary.id, "revision": 1 },
+        { "profile_id": checkpoint.id, "revision": 1 },
+        { "profile_id": fallback.id, "revision": 1, "depends_on": [checkpoint.id], "on_failure_of": [primary.id] },
+        { "profile_id": followup.id, "revision": 1, "depends_on": [fallback.id] },
+    ] });
+    let run = ["run", "--file", manifest];
+    let bad = |input: &Value, message: &str| {
+        write(input);
+        let error = cli(root, &run).output().unwrap();
+        assert_eq!(error.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&error.stderr).contains(message));
+    };
+    let mut cycle = definition.clone();
+    cycle["items"][0]["depends_on"] = json!([fallback.id]);
+    bad(&cycle, "순환 의존성");
+    let mut conflict = definition.clone();
+    conflict["items"][2]["depends_on"] = json!([primary.id]);
+    bad(&conflict, "중복 없이");
+    assert!(execute(&["list"], 0)["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    write(&definition);
+    let saved = template(&["save", "--file", manifest], 0);
+    let template_id = saved["id"].as_str().unwrap();
+    let exported = template(&["export", template_id, "--revision", "1"], 0);
+    assert_eq!(exported["items"][2]["on_failure_of"], json!([primary.id]));
+    write(&exported);
+    assert_eq!(
+        template(&["import", "--file", manifest], 0)["definition"],
+        exported
+    );
+
+    let success = template(&["run", template_id, "--revision", "1"], 0);
+    assert_eq!(success["status"], "succeeded");
+    assert_eq!(success["succeeded_count"], 2);
+    assert_eq!(success["not_selected_count"], 2);
+    for position in [2, 3] {
+        let item = &success["items"][position];
+        assert_eq!(item["branch_not_selected"], true);
+        assert_eq!(item["status"], "skipped");
+        assert!(item["run_id"].is_null());
+        assert_eq!(item["resumable"], false);
+    }
+    assert_eq!(fs::read_dir(&fallback_folder).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&followup_folder).unwrap().count(), 0);
+
+    let unavailable = root.join("unavailable-primary");
+    fs::rename(&primary_folder, &unavailable).unwrap();
+    let partial = template(&["run", template_id, "--revision", "1"], 1);
+    assert_eq!(partial["status"], "partial_success");
+    assert_eq!(partial["not_selected_count"], 0);
+    assert_eq!(partial["items"][0]["status"], "failed");
+    assert!(partial["items"][0]["run_id"].is_string());
+    assert_eq!(partial["items"][2]["status"], "succeeded");
+    assert_eq!(partial["items"][3]["status"], "succeeded");
+    assert_eq!(fs::read_dir(&fallback_folder).unwrap().count(), 1);
+
+    definition["items"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("depends_on");
+    definition["name"] = json!("실패 분기 이어서 실행");
+    write(&definition);
+    checkpoint_db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let worker = Worker::spawn(root, &run);
+    let deadline = Instant::now() + WAIT;
+    let interrupted_id = loop {
+        let page = execute(&["list"], 0);
+        let latest = &page["entries"][0];
+        if latest["name"] == "실패 분기 이어서 실행" {
+            let id = latest["id"].as_str().unwrap();
+            let active = execute(&["status", id], 0);
+            if active["items"][1]["status"] == "running" {
+                assert_eq!(active["items"][0]["status"], "failed");
+                assert_eq!(active["items"][2]["status"], "pending");
+                break id.to_owned();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the checkpoint worker did not start"
+        );
+        sleep(Duration::from_millis(50));
+    };
+    drop(worker);
+    checkpoint_db.execute_batch("ROLLBACK;").unwrap();
+    let original = execute(&["status", &interrupted_id], 0);
+    assert_eq!(original["items"][1]["status"], "interrupted");
+    assert_eq!(original["items"][2]["resumable"], true);
+    assert_eq!(original["items"][3]["resumable"], true);
+    let resumed = execute(&["resume", &interrupted_id], 0);
+    assert_eq!(resumed["items"].as_array().unwrap().len(), 2);
+    assert_eq!(resumed["items"][0]["profile_id"], fallback.id);
+    assert_eq!(resumed["items"][0]["on_failure_of"], json!([]));
+    assert_eq!(resumed["items"][1]["depends_on"], json!([fallback.id]));
+    assert_eq!(fs::read_dir(fallback_folder).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(followup_folder).unwrap().count(), 2);
+}
+
+#[test]
 fn batch_parallelism_obeys_shared_capacity_and_cancels_every_active_plan() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -556,10 +677,12 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     assert_eq!(fs::read_dir(&second_output).unwrap().count(), 2);
 
     let (third, _, third_output) = plan(root, &store, "셋째 계획", "PROD");
+    let (fallback, _, fallback_output) = plan(root, &store, "상태 확인 대기 분기", "DEV");
     let crash_input = json!({ "name": "프로세스 중지", "items": [
         { "profile_id": second.id, "revision": 1 },
         { "profile_id": first.id, "revision": 1 },
         { "profile_id": third.id, "revision": 1, "depends_on": [second.id] },
+        { "profile_id": fallback.id, "revision": 1, "on_failure_of": [first.id] },
     ] });
     fs::write(manifest, serde_json::to_vec(&crash_input).unwrap()).unwrap();
     locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
@@ -579,6 +702,8 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     assert_eq!(interrupted["items"][1]["status"], "interrupted");
     assert_eq!(interrupted["items"][2]["status"], "skipped");
     assert_eq!(interrupted["items"][2]["resumable"], true);
+    assert_eq!(interrupted["items"][3]["status"], "skipped");
+    assert_eq!(interrupted["items"][3]["resumable"], false);
     assert!(interrupted["resumed_batch_id"].is_null());
     let child = store
         .automation_backup_status(active["items"][1]["run_id"].as_str().unwrap())
@@ -592,6 +717,7 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     assert_eq!(fs::read_dir(&first_output).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&second_output).unwrap().count(), 3);
     assert_eq!(fs::read_dir(&third_output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&fallback_output).unwrap().count(), 0);
 
     input("계획을 변경할 배치", &second.id, 1);
     locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();

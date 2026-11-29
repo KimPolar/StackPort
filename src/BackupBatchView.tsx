@@ -11,11 +11,14 @@ type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
   max_parallelism: number;
+  not_selected_count: number;
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
+type RequiredOutcome = "succeeded" | "failed";
 type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; items: {
   position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
-  plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; resumable: boolean;
+  plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; on_failure_of: string[];
+  branch_not_selected: boolean; resumable: boolean;
 }[] };
 type Page = { entries: Summary[]; next_before: number | null };
 
@@ -26,7 +29,7 @@ const limit = 32;
 export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; onFileBusy: (busy: boolean) => void }) {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
-  const [dependencies, setDependencies] = useState<Record<string, string[]>>({});
+  const [dependencies, setDependencies] = useState<Record<string, Record<string, RequiredOutcome>>>({});
   const [name, setName] = useState("");
   const [maxParallelism, setMaxParallelism] = useState(1);
   const [confirmation, setConfirmation] = useState("");
@@ -50,7 +53,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const reviewed = selection.flatMap(id => plans?.find(plan => plan.profile_id === id) ?? []);
   const production = reviewed.some(plan => plan.environment === "PROD");
   const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
-  const missingDependency = reviewed.some(plan => dependencies[plan.profile_id]?.some(id => !selection.includes(id)));
+  const missingDependency = reviewed.some(plan => Object.keys(dependencies[plan.profile_id] ?? {}).some(id => !selection.includes(id)));
   const detailPending = detail?.id !== selectedId || detail.status === "running";
   const resumable = detail?.items.filter(item => item.resumable) ?? [];
   const sourceId = detail?.source_batch_id;
@@ -102,7 +105,10 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     setTemplate(loaded);
     setUnavailablePlans([]);
     setSelection([]);
-    setDependencies(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, item.depends_on ?? []]) ?? []));
+    setDependencies(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, Object.fromEntries([
+      ...(item.depends_on ?? []).map(id => [id, "succeeded"] as const),
+      ...(item.on_failure_of ?? []).map(id => [id, "failed"] as const),
+    ])]) ?? []));
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
     setMaxParallelism(loaded?.definition.max_parallelism ?? 1);
@@ -121,7 +127,12 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function batchInput() {
-    return { name, max_parallelism: maxParallelism, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision, depends_on: dependencies[plan.profile_id] ?? [] })) };
+    return { name, max_parallelism: maxParallelism, items: reviewed.map(plan => {
+      const conditions = Object.entries(dependencies[plan.profile_id] ?? {});
+      return { profile_id: plan.profile_id, revision: plan.revision,
+        depends_on: conditions.filter(([, outcome]) => outcome === "succeeded").map(([id]) => id),
+        on_failure_of: conditions.filter(([, outcome]) => outcome === "failed").map(([id]) => id) };
+    }) };
   }
 
   function planName(id: string) {
@@ -227,15 +238,16 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       {maxParallelism > 1 && <p className="form-note">백업 계획의 작업 공간 동시 백업 한도도 함께 적용됩니다.</p>}
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
-        {selection.length > 1 && <p className="form-note">선행 계획이 성공하면 해당 계획을 실행합니다. 실행할 수 있는 계획부터 선택 순서대로 시작을 요청합니다.</p>}
+        {selection.length > 1 && <p className="form-note">선행 계획의 결과가 지정한 조건을 모두 충족하면 실행합니다.</p>}
         {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
         {!plans && !formError && <p role="status">백업 계획을 불러오는 중…</p>}
         {plans?.length === 0 && <p className="form-note">연결에서 백업 계획을 저장하세요.</p>}
         {plans && plans.length > 0 && <ul className="backup-batch-plans">
           {plans.map(plan => {
             const index = selection.indexOf(plan.profile_id);
-            const required = dependencies[plan.profile_id] ?? [];
-            const choices = [...new Set([...selection.filter(id => id !== plan.profile_id), ...required])];
+            const required = dependencies[plan.profile_id] ?? {};
+            const conditionCount = Object.keys(required).length;
+            const choices = [...new Set([...selection.filter(id => id !== plan.profile_id), ...Object.keys(required)])];
             return <li key={plan.profile_id}>
               <label>
                 <input type="checkbox" checked={index >= 0} disabled={plan.requires_review || (index < 0 && selection.length >= limit)}
@@ -247,16 +259,20 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
                 {index >= 0 && <span className="form-note">선택 {index + 1}</span>}
               </label>
               {index >= 0 && choices.length > 0 && <details className="backup-batch-prerequisites">
-                <summary aria-label={`${plan.profile_name} 선행 계획`}>선행 계획{required.length > 0 ? ` ${required.length}개` : ""}</summary>
+                <summary aria-label={`${plan.profile_name} 선행 계획`}>선행 계획{conditionCount > 0 ? ` ${conditionCount}개` : ""}</summary>
                 {choices.map(id => <label key={id}>
-                  <input type="checkbox" checked={required.includes(id)} onChange={event => {
-                    const checked = event.target.checked;
-                    setDependencies(current => {
-                      const previous = current[plan.profile_id] ?? [];
-                      return { ...current, [plan.profile_id]: checked ? [...previous, id] : previous.filter(candidate => candidate !== id) };
-                    });
-                  }} />
                   <span>{planName(id)}{selection.includes(id) ? "" : " · 선택되지 않음"}</span>
+                  <select aria-label={`${planName(id)} 실행 조건`} value={required[id] ?? ""} onChange={event => {
+                    const outcome = event.target.value as RequiredOutcome | "";
+                    setDependencies(current => {
+                      const updated = { ...current[plan.profile_id] };
+                      if (outcome) updated[id] = outcome;
+                      else delete updated[id];
+                      return { ...current, [plan.profile_id]: updated };
+                    });
+                  }}>
+                    <option value="">조건 없음</option><option value="succeeded">성공 후</option><option value="failed">실패 후</option>
+                  </select>
                 </label>)}
               </details>}
             </li>;
@@ -279,7 +295,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       {page && page.entries.length > 0 && <ul className="audit-list">
         {page.entries.map(batch => <li key={batch.id} className="backup-history-row">
           <div><strong>{batch.name}</strong><span className={`audit-outcome ${batch.status}`}>{batchStatus[batch.status]}</span>
-            <p>{formatBackupTime(batch.started_at)} · {batch.succeeded_count}/{batch.item_count} 성공</p></div>
+            <p>{formatBackupTime(batch.started_at)} · {batch.succeeded_count}/{batch.item_count - batch.not_selected_count} 성공
+              {batch.not_selected_count > 0 && ` · 조건 미충족 ${batch.not_selected_count}개`}</p></div>
           <button type="button" className="secondary small" aria-pressed={batch.id === selectedId} onClick={() => select(batch.id)}>항목 결과</button>
         </li>)}
       </ul>}
@@ -311,11 +328,13 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       <ol className="audit-list">
         {detail.items.map(item => <li key={item.position} className="backup-history-entry">
           <div className="backup-history-row"><div>
-            <strong>{item.profile_name}</strong><span className={`audit-outcome ${item.status === "rejected" ? "failed" : item.status}`}>{itemStatus[item.status]}</span>
+            <strong>{item.profile_name}</strong><span className={`audit-outcome ${item.status === "rejected" ? "failed" : item.status}`}>
+              {item.branch_not_selected ? "조건 미충족" : itemStatus[item.status]}</span>
             <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.plan_revision}</p>
             {item.depends_on.length > 0 && <p>선행 계획 · {item.depends_on.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
+            {item.on_failure_of.length > 0 && <p>실패 시 실행 · {item.on_failure_of.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
           </div></div>
-          {item.message && <p className="backup-history-message">{item.message}</p>}
+          {item.message && !item.branch_not_selected && <p className="backup-history-message">{item.message}</p>}
         </li>)}
       </ol>
     </section>}

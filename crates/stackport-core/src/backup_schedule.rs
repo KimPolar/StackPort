@@ -196,6 +196,14 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'
             CHECK(json_type(depends_on)='array');").map_err(db_error)?;
     }
+    if !has_column("backup_batch_items", "on_failure_of")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN on_failure_of TEXT NOT NULL DEFAULT '[]'
+            CHECK(json_type(on_failure_of)='array');").map_err(db_error)?;
+    }
+    if !has_column("backup_batch_items", "branch_not_selected")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN branch_not_selected INTEGER NOT NULL DEFAULT 0
+            CHECK(branch_not_selected IN (0,1));").map_err(db_error)?;
+    }
     if !has_column("backup_batches", "max_parallelism")? {
         db.execute_batch("ALTER TABLE backup_batches ADD COLUMN max_parallelism INTEGER NOT NULL DEFAULT 1
             CHECK(max_parallelism BETWEEN 1 AND 4);").map_err(db_error)?;
