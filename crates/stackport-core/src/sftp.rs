@@ -110,7 +110,9 @@ pub struct BrowseEntry {
 #[derive(Serialize)]
 pub struct SftpOpened {
     pub id: String,
-    pub directory: BrowseDirectory,
+    pub directory: Option<BrowseDirectory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_directory_error: Option<String>,
 }
 
 pub type RoutedSftpOpened = SshRouteResult<SftpOpened>;
@@ -223,13 +225,17 @@ impl SftpManager {
             .map_err(|_| "열린 SFTP 연결이 너무 많습니다. 사용하지 않는 연결을 닫으세요.".into())
     }
 
-    fn insert_session(&self, (session, directory): (FilesSession, BrowseDirectory)) -> Result<SftpOpened> {
+    fn insert_session(&self, (session, initial): (FilesSession, Result<BrowseDirectory>)) -> Result<SftpOpened> {
         let id = Uuid::new_v4().to_string();
         self.sessions
             .lock()
             .map_err(|_| "SFTP 연결 목록을 열 수 없습니다.")?
             .insert(id.clone(), Arc::new(session));
-        Ok(SftpOpened { id, directory })
+        let (directory, initial_directory_error) = match initial {
+            Ok(directory) => (Some(directory), None),
+            Err(error) => (None, Some(error)),
+        };
+        Ok(SftpOpened { id, directory, initial_directory_error })
     }
 
     pub async fn list(&self, id: &str, requested: RemotePath) -> Result<BrowseDirectory> {
@@ -240,7 +246,7 @@ impl SftpManager {
             .try_lock()
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
         match timeout(BROWSE_TIMEOUT, read_directory(&session.files, path)).await {
-            Ok(result) if !session.ssh.is_closed() => result,
+            Ok(result) if !session.ssh.is_closed() => result.map_err(String::from),
             Ok(_) => {
                 self.close(id).await?;
                 Err("SFTP 연결이 종료되었습니다. 다시 연결하세요.".into())
@@ -274,7 +280,7 @@ async fn start_session(
     ssh: Arc<SshRoute>,
     shared_transport: bool,
     permit: OwnedSemaphorePermit,
-) -> Result<(FilesSession, BrowseDirectory)> {
+) -> Result<(FilesSession, Result<BrowseDirectory>)> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut channel = timeout_at(deadline, ssh.connection.channel_open_session())
         .await
@@ -307,9 +313,16 @@ async fn start_session(
     if version.version != 3 {
         return Err(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version));
     }
-    let directory = timeout_at(deadline, read_directory(&files, SftpString::from("."))).await
-        .map_err(|_| "SFTP 시작 폴더 응답 시간이 초과되었습니다.")?
-        .map_err(|error| format!("SFTP 시작 폴더를 열 수 없습니다. {error}"))?;
+    let initial = match timeout_at(deadline, read_directory(&files, SftpString::from("."))).await {
+        Ok(Ok(directory)) => Ok(directory),
+        Ok(Err(DirectoryError::Request(SftpError::Status(status))))
+            if matches!(status.status_code, StatusCode::NoSuchFile | StatusCode::PermissionDenied | StatusCode::Failure) =>
+        {
+            Err(format!("SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.", file_error(status.into())))
+        }
+        Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error))),
+        Err(_) => return Err("SFTP 시작 폴더 응답 시간이 초과되었습니다.".into()),
+    };
     Ok((
         FilesSession {
             profile,
@@ -327,37 +340,47 @@ async fn start_session(
             lsetstat_supported: version.extensions.get(permissions::LSETSTAT).is_some_and(|value| value == "1"),
             _permit: permit,
         },
-        directory,
+        initial,
     ))
 }
 
-async fn canonical_remote_path(files: &RawSftpSession, requested: SftpString) -> Result<SftpString> {
-    let mut canonical = transfer::request(files.realpath(requested)).await.map_err(file_error)?.files;
+enum DirectoryError {
+    InvalidCanonicalPath,
+    Request(SftpError),
+}
+
+impl From<DirectoryError> for String {
+    fn from(error: DirectoryError) -> Self {
+        match error {
+            DirectoryError::InvalidCanonicalPath => "서버가 올바른 원격 경로를 반환하지 않았습니다.".into(),
+            DirectoryError::Request(error) => file_error(error),
+        }
+    }
+}
+
+async fn canonical_remote_path(files: &RawSftpSession, requested: SftpString) -> std::result::Result<SftpString, DirectoryError> {
+    let mut canonical = transfer::request(files.realpath(requested)).await.map_err(DirectoryError::Request)?.files;
     if canonical.len() != 1 {
-        return Err("서버가 올바른 원격 경로를 반환하지 않았습니다.".into());
+        return Err(DirectoryError::InvalidCanonicalPath);
     }
     let path = canonical.remove(0).filename;
     if path.is_empty() || path.len() > MAX_REMOTE_PATH || path.contains(&0) {
-        return Err("서버가 올바른 원격 경로를 반환하지 않았습니다.".into());
+        return Err(DirectoryError::InvalidCanonicalPath);
     }
     Ok(path)
 }
 
-async fn read_directory(files: &RawSftpSession, requested: SftpString) -> Result<BrowseDirectory> {
+async fn read_directory(files: &RawSftpSession, requested: SftpString) -> std::result::Result<BrowseDirectory, DirectoryError> {
     let path = canonical_remote_path(files, requested).await?;
-    read_resolved_directory(files, path, MAX_ITEMS).await
+    read_resolved_directory(files, path, MAX_ITEMS).await.map_err(DirectoryError::Request)
 }
 
 async fn read_resolved_directory(
     files: &RawSftpSession,
     path: SftpString,
     limit: usize,
-) -> Result<BrowseDirectory> {
-    let handle = files
-        .opendir(path.clone())
-        .await
-        .map_err(file_error)?
-        .handle;
+) -> std::result::Result<BrowseDirectory, SftpError> {
+    let handle = files.opendir(path.clone()).await?.handle;
     let result = async {
         let mut entries = Vec::new();
         loop {
@@ -367,7 +390,7 @@ async fn read_resolved_directory(
                 Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => {
                     return Ok((entries, false))
                 }
-                Err(error) => return Err(file_error(error)),
+                Err(error) => return Err(error),
             };
             for entry in next {
                 let name = entry.filename.as_bytes();
@@ -391,7 +414,7 @@ async fn read_resolved_directory(
         }
     }
     .await;
-    let closed = files.close(handle).await.map_err(file_error);
+    let closed = files.close(handle).await;
     let (mut entries, truncated) = result?;
     closed?;
     sort_entries(&mut entries);

@@ -98,6 +98,7 @@ function sftpChannel(channel, uploads) {
     else channel.status(id, code.NO_SUCH_FILE);
   });
   channel.on('OPENDIR', (id, requested) => {
+    if (uploads.denyHomeListing && requested === '/home/stackport') return channel.status(id, code.PERMISSION_DENIED);
     const entries = directories.get(requested) ?? uploads.comparisonDirectories.get(requested);
     if (!entries) return channel.status(id, code.NO_SUCH_FILE);
     const added = Array.from(uploads.files).filter(([name]) => path.posix.dirname(name) === requested)
@@ -734,9 +735,10 @@ async function main() {
       await verifyLinkedSftp(page, command, profile, server, keyFile);
       await verifyDirectLinkedSftp(page, server);
       await verifyStandaloneAndLinkedSftp(page, server);
+      await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH share authentication with SFTP, tolerate startup stderr, and recover from subsystem denial, timeout and protocol errors. Standalone restoration, keyboard-interactive password and four-pane layout passed.');
+      console.log('Saved and direct SSH share authentication with SFTP. Initial directory denial, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password and four-pane layout passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1035,6 +1037,50 @@ async function verifySavedSshPassword(page, command, profile, server, identity, 
     const { keys: [key] } = await command('inspect_ssh_host', { host: profile.host, port: profile.port });
     if (key && (await status(key.fingerprint)).stored) await command('forget_ssh_password', reference);
   }
+}
+
+async function verifyInitialDirectoryRecovery(page, command, profile, server) {
+  const before = { ...server.stats };
+  const args = { profile, confirmation: 'PROD', authentication: { kind: 'password', password } };
+  server.uploads.denyHomeListing = true;
+  const standalone = await command('open_sftp', args);
+  try {
+    assert.equal(standalone.directory, null);
+    assert.match(standalone.initial_directory_error, /접근을 거부/);
+    const directory = await command('list_sftp_directory', { id: standalone.id, path: { kind: 'text', value: '/home/stackport/문서' } });
+    assert.deepEqual(directory.entries.map(entry => entry.name), ['보고서.txt']);
+  } finally {
+    await command('close_sftp', { id: standalone.id });
+  }
+
+  const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
+  const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
+  const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+  await page.getByRole('button', { name: '화면 분할', exact: true, pressed: true }).click();
+  await page.getByRole('navigation', { name: '작업 도구' }).getByRole('button', { name: '데이터베이스', exact: true }).click();
+  await workspace.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'SSH 운영 파일 서버 연결', exact: true }).click();
+  await ssh.getByRole('button', { name: '지문 확인' }).click();
+  await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+  await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+  await ssh.getByRole('button', { name: '연결', exact: true }).click();
+  await page.locator('[role=tabpanel]:visible .xterm-rows').getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await workspace.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  const warning = remote.getByRole('alert').getByText(/시작 폴더.*접근을 거부/);
+  await warning.waitFor();
+  assert.equal(await remote.getByRole('table').count(), 0);
+  const address = remote.getByLabel('원격 파일 경로');
+  await address.fill('/home/stackport/문서');
+  await address.press('Enter');
+  await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  await warning.waitFor({ state: 'detached' });
+  assert.equal(server.stats.passwords - before.passwords, 2);
+  assert.equal(server.stats.subsystem - before.subsystem, 2);
+
+  page.once('dialog', confirmation => confirmation.accept());
+  await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
+  await workspace.getByRole('button', { name: 'SFTP 연결 끊기' }).waitFor({ state: 'detached' });
+  server.uploads.denyHomeListing = false;
 }
 
 async function verifyLinkedSftp(page, command, profile, server, keyFile) {

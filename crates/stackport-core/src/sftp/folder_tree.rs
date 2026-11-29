@@ -180,7 +180,7 @@ impl SftpManager {
             if path != requested {
                 return Err("원격 폴더 경로가 바뀌었습니다. 목록을 새로고침하세요.".into());
             }
-            read_resolved_directory(files, path, MAX_ITEMS).await
+            read_resolved_directory(files, path, MAX_ITEMS).await.map_err(super::file_error)
         })
         .await;
         let root = match root {
@@ -203,7 +203,7 @@ impl SftpManager {
             let result = timeout_at(deadline, async {
                 let path = RemotePath::Token(folder.location).into_path()?;
                 ensure_current_directory(files, &path).await?;
-                read_resolved_directory(files, path, limit).await
+                read_resolved_directory(files, path, limit).await.map_err(super::file_error)
             })
             .await;
             match result {

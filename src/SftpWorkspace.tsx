@@ -18,7 +18,7 @@ import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import type { TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 
-type Session = { id: string; directory: Directory; credential_warning?: string };
+type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
 type FileConnection = Session & Omit<TerminalFiles, "terminalId"> & { projectName: string; terminalId?: string };
@@ -68,6 +68,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
   const followPaused = Boolean(closing || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || permissionSelection || preview);
   const remote = linked ?? standalone;
+  const remoteDirectory = remote?.directory;
   const linkedId = linked?.id;
   const linkedTerminal = linked?.terminalId;
   const pausedReason = terminalFiles ? pausedTerminals.get(terminalFiles.terminalId) : undefined;
@@ -232,7 +233,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function openComparison(kind: "folder" | "files") {
-    if (!localFolder || !remote) return;
+    if (!localFolder || !remote?.directory) return;
     const pair = {
       id: remote.id, target: remoteTarget, exactRoots: kind === "folder",
       local: localFolder, remote: directoryLocation(remote.directory),
@@ -266,8 +267,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         </div>}
       </div>
       {remote && <div className="files-header-actions">
-        <button type="button" className="secondary small" disabled={closing || !localFolder} onClick={() => openComparison("files")}>파일 비교</button>
-        <button type="button" className="secondary small" disabled={closing || !localFolder} onClick={() => openComparison("folder")}>
+        <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("files")}>파일 비교</button>
+        <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("folder")}>
           <GitCompareArrows size={14} aria-hidden /> 폴더 비교
         </button>
         {remoteProfile && <button type="button" className="secondary small" disabled={closing} onClick={() => setShowSyncProfiles(true)}>동기화 프로필</button>}
@@ -317,11 +318,13 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         terminalPath={terminalDirectory?.kind === "local" ? terminalDirectory.path : null} followPaused={followPaused}
         onFolder={directory => setLocalFolder(directoryLocation(directory))} refresh={localRefresh}
         onPreview={file => choosePreview(file.name, "로컬 파일", invoke("preview_local_browse_file", { path: file.location }))}
-        action={remote ? { kind: "upload", run: file => chooseTransfer({ ...file, kind: "upload", remotePath: remote.directory.path, remoteDirectory: remote.directory.location }) } : undefined} />
+        action={remoteDirectory ? { kind: "upload", run: file => chooseTransfer({ ...file, kind: "upload", remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location }) } : undefined} />
       {remote ? <DirectoryPane id="remote-files" active={activePane === "remote"} key={remote.id} title="원격 파일" initial={remote.directory}
+        initialError={remote.initial_directory_error}
         load={path => invoke("list_sftp_directory", { id: remote.id, path })}
         terminalPath={remoteTerminalPath} followPaused={followPaused}
-        onFolder={directory => (remote.terminalId ? setLinked : setStandalone)(current => current?.id === remote.id ? { ...current, directory } : current)} refresh={remoteRefresh}
+        onFolder={directory => (remote.terminalId ? setLinked : setStandalone)(current => current?.id === remote.id
+          ? { ...current, directory, initial_directory_error: undefined } : current)} refresh={remoteRefresh}
         onNameAction={chooseNameAction}
         onDestination={chooseDestination}
         onDelete={chooseDelete}
@@ -467,8 +470,9 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, active, title, load, initial, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onEdit, onPermissions, action, refresh, terminalPath, followPaused }: {
-  id: string; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory; chooseFolder?: boolean;
+function DirectoryPane({ id, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onEdit, onPermissions, action, refresh, terminalPath, followPaused }: {
+  id: string; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
+  initialError?: string; chooseFolder?: boolean;
   onPreview: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
   onDestination?: (selection: SftpDestinationSelection) => void;
@@ -479,7 +483,7 @@ function DirectoryPane({ id, active, title, load, initial, chooseFolder, onFolde
   terminalPath: string | null; followPaused: boolean;
 }) {
   const [directory, setDirectory] = useState<Directory | null>(initial ?? null);
-  const [value, setValue] = useState(initial ? displayFilePath(initial.path) : "");
+  const [value, setValue] = useState(initial ? displayFilePath(initial.path) : initialError ? "." : "");
   const [history, setHistory] = useState<DirectoryHistory>(() => ({
     visits: initial ? [directoryLocation(initial)] : [], index: initial ? 0 : -1,
   }));
@@ -487,7 +491,7 @@ function DirectoryPane({ id, active, title, load, initial, chooseFolder, onFolde
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<FileSort>({ key: "name", direction: "ascending" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError ?? "");
   const [following, setFollowing] = useState(false);
   const lastTerminalPath = useRef<string | null>(null);
   const pending = useRef(false);
