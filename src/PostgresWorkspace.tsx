@@ -5,6 +5,7 @@ import { PostgresBackupDialog, type PostgresBackupReport, type PostgresBackupTar
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { displayFilePath } from "./fileBrowse";
 import { PostgresRestoreDialog, type PostgresRestoreReport } from "./PostgresRestoreDialog";
+import { PostgresSqlFileDialog } from "./PostgresSqlFileDialog";
 import { PostgresEditDialog, PostgresGridEditDialog, type PostgresGridEditRow, type PostgresRowStamp } from "./PostgresEditDialog";
 import type { GridEditExitGuard } from "./Dialog";
 import type { ProfileAction } from "./profileActions";
@@ -96,6 +97,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
   const [backupReport, setBackupReport] = useState<PostgresBackupReport | null>(null);
   const [restoreFor, setRestoreFor] = useState<string | null>(null);
+  const [sqlFileFor, setSqlFileFor] = useState<string | null>(null);
   const [restoreReport, setRestoreReport] = useState<PostgresRestoreReport | null>(null);
   const active = useRef<string | null>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
@@ -227,7 +229,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
     </>}
     <div hidden={view !== "sql"}><PostgresSqlWorkspace session={online ? session.id : null} projectId={profile.project_id} environment={environment}
       connection={profile.settings.name} database={session?.database ?? profile.settings.database} editor={editor} onExport={requestExport}
-      onQueryActivity={onQueryActivity} /></div>
+      onQueryActivity={onQueryActivity} onRunFile={() => setSqlFileFor(activeId)} /></div>
     {online && <PostgresServerMonitor key={session.id} workspace={session} profile={profile} environment={environment} database={database} visible={visible && view === "monitor"} />}
     {exportTarget && <PostgresResultExport profile={profile.settings} projectId={profile.project_id} target={exportTarget}
       unavailable={online && session.id === exportTarget.session ? "" : loss || "PostgreSQL에 다시 연결한 뒤 내보내세요."}
@@ -242,6 +244,8 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
     {restoreFor && <PostgresRestoreDialog id={restoreFor} profile={profile} server={endpoint(host, port)} environment={environment}
       unavailable={activeId === restoreFor ? "" : loss || "PostgreSQL에 다시 연결한 뒤 복원하세요."} onBusy={onFileBusy}
       onClose={() => setRestoreFor(null)} onRestored={report => { setRestoreFor(null); setRestoreReport(report); }} />}
+    {sqlFileFor && <PostgresSqlFileDialog id={sqlFileFor} profile={profile} server={endpoint(host, port)} onBusy={onFileBusy}
+      unavailable={activeId === sqlFileFor ? "" : loss || "PostgreSQL에 다시 연결한 뒤 SQL 파일을 실행하세요."} onClose={() => setSqlFileFor(null)} />}
     {dialog && <ConnectDialog profile={profile} preferredRoute={preferredRoute} onOpenTunnels={onOpenTunnels} onClose={() => {
       setDialog(false);
       if (objectRequest) onObjectHandled(objectRequest);

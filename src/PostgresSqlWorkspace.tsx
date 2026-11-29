@@ -53,7 +53,7 @@ function historyOutcome(outcome: Outcome, database: string): SqlHistoryOutcome |
   }
 }
 
-export function PostgresSqlWorkspace({ session, projectId, environment, connection, database, editor, onExport, onQueryActivity }: {
+export function PostgresSqlWorkspace({ session, projectId, environment, connection, database, editor, onExport, onQueryActivity, onRunFile }: {
   session: string | null;
   projectId: string;
   environment: string;
@@ -62,6 +62,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   editor: SqlEditorState;
   onExport: (target: PostgresExportTarget) => void;
   onQueryActivity: (activity: QueryActivity) => void;
+  onRunFile: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const active = useRef<Running | null>(null);
@@ -255,6 +256,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
         </div>
         {scriptMode && <label className="files-check"><input type="checkbox" checked={autocommit} disabled={busy}
           onChange={event => setAutocommit(event.target.checked)} /> 자동 커밋</label>}
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={!session || busy || reviewing} onClick={onRunFile}>SQL 파일 실행</button>
       </div>
       {scriptMode && <p className="form-note postgres-page-note">자동 커밋을 끄면 스크립트의 COMMIT으로 변경을 저장합니다. 실행 종료 시 열린 트랜잭션은 롤백합니다.</p>}
       <SqlTabStrip group={tabs} onSelect={id => { setSelection(null); select(id); }} onNew={() => add()} onClose={closeTab}

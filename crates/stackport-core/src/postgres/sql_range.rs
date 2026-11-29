@@ -80,7 +80,7 @@ fn byte_at_utf16(source: &str, target: usize) -> Result<usize> {
 }
 
 fn ranges(source: &str, cursor: Option<usize>) -> Result<Vec<Range<usize>>> {
-    scan(source, cursor, |_| Ok(()))
+    scan(source, cursor, |_| Ok(()), None)
 }
 
 pub(super) fn script_slots(source: &str, limit: usize) -> Result<BTreeSet<usize>> {
@@ -95,14 +95,46 @@ pub(super) fn script_slots(source: &str, limit: usize) -> Result<BTreeSet<usize>
             })?;
         slots.insert(slot);
         Ok(())
-    })?;
+    }, None)?;
     Ok(slots)
+}
+
+pub(super) enum FilePiece {
+    Sql { span: Range<usize>, consumed: usize },
+    Meta { span: Range<usize>, consumed: usize },
+    End,
+    NeedMore,
+}
+
+#[derive(Default)]
+struct FileScan {
+    boundary: Option<usize>,
+    meta: Option<Range<usize>>,
+}
+
+pub(super) fn file_piece(source: &str, eof: bool) -> Result<FilePiece> {
+    let mut file = FileScan::default();
+    let mut spans = match scan(source, None, |_| Ok(()), Some(&mut file)) {
+        Ok(spans) => spans,
+        Err(_) if !eof => return Ok(FilePiece::NeedMore),
+        Err(error) => return Err(error),
+    };
+    if let Some(span) = file.meta {
+        if span.end < source.len() || eof {
+            let consumed = (span.end + 1).min(source.len());
+            return Ok(FilePiece::Meta { span, consumed });
+        }
+    } else if let Some(consumed) = file.boundary.or(eof.then_some(source.len())) {
+        return Ok(spans.pop().map_or(FilePiece::End, |span| FilePiece::Sql { span, consumed }));
+    }
+    Ok(FilePiece::NeedMore)
 }
 
 fn scan(
     source: &str,
     cursor: Option<usize>,
     mut parameter: impl FnMut(&[u8]) -> Result<()>,
+    mut file: Option<&mut FileScan>,
 ) -> Result<Vec<Range<usize>>> {
     let bytes = source.as_bytes();
     let mut spans = Vec::new();
@@ -128,9 +160,18 @@ fn scan(
                 index += block_comment(tail)?;
                 continue;
             }
+            b'\\' if start.is_none() && file.is_some() => {
+                let length = tail.iter().position(|&byte| byte == b'\n').unwrap_or(tail.len());
+                file.as_deref_mut().expect("file scan").meta = Some(index..index + length);
+                return Ok(spans);
+            }
             b';' if routine.atomic_depth == 0 => {
                 if let Some(first) = start.take() {
                     spans.push(first..end);
+                    if let Some(file) = file.as_deref_mut() {
+                        file.boundary = Some(index + 1);
+                        return Ok(spans);
+                    }
                     if cursor.is_some_and(|cursor| cursor <= index) {
                         return Ok(spans);
                     }

@@ -184,7 +184,7 @@ PARTIAL = {
     "SP-BK-011": "SQLite 백업 계획 파일의 생성 시 SHA-256과 재검증, PostgreSQL 압축 아카이브와 PostgreSQL·MySQL 계열 SHA-256 표시 및 작업마다 별도로 입력한 암호 전달, SQL Server 백업 압축 및 서버 체크섬, Oracle Data Pump SHA-256 생성·검증",
     "SP-BK-013": "SQLite 복원 경로·버전·행 수, PostgreSQL 새 DB·권한·버전·목차·SHA-256, MySQL 계열 새 DB·원본·객체 목록·서버와 도구 버전·보존한 사본 및 SHA-256, MongoDB 원본과 새 대상·객체 목록·문서 수·SHA-256, Redis 사본의 SHA-256 대조, SQL Server 새 DB·원본 서버 버전·파일별 논리 이름·크기·원래 경로와 배치, Oracle 원본 덤프와 대상 스키마·서버 버전·기본 테이블스페이스·추가 대상과 부분 반영 안내",
     "SP-BK-014": "SQLite 백업·복원본 무결성 및 행 검증, PostgreSQL 아카이브 SHA-256과 새 DB 테이블 수·행·복합 외래 키·롤백 확인, MySQL 계열 새 DB의 객체 목록·행 수·복원 사본 SHA-256과 부분 복원 상태, MongoDB 복원 객체·인덱스·문서·버킷 수와 체크섬·UUID 확인, Redis RDB 체크섬·격리 복원 키 수와 만료 상태·단일 및 다중 AOF 구조·파일별 SHA-256 검사, SQL Server 백업 세트의 판독·체크섬과 복원 DB의 온라인 상태·파일 위치 확인, Oracle 덤프 SHA-256 검증, 헤더와 작업 이름 대조 및 가져온 객체 수·유효 상태 확인",
-    "SP-BK-015": "PostgreSQL 커스텀 아카이브를 백업 이력 또는 로컬 파일에서 선택해 구조·데이터 범위 지정, 서버 없이 SQL 생성, 변환 바이트 진행과 취소·SHA-256 대조·덮어쓰기 차단",
+    "SP-BK-015": "PostgreSQL 커스텀 아카이브의 오프라인 SQL 변환과 SHA-256 확인, UTF-8 대용량 SQL·덤프 텍스트 COPY 실행, 바이트 진행률과 취소, 서버 확인 롤백 뒤 재실행",
     "SP-BK-016": "SQLite 백업 계획의 파일 경로·생성 시각·크기·백업 엔진 버전·SHA-256·지문 재검증·보존 만료·삭제 결과, MySQL 계열 로컬 백업 및 Redis 백업 세트의 용량·SHA-256·버전 정보",
     "SP-BK-017": "PostgreSQL 백업 로컬 경로와 복원 대상·CREATEDB 권한, MySQL 계열 로컬 SQL 경로와 복원할 서버·새 DB·계정 권한 안내, MongoDB 백업 로컬 경로와 새 DB·컬렉션·목록 조회 권한, Redis 서버 파일 경로와 별도 전송·읽기 권한 안내, SQL Server 디스크 경로와 서비스 계정·SQL 계정 권한, Oracle 디렉터리 객체·서버 경로·READ 및 WRITE 권한",
     "SP-NS-009": "Redis 6.2 이상과 호환되는 단독 서버, ACL·암호 인증, 검증 TLS·일반 TCP와 논리 DB 선택",
@@ -274,7 +274,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-BK-005", "SP-BK-011", "SP-BK-017"}:
                 evidence = "crates/stackport-core/src/postgres/backup.rs; src/PostgresBackupDialog.tsx; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-BK-015":
-                evidence = "crates/stackport-core/src/postgres/archive_sql.rs; src/PostgresArchiveSqlDialog.tsx; src/BackupHistoryView.tsx; tests/postgres-smoke.cjs"
+                evidence = "crates/stackport-core/src/postgres/archive_sql.rs; crates/stackport-core/src/postgres/sql_file.rs; src/PostgresArchiveSqlDialog.tsx; src/PostgresSqlFileDialog.tsx; tests/postgres-smoke.cjs"
             elif requirement_id.startswith("SP-BK-"):
                 evidence = "crates/stackport-core/tests/backup.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id in {"SP-DB-010", "SP-DB-014", "SP-DB-018"}:

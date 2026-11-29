@@ -2605,6 +2605,16 @@ async fn execute_postgres_script(
 }
 
 #[tauri::command]
+async fn execute_postgres_sql_file(
+    postgres: State<'_, PostgresManager>, id: String, request: String,
+    input: stackport_core::PostgresSqlFileInput, password: Option<PostgresPassword>, use_saved_password: Option<bool>,
+    progress: Channel<stackport_core::PostgresSqlFileProgress>,
+) -> Result<stackport_core::PostgresSqlFileReport, String> {
+    let authentication = postgres_authentication(password, use_saved_password, false)?;
+    postgres.execute_sql_file(&id, &request, input, authentication, |update| { let _ = progress.send(update); }).await
+}
+
+#[tauri::command]
 fn postgres_export_progress(postgres: State<'_, PostgresManager>, id: String, request: String) -> Result<Option<u64>, String> {
     postgres.export_progress(&id, &request)
 }
@@ -3667,6 +3677,7 @@ fn main() {
             execute_postgres_sql,
             postgres_script_review,
             execute_postgres_script,
+            execute_postgres_sql_file,
             postgres_export_progress,
             cancel_postgres_sql,
             create_ssh_tunnel,

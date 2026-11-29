@@ -15,6 +15,7 @@ mod search;
 mod schedule;
 mod session;
 mod sql;
+mod sql_file;
 mod sql_range;
 mod statement_stats;
 mod value;
@@ -44,6 +45,7 @@ pub use session::{
     PostgresSchemaPage, PostgresSessionInfo,
 };
 pub use sql::script::{PostgresScriptInput, PostgresScriptOutcome};
+pub use sql_file::{PostgresSqlFileInput, PostgresSqlFileProgress, PostgresSqlFileReport};
 pub use sql::{PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome};
 pub use sql_range::PostgresSqlScope;
 pub use statement_stats::{PostgresStatementStats, PostgresStatementStatsInput};

@@ -13,7 +13,7 @@ use super::{
     monitor::{self, PostgresActivityInput, PostgresActivitySnapshot},
     parameters::Value,
     restore::{self, PostgresRestorePreview, PostgresRestoreReport},
-    sql, sql_range,
+    sql, sql_file, sql_range,
     statement_stats::{self, PostgresStatementStats, PostgresStatementStatsInput},
     value::{
         self, PostgresValuePage, PostgresValueRepresentation, PostgresValueRow, PostgresValueSave,
@@ -289,20 +289,25 @@ pub(super) fn connection_config(settings: &PostgresProfileInput, password: &Post
     config
 }
 
-struct RestoreConnection(JoinHandle<()>);
+struct JobConnection(JoinHandle<()>);
 
-impl Drop for RestoreConnection {
+impl Drop for JobConnection {
     fn drop(&mut self) { self.0.abort(); }
 }
 
 async fn restore_client(settings: &PostgresProfileInput, password: &PostgresPassword, tunnel: Option<&DatabaseTunnel>,
-    tls: TlsConnector, database: &str, create: bool) -> Result<(Client, RestoreConnection)> {
+    tls: TlsConnector, database: &str, create: bool) -> Result<(Client, JobConnection)> {
     let mut config = connection_config(settings, password, tunnel.map(|route| route.endpoint().port), "StackPort Restore");
     config.dbname(database).options(if create {
         "-c default_transaction_read_only=off -c statement_timeout=60000 -c lock_timeout=5000 -c search_path=pg_catalog"
     } else {
         "-c default_transaction_read_only=on -c statement_timeout=8000 -c search_path=pg_catalog"
     });
+    job_client(config, tls, tunnel, "PostgreSQL 복원 연결 시간이 초과되었습니다.").await
+}
+
+async fn job_client(config: Config, tls: TlsConnector, tunnel: Option<&DatabaseTunnel>, timeout_message: &str)
+    -> Result<(Client, JobConnection)> {
     let connector = timeout(CONNECT_TIMEOUT, config.connect(MakeTlsConnector::new(tls)));
     let opened = if let Some(tunnel) = tunnel {
         tokio::select! {
@@ -311,8 +316,8 @@ async fn restore_client(settings: &PostgresProfileInput, password: &PostgresPass
             result = connector => result,
         }
     } else { connector.await };
-    let (client, connection) = opened.map_err(|_| "PostgreSQL 복원 연결 시간이 초과되었습니다.")?.map_err(connect_error)?;
-    Ok((client, RestoreConnection(tokio::spawn(async move { let _ = connection.await; }))))
+    let (client, connection) = opened.map_err(|_| timeout_message)?.map_err(connect_error)?;
+    Ok((client, JobConnection(tokio::spawn(async move { let _ = connection.await; }))))
 }
 
 impl Session {
@@ -1016,6 +1021,56 @@ impl PostgresManager {
             }).is_ok()
         }).await.unwrap_or(false);
         Ok(outcome)
+    }
+
+    pub async fn execute_sql_file(
+        &self, id: &str, request: &str, input: sql_file::PostgresSqlFileInput, authentication: PostgresAuthentication,
+        progress: impl Fn(sql_file::PostgresSqlFileProgress),
+    ) -> Result<sql_file::PostgresSqlFileReport> {
+        let request = Uuid::parse_str(request).map_err(|_| "SQL 실행 요청 ID를 확인하세요.")?;
+        if !input.confirmed { return Err("SQL 파일을 실행할 대상과 파일 출처를 확인하세요.".into()); }
+        let owner = self.session(id)?;
+        if owner.monitor_of.is_some() { return Err("PostgreSQL 작업 공간에서 SQL 파일을 실행하세요.".into()); }
+        let tls = self.authorize(&owner.profile, &input.confirmation).await?;
+        let (cancel, mut stop) = watch::channel(false);
+        let running = sql::RunningSql::register(&owner.running_sql, request, cancel, None)?;
+        let mut owner_ended = owner.connection_ended.clone();
+        let open = async {
+            let password = self.resolve_password(&owner.profile, authentication).await?;
+            let tunnel = owner.tunnel.as_ref();
+            let mut config = connection_config(&owner.profile.settings, &password, tunnel.map(|route| route.endpoint().port), "StackPort SQL File");
+            config.options("-c default_transaction_read_only=off -c standard_conforming_strings=on -c lock_timeout=5000");
+            drop(password);
+            job_client(config, tls.clone(), tunnel, "SQL 파일 실행용 PostgreSQL 연결 시간이 초과되었습니다.").await
+        };
+        let prepared = tokio::select! {
+            biased;
+            _ = stop.wait_for(|value| *value) => Err(sql_file::PostgresSqlFileReport::before_start("cancelled", "SQL 파일 실행을 중단했습니다.")),
+            _ = owner_ended.wait_for(|value| *value) => Err(sql_file::PostgresSqlFileReport::before_start("failed", "PostgreSQL 작업 공간 연결이 닫혔습니다.")),
+            opened = open => Ok(opened?),
+        };
+        let mut report = match prepared {
+            Ok((mut client, _connection)) => sql_file::run(&mut client, std::path::Path::new(&input.path), stop, owner_ended, tls, &running, progress).await,
+            Err(report) => report,
+        };
+        drop(running);
+        let store = self.store.clone();
+        let status = report.status;
+        report.audit_warning = !tokio::task::spawn_blocking(move || {
+            let record = AuditRecord {
+                correlation_id: &request.to_string(),
+                operation: match status {
+                    "cancelled" => "postgres.sql.file.cancel",
+                    "timed_out" => "postgres.sql.file.timeout",
+                    _ => "postgres.sql.file",
+                },
+                project_id: Some(&owner.profile.project_id), profile_id: Some(&owner.profile.id),
+                environment: Some(&owner.profile.settings.environment), object_name: None,
+                outcome: if status == "succeeded" { "succeeded" } else { "failed" }, affected_count: None,
+            };
+            store.connect().and_then(|db| insert_audit(&db, record)).is_ok()
+        }).await.unwrap_or(false);
+        Ok(report)
     }
 
     pub async fn structure(

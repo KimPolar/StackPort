@@ -2800,6 +2800,11 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_POSTGRES_SQL_FILE_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await verifyPostgresSqlFile(browser, fixture);
+      return;
+    }
     const tunnelPlan = process.env.STACKPORT_POSTGRES_TUNNEL_PLAN_ONLY === '1';
     const calendarPlan = process.env.STACKPORT_POSTGRES_CALENDAR_ONLY === '1';
     const historyPlan = process.env.STACKPORT_POSTGRES_HISTORY_ONLY === '1';
@@ -2823,6 +2828,158 @@ async function main() {
     gateway?.close();
     fixture.close();
   }
+}
+
+async function verifyPostgresSqlFile(browser, fixture) {
+  const page = browser.contexts()[0].pages()[0];
+  page.setDefaultTimeout(20000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const admin = 'fixture-administrator-password';
+  const project = await command('create_project', { name: 'SQL 파일 실행 검증' });
+  const profile = await command('create_postgres_profile', { projectId: project.id, input: {
+    name: 'SQL 파일 대상', host: 'localhost', port: fixture.port, database: 'postgres', username: 'fixture_admin',
+    environment: 'PROD', ca_path: fixture.ca,
+  } });
+  const confirmation = 'PROD';
+  const scope = { kind: 'document' };
+  const observer = await command('open_postgres', { profile, password: admin, confirmation });
+  const query = source => command('execute_postgres_sql', { id: observer.id, request: randomUUID(), source, scope });
+  const contents = async () => {
+    const result = await query('SELECT id, length(data), left(data, 2) FROM report.file_import ORDER BY id');
+    assert.equal(result.status, 'completed');
+    return result.rows.map(row => row.map(cell => cell.value));
+  };
+  const file = path.join(root, 'fixture 대용량.sql');
+  const characterCount = 800000;
+  const large = '\ufeff-- fixture dump\r\n\\restrict Test12\r\n' +
+    'CREATE TABLE report.file_import (id int PRIMARY KEY, data text);\r\n' +
+    'COPY report.file_import (id, data) FROM stdin;\r\n' +
+    `1\t${'한글'.repeat(characterCount / 2)}\r\n2\t\\\\.\r\n\\.\r\n` +
+    'CREATE TABLE file_run_default_schema (id int);\n' +
+    'DO $body$ BEGIN PERFORM 1; END $body$;\r\n' + 'SELECT 1;\n'.repeat(110) + '\\unrestrict Test12\n';
+  fs.writeFileSync(file, large, 'utf8');
+  assert.ok(fs.statSync(file).size > 2 * 1024 * 1024);
+  const modal = page.getByRole('dialog', { name: 'PostgreSQL SQL 파일 실행', exact: true });
+  const approved = modal.getByLabel('대상 데이터베이스와 신뢰할 수 있는 SQL 파일을 확인했습니다.', { exact: true });
+  const prod = modal.getByLabel('운영 확인 문구 PROD');
+  const pathInput = modal.getByLabel('실행할 SQL 파일', { exact: true });
+  const submit = modal.getByRole('button', { name: '파일 실행', exact: true });
+  const launcher = page.getByRole('button', { name: 'SQL 파일 실행', exact: true });
+  const retry = modal.getByRole('button', { name: '다시 실행 검토', exact: true });
+  const close = () => modal.getByRole('button', { name: '닫기', exact: true }).last().click();
+  async function start(file) {
+    await pathInput.fill(file);
+    assert.equal(await submit.isDisabled(), true);
+    await modal.getByLabel('PostgreSQL 암호', { exact: true }).fill(admin);
+    await approved.check();
+    assert.equal(await submit.isDisabled(), true);
+    await prod.fill('PROD');
+    await submit.click();
+  }
+  const succeeded = () => modal.getByText('SQL 파일 실행 완료', { exact: true }).waitFor();
+  const rolledBack = () => modal.getByText(/^서버에서 ROLLBACK을 확인했습니다/).waitFor();
+
+  try {
+    await page.reload();
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+    await page.getByRole('button', { name: 'PostgreSQL SQL 파일 대상 열기', exact: true }).click();
+    await page.getByRole('button', { name: 'PostgreSQL 연결', exact: true }).click();
+    const connect = page.getByRole('dialog', { name: 'PostgreSQL 연결', exact: true });
+    await connect.getByLabel('PostgreSQL 암호', { exact: true }).fill(admin);
+    await connect.getByLabel('운영 환경 확인').fill('PROD');
+    await connect.getByRole('button', { name: '연결', exact: true }).click();
+    await connect.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+
+    await launcher.click();
+    await start(file);
+    await succeeded();
+    assert.deepEqual(await contents(), [['1', String(characterCount), '한글'], ['2', '2', '\\.']]);
+    const defaultSchema = await query("SELECT (pg_catalog.to_regclass('public.file_run_default_schema') IS NOT NULL)::text");
+    assert.equal(defaultSchema.rows[0][0].value, 'true');
+    await close();
+
+    fs.writeFileSync(file, "INSERT INTO report.file_import VALUES (3, 'before failure');\nSELECT * FROM report.sql_file_missing;\n");
+    await launcher.click();
+    await start(file);
+    await rolledBack();
+    await modal.getByText(/2행.*SQLSTATE 42P01/).waitFor();
+    assert.equal((await contents()).length, 2);
+    await retry.click();
+    assert.equal(await approved.isChecked(), false);
+    assert.equal(await prod.inputValue(), '');
+    fs.writeFileSync(file, "INSERT INTO report.file_import VALUES (3, 'retry');");
+    await start(file);
+    await succeeded();
+    assert.deepEqual((await contents()).at(-1), ['3', '5', 're']);
+    await close();
+
+    for (const test of [{ sql: 'COMMIT;', error: /트랜잭션을 직접 제어/ }, { sql: '\\echo guarded\n', error: /psql 명령/ },
+      { sql: 'COPY report.file_import FROM stdin;\n5\tend\n', error: /COPY 데이터가.*종료 줄 없이/ },
+      { sql: "SET client_encoding = 'LATIN1';\nINSERT INTO report.file_import VALUES (5, '한글');", error: /UTF-8과 표준 문자열/ },
+      { sql: "SET standard_conforming_strings = off;\nSELECT 'unambiguous';", error: /UTF-8과 표준 문자열/ }]) {
+      fs.writeFileSync(file, `INSERT INTO report.file_import VALUES (4, 'rollback');\n${test.sql}`);
+      await launcher.click();
+      await start(file);
+      await rolledBack();
+      await modal.getByText(test.error).waitFor();
+      assert.equal((await contents()).length, 3);
+      await close();
+    }
+
+    fs.writeFileSync(file, "INSERT INTO report.file_import VALUES (4, 'cancel');\nSELECT pg_catalog.pg_sleep(0.35);\nSELECT pg_catalog.pg_sleep(30);\n");
+    await launcher.click();
+    await start(file);
+    await modal.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
+    await modal.getByText(/% 읽음 · 2개 문장 처리/).waitFor();
+    await modal.getByRole('button', { name: '실행 중단', exact: true }).click();
+    await rolledBack();
+    assert.equal((await contents()).length, 3);
+    await close();
+
+    fs.writeFileSync(file, "INSERT INTO report.file_import VALUES (4, 'lost');\nSELECT pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid());");
+    await launcher.click();
+    await start(file);
+    await modal.getByText(/트랜잭션 결과를 확인하지 못했습니다/).waitFor();
+    assert.equal(await retry.count(), 0);
+    assert.equal((await contents()).length, 3);
+    await close();
+
+    if (backupTools) {
+      const archive = path.join(root, 'import-roundtrip.backup');
+      const script = path.join(root, 'import-roundtrip.sql');
+      const object = await command('resolve_postgres_catalog_object', { id: observer.id, profileId: profile.id, schema: 'report', name: 'filtered_dates' });
+      await command('create_postgres_backup', { id: observer.id, request: randomUUID(), target: { kind: 'table', object: object.id },
+        contents: 'all', password: admin, confirmation, destination: archive });
+      await page.evaluate(async ({ archive, script, request }) => {
+        const ipc = window.__TAURI_INTERNALS__;
+        const channel = ipc.transformCallback(() => {}, false);
+        try {
+          await ipc.invoke('convert_postgres_backup_sql', { request, progress: `__CHANNEL__:${channel}`,
+            input: { source: { kind: 'file', path: archive }, contents: 'all', destination: script } });
+        } finally { ipc.unregisterCallback(channel); }
+      }, { archive, script, request: randomUUID() });
+      const remove = await command('execute_postgres_script', { id: observer.id, request: randomUUID(), input: {
+        source: 'DROP TABLE report.filtered_dates;', scope, autocommit: true, confirmation,
+      } });
+      assert.equal(remove.status, 'succeeded');
+      await launcher.click();
+      await start(script);
+      await succeeded();
+      const restored = await query('SELECT "due date"::text FROM report.filtered_dates WHERE id=2');
+      assert.equal(restored.rows[0][0].value, '2025-12-31');
+      await close();
+      console.log('Converted pg_restore output executed and restored the original PostgreSQL rows.');
+    }
+    const { events } = await command('list_audit_events', { before: null });
+    assert.ok(events.some(event => event.operation === 'postgres.sql.file.cancel' && event.outcome === 'failed'));
+    assert.ok(events.some(event => event.operation === 'postgres.sql.file' && event.outcome === 'succeeded'));
+    assert.doesNotMatch(JSON.stringify(events), /fixture-administrator-password|fixture 대용량/);
+    assert.deepEqual(errors, []);
+    console.log('Large UTF-8 file and COPY stream, progress, PROD, confirmed rollback, retry, cancellation and disconnect uncertainty passed.');
+  } finally { await command('close_postgres', { id: observer.id }); }
 }
 
 async function verifyStoredCredentials(browser, fixture, testPlan, tunnelPlan, calendarPlan, historyPlan) {
