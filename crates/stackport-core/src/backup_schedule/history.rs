@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: usize = 40;
 
-pub(super) const PROFILE_JOINS: &str = "
+pub(crate) const PROFILE_JOINS: &str = "
     LEFT JOIN profiles s ON s.id=p.sqlite_profile_id
     LEFT JOIN postgres_profiles pg ON pg.id=p.postgres_profile_id
     LEFT JOIN mysql_profiles my ON my.id=p.mysql_profile_id

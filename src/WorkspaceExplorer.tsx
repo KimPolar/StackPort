@@ -23,7 +23,8 @@ import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetad
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
 import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
-  type NetworkObjectFavorite, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
+  type NetworkObjectFavorite, type PostgresFavorite, type TaskFavoriteDetails, type TaskFavoriteTarget, type WorkspaceFavorites } from "./workspaceFavorites";
+import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import "./workspaceExplorer.css";
 
@@ -41,6 +42,7 @@ type ExplorerProps = {
   favoriteScope: FavoriteScope;
   onFavoriteScope: (scope: FavoriteScope) => void;
   onOpenNetworkObject: (target: NetworkObjectFavorite) => void;
+  onOpenTaskFavorite: (target: TaskFavoriteTarget, scope: FavoriteScope) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
   sqlTemplates: { items: SqlTemplateSummary[]; open: (id: string) => void };
   onRevealExplorer: () => void;
@@ -151,7 +153,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, commandPalette, sqlTemplates, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -263,7 +265,13 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       Icon, open: () => section.open(id) };
   }
 
-  function favoriteEntry(target: FavoriteTarget) {
+  function favoriteEntry(target: FavoriteTarget, scope: FavoriteScope, detail?: TaskFavoriteDetails) {
+    if (target.kind === "backup_plan" || target.kind === "backup_batch_template") {
+      if (!detail) return;
+      const label = target.kind === "backup_plan" ? "백업 계획" : "백업 배치 템플릿";
+      return { name: detail.name, detail: [label, detail.engine && backupPlanEngineLabels[detail.engine]].filter(Boolean).join(" · "),
+        environment: undefined, Icon: Archive, open: () => onOpenTaskFavorite(target, scope) };
+    }
     if (target.kind === "sql_template") {
       const template = sqlTemplates.items.find(item => item.id === target.template_id);
       return template && { name: template.name, detail: ["SQL 템플릿", template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
@@ -316,16 +324,17 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   function commandsWithFavorites(commands: WorkspaceCommand[]) {
     const originals = new Map(commands.map(command => [command.id, command]));
-    const targets = new Map<string, { target: FavoriteTarget; scopes: Set<FavoriteScope> }>();
+    const targets = new Map<string, { item: WorkspaceFavorites["items"][number]; scopes: Set<FavoriteScope> }>();
     for (const item of favorites.items) {
       const id = workspaceTargetCommandId(item.target);
       const known = targets.get(id);
       if (known) known.scopes.add(item.scope);
-      else targets.set(id, { target: item.target, scopes: new Set([item.scope]) });
+      else targets.set(id, { item, scopes: new Set([item.scope]) });
     }
     const shortcuts: WorkspaceCommand[] = [];
-    for (const [id, { target, scopes }] of targets) {
-      const entry = favoriteEntry(target);
+    for (const [id, { item, scopes }] of targets) {
+      const { target } = item;
+      const entry = favoriteEntry(target, item.scope, item.detail);
       if (!entry) continue;
       const original = originals.get(id);
       originals.delete(id);
@@ -343,7 +352,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   const visibleFavorites = favorites.items.flatMap(item => {
     if (!filtering && item.scope !== favoriteScope) return [];
-    const entry = favoriteEntry(item.target);
+    const entry = favoriteEntry(item.target, item.scope, item.detail);
     return entry && matchesWorkspaceSearch(terms, entry.name, entry.detail, entry.environment, scopeNames[item.scope], "즐겨찾기")
       ? [{ ...item, ...entry, id: `${item.scope}:${favoriteKey(item.target)}` }] : [];
   });

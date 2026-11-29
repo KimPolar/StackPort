@@ -77,6 +77,13 @@ async fn list_workspace_favorites(store: State<'_, Store>, project_id: String) -
 }
 
 #[tauri::command]
+async fn resolve_workspace_task_favorite(store: State<'_, Store>, project_id: String, scope: FavoriteScope, target: FavoriteTarget)
+    -> Result<stackport_core::TaskFavoriteDetails, String> {
+    let store = store.inner().clone();
+    worker(move || store.resolve_workspace_task_favorite(&project_id, scope, &target)).await
+}
+
+#[tauri::command]
 async fn set_workspace_favorite(
     store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, stackport_core::MysqlManager>,
     mongo: State<'_, stackport_core::MongoManager>, sql_server: State<'_, sql_server::Manager>,
@@ -3521,6 +3528,7 @@ fn main() {
             get_runtime_info,
             get_workspace_resume,
             list_workspace_favorites,
+            resolve_workspace_task_favorite,
             database_folders::list_database_folders,
             database_folders::create_database_folder,
             database_folders::update_database_folder,

@@ -23,20 +23,26 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
-    const define = async (name, environment, retryLimit = 0) => {
-      const project = await command('create_project', { name: `${name} 프로젝트` });
+    const define = async (name, environment, retryLimit = 0, project = null) => {
+      project ??= await command('create_project', { name: `${name} 프로젝트` });
       const file = path.join(root, `${name}.sqlite`);
       const db = new DatabaseSync(file);
       sources.push(db);
       db.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('배치 검증');");
       const profile = await command('create_sqlite_profile', { projectId: project.id, name, path: file, environment });
       const folder = fs.mkdtempSync(path.join(root, 'snapshot-'));
-      await command('save_sqlite_backup_plan', {
+      const saved = await command('save_sqlite_backup_plan', {
         profileId: profile.id,
         input: { directory: folder, prefix: 'batch-gui', retention_days: 7, timeout_seconds: 60, retry_limit: retryLimit },
       });
-      return { db, folder };
+      return { db, folder, profile, project, revision: saved.plan.revision };
     };
+    if (process.env.STACKPORT_BACKUP_FAVORITE_ONLY === '1') {
+      await verifyBackupFavorites(page, command, define);
+      assert.deepEqual(errors, []);
+      console.log('Windows backup favorites passed (plan and batch opening, scope, stale revisions, cascade and no execution).');
+      return;
+    }
     const first = await define('운영 백업', 'PROD', 1);
     const second = await define('개발 백업', 'DEV');
     await page.getByRole('button', { name: '작업 기록', exact: true }).click();
@@ -123,15 +129,15 @@ async function main() {
     }
 
     const library = page.getByRole('dialog', { name: '백업 배치 템플릿' });
-    const openTemplate = async label => {
+    const catalog = library.getByRole('region', { name: '템플릿 목록', exact: true });
+    const openTemplate = async name => {
       await view.getByRole('button', { name: '배치 템플릿', exact: true }).click();
       await library.waitFor();
-      const picker = library.getByRole('combobox', { name: '템플릿', exact: true });
-      try { await picker.selectOption({ label }, { timeout: 10000 }); }
+      try { await catalog.getByRole('button', { name }).click({ timeout: 10000 }); }
       catch (error) { throw new Error(await library.ariaSnapshot(), { cause: error }); }
       await library.getByRole('button', { name: '배치에 불러오기', exact: true }).waitFor();
     };
-    await openTemplate('두 계획 확인 · v1 · 2개');
+    await openTemplate('두 계획 확인 v1 · 계획 2개');
     await library.getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
     await library.getByText('파일 이름 접두어 · 선행 실행 ID (운영 백업)', { exact: true }).waitFor();
     await library.getByText('파일 이름 접두어 · 일반 변수 RUN_LABEL', { exact: true }).waitFor();
@@ -155,11 +161,11 @@ async function main() {
     await form.getByLabel('배치 이름').fill('대기 항목 중단 확인');
     await form.getByRole('button', { name: '새 버전 저장', exact: true }).click();
     await form.getByText('템플릿 저장 완료 · v2', { exact: true }).waitFor();
-    await openTemplate('대기 항목 중단 확인 · v2 · 2개');
+    await openTemplate('대기 항목 중단 확인 v2 · 계획 2개');
     await library.getByLabel('버전 이력').selectOption('1');
     await library.getByRole('button', { name: '이 버전 복제', exact: true }).click();
     await library.getByText('템플릿 사본을 저장했습니다.', { exact: true }).waitFor();
-    assert.match(await library.getByRole('combobox', { name: '템플릿', exact: true }).locator('option:checked').textContent(), /두 계획 확인 사본/);
+    await catalog.getByRole('button', { name: /^두 계획 확인 사본 /, pressed: true }).waitFor();
     await library.getByRole('button', { name: '닫기', exact: true }).click();
     await form.getByLabel('운영 환경 확인').fill('PROD');
     const submit = form.getByRole('button', { name: '배치 실행', exact: true });
@@ -319,6 +325,118 @@ async function main() {
     for (const source of sources) source.close();
     await browser.close();
   }
+}
+
+async function verifyBackupFavorites(page, command, define) {
+  const first = await define('즐겨찾기 계획', 'PROD');
+  const second = await define('보조 계획', 'DEV', 0, first.project);
+  const outside = await define('다른 계획', 'DEV');
+  const projectId = first.project.id;
+  const save = (name, plans, previous = null) => command('save_backup_batch_template', { previous, input: {
+    name, items: plans.map(({ profile, revision }) => ({ profile_id: profile.id, revision })),
+    variables: { PRIVATE_LABEL: 'fixture-detail-excluded-from-favorites' },
+  } });
+  const plan = { kind: 'backup_plan', profile_id: first.profile.id };
+  const scopeArgs = (target, scope = 'project') => ({ projectId, scope, target });
+  const list = () => command('list_workspace_favorites', { projectId });
+  const resolve = (target, scope) => command('resolve_workspace_task_favorite', scopeArgs(target, scope));
+  await assert.rejects(command('set_workspace_favorite', { ...scopeArgs({ kind: 'backup_plan', profile_id: outside.profile.id }), present: true }), /저장된 백업 계획/);
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+  await page.getByRole('button', { name: '즐겨찾기 계획 PROD', exact: true }).click();
+  const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기', exact: true });
+  const scopes = explorer.getByRole('group', { name: '즐겨찾기 범위', exact: true });
+  const project = scopes.getByRole('button', { name: '프로젝트', exact: true });
+  const personal = scopes.getByRole('button', { name: '개인', exact: true });
+  const planDialog = page.getByRole('dialog', { name: 'SQLite 백업 계획', exact: true });
+  const planShortcut = explorer.getByRole('button', { name: '프로젝트 즐겨찾기 즐겨찾기 계획 열기', exact: true });
+  await project.click();
+  await page.getByRole('button', { name: '백업', exact: true }).click();
+  await page.getByRole('dialog', { name: 'SQLite 백업', exact: true }).getByRole('button', { name: '백업 계획', exact: true }).click();
+  await planDialog.getByRole('button', { name: '즐겨찾기 계획 프로젝트 즐겨찾기', exact: true }).click();
+  await planDialog.getByRole('button', { name: '즐겨찾기 계획 프로젝트 즐겨찾기', exact: true, pressed: true }).waitFor();
+  await planDialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await planShortcut.click();
+  await planDialog.getByRole('button', { name: '즐겨찾기 계획 프로젝트 즐겨찾기', exact: true, pressed: true }).waitFor();
+  await planDialog.getByRole('button', { name: '닫기', exact: true }).click();
+
+  await page.getByRole('button', { name: '작업 기록', exact: true }).click();
+  await page.getByRole('button', { name: '백업 실행', exact: true }).click();
+  await page.getByRole('button', { name: '백업 배치', exact: true }).click();
+  const openLibrary = page.getByRole('region', { name: '백업 배치', exact: true })
+    .getByRole('button', { name: '배치 템플릿', exact: true });
+  const library = page.getByRole('dialog', { name: '백업 배치 템플릿', exact: true });
+  const catalog = library.getByRole('region', { name: '템플릿 목록', exact: true });
+  const preview = library.getByRole('region', { name: '템플릿 미리보기', exact: true });
+  const closeLibrary = library.getByRole('button', { name: '닫기', exact: true });
+  const applyTemplate = library.getByRole('button', { name: '배치에 불러오기', exact: true });
+  await openLibrary.click();
+  await library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true }).waitFor();
+  assert.equal(await applyTemplate.count(), 0);
+  await closeLibrary.focus();
+  await page.keyboard.press('Escape');
+  await library.waitFor({ state: 'hidden' });
+  assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
+
+  const template = await save('주간 백업 배치', [first, second]);
+  const task = { kind: 'backup_batch_template', template_id: template.id };
+  await save('개발 백업 배치', [first, second]);
+  await openLibrary.click();
+  const weekly = catalog.getByRole('button', { name: /^주간 백업 배치 / });
+  await weekly.waitFor();
+  await preview.getByRole('heading', { level: 3 }).waitFor();
+  await weekly.press('Enter');
+  await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
+  assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 540, height: 450, deviceScaleFactor: 1, mobile: false,
+    });
+    const [list, details, action] = await Promise.all([catalog.boundingBox(), preview.boundingBox(), applyTemplate.boundingBox()]);
+    assert.ok(list && details && action && details.y >= list.y + list.height && action.y + action.height <= 450,
+      'The narrow template library stacks panes and keeps the footer action visible.');
+    const selectedRow = await weekly.boundingBox();
+    assert.ok(selectedRow && selectedRow.y + selectedRow.height <= list.y + list.height,
+      'The selected template row fits inside the narrow catalog.');
+  } finally {
+    await client.send('Emulation.clearDeviceMetricsOverride');
+    await client.detach();
+  }
+  await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true }).click();
+  await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true, pressed: true }).waitFor();
+  await closeLibrary.click();
+  await personal.click();
+  await openLibrary.click();
+  await weekly.click();
+  await library.getByRole('button', { name: '주간 백업 배치 개인 즐겨찾기', exact: true }).click();
+  await library.getByRole('button', { name: '주간 백업 배치 개인 즐겨찾기', exact: true, pressed: true }).waitFor();
+  await closeLibrary.click();
+  const batch = await resolve(task, 'project');
+  assert.equal(batch.revision, template.revision);
+  assert.deepEqual(await resolve(plan, 'project'), { name: first.profile.name, engine: 'sqlite' });
+  assert.doesNotMatch(JSON.stringify(await list()), /fixture-detail-excluded|batch-gui|snapshot-/);
+
+  await page.keyboard.press('Control+Shift+P');
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const search = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  await search.fill('주간 백업 배치');
+  await palette.getByRole('option', { name: /주간 백업 배치.*(?:개인.*프로젝트|프로젝트.*개인)/ }).waitFor();
+  await search.press('Enter');
+  const revision = library.getByRole('combobox', { name: '버전 이력', exact: true });
+  await revision.waitFor();
+  assert.equal(await revision.inputValue(), String(template.revision));
+  assert.equal(await page.getByRole('form', { name: '새 백업 배치' }).count(), 0);
+  await closeLibrary.click();
+
+  const changed = await save('교차 프로젝트 배치', [first, outside], [template.id, template.revision]);
+  await assert.rejects(resolve(task, 'project'), /찾을 수 없습니다/);
+  assert.equal((await resolve(task, 'personal')).revision, changed.revision);
+  await assert.rejects(command('set_workspace_favorite', { ...scopeArgs(task), present: true }), /이 프로젝트의 백업 계획으로/);
+  await command('delete_profile', { id: first.profile.id });
+  assert.equal((await list()).some(favorite => favorite.target.kind === 'backup_plan'), false);
+  assert.equal((await command('list_backup_batches', { before: null })).entries.length, 0);
+  for (const { folder } of [first, second, outside]) assert.deepEqual(fs.readdirSync(folder), []);
 }
 
 async function verifyEmail(page, command, view, result, prepare) {

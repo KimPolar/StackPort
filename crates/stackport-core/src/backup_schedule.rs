@@ -9,6 +9,7 @@ mod calendar;
 mod execution;
 mod file_name;
 mod history;
+pub(crate) use history::PROFILE_JOINS;
 mod validation;
 mod variables;
 

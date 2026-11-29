@@ -2,17 +2,12 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
 import { BackupBatchView } from "./BackupBatchView";
+import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
 import {
   BackupPlanDialog, backupRunStatus, backupRunTrigger, formatBackupSize, formatBackupTime, type BackupRun,
 } from "./BackupPlanDialog";
-import type { MysqlProfile } from "./MysqlProfileDialog";
-import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
-import type { PostgresProfile } from "./PostgresWorkspace";
+import { backupPlanEngineLabels, loadBackupPlanTarget, type BackupPlanEngine, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupSqlDialog, type BackupSqlEngine } from "./BackupSqlDialog";
-import type { RedisProfile } from "./RedisProfileDialog";
-import type { SqlServerProfile } from "./SqlServerProfileDialog";
-import type { OracleProfile } from "./OracleProfileDialog";
-import { networkAddressText } from "./quickConnect";
 
 type HistoryEntry = BackupRun & {
   engine: "SQLite" | "PostgreSQL" | "MySQL · MariaDB" | "Redis" | "MongoDB" | "SQL Server" | "Oracle";
@@ -21,17 +16,15 @@ type HistoryEntry = BackupRun & {
 type HistoryProject = { id: string; name: string; archived: boolean };
 type Cursor = { started_at: number; rowid: number };
 type HistoryPage = { entries: HistoryEntry[]; projects: HistoryProject[]; next_before: Cursor | null };
-type SQLiteProfile = { id: string; name: string; path: string; environment: string };
-type PlanTarget = { projectId: string; profile: SQLiteProfile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile;
-  mongo?: MongoProfile; sqlServer?: SqlServerProfile; oracle?: OracleProfile };
 
 export type BackupHistoryViewProps = {
   displayPath: (path: string) => string;
   onFileBusy: (busy: boolean) => void;
   onOpenTunnels: (projectId: string) => void;
+  initialBatchTemplate?: BackupBatchTemplateLocation;
 };
 
-export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: BackupHistoryViewProps) {
+export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, initialBatchTemplate }: BackupHistoryViewProps) {
   const [project, setProject] = useState("");
   const [status, setStatus] = useState("");
   const [trigger, setTrigger] = useState("");
@@ -43,8 +36,9 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
   const [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
-  const [target, setTarget] = useState<PlanTarget | null>(null);
-  const [showBatch, setShowBatch] = useState(false);
+  const [target, setTarget] = useState<BackupPlanTarget | null>(null);
+  const [batchView, setBatchView] = useState<{ template?: BackupBatchTemplateLocation } | null>(() => initialBatchTemplate ? { template: initialBatchTemplate } : null);
+  const showBatch = batchView !== null;
   const [archiveSql, setArchiveSql] = useState<{ run?: { id: string; path: string; engine: BackupSqlEngine } } | null>(null);
   const cursor = cursors[cursors.length - 1];
 
@@ -87,53 +81,10 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
     if (opening || entry.archived) return;
     setOpening(true);
     setOpenError("");
-    const projectId = entry.project_id;
     try {
-      if (entry.engine === "PostgreSQL") {
-        const profiles = await invoke<PostgresProfile[]>("list_postgres_profiles", { projectId });
-        const postgres = profiles.find(profile => profile.id === entry.profile_id);
-        if (!postgres) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = postgres;
-        const { name, environment, database } = settings;
-        setTarget({ projectId, postgres, profile: { id, name, environment, path: networkAddressText(settings) + " / " + database } });
-      } else if (entry.engine === "MySQL · MariaDB") {
-        const profiles = await invoke<MysqlProfile[]>("list_mysql_profiles", { projectId });
-        const mysql = profiles.find(profile => profile.id === entry.profile_id);
-        if (!mysql) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = mysql;
-        const { name, environment, database } = settings;
-        const path = networkAddressText(settings) + (database ? ` / ${database}` : "");
-        setTarget({ projectId, mysql, profile: { id, name, environment, path } });
-      } else if (entry.engine === "Redis") {
-        const profiles = await invoke<RedisProfile[]>("list_redis_profiles", { projectId });
-        const redis = profiles.find(profile => profile.id === entry.profile_id);
-        if (!redis) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = redis;
-        setTarget({ projectId, redis, profile: { id, name: settings.name, environment: settings.environment, path: networkAddressText(settings) } });
-      } else if (entry.engine === "MongoDB") {
-        const profiles = await invoke<MongoProfile[]>("list_mongo_profiles", { projectId });
-        const mongo = profiles.find(profile => profile.id === entry.profile_id);
-        if (!mongo) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = mongo;
-        setTarget({ projectId, mongo, profile: { id, name: settings.name, environment: settings.environment, path: mongoAddress(settings.uri) } });
-      } else if (entry.engine === "SQL Server") {
-        const profiles = await invoke<SqlServerProfile[]>("list_sql_server_profiles", { projectId });
-        const sqlServer = profiles.find(profile => profile.id === entry.profile_id);
-        if (!sqlServer) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = sqlServer;
-        setTarget({ projectId, sqlServer, profile: { id, name: settings.name, environment: settings.environment, path: networkAddressText(settings) + " / " + settings.database } });
-      } else if (entry.engine === "Oracle") {
-        const profiles = await invoke<OracleProfile[]>("list_oracle_profiles", { projectId });
-        const oracle = profiles.find(profile => profile.id === entry.profile_id);
-        if (!oracle) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        const { id, settings } = oracle;
-        setTarget({ projectId, oracle, profile: { id, name: settings.name, environment: settings.environment, path: networkAddressText(settings) + " / " + settings.service } });
-      } else {
-        const profiles = await invoke<SQLiteProfile[]>("list_profiles", { projectId });
-        const profile = profiles.find(item => item.id === entry.profile_id);
-        if (!profile) throw new Error("백업 계획의 연결을 찾을 수 없습니다.");
-        setTarget({ projectId, profile });
-      }
+      const engine = (Object.keys(backupPlanEngineLabels) as BackupPlanEngine[]).find(key => backupPlanEngineLabels[key] === entry.engine);
+      if (!engine) throw new Error("백업 계획의 연결 종류를 확인할 수 없습니다.");
+      setTarget(await loadBackupPlanTarget(entry.project_id, entry.profile_id, engine));
     } catch (cause) {
       setOpenError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -141,7 +92,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
     }
   }
 
-  if (showBatch) return <BackupBatchView onBack={() => setShowBatch(false)} onFileBusy={onFileBusy} />;
+  if (batchView) return <BackupBatchView initialTemplate={batchView.template} onBack={() => setBatchView(null)} onFileBusy={onFileBusy} />;
 
   return <section aria-label="백업 실행 기록">
     <div className="backup-history-filters">
@@ -160,7 +111,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
       </select></label>
       <button type="button" className="secondary" disabled={loading}
         onClick={() => { setCursors([null]); setRefresh(value => value + 1); }}><RefreshCw size={14} aria-hidden /> 새로고침</button>
-      <button type="button" className="secondary" onClick={() => setShowBatch(true)}>백업 배치</button>
+      <button type="button" className="secondary" onClick={() => setBatchView({})}>백업 배치</button>
       <button type="button" className="secondary" onClick={() => setArchiveSql({})}>백업 SQL 변환</button>
     </div>
     {(error || openError) && <p className="form-error" role="alert">{openError || error}</p>}
@@ -208,6 +159,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
     </div>
     {target && <BackupPlanDialog key={target.profile.id} profile={target.profile} postgres={target.postgres} mysql={target.mysql} redis={target.redis}
       mongo={target.mongo} sqlServer={target.sqlServer} oracle={target.oracle}
+      favoriteProjectId={target.projectId}
       displayPath={displayPath} onClose={() => setTarget(null)} onFileBusy={onFileBusy}
       onOpenTunnels={() => onOpenTunnels(target.projectId)} />}
     {archiveSql && <BackupSqlDialog run={archiveSql.run} onBusy={onFileBusy} onClose={() => setArchiveSql(null)} />}

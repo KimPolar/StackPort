@@ -19,6 +19,8 @@ import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from 
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
 import { SqliteRestoreDialog, restoreCounts, type RestoreReport } from "./SqliteRestoreDialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
+import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
+import { loadBackupPlanTarget, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupHistoryView, type BackupHistoryViewProps } from "./BackupHistoryView";
 import { SqliteEditDialog, sqliteEditValue, type EditKey, type SqliteEditRequest, type SqliteEditResult } from "./SqliteEditDialog";
 import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./GridPasteDialog";
@@ -76,7 +78,8 @@ import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
-import { useWorkspaceFavorites, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite, type PostgresFavorite } from "./workspaceFavorites";
+import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
+  type PostgresFavorite, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
@@ -334,13 +337,16 @@ function App() {
   const [formError, setFormError] = useState("");
   const [backupReport, setBackupReport] = useState<BackupReport | null>(null);
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
+  const [favoritePlan, setFavoritePlan] = useState<BackupPlanTarget | null>(null);
+  const favoriteTaskRequest = useRef(0);
+  const [favoriteTaskError, setFavoriteTaskError] = useState<{ projectId: string; message: string } | null>(null);
   const [sqlServerBackupPlan, setSqlServerBackupPlan] = useState<SqlServerProfile | null>(null);
   const [oracleBackupPlan, setOracleBackupPlan] = useState<OracleProfile | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number }>({ request: 0 });
+  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchTemplate?: BackupBatchTemplateLocation }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
   const [rowChange, setRowChange] = useState<Extract<RowChangeRequest, { engine: "sqlite" }> | null>(null);
@@ -556,6 +562,9 @@ function App() {
     let live = true;
     resetActiveQuery();
     objectGeneration.current++;
+    favoriteTaskRequest.current++;
+    setFavoritePlan(null); setFavoriteTaskError(null);
+    setAuditPosition(current => current.batchTemplate ? { request: current.request + 1 } : current);
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
@@ -1507,10 +1516,30 @@ function App() {
     }
   }
 
-  function showHistory(location?: AuditLocation) {
+  function showHistory(location?: AuditLocation, batchTemplate?: BackupBatchTemplateLocation) {
     showTool("workspace");
-    setAuditPosition(current => ({ location, request: current.request + 1 }));
+    setAuditPosition(current => ({ location, batchTemplate, request: current.request + 1 }));
     setHistoryOpen(true);
+  }
+
+  async function openTaskFavorite(target: TaskFavoriteTarget, scope: FavoriteScope) {
+    const request = ++favoriteTaskRequest.current;
+    const current = () => selectedProject.current === projectId && favoriteTaskRequest.current === request;
+    setFavoriteTaskError(null);
+    try {
+      const detail = await call<TaskFavoriteDetails>("resolve_workspace_task_favorite", { projectId, scope, target });
+      if (!current()) return;
+      if (target.kind === "backup_batch_template" && detail.revision !== undefined) {
+        showHistory(undefined, { id: target.template_id, revision: detail.revision });
+      } else if (target.kind === "backup_plan" && detail.engine) {
+        const plan = await loadBackupPlanTarget(projectId, target.profile_id, detail.engine);
+        if (current()) setFavoritePlan(plan);
+      } else throw new Error("백업 즐겨찾기 대상을 확인할 수 없습니다.");
+    } catch (cause) {
+      if (!current()) return;
+      setFavoriteTaskError({ projectId, message: errorText(cause) });
+      void refreshFavorites();
+    }
   }
 
   function workspaceCommands(): WorkspaceCommand[] {
@@ -1839,6 +1868,7 @@ function App() {
     {historyOpen ? <AuditPanel key={auditPosition.request} location={auditPosition.location} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
+      initialBatchTemplate: auditPosition.batchTemplate,
     }} /> : !desktop ? <EmptyState title="데스크톱 앱에서 시작하세요" text="브라우저에서 로컬 파일에 직접 연결할 수 없습니다. 브라우저용 게이트웨이는 아직 제공되지 않습니다." /> :
     !project ? <EmptyState title="첫 프로젝트를 만드세요" text="데이터베이스와 SSH 연결을 프로젝트별로 관리할 수 있습니다." action="프로젝트 만들기" onAction={() => openModal("project")} /> :
     !sqliteWorkspace ? null :
@@ -2135,7 +2165,7 @@ function App() {
     </div>,
   };
 
-  return <div className="app-shell" data-density={density}>
+  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><div className="app-shell" data-density={density}>
     <div className="workspace">
       <header className="topbar">
         <div className="workspace-heading">
@@ -2173,6 +2203,7 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
+          onOpenTaskFavorite={openTaskFavorite}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog,
             catalogSearch: availableCatalog,
@@ -2328,6 +2359,12 @@ function App() {
       }} />}
     {restoreOpen && project && <SqliteRestoreDialog project={project} displayPath={displayPath} onClose={() => setRestoreOpen(false)} onRestored={report => { setRestoreReport(report); setRestoreOpen(false); }} />}
     {backupPlanOpen && profile && <BackupPlanDialog key={profile.id} profile={profile} displayPath={displayPath} onClose={() => setBackupPlanOpen(false)} />}
+    {favoritePlan?.projectId === projectId && <BackupPlanDialog key={favoritePlan.profile.id} {...favoritePlan}
+      favoriteProjectId={projectId} displayPath={displayPath} onClose={() => setFavoritePlan(null)}
+      onFileBusy={busy => { localFileBusy.current = busy; }} onOpenTunnels={openTunnels} />}
+    {favoriteTaskError?.projectId === projectId && <Dialog title="백업 즐겨찾기" busy={false} onClose={() => setFavoriteTaskError(null)}>
+      <p className="form-error" role="alert">{favoriteTaskError.message}</p>
+    </Dialog>}
     {sqlServerBackupPlan && <BackupPlanDialog key={sqlServerBackupPlan.id} sqlServer={sqlServerBackupPlan} displayPath={displayPath}
       profile={{ id: sqlServerBackupPlan.id, name: sqlServerBackupPlan.settings.name, environment: sqlServerBackupPlan.settings.environment,
         path: networkAddressText(sqlServerBackupPlan.settings) + " / " + sqlServerBackupPlan.settings.database }}
@@ -2417,7 +2454,7 @@ function App() {
     {databaseExchange && project && <DatabaseProfileExchange mode={databaseExchange} projectId={project.id}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div>;
+  </div></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {
@@ -2463,7 +2500,8 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
 }
 
 function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps }) {
-  const [view, setView] = useState<"audit" | "backup">("audit");
+  const [view, setView] = useState<"audit" | "backup">(backup.initialBatchTemplate ? "backup" : "audit");
+  const [initialBatchTemplate, setInitialBatchTemplate] = useState(backup.initialBatchTemplate);
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2496,10 +2534,10 @@ function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; on
       {view === "audit" && <button className="secondary" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /> 새로고침</button>}
     </div>
     <div className="audit-view-picker" role="group" aria-label="작업 기록 유형">
-      <button type="button" className="secondary small" aria-pressed={view === "audit"} onClick={() => setView("audit")}>감사 기록</button>
+      <button type="button" className="secondary small" aria-pressed={view === "audit"} onClick={() => { setInitialBatchTemplate(undefined); setView("audit"); }}>감사 기록</button>
       <button type="button" className="secondary small" aria-pressed={view === "backup"} onClick={() => setView("backup")}>백업 실행</button>
     </div>
-    {view === "backup" ? <BackupHistoryView {...backup} /> : <>
+    {view === "backup" ? <BackupHistoryView {...backup} initialBatchTemplate={initialBatchTemplate} /> : <>
     <p className="audit-note">SQL, 행 데이터, 암호와 파일 경로는 기록하지 않습니다. 실행자는 로컬 사용자로만 표시되며 개인 계정 식별과 변조 방지는 아직 제공되지 않습니다.</p>
     {error && <div className="error-banner" role="alert">기록을 불러오지 못했습니다: {error}</div>}
     {!loading && page && selectedId && !page.events.some(event => event.id === selectedId) &&

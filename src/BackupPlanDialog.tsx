@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { BackupTaskFavoriteButton } from "./BackupTaskFavoriteButton";
 import { Dialog } from "./Dialog";
 import type { MongoProfile } from "./MongoProfileDialog";
 import type { MysqlProfile } from "./MysqlProfileDialog";
@@ -137,11 +138,12 @@ function matchesTunnel(selected: TunnelChoice | BackupTunnel, running: BackupTun
 }
 
 export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlServer, oracle, displayPath, onClose, onFileBusy,
-  preferredTunnel = null, initialMongoDatabase = "", onOpenTunnels }: {
+  preferredTunnel = null, initialMongoDatabase = "", onOpenTunnels, favoriteProjectId }: {
   profile: Profile; postgres?: PostgresProfile; mysql?: MysqlProfile; redis?: RedisProfile; mongo?: MongoProfile; sqlServer?: SqlServerProfile; oracle?: OracleProfile;
   displayPath: (value: string) => string; onClose: () => void;
   onFileBusy?: (busy: boolean) => void;
   preferredTunnel?: TunnelChoice | null; initialMongoDatabase?: string; onOpenTunnels?: () => void;
+  favoriteProjectId?: string;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -372,6 +374,8 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
       <form onSubmit={save} aria-busy={Boolean(busy)}>
         <p className="confirm-copy"><strong>{profile.name}</strong> <span className={"environment " + profile.environment.toLowerCase()}>{profile.environment}</span><br />
           {displayPath(profile.path)}</p>
+        {plan && <BackupTaskFavoriteButton target={{ kind: "backup_plan", profile_id: profileId }} name={profile.name}
+          projectId={favoriteProjectId ?? postgres?.project_id ?? mysql?.project_id ?? redis?.project_id ?? mongo?.project_id ?? sqlServer?.project_id ?? oracle?.project_id} />}
         {postgres && <>
           <label className="field">백업 연결 경로<select value={selectedTunnel?.id ?? ""} disabled={Boolean(busy)}
             onChange={event => change("tunnel", tunnels.find(tunnel => tunnel.id === event.target.value) ?? null)}>

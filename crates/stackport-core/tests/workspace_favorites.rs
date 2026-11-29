@@ -428,6 +428,41 @@ fn version_fifty_six_keeps_existing_objects_and_native_favorites_remap_by_engine
 }
 
 #[test]
+fn version_fifty_eight_adds_backup_favorites_without_copying_operational_plans() {
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("workspace.sqlite");
+    let source = directory.path().join("source.sqlite");
+    Connection::open(&source).unwrap().execute_batch("CREATE TABLE data (id INTEGER PRIMARY KEY);").unwrap();
+    let store = Store::open(&metadata).unwrap();
+    let project = store.create_project("backup source").unwrap();
+    let sqlite = store.create_sqlite_profile(&project.id, "Daily", source.to_str().unwrap(), "DEV").unwrap();
+    store.save_sqlite_backup_plan(&sqlite.id, serde_json::from_value(serde_json::json!({
+        "directory": directory.path(), "prefix": "daily", "retention_days": 7,
+    })).unwrap()).unwrap();
+    let connection = FavoriteTarget::Sqlite { profile_id: sqlite.id.clone() };
+    let scope = FavoriteScope::Project;
+    store.set_workspace_favorite(&project.id, scope, &connection, true).unwrap();
+    let before = store.list_workspace_favorites(&project.id).unwrap();
+    drop(store);
+    let db = Connection::open(&metadata).unwrap();
+    db.execute_batch("DROP TABLE workspace_task_favorites; PRAGMA user_version = 58;").unwrap();
+    drop(db);
+
+    let store = Store::open_existing(&metadata).unwrap();
+    assert_eq!(store.list_workspace_favorites(&project.id).unwrap(), before);
+    let plan = FavoriteTarget::BackupPlan { profile_id: sqlite.id };
+    store.set_workspace_favorite(&project.id, scope, &plan, true).unwrap();
+    let detail = store.resolve_workspace_task_favorite(&project.id, scope, &plan).unwrap();
+    assert_eq!(detail.name, "Daily");
+    assert_eq!(detail.engine.as_deref(), Some("sqlite"));
+    let duplicate = store.duplicate_project(&project.id, "copy").unwrap();
+    let copied = store.list_workspace_favorites(&duplicate.id).unwrap();
+    assert_eq!(copied.len(), 1);
+    assert!(matches!(copied[0].target, FavoriteTarget::Sqlite { .. }));
+    assert!(store.resolve_workspace_task_favorite(&duplicate.id, scope, &plan).is_err());
+}
+
+#[test]
 fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     let directory = tempfile::tempdir().unwrap();
     let metadata = directory.path().join("workspace.sqlite");

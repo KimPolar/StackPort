@@ -1,0 +1,229 @@
+.dialog.backup-template-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+.dialog.backup-template-dialog:has(.backup-template-browser) {
+  width: min(840px, calc(100vw - 32px));
+}
+
+.backup-template-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 34px);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-heading.backup-template-heading {
+  flex: none;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.backup-template-shell h2,
+.backup-template-shell h3 {
+  margin: 0;
+  text-wrap: balance;
+}
+
+.backup-template-shell p {
+  text-wrap: pretty;
+}
+
+.backup-template-message {
+  padding: 0 20px;
+  max-height: 25dvh;
+  overflow: auto;
+}
+
+.backup-template-empty {
+  margin: 0;
+  padding: 28px 20px;
+  overflow: auto;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.backup-template-empty h3 {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.backup-template-empty p {
+  margin: 6px 0 0;
+  line-height: 1.6;
+}
+
+.backup-template-browser {
+  display: grid;
+  grid-template-columns: minmax(170px, 30%) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.backup-template-catalog,
+.backup-template-preview {
+  min-width: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+
+.backup-template-catalog {
+  padding: 14px 10px;
+  background: var(--surface-inset);
+  border-inline-end: 1px solid var(--divider);
+}
+
+.backup-template-catalog h3 {
+  margin: 0 8px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.backup-template-catalog ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backup-template-catalog button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+}
+
+.backup-template-catalog button:hover {
+  background: var(--surface-hover);
+}
+
+.backup-template-catalog button[aria-pressed="true"] {
+  border-color: var(--border-accent);
+  background: var(--surface-selected);
+  color: var(--text-accent);
+}
+
+.backup-template-catalog small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.backup-template-preview {
+  padding: 16px 20px;
+}
+
+.backup-template-preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.backup-template-preview-heading > div {
+  flex: 1 1 150px;
+}
+
+.backup-template-preview-heading h3 {
+  font-size: 16px;
+}
+
+.backup-template-preview-heading p {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+}
+
+.backup-template-preview .field {
+  flex: 0 1 200px;
+  min-width: min(150px, 100%);
+  margin: 0;
+}
+
+.backup-template-preview .field select {
+  height: 32px;
+}
+
+.backup-template-tools {
+  margin: 14px 0;
+}
+
+.backup-template-tools .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.backup-template-items {
+  margin: 0;
+  padding: 0 12px 0 32px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.backup-template-items li {
+  padding: 10px 0;
+}
+
+.backup-template-items li + li {
+  border-top: 1px solid var(--divider);
+}
+
+.backup-template-items li::marker,
+.backup-template-items p {
+  color: var(--text-muted);
+}
+
+.backup-template-items p {
+  margin: 4px 0 0;
+  line-height: 1.5;
+}
+
+.backup-template-preview details {
+  margin-top: 12px;
+}
+
+.backup-template-footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--divider);
+}
+
+@media (max-width: 600px) {
+  .backup-template-browser {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content max-content;
+    overflow-y: auto;
+  }
+
+  .backup-template-catalog {
+    max-height: 160px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--divider);
+    scrollbar-gutter: auto;
+  }
+
+  .backup-template-preview {
+    overflow: visible;
+  }
+}
+
+@media (forced-colors: active) {
+  .backup-template-catalog button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+}

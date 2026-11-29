@@ -148,7 +148,7 @@ pub use text_draft::{save_text_draft, TextLineEnding};
 mod workspace_copy;
 pub use workspace_copy::{WorkspaceCopyPreview, WorkspaceCopyReport};
 mod workspace_favorites;
-pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEngine, WorkspaceFavorite};
+pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEngine, TaskFavoriteDetails, WorkspaceFavorite};
 mod workspace_resume;
 pub use workspace_resume::{
     ResumeDirection, ResumeLayout, ResumeTool, WorkspaceResume, WorkspaceResumeRecord,
@@ -186,7 +186,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 58;
+const SCHEMA_VERSION: i64 = 59;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -491,6 +491,7 @@ impl Store {
                 sql_templates::migrate_personal_favorite(&tx)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
+                tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 database_folders::migrate(&tx)?;
                 workspace_favorites::migrate(&tx)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -559,6 +560,7 @@ impl Store {
                 tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
+                tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 database_folders::migrate(&tx)?;
                 if current < 57 {
                     workspace_favorites::migrate(&tx)?;

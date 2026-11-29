@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
-import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BatchPrefix } from "./BackupBatchTemplateDialog";
+import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BackupBatchTemplateLocation, type BatchPrefix } from "./BackupBatchTemplateDialog";
 import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariables, parseBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 import { displayFilePath } from "./fileBrowse";
 import { BackupWebhookDialog } from "./BackupWebhookDialog";
@@ -39,7 +39,7 @@ const itemStatus = { ...backupRunStatus, pending: "대기", rejected: "시작 �
 const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delivered: "전송 완료", failed: "전송 실패", unknown: "수신 확인 필요", skipped: "전송 건너뜀" };
 const limit = 32;
 
-export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; onFileBusy: (busy: boolean) => void }) {
+export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBack: () => void; onFileBusy: (busy: boolean) => void; initialTemplate?: BackupBatchTemplateLocation }) {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [dependencies, setDependencies] = useState<Record<string, Record<string, RequiredOutcome>>>({});
@@ -58,7 +58,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
-  const [templateLibrary, setTemplateLibrary] = useState(false);
+  const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(initialTemplate ?? false);
   const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
@@ -275,7 +275,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     <div className="backup-batch-toolbar">
       <button type="button" className="secondary small" onClick={onBack}>백업 실행 기록</button>
       <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>새 배치</button>
-      <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(true)}>배치 템플릿</button>
+      <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(null)}>배치 템플릿</button>
       <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
       <button type="button" className="secondary small" onClick={() => setWebhookOpen(true)}>백업 결과 Webhook</button>
       <button type="button" className="secondary small" onClick={() => setEmailOpen(true)}>백업 결과 이메일</button>
@@ -482,7 +482,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setReviewResume(false); setDetailError(""); }}>닫기</button>
       </div>
     </form>}
-    {templateLibrary && <BackupBatchTemplateDialog onClose={() => setTemplateLibrary(false)} onApply={loaded => {
+    {templateLibrary !== false && <BackupBatchTemplateDialog initialTemplate={templateLibrary ?? undefined} onClose={() => setTemplateLibrary(false)} onApply={loaded => {
       setTemplateLibrary(false);
       void prepare(loaded);
     }} />}

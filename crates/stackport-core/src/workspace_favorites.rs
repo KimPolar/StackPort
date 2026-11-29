@@ -3,6 +3,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod tasks;
+pub use tasks::TaskFavoriteDetails;
+pub(crate) use tasks::SCHEMA as TASK_SCHEMA;
+
 const TABLE: &str = "CREATE TABLE workspace_favorites (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     scope TEXT NOT NULL CHECK(scope IN ('personal', 'project')),
@@ -93,6 +97,14 @@ pub enum FavoriteScope {
 }
 
 impl FavoriteScope {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "personal" => Ok(Self::Personal),
+            "project" => Ok(Self::Project),
+            _ => Err("저장된 즐겨찾기 범위를 확인할 수 없습니다.".into()),
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Personal => "personal",
@@ -180,12 +192,20 @@ pub enum FavoriteTarget {
     SqlTemplate {
         template_id: String,
     },
+    BackupPlan {
+        profile_id: String,
+    },
+    BackupBatchTemplate {
+        template_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct WorkspaceFavorite {
     pub scope: FavoriteScope,
     pub target: FavoriteTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<TaskFavoriteDetails>,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +272,10 @@ impl FavoriteTarget {
             } => (engine.favorite_kind(), profile_id, schema_name, object_name),
             Self::DatabaseFolder { folder_id } => ("database_folder", folder_id, "", ""),
             Self::SqlTemplate { template_id } => ("sql_template", template_id, "", ""),
+            Self::BackupPlan { profile_id } => ("backup_plan", profile_id, "", ""),
+            Self::BackupBatchTemplate { template_id } => {
+                ("backup_batch_template", template_id, "", "")
+            }
         }
     }
 
@@ -269,7 +293,9 @@ impl FavoriteTarget {
             | Self::Snowflake { .. }
             | Self::NativeRelationalObject { .. } => FavoriteReference::Native,
             Self::DatabaseFolder { .. } => FavoriteReference::Folder,
-            Self::SqlTemplate { .. } => return None,
+            Self::SqlTemplate { .. }
+            | Self::BackupPlan { .. }
+            | Self::BackupBatchTemplate { .. } => return None,
         })
     }
 
@@ -365,65 +391,68 @@ impl Store {
                 ))
             })
             .map_err(db_error)?;
-        rows.map(|row| {
-            let (scope, kind, profile_id, schema_name, object_name) = row.map_err(db_error)?;
-            let scope = match scope.as_str() {
-                "personal" => FavoriteScope::Personal,
-                "project" => FavoriteScope::Project,
-                _ => return Err("저장된 즐겨찾기 범위를 확인할 수 없습니다.".into()),
-            };
-            let target = match kind.as_str() {
-                "sqlite" => FavoriteTarget::Sqlite { profile_id },
-                "sqlite_object" => FavoriteTarget::SqliteObject {
-                    profile_id,
-                    object_name,
-                },
-                "postgres" => FavoriteTarget::Postgres { profile_id },
-                "postgres_object" => FavoriteTarget::PostgresObject {
-                    profile_id,
-                    schema_name,
-                    object_name,
-                },
-                "ssh" => FavoriteTarget::Ssh { profile_id },
-                "mysql" => FavoriteTarget::Mysql { profile_id },
-                "mysql_object" => FavoriteTarget::MysqlObject {
-                    profile_id,
-                    schema_name,
-                    object_name,
-                },
-                "redis" => FavoriteTarget::Redis { profile_id },
-                "mongodb" => FavoriteTarget::Mongodb { profile_id },
-                "mongodb_object" => FavoriteTarget::MongodbObject {
-                    profile_id,
-                    schema_name,
-                    object_name,
-                },
-                "sql_server" => FavoriteTarget::SqlServer { profile_id },
-                "oracle" => FavoriteTarget::Oracle { profile_id },
-                "snowflake" => FavoriteTarget::Snowflake { profile_id },
-                "sql_server_object" | "oracle_object" | "snowflake_object" => {
-                    FavoriteTarget::NativeRelationalObject {
-                        engine: match kind.as_str() {
-                            "sql_server_object" => NativeRelationalEngine::SqlServer,
-                            "oracle_object" => NativeRelationalEngine::Oracle,
-                            _ => NativeRelationalEngine::Snowflake,
-                        },
+        let mut favorites = rows
+            .map(|row| {
+                let (scope, kind, profile_id, schema_name, object_name) = row.map_err(db_error)?;
+                let scope = FavoriteScope::parse(&scope)?;
+                let target = match kind.as_str() {
+                    "sqlite" => FavoriteTarget::Sqlite { profile_id },
+                    "sqlite_object" => FavoriteTarget::SqliteObject {
+                        profile_id,
+                        object_name,
+                    },
+                    "postgres" => FavoriteTarget::Postgres { profile_id },
+                    "postgres_object" => FavoriteTarget::PostgresObject {
                         profile_id,
                         schema_name,
                         object_name,
+                    },
+                    "ssh" => FavoriteTarget::Ssh { profile_id },
+                    "mysql" => FavoriteTarget::Mysql { profile_id },
+                    "mysql_object" => FavoriteTarget::MysqlObject {
+                        profile_id,
+                        schema_name,
+                        object_name,
+                    },
+                    "redis" => FavoriteTarget::Redis { profile_id },
+                    "mongodb" => FavoriteTarget::Mongodb { profile_id },
+                    "mongodb_object" => FavoriteTarget::MongodbObject {
+                        profile_id,
+                        schema_name,
+                        object_name,
+                    },
+                    "sql_server" => FavoriteTarget::SqlServer { profile_id },
+                    "oracle" => FavoriteTarget::Oracle { profile_id },
+                    "snowflake" => FavoriteTarget::Snowflake { profile_id },
+                    "sql_server_object" | "oracle_object" | "snowflake_object" => {
+                        FavoriteTarget::NativeRelationalObject {
+                            engine: match kind.as_str() {
+                                "sql_server_object" => NativeRelationalEngine::SqlServer,
+                                "oracle_object" => NativeRelationalEngine::Oracle,
+                                _ => NativeRelationalEngine::Snowflake,
+                            },
+                            profile_id,
+                            schema_name,
+                            object_name,
+                        }
                     }
-                }
-                "database_folder" => FavoriteTarget::DatabaseFolder {
-                    folder_id: profile_id,
-                },
-                "sql_template" => FavoriteTarget::SqlTemplate {
-                    template_id: profile_id,
-                },
-                _ => return Err("저장된 즐겨찾기 대상을 확인할 수 없습니다.".into()),
-            };
-            Ok(WorkspaceFavorite { scope, target })
-        })
-        .collect()
+                    "database_folder" => FavoriteTarget::DatabaseFolder {
+                        folder_id: profile_id,
+                    },
+                    "sql_template" => FavoriteTarget::SqlTemplate {
+                        template_id: profile_id,
+                    },
+                    _ => return Err("저장된 즐겨찾기 대상을 확인할 수 없습니다.".into()),
+                };
+                Ok(WorkspaceFavorite {
+                    scope,
+                    target,
+                    detail: None,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        tasks::append(&tx, project_id, &mut favorites)?;
+        Ok(favorites)
     }
 
     pub fn set_workspace_favorite(
@@ -433,6 +462,12 @@ impl Store {
         target: &FavoriteTarget,
         present: bool,
     ) -> Result<()> {
+        if matches!(
+            target,
+            FavoriteTarget::BackupPlan { .. } | FavoriteTarget::BackupBatchTemplate { .. }
+        ) {
+            return self.set_workspace_task_favorite(project_id, scope, target, present);
+        }
         let (kind, target_id, schema_name, object_name) = target.identity();
         let Some(reference) = target.reference() else {
             return self.set_sql_template_workspace_favorite(project_id, target_id, scope, present);

@@ -702,7 +702,6 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-batch-variable-result { padding: 0 18px 8px; }
 .backup-batch-delivery { margin: 8px 18px 0; }
 .backup-history-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.backup-template-items { max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
 .backup-history-entry { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .backup-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 12px; }
 .backup-history-row > div { flex: 1 1 180px; min-width: 0; }

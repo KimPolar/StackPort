@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import type { BackupPlanEngine } from "./backupPlanTarget";
 import type { FolderEngine } from "./DatabaseFolderDialog";
 import type { RelationalEngine } from "./catalogPalette";
 
@@ -8,15 +9,17 @@ export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "ê°
 export type PostgresFavorite = { kind: "postgres_object"; profile_id: string; schema_name: string; object_name: string };
 export type NetworkObjectFavorite = { profile_id: string; schema_name: string; object_name: string } &
   ({ kind: "mysql_object" | "mongodb_object" } | { kind: "native_relational_object"; engine: RelationalEngine });
+export type TaskFavoriteTarget = { kind: "backup_plan"; profile_id: string } | { kind: "backup_batch_template"; template_id: string };
+export type TaskFavoriteDetails = { name: string; engine: BackupPlanEngine | null; revision?: number };
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
-  | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string };
-type Favorite = { scope: FavoriteScope; target: FavoriteTarget };
+  | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string } | TaskFavoriteTarget;
+type Favorite = { scope: FavoriteScope; target: FavoriteTarget; detail?: TaskFavoriteDetails };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
   if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
-  if (target.kind === "sql_template") return JSON.stringify([target.kind, target.template_id]);
+  if ("template_id" in target) return JSON.stringify([target.kind, target.template_id]);
   return JSON.stringify([target.kind, target.profile_id, "schema_name" in target ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }
@@ -82,6 +85,7 @@ export function useWorkspaceFavorites(projectId: string, desktop: boolean, onTem
 }
 
 export type WorkspaceFavorites = ReturnType<typeof useWorkspaceFavorites>;
+export const WorkspaceFavoriteContext = createContext<{ projectId: string; scope: FavoriteScope; favorites: WorkspaceFavorites } | null>(null);
 
 export function useOpenNetworkFavorite<T>({ target, sessionId, onOpen, onError, onHandled }: {
   target: NetworkObjectFavorite | null; sessionId: string | undefined;
