@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Star, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
 import { sqlTemplateDialects as dialects, type SqlTemplateDialect, type SqlTemplateSummary as Summary } from "./sqlTemplateMetadata";
+import type { WorkspaceFavorites } from "./workspaceFavorites";
 const dialectOptions = Object.entries(dialects).map(([value, { label }]) => <option key={value} value={value}>{label}</option>);
 
 type Template = Summary & { sql: string };
@@ -15,7 +16,7 @@ const browse = { kind: "browse" } as const;
 
 function summaryOf({ sql: _sql, ...summary }: Template): Summary { return summary; }
 
-export function SqlTemplateLibrary({ projectId, projectName, source, selection, dialect, initialTemplateId, openTarget, onOpen, onClose }: {
+export function SqlTemplateLibrary({ projectId, projectName, source, selection, dialect, initialTemplateId, openTarget, workspaceFavorites, onChanged, onOpen, onClose }: {
   projectId: string;
   projectName: string;
   source: string;
@@ -23,6 +24,8 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
   dialect: SqlTemplateDialect;
   initialTemplateId?: string;
   openTarget: string | null;
+  workspaceFavorites: WorkspaceFavorites;
+  onChanged: () => void;
   onOpen: (template: { name: string; sql: string }) => void;
   onClose: () => void;
 }) {
@@ -34,7 +37,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
   const [search, setSearch] = useState("");
   const [folder, setFolder] = useState("all");
   const [dialectFilter, setDialectFilter] = useState("all");
-  const [favorites, setFavorites] = useState(false);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedId, setSelectedId] = useState(initialTemplateId ?? "");
   const [preview, setPreview] = useState<Template | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -44,11 +47,13 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
   const folders = new Map((catalog ?? []).map(item => [`folder:${sqliteNameKey(item.folder)}`, item.folder]));
   const activeFolder = folders.has(folder) ? folder : "all";
   const query = search.trim().toLocaleLowerCase();
-  const visible = (catalog ?? []).filter(item => (!favorites || item.favorite)
+  const personal = new Set(workspaceFavorites.items.flatMap(item => item.scope === "personal" && item.target.kind === "sql_template" ? [item.target.template_id] : []));
+  const pinned = (item: Summary) => item.favorite || personal.has(item.id);
+  const visible = (catalog ?? []).filter(item => (!favoritesOnly || pinned(item))
     && (activeFolder === "all" || activeFolder === `folder:${sqliteNameKey(item.folder)}`)
     && (dialectFilter === "all" || dialectFilter === item.dialect)
     && (!query || `${item.name} ${item.folder}`.toLocaleLowerCase().includes(query)))
-    .sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(pinned(b)) - Number(pinned(a)) || a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
   const missingTemplate = Boolean(initialTemplateId && selectedId === initialTemplateId && catalog && !catalog.some(item => item.id === initialTemplateId));
   const selected = visible.find(item => item.id === selectedId) ?? (missingTemplate ? undefined : visible[0]);
   const selectedKey = selected?.id;
@@ -103,7 +108,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
     generation.current++;
     setBusy(true);
     setError("");
-    try { await action(); }
+    try { await action(); onChanged(); }
     catch (reason) { setError(String(reason)); }
     finally {
       pending.current = false;
@@ -121,7 +126,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
       setSearch("");
       setFolder("all");
       setDialectFilter("all");
-      setFavorites(false);
+      setFavoritesOnly(false);
     }
     changeMode(browse);
   }
@@ -171,7 +176,7 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
             value={editing.input.sql} onChange={event => setMode({ ...editing, input: { ...editing.input, sql: event.target.value } })} />
         </div>
         <label><input type="checkbox" checked={editing.input.favorite}
-          onChange={event => setMode({ ...editing, input: { ...editing.input, favorite: event.target.checked } })} /> 즐겨찾기</label>
+          onChange={event => setMode({ ...editing, input: { ...editing.input, favorite: event.target.checked } })} /> 프로젝트 즐겨찾기</label>
       </fieldset>
       <p className="form-note">SQL 본문을 로컬 프로젝트에 저장합니다. {parameter
         ? <>실행할 때 입력할 값은 <code>{parameter}</code> 같은 매개변수로 작성하세요.</>
@@ -210,16 +215,18 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
             <option value="all">모든 방언</option>
             {dialectOptions}
           </select>
-          <label><input type="checkbox" checked={favorites} onChange={event => setFavorites(event.target.checked)} /> 즐겨찾기만</label>
+          <label><input type="checkbox" checked={favoritesOnly} onChange={event => setFavoritesOnly(event.target.checked)} /> 즐겨찾기만</label>
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
+        {workspaceFavorites.error && <p className="form-error" role="alert">{workspaceFavorites.error}</p>}
         {!catalog && !error && <p role="status" className="form-note">템플릿을 불러오는 중…</p>}
         {catalog && !visible.length && <p role="status" className="form-note">{catalog.length ? "조건에 맞는 템플릿이 없습니다." : "저장된 템플릿이 없습니다."}</p>}
         {!!visible.length && <div className="sql-template-browser">
           <ul className="sql-template-list" aria-label="템플릿 목록">{visible.map(item => <li key={item.id}>
             <button type="button" aria-pressed={item.id === selectedKey} disabled={busy} onClick={() => setSelectedId(item.id)}>
               <strong>{item.name}</strong>
-              {item.favorite && <Star size={13} fill="currentColor" aria-label="즐겨찾기" />}
+              {item.favorite && <Star size={13} fill="currentColor" aria-label="프로젝트 즐겨찾기" />}
+              {personal.has(item.id) && <Star size={13} aria-label="개인 즐겨찾기" />}
               <small>{item.folder ? `${item.folder} · ` : ""}{dialects[item.dialect].label}</small>
             </button>
           </li>)}</ul>
@@ -236,7 +243,10 @@ export function SqlTemplateLibrary({ projectId, projectName, source, selection, 
                 <div className="sql-template-controls">
                   <button type="button" className="primary small" disabled={busy || !openTarget} onClick={() => onOpen(current)}>새 탭에서 열기</button>
                   <button type="button" className="secondary small" disabled={busy} aria-pressed={current.favorite} onClick={() => void mutate(() =>
-                    save({ kind: "favorite", id: current.id, revision: current.revision, favorite: !current.favorite }))}>즐겨찾기</button>
+                    save({ kind: "favorite", id: current.id, revision: current.revision, favorite: !current.favorite }))}>프로젝트 즐겨찾기</button>
+                  <button type="button" className="secondary small" disabled={busy || workspaceFavorites.busy || !workspaceFavorites.ready}
+                    aria-pressed={personal.has(current.id)} onClick={() => void workspaceFavorites.change("personal",
+                      { kind: "sql_template", template_id: current.id }, !personal.has(current.id))}>개인 즐겨찾기</button>
                   <button type="button" className="secondary small" disabled={busy} onClick={() => changeMode({
                     kind: "edit", original: current, input: {
                       name: current.name, folder: current.folder, favorite: current.favorite, sql: current.sql, dialect: current.dialect,

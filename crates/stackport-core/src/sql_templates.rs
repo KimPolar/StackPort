@@ -1,4 +1,4 @@
-use super::{db_error, insert_audit, require_changed, valid_name, AuditRecord, Result, Store};
+use super::{db_error, insert_audit, require_changed, valid_name, AuditRecord, FavoriteScope, Result, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -18,6 +18,17 @@ pub(crate) const DIALECT_SCHEMA: &str = "ALTER TABLE sql_templates ADD COLUMN di
 const MAX_TEMPLATES: i64 = 128;
 const MAX_SQL_BYTES: usize = 256 * 1024;
 const STALE: &str = "템플릿이 변경되었거나 삭제되었습니다. 새로 고침 후 다시 시도하세요.";
+
+pub(crate) fn migrate_personal_favorite(db: &Connection) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sql_templates') WHERE name = 'personal_favorite')", [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if !exists {
+        db.execute_batch("ALTER TABLE sql_templates ADD COLUMN personal_favorite INTEGER NOT NULL DEFAULT 0
+            CHECK(personal_favorite IN (0, 1));").map_err(db_error)?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +203,32 @@ impl Store {
             .map_err(db_error)?;
         require_changed(changed, STALE)?;
         record(&tx, project_id, "sql_template.delete")?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub(crate) fn set_sql_template_workspace_favorite(&self, project_id: &str, id: &str, scope: FavoriteScope, present: bool) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        require_active_project(&tx, project_id)?;
+        let (column, revision) = match scope {
+            FavoriteScope::Personal => ("personal_favorite", ""),
+            FavoriteScope::Project => ("favorite", ", revision = revision + 1"),
+        };
+        let previous: Option<bool> = tx.query_row(
+            &format!("SELECT {column} FROM sql_templates WHERE project_id = ?1 AND id = ?2"),
+            params![project_id, id], |row| row.get(0),
+        ).optional().map_err(db_error)?;
+        match previous {
+            None if present => return Err(STALE.into()),
+            Some(value) if value != present => {
+                tx.execute(&format!("UPDATE sql_templates SET {column} = ?3{revision} WHERE project_id = ?1 AND id = ?2"),
+                    params![project_id, id, present]).map_err(db_error)?;
+                if scope == FavoriteScope::Project {
+                    record(&tx, project_id, "sql_template.favorite")?;
+                }
+            }
+            _ => {}
+        }
         tx.commit().map_err(db_error)
     }
 }

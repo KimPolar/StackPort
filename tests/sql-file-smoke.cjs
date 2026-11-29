@@ -48,6 +48,12 @@ async function main() {
     const saveDialog = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
 
     await dev.click();
+    if (process.env.STACKPORT_SQL_TEMPLATE_ONLY === '1') {
+      await verifySqlTemplates(page, editor, sqlTabs);
+      assert.deepEqual(errors, []);
+      console.log('Windows SQL template favorites passed (scopes, rename, explorer, palette, unpin and deletion).');
+      return;
+    }
     await verifySqlCompletion(page, editor, dev);
     await verifySqlDiagnostics(page, editor, dev);
     await verifySqlDefinition(page, editor, dev);
@@ -857,13 +863,30 @@ async function verifySqlTemplates(page, editor, sqlTabs) {
   await list.getByRole('button', { name: /상태 확인/ }).waitFor();
   await library.getByLabel('템플릿 폴더', { exact: true }).selectOption({ label: '보고서' });
   assert.equal(await list.getByRole('button', { name: /상태 확인/ }).count(), 0);
-  await library.getByRole('button', { name: '즐겨찾기', exact: true }).click();
+  await library.getByRole('button', { name: '프로젝트 즐겨찾기', exact: true }).click();
+  await library.getByRole('button', { name: '개인 즐겨찾기', exact: true }).click();
+  await library.getByRole('button', { name: '개인 즐겨찾기', exact: true, pressed: true }).waitFor();
   await library.getByLabel('즐겨찾기만', { exact: true }).check();
   await list.getByRole('button', { name: /매개변수 조회/ }).waitFor();
   await library.getByRole('button', { name: '템플릿 편집', exact: true }).click();
   await name.fill('보관한 조회');
   await save.click();
   await list.getByRole('button', { name: /보관한 조회/ }).waitFor();
+  await library.getByRole('button', { name: '닫기', exact: true }).click();
+
+  const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기', exact: true });
+  const scopes = explorer.getByRole('group', { name: '즐겨찾기 범위', exact: true });
+  const personal = scopes.getByRole('button', { name: '개인', exact: true });
+  const project = scopes.getByRole('button', { name: '프로젝트', exact: true });
+  const personalShortcut = explorer.getByRole('button', { name: '개인 즐겨찾기 보관한 조회 열기', exact: true });
+  const projectShortcut = explorer.getByRole('button', { name: '프로젝트 즐겨찾기 보관한 조회 열기', exact: true });
+  await personal.click();
+  await personalShortcut.waitFor();
+  assert.equal(await projectShortcut.count(), 0);
+  await project.click();
+  await projectShortcut.click();
+  await preview.waitFor();
+  assert.equal(await preview.textContent(), snippet);
   await library.getByRole('button', { name: '닫기', exact: true }).click();
 
   await page.getByRole('button', { name: '명령 팔레트', exact: true }).click();
@@ -879,7 +902,8 @@ async function verifySqlTemplates(page, editor, sqlTabs) {
   await library.getByRole('button', { name: '닫기', exact: true }).click();
   await page.getByRole('button', { name: '명령 팔레트', exact: true }).click();
   await command.fill('즐겨찾기 보고서 SQLite');
-  await palette.getByRole('option', { name: /보관한 조회.*보고서.*SQLite.*프로젝트 즐겨찾기/ }).waitFor();
+  await palette.getByRole('option', { name: /보관한 조회.*개인.*프로젝트.*보고서.*SQLite.*즐겨찾기/ }).waitFor();
+  assert.equal(await palette.getByRole('option', { name: /보관한 조회/ }).count(), 1);
   await command.press('Enter');
   await list.getByRole('button', { name: /보관한 조회/, pressed: true }).waitFor();
   assert.equal(await preview.textContent(), snippet);
@@ -897,7 +921,12 @@ async function verifySqlTemplates(page, editor, sqlTabs) {
   await page.getByRole('button', { name: '매개변수로 실행', exact: true }).click();
   await page.getByRole('cell', { name: '42', exact: true }).waitFor();
 
-  await open.click();
+  await explorer.getByRole('button', { name: '보관한 조회 프로젝트 즐겨찾기 해제', exact: true }).click();
+  await projectShortcut.waitFor({ state: 'detached' });
+  await personal.click();
+  await personalShortcut.click();
+  await library.getByRole('button', { name: '프로젝트 즐겨찾기', exact: true, pressed: false }).waitFor();
+  await library.getByRole('button', { name: '개인 즐겨찾기', exact: true, pressed: true }).waitFor();
   await library.getByLabel('템플릿 검색', { exact: true }).fill('보관한');
   await library.getByRole('button', { name: '템플릿 삭제', exact: true }).click();
   const confirm = page.getByRole('alertdialog', { name: 'SQL 템플릿', exact: true });
@@ -907,6 +936,7 @@ async function verifySqlTemplates(page, editor, sqlTabs) {
   await confirm.getByRole('button', { name: '템플릿 삭제 확인', exact: true }).click();
   await library.getByText('조건에 맞는 템플릿이 없습니다.', { exact: true }).waitFor();
   await library.getByRole('button', { name: '닫기', exact: true }).click();
+  await personalShortcut.waitFor({ state: 'detached' });
   assert.equal(await editor.inputValue(), snippet);
 }
 

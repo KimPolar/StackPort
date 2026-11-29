@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
-  Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
+  Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
   KeyRound, Pencil, Plus, RefreshCw, RotateCcw, Search, Star, Table2, TerminalSquare, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import type { DatabaseObject } from "./SqlSchemaDetails";
@@ -19,6 +19,7 @@ import { duplicateProfileAction } from "./profileActions";
 import { PostgresPager } from "./PostgresPager";
 import { useNativeRead, usePostgresRead } from "./usePostgresRead";
 import type { SshProfile } from "./ssh-profile-types";
+import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetadata";
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
 import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
@@ -41,6 +42,7 @@ type ExplorerProps = {
   onFavoriteScope: (scope: FavoriteScope) => void;
   onOpenNetworkObject: (target: NetworkObjectFavorite) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
+  sqlTemplates: { items: SqlTemplateSummary[]; open: (id: string) => void };
   onRevealExplorer: () => void;
   sqlite: {
     profiles: SqliteProfile[]; loadedId: string; active: boolean; objects: DatabaseObject[];
@@ -149,7 +151,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, commandPalette, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -262,6 +264,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   function favoriteEntry(target: FavoriteTarget) {
+    if (target.kind === "sql_template") {
+      const template = sqlTemplates.items.find(item => item.id === target.template_id);
+      return template && { name: template.name, detail: ["SQL 템플릿", template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
+        environment: undefined, Icon: FileCode2, open: () => sqlTemplates.open(template.id) };
+    }
     if (target.kind === "database_folder") {
       const folder = byFolderId.get(target.folder_id);
       return folder && { name: folder.name, detail: `연결 폴더 · ${paths.get(folder.id) ?? folder.name}`, environment: undefined,

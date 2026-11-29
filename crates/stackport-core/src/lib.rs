@@ -186,7 +186,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 57;
+const SCHEMA_VERSION: i64 = 58;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -488,6 +488,7 @@ impl Store {
                 tx.execute_batch(table_query_presets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(sql_parameter_sets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(sql_templates::DIALECT_SCHEMA).map_err(db_error)?;
+                sql_templates::migrate_personal_favorite(&tx)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
                 database_folders::migrate(&tx)?;
@@ -554,11 +555,14 @@ impl Store {
                 if current < 20 {
                     tx.execute_batch(sql_templates::DIALECT_SCHEMA).map_err(db_error)?;
                 }
+                sql_templates::migrate_personal_favorite(&tx)?;
                 tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
                 database_folders::migrate(&tx)?;
-                workspace_favorites::migrate(&tx)?;
+                if current < 57 {
+                    workspace_favorites::migrate(&tx)?;
+                }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {

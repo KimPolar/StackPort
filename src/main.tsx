@@ -198,9 +198,22 @@ function App() {
   const [resumeReadError, setResumeReadError] = useState(false);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [projectId, setProjectId] = useState("");
-  const templateCatalogArgs = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
-  const paletteTemplates = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs);
-  const favorites = useWorkspaceFavorites(projectId, desktop);
+  const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
+  const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
+  const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
+  const templateCatalog = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs, templateCatalogRevision, true);
+  useEffect(() => {
+    if (!templateCatalogArgs) return;
+    window.addEventListener("focus", refreshTemplateCatalog);
+    return () => window.removeEventListener("focus", refreshTemplateCatalog);
+  }, [templateCatalogArgs, refreshTemplateCatalog]);
+  const favorites = useWorkspaceFavorites(projectId, desktop, refreshTemplateCatalog);
+  const refreshFavorites = favorites.refresh;
+  useEffect(() => {
+    if (!paletteOpen) return;
+    refreshTemplateCatalog();
+    void refreshFavorites();
+  }, [paletteOpen, refreshTemplateCatalog, refreshFavorites]);
   const [favoriteScope, setFavoriteScope] = useState<FavoriteScope>("personal");
   const [postgresObjectRequest, setPostgresObjectRequest] = useState<PostgresFavorite | null>(null);
   const finishPostgresObject = useCallback((request: PostgresFavorite) =>
@@ -1543,9 +1556,9 @@ function App() {
       );
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
-      for (const template of paletteTemplates.data ?? []) commands.push({
-        id: `sql-template:${template.id}`, title: template.name, group: "SQL 템플릿",
-        detail: [template.folder, sqlTemplateDialects[template.dialect].label, template.favorite ? "프로젝트 즐겨찾기" : ""].filter(Boolean).join(" · "),
+      for (const template of templateCatalog.data ?? []) commands.push({
+        id: workspaceTargetCommandId({ kind: "sql_template", template_id: template.id }), title: template.name, group: "SQL 템플릿",
+        detail: [template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
         keywords: "저장 쿼리 saved query template", Icon: FileCode2, run: () => openSqlTemplates(template.id),
       });
     }
@@ -2160,7 +2173,8 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
-          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog: paletteTemplates,
+          sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
@@ -2330,6 +2344,7 @@ function App() {
       <SqlTemplateLibrary key={project.id} projectId={project.id} projectName={project.name}
         source={templateLibrary.source} selection={templateLibrary.selection} dialect={templateLibrary.dialect}
         initialTemplateId={templateLibrary.initialTemplateId}
+        workspaceFavorites={favorites} onChanged={() => { refreshTemplateCatalog(); void favorites.refresh(); }}
         openTarget={templateTarget?.profileName ?? null} onOpen={openSqlTemplate} onClose={() => setTemplateLibrary(null)} />
     </React.Suspense>}
     {historyTarget && sqlHistoryProfile === historyTarget.profileId && <React.Suspense fallback={null}>

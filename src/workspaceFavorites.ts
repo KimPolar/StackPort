@@ -10,12 +10,13 @@ export type NetworkObjectFavorite = { profile_id: string; schema_name: string; o
   ({ kind: "mysql_object" | "mongodb_object" } | { kind: "native_relational_object"; engine: RelationalEngine });
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
-  | { kind: "database_folder"; folder_id: string };
+  | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string };
 type Favorite = { scope: FavoriteScope; target: FavoriteTarget };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
   if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
+  if (target.kind === "sql_template") return JSON.stringify([target.kind, target.template_id]);
   return JSON.stringify([target.kind, target.profile_id, "schema_name" in target ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }
@@ -24,7 +25,7 @@ export function workspaceTargetCommandId(target: FavoriteTarget) {
   return `target:${favoriteKey(target)}`;
 }
 
-export function useWorkspaceFavorites(projectId: string, desktop: boolean) {
+export function useWorkspaceFavorites(projectId: string, desktop: boolean, onTemplateChanged: () => void) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<{ projectId: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,6 +63,7 @@ export function useWorkspaceFavorites(projectId: string, desktop: boolean) {
     setError(null);
     try {
       await invoke("set_workspace_favorite", { projectId, scope, target, present, sessionId });
+      if (target.kind === "sql_template" && scope === "project") onTemplateChanged();
       await refresh();
     } catch (reason) {
       if (active.current === projectId) setError({ projectId, message: String(reason) });

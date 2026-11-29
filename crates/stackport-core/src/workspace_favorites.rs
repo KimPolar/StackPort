@@ -177,6 +177,9 @@ pub enum FavoriteTarget {
     DatabaseFolder {
         folder_id: String,
     },
+    SqlTemplate {
+        template_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -248,11 +251,12 @@ impl FavoriteTarget {
                 object_name,
             } => (engine.favorite_kind(), profile_id, schema_name, object_name),
             Self::DatabaseFolder { folder_id } => ("database_folder", folder_id, "", ""),
+            Self::SqlTemplate { template_id } => ("sql_template", template_id, "", ""),
         }
     }
 
-    fn reference(&self) -> FavoriteReference {
-        match self {
+    fn reference(&self) -> Option<FavoriteReference> {
+        Some(match self {
             Self::Sqlite { .. } | Self::SqliteObject { .. } => FavoriteReference::Sqlite,
             Self::Postgres { .. } | Self::PostgresObject { .. } => FavoriteReference::Postgres,
             Self::Ssh { .. } => FavoriteReference::Ssh,
@@ -265,12 +269,12 @@ impl FavoriteTarget {
             | Self::Snowflake { .. }
             | Self::NativeRelationalObject { .. } => FavoriteReference::Native,
             Self::DatabaseFolder { .. } => FavoriteReference::Folder,
-        }
+            Self::SqlTemplate { .. } => return None,
+        })
     }
 
-    fn verify(&self, db: &Connection, project: &str) -> Result<()> {
+    fn verify(&self, db: &Connection, project: &str, reference: FavoriteReference) -> Result<()> {
         let (kind, target_id, _, _) = self.identity();
-        let reference = self.reference();
         let sql = match reference {
             FavoriteReference::Sqlite => {
                 "SELECT path FROM profiles WHERE id = ?1 AND project_id = ?2"
@@ -339,8 +343,15 @@ impl Store {
         active_project(&tx, project_id)?;
         let mut statement = tx
             .prepare(
-                "SELECT scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id), schema_name, object_name
-             FROM workspace_favorites WHERE project_id = ?1 ORDER BY rowid",
+                "SELECT scope, kind, target_id, schema_name, object_name FROM (
+                    SELECT scope, kind, COALESCE(sqlite_id, postgres_id, ssh_id, mysql_id, redis_id, native_id, folder_id) AS target_id,
+                        schema_name, object_name, 0 AS source, rowid AS position
+                    FROM workspace_favorites WHERE project_id = ?1
+                    UNION ALL
+                    SELECT 'personal', 'sql_template', id, '', '', 1, rowid FROM sql_templates WHERE project_id = ?1 AND personal_favorite = 1
+                    UNION ALL
+                    SELECT 'project', 'sql_template', id, '', '', 2, rowid FROM sql_templates WHERE project_id = ?1 AND favorite = 1
+                 ) ORDER BY source, position",
             )
             .map_err(db_error)?;
         let rows = statement
@@ -405,6 +416,9 @@ impl Store {
                 "database_folder" => FavoriteTarget::DatabaseFolder {
                     folder_id: profile_id,
                 },
+                "sql_template" => FavoriteTarget::SqlTemplate {
+                    template_id: profile_id,
+                },
                 _ => return Err("저장된 즐겨찾기 대상을 확인할 수 없습니다.".into()),
             };
             Ok(WorkspaceFavorite { scope, target })
@@ -420,6 +434,9 @@ impl Store {
         present: bool,
     ) -> Result<()> {
         let (kind, target_id, schema_name, object_name) = target.identity();
+        let Some(reference) = target.reference() else {
+            return self.set_sql_template_workspace_favorite(project_id, target_id, scope, present);
+        };
         if [schema_name, object_name]
             .iter()
             .any(|name| name.len() > 16 * 1024 || name.contains('\0'))
@@ -438,7 +455,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         active_project(&tx, project_id)?;
-        let column = target.reference().column();
+        let column = reference.column();
         let selected = format!(
             "project_id = ?1 AND scope = ?2 AND kind = ?3
             AND {column} = ?4 AND schema_name = ?5 AND object_name = ?6"
@@ -454,7 +471,7 @@ impl Store {
                 )
                 .map_err(db_error)?;
             if !exists {
-                target.verify(&tx, project_id)?;
+                target.verify(&tx, project_id, reference)?;
                 tx.execute(
                     &format!("INSERT INTO workspace_favorites(project_id, scope, kind, {column}, schema_name, object_name)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),

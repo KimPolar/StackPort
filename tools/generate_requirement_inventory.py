@@ -33,7 +33,7 @@ PARTIAL = {
     "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP·PostgreSQL 주소와 SQLite 파일 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
-    "SP-UI-009": "명세 9종 DB 및 SSH 연결, 관계형 엔진의 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더를 개인 또는 프로젝트 범위로 고정, 검색·재연결·재시작 복원과 복제된 연결·폴더로 재매핑",
+    "SP-UI-009": "명세 9종 DB 및 SSH 연결, 관계형 엔진의 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더와 SQL 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 프로젝트 복제 시 프로젝트 즐겨찾기 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·SQLite 연결·도구 배치·분할 크기·탐색기 상태 복원, 저장된 SSH 정의 다시 표시",
     "SP-UI-014": "쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
@@ -148,7 +148,7 @@ PARTIAL = {
     "SP-SQ-014": "SQLite EXPLAIN QUERY PLAN과 PostgreSQL·MySQL·MariaDB의 예상 계획 및 실제 분석을 텍스트·단계 트리로 표시",
     "SP-SQ-015": "SQLite 스캔·조건 검색·임시 B-Tree, PostgreSQL·MySQL·MariaDB 스캔·조인·정렬·인덱스와 엔진별 비용·예상/실제 행 및 긴 리프 표시, PostgreSQL 행 오차 표시",
     "SP-SQ-016": "SQLite 조회·스캔·정렬·인덱스·가상 머신 지표와 비교, PostgreSQL 실행 계획·시간·버퍼와 pg_stat_statements 누적 실행·블록 통계",
-    "SP-SQ-017": "관계형 엔진의 프로젝트별 템플릿·폴더·방언·즐겨찾기·검색과 선택 SQL 저장, 엔진별 매개변수 구문 안내, 연결별 최근 SQL과 새 탭 열기",
+    "SP-SQ-017": "관계형 엔진의 프로젝트별 템플릿·폴더·방언·개인 및 프로젝트 즐겨찾기·검색과 선택 SQL 저장, 엔진별 매개변수 구문 안내, 탐색기와 명령 팔레트에서 미리보기 및 새 탭 열기, 연결별 최근 SQL",
     "SP-SQ-018": "7개 관계형 엔진에서 1 MiB 이하 UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 SQL 파일 열기·저장 및 BOM·LF/CRLF 유지, SQLite·PostgreSQL·MySQL·MariaDB 대용량 UTF-8 실행과 SQL Server 다중 인코딩 GO 배치 실행",
     "SP-SQ-022": "쓰기 가능한 관계형 SQL 편집기에서 선택한 실행 범위의 조건 없는 DML·DDL·대량 작업·동적 실행 식별, 줄 번호·반복·연결·환경 표시와 운영 확인. SQLite·PostgreSQL·MySQL 계열 읽기 전용 실행 보호",
     "SP-SQ-023": "관계형 SQL 편집기의 연결별 메모리 실행 기록, 현재 문장·배치 범위, 상태·시간·제공된 행 수, 가린 미리보기와 연결별 원문 보관 선택·삭제",
@@ -505,6 +505,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/WorkspaceExplorer.tsx; src/PostgresWorkspace.tsx; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs; tests/database-folders-smoke.cjs"
                     evidence += "; src/ObjectFavoriteButton.tsx; tests/network-object-favorite.cjs; tests/mysql-smoke.cjs; tests/mongo-smoke.cjs"
                     evidence += "; src/RelationalWorkspace.tsx; tests/snowflake-editor-smoke.cjs; crates/stackport-core/src/snowflake/api/tests.rs"
+                    evidence += "; src/SqlTemplateLibrary.tsx; crates/stackport-core/tests/sql_templates.rs; tests/sql-file-smoke.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"
