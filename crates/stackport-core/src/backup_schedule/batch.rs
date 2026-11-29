@@ -1,0 +1,439 @@
+use super::{automation::list_plans, backup_lock, request_backup_cancellation, unix_now};
+use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const MAX_STEPS: usize = 32;
+const PAGE_SIZE: usize = 40;
+const ABANDONED: &str = "배치 실행 프로세스가 종료되었습니다. 작업 결과를 확인하세요.";
+const STOPPED: &str = "배치 중단 요청으로 시작하지 않았습니다.";
+
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS backup_batches (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('running','succeeded','partial_success','failed','cancelled','interrupted')),
+        cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS backup_active_batches ON backup_batches(workspace_path) WHERE status='running';
+    CREATE TABLE IF NOT EXISTS backup_batch_items (
+        batch_id TEXT NOT NULL REFERENCES backup_batches(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        profile_id TEXT NOT NULL,
+        plan_revision INTEGER NOT NULL,
+        project_name TEXT NOT NULL,
+        profile_name TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','succeeded','failed','cancelled','interrupted','timed_out','skipped','rejected')),
+        run_id TEXT,
+        started_at INTEGER,
+        finished_at INTEGER,
+        message TEXT,
+        PRIMARY KEY (batch_id, position),
+        UNIQUE (batch_id, profile_id)
+    );";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupBatchInput {
+    name: String,
+    items: Vec<BackupBatchPlan>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupBatchPlan {
+    profile_id: String,
+    revision: i64,
+}
+
+#[derive(Serialize)]
+pub struct BackupBatch {
+    #[serde(flatten)]
+    pub summary: BackupBatchSummary,
+    items: Vec<BackupBatchItem>,
+}
+
+#[derive(Serialize)]
+pub struct BackupBatchSummary {
+    id: String,
+    name: String,
+    pub status: String,
+    cancel_requested: bool,
+    started_at: i64,
+    finished_at: Option<i64>,
+    item_count: u32,
+    succeeded_count: u32,
+}
+
+#[derive(Serialize)]
+struct BackupBatchItem {
+    position: u32,
+    profile_id: String,
+    plan_revision: i64,
+    project_name: String,
+    profile_name: String,
+    engine: String,
+    environment: String,
+    status: String,
+    run_id: Option<String>,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct BackupBatchPage {
+    entries: Vec<BackupBatchSummary>,
+    next_before: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BatchStep<'a> {
+    id: &'a str,
+    position: usize,
+}
+
+impl BatchStep<'_> {
+    pub(super) fn require_pending(self, db: &Connection, workspace: &str) -> Result<()> {
+        let pending = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM backup_batch_items i JOIN backup_batches b ON b.id=i.batch_id
+              WHERE b.id=?1 AND b.workspace_path=?2 AND b.status='running' AND NOT b.cancel_requested AND i.position=?3 AND i.status='pending')",
+            params![self.id, workspace, self.position], |row| row.get::<_, bool>(0),
+        ).map_err(db_error)?;
+        if !pending {
+            return Err("이 배치 항목은 시작할 수 없습니다.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn started(self, db: &Connection, run_id: &str, at: i64) -> Result<()> {
+        crate::require_changed(db.execute(
+            "UPDATE backup_batch_items SET status='running', run_id=?3, started_at=?4 WHERE batch_id=?1 AND position=?2 AND status='pending'",
+            params![self.id, self.position, run_id, at],
+        ).map_err(db_error)?, "배치 항목의 시작을 기록하지 못했습니다.")
+    }
+
+    pub(super) fn finished(
+        self,
+        db: &Connection,
+        status: &str,
+        at: i64,
+        message: Option<&str>,
+    ) -> Result<()> {
+        crate::require_changed(db.execute(
+            "UPDATE backup_batch_items SET status=?3, finished_at=?4, message=?5 WHERE batch_id=?1 AND position=?2 AND status='running'",
+            params![self.id, self.position, status, at, message],
+        ).map_err(db_error)?, "배치 항목의 결과를 기록하지 못했습니다.")
+    }
+
+    fn rejected(self, db: &Connection, message: &str) -> Result<()> {
+        db.execute(
+            "UPDATE backup_batch_items SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'rejected' END,
+                finished_at=?3, message=?4 WHERE batch_id=?1 AND position=?2 AND status IN ('pending','running')",
+            params![self.id, self.position, unix_now()?, message],
+        ).map_err(db_error)?;
+        Ok(())
+    }
+}
+
+impl Store {
+    pub fn run_backup_batch(
+        &self,
+        input: BackupBatchInput,
+        confirmation: &str,
+        tunnels: Option<&SshTunnelManager>,
+        started: impl FnOnce(&str),
+    ) -> Result<BackupBatch> {
+        let name = valid_name(&input.name)?;
+        if !(2..=MAX_STEPS).contains(&input.items.len()) {
+            return Err(format!(
+                "배치에 서로 다른 백업 계획 2~{MAX_STEPS}개를 선택하세요."
+            ));
+        }
+        let workspace = self.backup_workspace_path()?;
+        let id = Uuid::new_v4().to_string();
+        let lock = batch_lock_path(&workspace, &id);
+        let lease = BatchLease {
+            file: backup_lock(&lock, false)?,
+            path: lock,
+        };
+        if lease.file.is_none() {
+            return Err("배치 실행 잠금을 얻지 못했습니다.".into());
+        }
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mut plans = list_plans(&tx, &workspace, None)?
+            .into_iter()
+            .map(|plan| (plan.profile_id.clone(), plan))
+            .collect::<HashMap<_, _>>();
+        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at) VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![id, workspace, name, unix_now()?]).map_err(db_error)?;
+        for (position, item) in input.items.iter().enumerate() {
+            let plan = plans
+                .remove(&item.profile_id)
+                .ok_or("서로 다른 활성 백업 계획을 선택하세요.")?;
+            if plan.requires_review || plan.revision != item.revision {
+                return Err(format!(
+                    "{}의 백업 계획을 다시 검토하세요.",
+                    plan.profile_name
+                ));
+            }
+            if plan.environment == "PROD" && confirmation != "PROD" {
+                return Err("운영 환경을 포함한 배치를 실행하려면 PROD를 입력하세요.".into());
+            }
+            if plan.requires_desktop_tunnel && tunnels.is_none() {
+                return Err(
+                    "열린 SSH 터널이 필요한 백업 계획은 데스크톱 앱에서 실행하세요.".into(),
+                );
+            }
+            tx.execute(
+                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment],
+            ).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        started(&id);
+        for (position, item) in input.items.iter().enumerate() {
+            let stopped = db
+                .query_row(
+                    "SELECT cancel_requested FROM backup_batches WHERE id=?1",
+                    [&id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(db_error)?;
+            if stopped {
+                break;
+            }
+            let step = BatchStep { id: &id, position };
+            if let Err(error) = self.run_automation_backup(
+                &item.profile_id,
+                item.revision,
+                confirmation,
+                None,
+                Some(step),
+                tunnels,
+            ) {
+                step.rejected(&db, &error)?;
+            }
+        }
+        finish_batch(&db, &id, false)?;
+        read_batch(&db, &workspace, &id)
+    }
+
+    pub fn list_backup_batches(&self, before: Option<i64>) -> Result<BackupBatchPage> {
+        if before.is_some_and(|rowid| rowid <= 0) {
+            return Err("유효하지 않은 배치 페이지입니다.".into());
+        }
+        let workspace = self.backup_workspace_path()?;
+        self.recover_backup_batches(&workspace)?;
+        let db = self.connect()?;
+        let mut query = db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS}, b.rowid FROM backup_batches b
+                WHERE b.workspace_path=?1 AND (?2 IS NULL OR b.rowid<?2) ORDER BY b.rowid DESC LIMIT ?3"
+        )).map_err(db_error)?;
+        let rows = query
+            .query_map(params![workspace, before, PAGE_SIZE + 1], |row| {
+                Ok((row.get(8)?, summary(row)?))
+            })
+            .map_err(db_error)?;
+        let mut records = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        let next_before = if records.len() > PAGE_SIZE {
+            records.pop();
+            records.last().map(|(position, _)| *position)
+        } else {
+            None
+        };
+        Ok(BackupBatchPage {
+            entries: records.into_iter().map(|(_, record)| record).collect(),
+            next_before,
+        })
+    }
+
+    pub fn backup_batch_status(&self, id: &str) -> Result<BackupBatch> {
+        let workspace = self.backup_workspace_path()?;
+        self.recover_backup_batches(&workspace)?;
+        read_batch(&self.connect()?, &workspace, id)
+    }
+
+    pub fn cancel_backup_batch(&self, id: &str) -> Result<bool> {
+        let workspace = self.backup_workspace_path()?;
+        self.recover_backup_batches(&workspace)?;
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let changed = tx.execute(
+            "UPDATE backup_batches SET cancel_requested=1 WHERE id=?1 AND workspace_path=?2 AND status='running' AND NOT cancel_requested",
+            params![id, workspace],
+        ).map_err(db_error)?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3 WHERE batch_id=?1 AND status='pending'",
+            params![id, unix_now()?, STOPPED]).map_err(db_error)?;
+        let running = tx.query_row(
+            "SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'",
+            [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        ).optional().map_err(db_error)?;
+        if let Some((profile, run)) = running {
+            request_backup_cancellation(&tx, &workspace, &profile, &run)?;
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(true)
+    }
+
+    fn recover_backup_batches(&self, workspace: &str) -> Result<()> {
+        let mut db = self.connect()?;
+        let active: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM backup_batches WHERE workspace_path=?1 AND status='running')",
+            [workspace], |row| row.get(0)).map_err(db_error)?;
+        if !active {
+            return Ok(());
+        }
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let ids = {
+            let mut query = tx
+                .prepare(
+                    "SELECT id FROM backup_batches WHERE workspace_path=?1 AND status='running'",
+                )
+                .map_err(db_error)?;
+            let rows = query
+                .query_map([workspace], |row| row.get::<_, String>(0))
+                .map_err(db_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_error)?
+        };
+        let mut leases = Vec::new();
+        for id in ids {
+            if Uuid::parse_str(&id)
+                .ok()
+                .is_none_or(|parsed| parsed.to_string() != id)
+            {
+                return Err("배치 실행 ID가 유효하지 않습니다.".into());
+            }
+            let path = batch_lock_path(workspace, &id);
+            let file = match OpenOptions::new().read(true).write(true).open(&path) {
+                Ok(file) => match file.try_lock() {
+                    Ok(()) => Some(file),
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Error(_)) => {
+                        return Err("배치 실행 잠금을 확인하지 못했습니다.".into())
+                    }
+                },
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(_) => return Err("배치 실행 잠금을 열 수 없습니다.".into()),
+            };
+            let interrupted = tx.execute("UPDATE backup_batch_items SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'skipped' END,
+                finished_at=?2, message=?3 WHERE batch_id=?1 AND status IN ('pending','running')",
+                params![id, unix_now()?, ABANDONED]).map_err(db_error)?;
+            finish_batch(&tx, &id, interrupted != 0)?;
+            leases.push(BatchLease { file, path });
+        }
+        tx.commit().map_err(db_error)?;
+        if !leases.is_empty() {
+            self.recover_automation_backup_runs()?;
+        }
+        Ok(())
+    }
+}
+
+struct BatchLease {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Drop for BatchLease {
+    fn drop(&mut self) {
+        // A lease without a file never acquired the lock or observed an absent file.
+        if let Some(file) = self.file.take() {
+            drop(file);
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn batch_lock_path(workspace: &str, id: &str) -> PathBuf {
+    let mut path = Path::new(workspace).as_os_str().to_owned();
+    path.push(format!(".backup-batch-{id}.lock"));
+    path.into()
+}
+
+fn finish_batch(db: &Connection, id: &str, orphan: bool) -> Result<()> {
+    db.execute(
+        "UPDATE backup_batches SET finished_at=?2, status=CASE
+          WHEN NOT EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status<>'succeeded') THEN 'succeeded'
+          WHEN EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status='succeeded') THEN 'partial_success'
+          WHEN ?3 OR EXISTS(SELECT 1 FROM backup_batch_items WHERE batch_id=?1 AND status='interrupted') THEN 'interrupted'
+          WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END WHERE id=?1 AND status='running'",
+        params![id, unix_now()?, orphan],
+    ).map_err(db_error)?;
+    Ok(())
+}
+
+const SUMMARY_COLUMNS: &str =
+    "b.id, b.name, b.status, b.cancel_requested, b.started_at, b.finished_at,
+    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id),
+    (SELECT count(*) FROM backup_batch_items i WHERE i.batch_id=b.id AND i.status='succeeded')";
+
+fn summary(row: &Row<'_>) -> rusqlite::Result<BackupBatchSummary> {
+    Ok(BackupBatchSummary {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        status: row.get(2)?,
+        cancel_requested: row.get(3)?,
+        started_at: row.get(4)?,
+        finished_at: row.get(5)?,
+        item_count: row.get(6)?,
+        succeeded_count: row.get(7)?,
+    })
+}
+
+fn read_batch(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
+    let tx = db.unchecked_transaction().map_err(db_error)?;
+    let summary = tx.query_row(&format!("SELECT {SUMMARY_COLUMNS} FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"),
+        params![id, workspace], summary).optional().map_err(db_error)?.ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
+    let items = {
+        let mut query = tx.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
+            status, run_id, started_at, finished_at, message FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
+        let rows = query
+            .query_map([id], |row| {
+                Ok(BackupBatchItem {
+                    position: row.get(0)?,
+                    profile_id: row.get(1)?,
+                    plan_revision: row.get(2)?,
+                    project_name: row.get(3)?,
+                    profile_name: row.get(4)?,
+                    engine: row.get(5)?,
+                    environment: row.get(6)?,
+                    status: row.get(7)?,
+                    run_id: row.get(8)?,
+                    started_at: row.get(9)?,
+                    finished_at: row.get(10)?,
+                    message: row.get(11)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?
+    };
+    tx.commit().map_err(db_error)?;
+    Ok(BackupBatch { summary, items })
+}

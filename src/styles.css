@@ -687,6 +687,15 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-history-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 12px; }
 .backup-history-filters .field { flex: 1 1 130px; min-width: 0; margin: 0; }
 .backup-history-filters .secondary { min-height: 38px; }
+.backup-batch-view { display: grid; gap: 12px; }
+.backup-batch-toolbar, .backup-batch-result-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.backup-batch-result-heading { justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--divider); }
+.backup-batch-form { display: grid; gap: 12px; padding: 15px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.backup-batch-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.backup-batch-plans { max-height: 300px; overflow-y: auto; list-style: none; padding: 0; margin: 8px 0 0; border: 1px solid var(--border); border-radius: 6px; }
+.backup-batch-plans li + li { border-top: 1px solid var(--divider); }
+.backup-batch-plans label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px; padding: 8px 10px; }
+.backup-batch-plans label :is(strong, .form-note) { display: block; overflow-wrap: anywhere; }
 .backup-history-entry { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .backup-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 12px; }
 .backup-history-row > div { flex: 1 1 180px; min-width: 0; }

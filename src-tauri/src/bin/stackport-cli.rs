@@ -4,10 +4,19 @@ mod backup_http;
 use serde::Serialize;
 use stackport::data_location::DataLocation;
 use stackport_core::{
-    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken},
+    backup_schedule::{
+        BackupBatchInput, BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken,
+    },
     Result, Store,
 };
-use std::{env, io, io::Write, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    fs::File,
+    io,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 const USAGE: &str = "StackPort CLI\n\
     사용법: stackport-cli [--data-dir 폴더 | --portable] backup <명령>\n\
@@ -18,6 +27,10 @@ const USAGE: &str = "StackPort CLI\n\
                                              실행 이력 조회\n\
       status RUN_ID                           개별 실행 상태 조회\n\
       cancel PROFILE_ID RUN_ID               실행 중단 요청\n\
+      batch run --file FILE [--confirm PROD]  여러 백업 계획을 순서대로 실행\n\
+      batch list [--before ROWID]             배치 실행 기록 조회\n\
+      batch status BATCH_ID                   항목별 입력과 결과 조회\n\
+      batch cancel BATCH_ID                   배치 중단 요청\n\
       serve --port PORT                      승인된 로컬 HTTP 백업 API 시작\n\
       token issue PROJECT_ID --scopes read,start,cancel --expires-in SECONDS\n\
                                              프로젝트 토큰 발급\n\
@@ -52,6 +65,13 @@ enum Command {
     },
     Tokens,
     Revoke(String),
+    RunBatch {
+        file: PathBuf,
+        production: bool,
+    },
+    ListBatches(Option<i64>),
+    BatchStatus(String),
+    CancelBatch(String),
 }
 
 #[derive(Serialize)]
@@ -138,6 +158,22 @@ fn parse(args: &[&str]) -> Result<Command> {
             profile_id: (*profile_id).into(),
             run_id: (*run_id).into(),
         }),
+        ["backup", "batch", "run", "--file", file] => Ok(Command::RunBatch {
+            file: (*file).into(),
+            production: false,
+        }),
+        ["backup", "batch", "run", "--file", file, "--confirm", "PROD"] => Ok(Command::RunBatch {
+            file: (*file).into(),
+            production: true,
+        }),
+        ["backup", "batch", "list"] => Ok(Command::ListBatches(None)),
+        ["backup", "batch", "list", "--before", rowid] => Ok(Command::ListBatches(Some(
+            rowid
+                .parse()
+                .map_err(|_| "--before는 배치 기록 번호입니다.")?,
+        ))),
+        ["backup", "batch", "status", id] => Ok(Command::BatchStatus((*id).into())),
+        ["backup", "batch", "cancel", id] => Ok(Command::CancelBatch((*id).into())),
         ["backup", "serve", "--port", port] => Ok(Command::Serve(
             port.parse()
                 .map_err(|_| "--port는 0~65535 사이의 정수입니다.")?,
@@ -241,8 +277,41 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             json(&serde_json::json!({ "id": id, "revoked": revoked }))?;
             return Ok(if revoked { 0 } else { 1 });
         }
+        Command::RunBatch { file, production } => {
+            let input = read_batch_input(&file)?;
+            let run = store.run_backup_batch(
+                input,
+                if production { "PROD" } else { "" },
+                None,
+                |_| {},
+            )?;
+            json(&run)?;
+            return Ok(u8::from(run.summary.status != "succeeded"));
+        }
+        Command::ListBatches(before) => json(&store.list_backup_batches(before)?)?,
+        Command::BatchStatus(id) => json(&store.backup_batch_status(&id)?)?,
+        Command::CancelBatch(id) => {
+            let requested = store.cancel_backup_batch(&id)?;
+            json(&serde_json::json!({ "batch_id": id, "requested": requested }))?;
+            return Ok(if requested { 0 } else { 3 });
+        }
     }
     Ok(0)
+}
+
+fn read_batch_input(path: &Path) -> Result<BackupBatchInput> {
+    const LIMIT: usize = 32 * 1024;
+    let file =
+        File::open(path).map_err(|error| format!("배치 입력 파일을 열 수 없습니다. {error}"))?;
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("배치 입력 파일을 읽을 수 없습니다. {error}"))?;
+    if bytes.len() > LIMIT {
+        return Err("배치 JSON 입력은 32KiB 이하여야 합니다.".into());
+    }
+    let input = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    serde_json::from_slice(input).map_err(|error| format!("배치 JSON 입력을 확인하세요. {error}"))
 }
 
 fn json(value: &impl Serialize) -> Result<()> {

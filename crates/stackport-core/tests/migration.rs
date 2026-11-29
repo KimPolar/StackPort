@@ -3,7 +3,26 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 40;
+const CURRENT_WORKSPACE_VERSION: i64 = 41;
+
+#[test]
+fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("기존 프로젝트").unwrap();
+    let token = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
+    drop(db);
+
+    let migrated = Store::open_existing(&path).unwrap();
+    assert!(migrated.authenticate_backup_token(token.credential()).unwrap().is_some());
+    let batch_page = serde_json::to_value(migrated.list_backup_batches(None).unwrap()).unwrap();
+    assert!(batch_page["entries"].as_array().unwrap().is_empty());
+    let migrated = Connection::open(&path).unwrap();
+    assert_eq!(migrated.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+}
 
 #[test]
 fn v39_workspace_gains_project_tokens_bound_to_the_original_location() {

@@ -4,23 +4,23 @@ use super::{
     request_backup_cancellation, run_from_row, unix_now, ApiAdmission, BackupGrant, BackupRun,
     BackupScope, ManualBackup, PlanEngine, RUN_COLUMNS, RUN_TABLES,
 };
-use crate::{db_error, mongo, oracle, sql_server, Result, Store};
+use crate::{db_error, mongo, oracle, sql_server, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use std::path::Path;
 
 #[derive(Serialize)]
 pub struct AutomationBackupPlan {
-    profile_id: String,
-    revision: i64,
+    pub(super) profile_id: String,
+    pub(super) revision: i64,
     project_id: String,
-    project_name: String,
-    profile_name: String,
-    engine: &'static str,
-    environment: String,
+    pub(super) project_name: String,
+    pub(super) profile_name: String,
+    pub(super) engine: &'static str,
+    pub(super) environment: String,
     next_at: Option<i64>,
-    requires_review: bool,
-    requires_desktop_tunnel: bool,
+    pub(super) requires_review: bool,
+    pub(super) requires_desktop_tunnel: bool,
 }
 
 #[derive(Serialize)]
@@ -147,7 +147,7 @@ pub(super) fn api_plan_in_project(
     .map_err(db_error)
 }
 
-fn list_plans(
+pub(super) fn list_plans(
     db: &Connection,
     workspace: &str,
     project: Option<&str>,
@@ -236,7 +236,7 @@ impl Store {
         revision: i64,
         confirmation: &str,
     ) -> Result<BackupRun> {
-        self.run_automation_backup(profile_id, revision, confirmation, None)
+        self.run_automation_backup(profile_id, revision, confirmation, None, None, None)
     }
 
     pub fn run_approved_automation_backup_plan(
@@ -256,15 +256,19 @@ impl Store {
                 confirmation,
                 accepted,
             }),
+            None,
+            None,
         )
     }
 
-    fn run_automation_backup(
+    pub(super) fn run_automation_backup(
         &self,
         profile_id: &str,
         revision: i64,
         confirmation: &str,
         api: Option<ApiAdmission<'_>>,
+        batch: Option<super::batch::BatchStep<'_>>,
+        tunnels: Option<&SshTunnelManager>,
     ) -> Result<BackupRun> {
         let db = self.connect()?;
         if let Some(api) = api {
@@ -281,7 +285,7 @@ impl Store {
                 "백업 계획의 설정이 변경되었습니다. 계획을 검토하고 다시 시도하세요.".into(),
             );
         }
-        if plan.tunnel.is_some() {
+        if plan.tunnel.is_some() && tunnels.is_none() {
             return Err(
                 "이 PostgreSQL 계획은 데스크톱에서 열린 SSH 터널이 필요합니다. 앱에서 실행하세요."
                     .into(),
@@ -329,8 +333,9 @@ impl Store {
                 revision,
                 source_revision: source_revision.map(|saved| (engine, saved)),
                 api,
+                batch,
             },
-            None,
+            tunnels,
         )
     }
 }

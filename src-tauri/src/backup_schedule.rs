@@ -1,7 +1,7 @@
 use stackport_core::{
     backup_artifact::{RemovalPreview, RemovalResult},
     backup_schedule::{
-        BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
+        AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
         MAX_CONCURRENT_BACKUPS,
     },
@@ -11,7 +11,7 @@ use std::{
     sync::mpsc::{self, RecvTimeoutError, Sender},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
 pub(crate) struct Scheduler(Vec<Sender<()>>);
 
@@ -49,6 +49,38 @@ impl Scheduler {
 pub(crate) async fn list_backup_history(store: State<'_, Store>, filter: BackupHistoryFilter, before: Option<BackupHistoryCursor>) -> Result<BackupHistoryPage, String> {
     let store = store.inner().clone();
     super::worker(move || store.list_backup_history(filter, before)).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_batch_backup_plans(store: State<'_, Store>) -> Result<Vec<AutomationBackupPlan>, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.list_automation_backup_plans()).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_backup_batches(store: State<'_, Store>, before: Option<i64>) -> Result<BackupBatchPage, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.list_backup_batches(before)).await
+}
+
+#[tauri::command]
+pub(crate) async fn backup_batch_status(store: State<'_, Store>, id: String) -> Result<BackupBatch, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.backup_batch_status(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn run_backup_batch(app: AppHandle, store: State<'_, Store>, input: BackupBatchInput, confirmation: String, progress: Channel<String>) -> Result<BackupBatch, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.run_backup_batch(input, &confirmation, Some(app.state::<SshTunnelManager>().inner()), |id| {
+        let _ = progress.send(id.to_owned());
+    })).await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_backup_batch(store: State<'_, Store>, id: String) -> Result<bool, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.cancel_backup_batch(&id)).await
 }
 
 #[tauri::command]

@@ -1,6 +1,7 @@
 //! Workspace scheduler for verified database backups.
 mod automation;
 mod automation_auth;
+mod batch;
 mod calendar;
 mod execution;
 mod file_name;
@@ -9,6 +10,7 @@ mod validation;
 
 pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
+pub use batch::{BackupBatch, BackupBatchInput, BackupBatchPage};
 pub use calendar::{preview_backup_calendar, BackupCalendar, CalendarOccurrence};
 pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, preview_mysql_backup_file_name, preview_oracle_backup_file_name, preview_redis_backup_file_name, preview_sql_server_backup_file_name};
 pub(crate) use execution::{RunControl, Stop};
@@ -57,6 +59,7 @@ struct ManualBackup<'a> {
     revision: i64,
     source_revision: Option<(PlanEngine, i64)>,
     api: Option<ApiAdmission<'a>>,
+    batch: Option<batch::BatchStep<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +183,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(SCHEMA).map_err(db_error)?;
     db.execute_batch(backup_artifact::SCHEMA).map_err(db_error)?;
     db.execute_batch(automation_auth::SCHEMA).map_err(db_error)?;
+    db.execute_batch(batch::SCHEMA).map_err(db_error)?;
     let has_column = |table, column| db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
         params![table, column], |row| row.get::<_, bool>(0),
@@ -882,7 +886,7 @@ impl Store {
     }
 
     fn run_backup_plan(&self, profile_id: &str, revision: i64, source_revision: Option<(PlanEngine, i64)>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
-        self.run_manual_backup(ManualBackup { profile_id, revision, source_revision, api: None }, tunnels)
+        self.run_manual_backup(ManualBackup { profile_id, revision, source_revision, api: None, batch: None }, tunnels)
     }
 
     fn run_manual_backup(&self, manual: ManualBackup<'_>, tunnels: Option<&SshTunnelManager>) -> Result<BackupRun> {
@@ -969,6 +973,10 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
+        let batch_step = manual.and_then(|manual| manual.batch);
+        if let Some(step) = batch_step {
+            step.require_pending(&tx, &workspace)?;
+        }
         if let Some(manual) = manual {
             if let Some(api) = manual.api {
                 api.grant.require(&tx, &workspace, BackupScope::Start)?;
@@ -1100,6 +1108,9 @@ impl Store {
             params![id, profile_id, workspace, trigger_kind, now, path, retry_attempt.unwrap_or(1), worker_slot, trigger.at],
         ).map_err(db_error)?;
         let api = manual.and_then(|manual| manual.api);
+        if let Some(step) = batch_step {
+            step.started(&tx, &id, now)?;
+        }
         if let Some(api) = api {
             automation_auth::run_audit(&tx, "backup.api.run.start", api.grant, &profile_id, &id, "started")?;
         }
@@ -1222,6 +1233,9 @@ impl Store {
                 "백업 도중 연결이 삭제되었습니다. 생성된 파일이 있으면 백업 폴더에서 확인하세요."
                     .into(),
             );
+        }
+        if let Some(step) = batch_step {
+            step.finished(&tx, status, finished_at, message.as_deref())?;
         }
         tx.commit().map_err(db_error)?;
         Ok(Some(BackupRun {
@@ -2397,7 +2411,7 @@ mod tests {
         let plan = state.plan.unwrap();
         assert_eq!(plan.retry_at, None);
         assert_eq!(plan.next_at, Some(holiday + 86_400));
-        let manual = ManualBackup { profile_id: &f.profile_id, revision: saved.revision, source_revision: None, api: None };
+        let manual = ManualBackup { profile_id: &f.profile_id, revision: saved.revision, source_revision: None, api: None, batch: None };
         let run = f.store.process_backup(Some(manual), holiday + 120, None)
             .unwrap().unwrap();
         assert_eq!(run.trigger_kind, "manual");

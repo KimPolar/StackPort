@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
+import { BackupBatchView } from "./BackupBatchView";
 import {
   BackupPlanDialog, backupRunStatus, backupRunTrigger, formatBackupSize, formatBackupTime, type BackupRun,
 } from "./BackupPlanDialog";
@@ -42,9 +43,11 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const [target, setTarget] = useState<PlanTarget | null>(null);
+  const [showBatch, setShowBatch] = useState(false);
   const cursor = cursors[cursors.length - 1];
 
   useEffect(() => {
+    if (showBatch) return;
     let live = true;
     let pending = false;
     async function load() {
@@ -76,7 +79,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
     void load();
     const timer = cursor === null ? window.setInterval(() => void load(), 3000) : undefined;
     return () => { live = false; window.clearInterval(timer); };
-  }, [project, status, trigger, cursor, refresh]);
+  }, [project, status, trigger, cursor, refresh, showBatch]);
 
   async function openPlan(entry: HistoryEntry) {
     if (opening || entry.archived) return;
@@ -136,6 +139,8 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
     }
   }
 
+  if (showBatch) return <BackupBatchView onBack={() => setShowBatch(false)} onFileBusy={onFileBusy} />;
+
   return <section aria-label="백업 실행 기록">
     <div className="backup-history-filters">
       <label className="field">프로젝트<select value={project} disabled={projects.length === 0}
@@ -153,6 +158,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels }: Ba
       </select></label>
       <button type="button" className="secondary" disabled={loading}
         onClick={() => { setCursors([null]); setRefresh(value => value + 1); }}><RefreshCw size={14} aria-hidden /> 새로고침</button>
+      <button type="button" className="secondary" onClick={() => setShowBatch(true)}>백업 배치</button>
     </div>
     {(error || openError) && <p className="form-error" role="alert">{openError || error}</p>}
     <div className="audit-card" aria-busy={loading}>

@@ -1,0 +1,91 @@
+/* Run against an isolated Windows StackPort instance with WebView2 CDP enabled. */
+const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
+const { DatabaseSync } = require('node:sqlite');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.env.STACKPORT_TEST_ROOT;
+const data = process.env.STACKPORT_DATA_DIR;
+if (!root || !data || !path.resolve(data).startsWith(path.resolve(root) + path.sep)) {
+  throw new Error('Use an isolated data directory under STACKPORT_TEST_ROOT.');
+}
+
+async function main() {
+  const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+  const sources = [];
+  try {
+    const page = browser.contexts()[0].pages()[0];
+    await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+    const define = async (name, environment) => {
+      const project = await command('create_project', { name: `${name} 프로젝트` });
+      const file = path.join(root, `${name}.sqlite`);
+      const db = new DatabaseSync(file);
+      sources.push(db);
+      db.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('배치 검증');");
+      const profile = await command('create_sqlite_profile', { projectId: project.id, name, path: file, environment });
+      const folder = fs.mkdtempSync(path.join(root, 'snapshot-'));
+      await command('save_sqlite_backup_plan', {
+        profileId: profile.id,
+        input: { directory: folder, prefix: 'batch-gui', retention_days: 7, timeout_seconds: 60 },
+      });
+      return { db, folder };
+    };
+    const first = await define('운영 백업', 'PROD');
+    const second = await define('개발 백업', 'DEV');
+    await page.getByRole('button', { name: '작업 기록', exact: true }).click();
+    await page.getByRole('button', { name: '백업 실행', exact: true }).click();
+    await page.getByRole('button', { name: '백업 배치', exact: true }).click();
+    const view = page.getByRole('region', { name: '백업 배치', exact: true });
+    const form = view.getByRole('form', { name: '새 백업 배치' });
+    const result = view.getByRole('region', { name: '배치 항목 결과' });
+    const prepare = async name => {
+      await view.getByRole('button', { name: '새 배치', exact: true }).click();
+      await form.getByLabel('배치 이름').fill(name);
+      await form.getByRole('checkbox', { name: /^운영 백업/ }).check();
+      await form.getByRole('checkbox', { name: /^개발 백업/ }).check();
+      const submit = form.getByRole('button', { name: '배치 실행', exact: true });
+      assert.equal(await submit.isDisabled(), true);
+      await form.getByLabel('운영 환경 확인').fill('PROD');
+      return submit;
+    };
+    await (await prepare('두 계획 확인')).click();
+    await result.getByText('두 계획 확인', { exact: true }).waitFor();
+    await result.getByText('성공', { exact: true }).waitFor();
+    const completed = result.getByRole('listitem');
+    assert.equal(await completed.count(), 2);
+    await completed.nth(0).getByText('운영 백업', { exact: true }).waitFor();
+    await completed.nth(1).getByText('개발 백업', { exact: true }).waitFor();
+    for (const { folder } of [first, second]) {
+      const [file] = fs.readdirSync(folder);
+      const copy = new DatabaseSync(path.join(folder, file), { readOnly: true });
+      try { assert.equal(copy.prepare('SELECT value FROM fixture').get().value, '배치 검증'); }
+      finally { copy.close(); }
+    }
+
+    const submit = await prepare('대기 항목 중단 확인');
+    first.db.exec('BEGIN EXCLUSIVE;');
+    try {
+      await submit.click();
+      await result.getByText('대기 항목 중단 확인', { exact: true }).waitFor();
+      await result.getByRole('listitem').nth(0).getByText('실행 중', { exact: true }).waitFor();
+      await result.getByRole('button', { name: '배치 중단', exact: true }).click();
+      await result.getByRole('button', { name: '중단 처리 중…', exact: true })
+        .or(result.getByText('중단됨', { exact: true })).waitFor();
+    } finally { first.db.exec('ROLLBACK;'); }
+    await result.getByText('중단됨', { exact: true }).waitFor();
+    await result.getByRole('listitem').nth(1).getByText('건너뜀', { exact: true }).waitFor();
+    assert.equal(fs.readdirSync(first.folder).length, 1);
+    assert.equal(fs.readdirSync(second.folder).length, 1);
+    assert.deepEqual(errors, []);
+    console.log('Desktop backup batch recorded both selected plans, displayed live status and skipped the pending plan on cancellation.');
+  } finally {
+    for (const source of sources) source.close();
+    await browser.close();
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });
