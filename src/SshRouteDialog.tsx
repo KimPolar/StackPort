@@ -102,7 +102,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
       const result = await invoke<RouteResponse<Session>>(command, {
         profile: target, confirmation, ...authenticationArguments(credentials),
         hops: hops.map(hop => ({ profile: hop.profile, ...authenticationArguments(hop.credentials) })),
-        ...(tool === "terminal" ? { rows: 24, cols: 80 } : {}),
+        ...(tool === "terminal" ? { rows: 24, cols: 80, withFiles } : {}),
         ...(tunnel ? { tunnel, scopeConfirmed } : {}),
       });
       if (result.status === "open") onOpened(result.session, hops.map(hop => hop.profile), tool === "terminal" && withFiles);

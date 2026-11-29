@@ -898,11 +898,12 @@ async fn open_saved_native_ssh_terminal(
     password_choice: Option<SshPasswordChoice>,
     rows: u16,
     cols: u16,
+    with_files: Option<bool>,
 ) -> Result<SshConnectionResult<TerminalInfo>, String> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
-    let session = terminals.open_native_ssh(Arc::clone(&ssh), destination, rows, cols).await?;
+    let session = terminals.open_native_ssh(Arc::clone(&ssh), destination, rows, cols, with_files.unwrap_or_default()).await?;
     Ok(finish_saved_ssh(store, ssh, session, save).await)
 }
 
@@ -916,8 +917,11 @@ async fn open_direct_native_ssh_terminal(
     authentication: SshCredentials,
     rows: u16,
     cols: u16,
+    with_files: Option<bool>,
 ) -> Result<TerminalInfo, String> {
-    terminals.open_direct_native_ssh(Arc::clone(ssh.inner()), &host, port, &username, authentication, rows, cols).await
+    terminals.open_direct_native_ssh(
+        Arc::clone(ssh.inner()), &host, port, &username, authentication, rows, cols, with_files.unwrap_or_default(),
+    ).await
 }
 
 #[tauri::command]
@@ -1004,12 +1008,15 @@ async fn open_routed_ssh_terminal(
     hops: Vec<SshRouteInput>,
     rows: u16,
     cols: u16,
+    with_files: Option<bool>,
 ) -> Result<SshRouteResult<SshConnectionResult<TerminalInfo>>, String> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let target = SshRouteInput { profile, authentication, password_choice };
     let route = prepare_ssh_route(&store, &ssh, target, hops, confirmation, false).await?;
-    let opened = terminals.open_routed_ssh(Arc::clone(&ssh), route.destination, route.hops, rows, cols).await?;
+    let opened = terminals.open_routed_ssh(
+        Arc::clone(&ssh), route.destination, route.hops, rows, cols, with_files.unwrap_or_default(),
+    ).await?;
     Ok(finish_ssh_route(store, ssh, opened, route.saves).await)
 }
 

@@ -3,6 +3,7 @@ use super::{
     TerminalManager, TerminalState, CHUNK_SIZE, OUTPUT_CHUNKS,
 };
 use crate::{
+    sftp::prepare_session_channel,
     ssh,
     ssh_transport::{self, SshAddress, SshRoute},
     Result, SftpManager, SftpOpenError, SftpOpened, SshCredentials, SshManager, SshProfile, SshRouteHop, SshRouteResult,
@@ -11,7 +12,8 @@ use portable_pty::PtySize;
 use russh::{client::Msg, Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use std::time::Duration;
 use tokio::{
-    sync::{mpsc as async_mpsc, oneshot, watch, Semaphore},
+    sync::{mpsc as async_mpsc, oneshot, watch, Mutex as AsyncMutex, Semaphore},
+    task::JoinHandle,
     time::timeout,
 };
 use uuid::Uuid;
@@ -25,6 +27,85 @@ pub(super) struct RemoteControl {
     stop: oneshot::Sender<()>,
     route: Arc<SshRoute>,
     profile: Option<SshProfile>,
+    files: Arc<AsyncMutex<RemoteFiles>>,
+}
+
+struct SftpReconnect {
+    manager: Arc<SshManager>,
+    host: String,
+    port: u16,
+    username: String,
+    credentials: SshCredentials,
+}
+
+impl SftpReconnect {
+    fn new(manager: &Arc<SshManager>, address: &SshAddress<'_>, credentials: &SshCredentials) -> Self {
+        Self {
+            manager: Arc::clone(manager),
+            host: address.host.into(),
+            port: address.port,
+            username: address.username.into(),
+            credentials: credentials.clone(),
+        }
+    }
+
+    async fn prepare(self, shell: Arc<SshRoute>) -> std::result::Result<InitialFiles, SftpOpenError> {
+        let rejection = match prepare_session_channel(&shell).await {
+            Ok(channel) => return Ok(InitialFiles { channel, separate: None }),
+            Err(error) if error.channel_rejected() => error,
+            Err(error) => return Err(error),
+        };
+        let address = SshAddress { host: &self.host, port: self.port, username: &self.username };
+        let route = shell
+            .reconnect_destination(self.manager, address, self.credentials)
+            .await
+            .map_err(|error| rejection.with_reconnect_error(error))?;
+        match prepare_session_channel(&route).await {
+            Ok(channel) => Ok(InitialFiles { channel, separate: Some(Arc::new(route)) }),
+            Err(error) => {
+                route.close().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+struct InitialFiles {
+    channel: Channel<Msg>,
+    separate: Option<Arc<SshRoute>>,
+}
+
+#[derive(Default)]
+struct RemoteFiles {
+    initial: Option<JoinHandle<std::result::Result<InitialFiles, SftpOpenError>>>,
+    separate: Option<Arc<SshRoute>>,
+    closed: bool,
+}
+
+impl RemoteFiles {
+    async fn take_initial_channel(&mut self) -> std::result::Result<Option<Channel<Msg>>, SftpOpenError> {
+        if self.closed {
+            return Err("SSH 터미널이 닫혔습니다.".into());
+        }
+        let Some(initial) = &mut self.initial else { return Ok(None); };
+        let result = initial.await;
+        self.initial = None;
+        let InitialFiles { channel, separate } = result.map_err(|_| "SSH 터미널이 닫혔습니다.")??;
+        self.separate = separate;
+        Ok(Some(channel))
+    }
+
+    async fn close(&mut self) {
+        self.closed = true;
+        if let Some(initial) = self.initial.take() {
+            if let Ok(Ok(ready)) = initial.await {
+                self.separate = ready.separate;
+            }
+        }
+        if let Some(route) = self.separate.take() {
+            route.close().await;
+        }
+    }
 }
 
 impl RemoteControl {
@@ -58,13 +139,15 @@ impl TerminalManager {
         destination: SshRouteHop,
         rows: u16,
         cols: u16,
+        with_files: bool,
     ) -> Result<TerminalInfo> {
         let size = terminal_size(rows, cols)?;
         let profile = destination.profile;
         let address = (&profile).into();
         let target = terminal_target(&address);
+        let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &destination.authentication));
         let route = ssh_transport::connect_pinned(manager, address, destination.authentication).await?;
-        self.start_remote(Some(profile), target, route, size).await
+        self.start_remote(Some(profile), target, route, size, reconnect).await
     }
 
     pub async fn open_direct_native_ssh(
@@ -76,25 +159,39 @@ impl TerminalManager {
         authentication: SshCredentials,
         rows: u16,
         cols: u16,
+        with_files: bool,
     ) -> Result<TerminalInfo> {
         let size = terminal_size(rows, cols)?;
         let host = ssh::normalize_host(host)?;
         let username = ssh::normalize_username(username)?;
         let address = SshAddress { host: &host, port, username: &username };
         let target = terminal_target(&address);
+        let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &authentication));
         let route = ssh_transport::connect_pinned(manager, address, authentication).await?;
-        self.start_remote(None, target, route, size).await
+        self.start_remote(None, target, route, size, reconnect).await
     }
 
     pub async fn open_sftp(&self, files: &SftpManager, id: &str) -> std::result::Result<SftpOpened, SftpOpenError> {
-        let (profile, route) = {
+        let (profile, shell, file_state) = {
             let sessions = self.sessions.lock().map_err(|_| "터미널 상태를 사용할 수 없습니다.")?;
             let session = sessions.get(id).ok_or("SSH 터미널이 닫혔습니다.")?;
             let remote = session.remote.lock().map_err(|_| "터미널 상태를 사용할 수 없습니다.")?;
             let remote = remote.as_ref().ok_or("이 터미널에서 공유 SFTP 연결을 열 수 없습니다.")?;
-            (remote.profile.clone(), Arc::clone(&remote.route))
+            (remote.profile.clone(), Arc::clone(&remote.route), Arc::clone(&remote.files))
         };
-        files.open_on_terminal(profile, route).await
+        let (channel, route, separate) = {
+            let mut file_state = file_state.lock().await;
+            let mut channel = file_state.take_initial_channel().await?;
+            if file_state.separate.as_ref().is_some_and(|route| route.is_closed()) {
+                file_state.separate = None;
+                channel = None;
+            }
+            match &file_state.separate {
+                Some(route) => (channel, Arc::clone(route), true),
+                None => (channel, shell, false),
+            }
+        };
+        files.open_on_terminal(profile, route, channel, separate).await
     }
 
     pub async fn open_routed_ssh(
@@ -104,9 +201,13 @@ impl TerminalManager {
         hops: Vec<SshRouteHop>,
         rows: u16,
         cols: u16,
+        with_files: bool,
     ) -> Result<SshRouteResult<TerminalInfo>> {
         let size = terminal_size(rows, cols)?;
         let profile = destination.profile;
+        let address = (&profile).into();
+        let target = terminal_target(&address);
+        let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &destination.authentication));
         let route = match ssh_transport::connect_route(
             manager,
             &profile,
@@ -121,12 +222,18 @@ impl TerminalManager {
                 return Ok(SshRouteResult::TrustRequired { stage, host })
             }
         };
-        let target = terminal_target(&(&profile).into());
-        let session = self.start_remote(Some(profile), target, route, size).await?;
+        let session = self.start_remote(Some(profile), target, route, size, reconnect).await?;
         Ok(SshRouteResult::Open { session })
     }
 
-    async fn start_remote(&self, profile: Option<SshProfile>, target: String, route: SshRoute, size: PtySize) -> Result<TerminalInfo> {
+    async fn start_remote(
+        &self,
+        profile: Option<SshProfile>,
+        target: String,
+        route: SshRoute,
+        size: PtySize,
+        reconnect: Option<SftpReconnect>,
+    ) -> Result<TerminalInfo> {
         let channel = match timeout(SETUP_TIMEOUT, open_shell(&route, size)).await {
             Ok(Ok(channel)) => channel,
             result => {
@@ -146,22 +253,26 @@ impl TerminalManager {
         let state = Arc::new(TerminalState::default());
         let route = Arc::new(route);
         let id = Uuid::new_v4().to_string();
-        let session = Arc::new(Session {
-            closing: Arc::new(AtomicBool::new(false)),
-            state: Arc::clone(&state),
-            receiver: Mutex::new(Some(receiver)),
-            writer: Mutex::new(None),
-            master: Mutex::new(None),
-            job: Mutex::new(None),
-            known_hosts: Mutex::new(None),
-            remote: Mutex::new(Some(RemoteControl {
-                input, size, stop, route: Arc::clone(&route), profile: profile.clone(),
-            })),
-        });
-        self.sessions
-            .lock()
-            .map_err(|_| "터미널 상태를 사용할 수 없습니다.")?
-            .insert(id.clone(), session);
+        let (files, cancel_initial) = {
+            let mut sessions = self.sessions.lock().map_err(|_| "터미널 상태를 사용할 수 없습니다.")?;
+            let initial = reconnect.map(|reconnect| tokio::spawn(reconnect.prepare(Arc::clone(&route))));
+            let cancel_initial = initial.as_ref().map(JoinHandle::abort_handle);
+            let files = Arc::new(AsyncMutex::new(RemoteFiles { initial, ..RemoteFiles::default() }));
+            let session = Arc::new(Session {
+                closing: Arc::new(AtomicBool::new(false)),
+                state: Arc::clone(&state),
+                receiver: Mutex::new(Some(receiver)),
+                writer: Mutex::new(None),
+                master: Mutex::new(None),
+                job: Mutex::new(None),
+                known_hosts: Mutex::new(None),
+                remote: Mutex::new(Some(RemoteControl {
+                    input, size, stop, route: Arc::clone(&route), profile: profile.clone(), files: Arc::clone(&files),
+                })),
+            });
+            sessions.insert(id.clone(), session);
+            (files, cancel_initial)
+        };
         tokio::spawn(async move {
             let (reader, writer) = channel.split();
             let exit = tokio::select! {
@@ -173,6 +284,10 @@ impl TerminalManager {
             if let Ok(mut stored) = state.exit.lock() {
                 *stored = exit;
             }
+            if let Some(cancel) = cancel_initial {
+                cancel.abort();
+            }
+            files.lock().await.close().await;
             route.close().await;
         });
         Ok(TerminalInfo {

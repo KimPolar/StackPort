@@ -345,6 +345,10 @@ async function startHost(host, identity, port = 0, terminal = false) {
       }
       if (context.method === 'password') {
         stats.passwords++;
+        if (stats.rejectNextPassword) {
+          stats.rejectNextPassword = false;
+          return context.reject(['password', 'publickey']);
+        }
         if (context.password === password) return context.accept();
       }
       if (context.method === 'publickey' && context.key.data.equals(identity.getPublicSSH())) {
@@ -360,10 +364,16 @@ async function startHost(host, identity, port = 0, terminal = false) {
     client.on('ready', () => client.on('session', (accept, reject) => {
       if (stats.singleSession && openedSession) {
         stats.channelRejections = (stats.channelRejections ?? 0) + 1;
+        if (stats.rejectReconnect) {
+          stats.rejectReconnect = false;
+          stats.rejectNextPassword = true;
+        }
+        stats.onChannelRejection?.();
         return reject();
       }
       openedSession = true;
       const session = accept();
+      session.once('close', () => { openedSession = false; });
       session.on('pty', (acceptPty, rejectPty, size) => {
         stats.ptys.push(size);
         if (stats.rejectPty) rejectPty();
@@ -449,7 +459,7 @@ async function startJump(host, jumpPassword, next) {
     });
     client.on('ready', () => client.on('tcpip', (accept, reject, info) => {
       if (stats.denied || info.destIP !== next.host || info.destPort !== next.port) return reject();
-      const socket = net.connect(next.port, '127.0.0.1');
+      const socket = net.connect(stats.forwardPort ?? next.port, '127.0.0.1');
       socket.once('error', reject);
       socket.once('connect', () => {
         socket.off('error', reject);
@@ -574,7 +584,7 @@ async function verifyRoutedSftp(page, command, identity) {
     await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
     await page.getByRole('button', { name: '경유 서버 사용', exact: true }).waitFor();
     await verifyHopsClosed(first, second);
-    await verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault);
+    await verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity);
   } finally {
     await Promise.all([
       first.close(), second.close(), target.close(),
@@ -590,7 +600,7 @@ async function verifyHopsClosed(first, second) {
   assert.equal(first.clients.size + second.clients.size, 0, 'All SSH hop connections closed');
 }
 
-async function verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault) {
+async function verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity) {
   const authentication = { kind: 'password', password };
   const hops = [firstProfile, secondProfile].map(profile => ({ profile, authentication }));
   await assert.rejects(command('open_routed_ssh_terminal', { profile, authentication, hops, confirmation: '', rows: 24, cols: 80 }), /경유 2.*PROD/);
@@ -677,28 +687,42 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   await verifyHopsClosed(first, second);
 
   target.stats.singleSession = true;
-  await page.getByRole('button', { name: '최근 닫은 탭', exact: true }).click();
-  await page.getByRole('dialog', { name: '터미널 탭 관리', exact: true }).getByRole('button', { name: `${reopenedName} 다시 열기`, exact: true }).click();
-  await fillCredentials();
-  await open.click();
-  await workspace.getByRole('alert').getByText(/SFTP용 SSH 채널을 거부/).waitFor();
-  await workspace.getByRole('button', { name: '별도 SFTP 연결' }).click();
-  const separate = page.getByRole('dialog', { name: 'SSH 경유로 SFTP 연결', exact: true });
-  await separate.getByText(/첫 경유 서버 ·/).waitFor();
-  await separate.getByText(/둘째 경유 서버 ·/).waitFor();
-  assert.equal(await separate.getByRole('combobox', { name: /경유 \d+ 서버/ }).count(), 0);
-  const separateSecret = stage => separate.getByRole('group', { name: stage, exact: true }).getByLabel('SSH 암호', { exact: true });
-  await separateSecret('경유 1').fill('fixture-first');
-  await separateSecret('경유 2').fill('fixture-second');
-  await separateSecret('대상 · 경유 대상').fill(password);
-  await separate.getByLabel('운영 환경 확인').fill('PROD');
-  await separate.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+  async function reopenWithFiles(name) {
+    await page.getByRole('button', { name: '최근 닫은 탭', exact: true }).click();
+    await page.getByRole('dialog', { name: '터미널 탭 관리', exact: true }).getByRole('button', { name: `${name} 다시 열기`, exact: true }).click();
+    await fillCredentials();
+    await open.click();
+    await rows.getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+    return page.getByRole('tab', { selected: true }).getAttribute('aria-label');
+  }
+  const beforeFallback = [first.stats.attempts, second.stats.attempts, target.stats.passwords];
+  const linkedName = await reopenWithFiles(reopenedName);
   await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
   await workspace.getByText('대시보드.txt', { exact: true }).waitFor();
-  await rows.getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+  assert.deepEqual([first.stats.attempts, second.stats.attempts, target.stats.passwords],
+    [beforeFallback[0] + 1, beforeFallback[1] + 1, beforeFallback[2] + 2]);
   assert.equal(target.stats.channelRejections, 1);
   await closeTab();
   await verifyHopsClosed(first, second);
+  assert.equal(target.clients.size, 0);
+
+  const replacement = await startHost(makeHost(), identity);
+  const logins = target.stats.passwords;
+  try {
+    target.stats.onChannelRejection = () => { second.stats.forwardPort = replacement.port; };
+    await reopenWithFiles(linkedName);
+    await workspace.getByRole('alert').getByText(/별도 SFTP 연결에 실패했습니다.*호스트 키 검증/).waitFor();
+    await workspace.getByRole('button', { name: '별도 SFTP 연결', exact: true }).waitFor();
+    assert.equal(target.stats.passwords, logins + 1);
+    assert.equal(replacement.stats.passwords, 0, 'A replacement host key must be rejected before password authentication.');
+    assert.equal(replacement.stats.subsystem, 0);
+    await closeTab();
+    await verifyHopsClosed(first, second);
+  } finally {
+    delete target.stats.onChannelRejection;
+    delete second.stats.forwardPort;
+    await replacement.close();
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
@@ -737,7 +761,7 @@ async function main() {
     if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
       await verifyRoutedSftp(page, command, identity);
       assert.deepEqual(errors, []);
-      console.log('Two SSH jumps, per-host verification, shared and separate SFTP, routed PTY input/output, resizing, exit and disconnect passed.');
+      console.log('Two SSH jumps, per-host verification, automatic separate SFTP, replacement-key rejection, routed PTY input/output, resizing, exit and disconnect passed.');
       if (process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS === '1') console.log('All three routed credentials saved after success, rejected stale pins before authentication, and reused after opening a new terminal.');
       return;
     }
@@ -771,10 +795,10 @@ async function main() {
       await verifyDirectLinkedSftp(page, server);
       await verifyStandaloneAndLinkedSftp(page, server);
       await verifyInitialDirectoryRecovery(page, command, profile, server);
-      await verifySeparateSftp(page, server);
+      await verifySeparateSftp(page, command, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH share authentication with SFTP. Initial directory recovery, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password, automatic SFTP in a full layout and single-session fallback passed.');
+      console.log('Saved and direct SSH open SFTP automatically, including single-session servers. Initial directory recovery, startup stderr, subsystem denial, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery after an automatic reconnect failure passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1220,49 +1244,87 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   await closeTerminal();
 }
 
-async function verifySeparateSftp(page, server) {
+async function verifySeparateSftp(page, command, server) {
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
   const separate = page.getByRole('dialog', { name: '별도 SFTP 연결', exact: true });
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
   const openSeparate = workspace.getByRole('button', { name: '별도 SFTP 연결', exact: true });
+  const disconnect = workspace.getByRole('button', { name: 'SFTP 연결 끊기', exact: true });
+  async function openTerminal(saved) {
+    await page.getByRole('button', { name: saved ? 'SSH 운영 파일 서버 연결' : 'SSH 연결', exact: true }).click();
+    if (!saved) {
+      await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
+      await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
+      await ssh.getByLabel('사용자 이름').fill('stackport');
+    }
+    await ssh.getByRole('button', { name: '지문 확인' }).click();
+    if (saved) await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+    await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await ssh.getByRole('button', { name: '연결', exact: true }).click();
+    await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  }
+  async function closeTerminal() {
+    page.once('dialog', confirmation => confirmation.accept());
+    await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
+    await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor({ state: 'detached' });
+    for (let i = 0; server.clients.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(server.clients.size, 0, 'Closing the terminal must close both transports.');
+  }
   server.stats.singleSession = true;
   try {
     for (const saved of [true, false]) {
       const previous = { ...server.stats };
-      await page.getByRole('button', { name: saved ? 'SSH 운영 파일 서버 연결' : 'SSH 연결', exact: true }).click();
-      if (!saved) {
-        await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
-        await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
-        await ssh.getByLabel('사용자 이름').fill('stackport');
-      }
-      await ssh.getByRole('button', { name: '지문 확인' }).click();
-      if (saved) await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
-      await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
-      await ssh.getByRole('button', { name: '연결', exact: true }).click();
-      await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-      await workspace.getByRole('alert').getByText(/SFTP용 SSH 채널을 거부/).waitFor();
-      assert.equal(server.stats.passwords - previous.passwords, 1, 'A rejected shared channel must not silently authenticate again.');
-      assert.equal(server.stats.channelRejections - (previous.channelRejections ?? 0), 1);
-      assert.equal(server.stats.subsystem - previous.subsystem, 0);
-      await openSeparate.click();
-      await separate.getByRole('button', { name: 'SSH 호스트 키 확인' }).click();
-      await separate.getByLabel('SSH 암호', { exact: true }).fill(password);
-      if (saved) await separate.getByLabel('운영 환경 확인').fill('PROD');
-      await separate.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+      await openTerminal(saved);
       await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
       await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+      assert.equal(await separate.count(), 0);
+      assert.equal(server.stats.channelRejections - (previous.channelRejections ?? 0), 1);
+      assert.equal(server.stats.passwords - previous.passwords, 2);
+      assert.equal(server.stats.subsystem - previous.subsystem, 1);
       await page.locator('[role=tabpanel]:visible .xterm-helper-textarea').focus();
       await page.keyboard.press('Enter');
       await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
+      await disconnect.click();
+      const retry = workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기', exact: true });
+      await retry.waitFor();
+      await retry.click();
+      await remote.getByText('대시보드.txt', { exact: true }).waitFor();
       assert.equal(server.stats.passwords - previous.passwords, 2);
-      assert.equal(server.stats.subsystem - previous.subsystem, 1);
-      page.once('dialog', confirmation => confirmation.accept());
-      await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
-      await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor({ state: 'detached' });
-      for (let i = 0; server.clients.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 100));
-      assert.equal(server.clients.size, 0, 'Closing the terminal must close both transports.');
+      assert.equal(server.stats.subsystem - previous.subsystem, 2);
+      await closeTerminal();
+    }
+
+    const passwords = server.stats.passwords;
+    server.stats.rejectReconnect = true;
+    await openTerminal(false);
+    await workspace.getByRole('alert').getByText(/별도 SFTP 연결에 실패했습니다.*인증을 거부/).waitFor();
+    assert.equal(server.stats.passwords, passwords + 2);
+    await openSeparate.click();
+    await separate.getByRole('button', { name: 'SSH 호스트 키 확인' }).click();
+    await separate.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await separate.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.equal(server.stats.passwords, passwords + 3);
+    await closeTerminal();
+
+    const terminal = await command('open_direct_native_ssh_terminal', {
+      host: '127.0.0.1', port: server.port, username: 'stackport', rows: 24, cols: 80, withFiles: true,
+      authentication: { kind: 'password', password },
+    });
+    let session;
+    try {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        session = await command('open_terminal_sftp', { terminalId: terminal.id });
+        assert.equal(session.separate_transport, true);
+        await command('close_sftp', { id: session.id });
+        session = undefined;
+      }
+    } finally {
+      if (session) await command('close_sftp', { id: session.id });
+      await command('close_terminal', { id: terminal.id });
     }
   } finally {
     server.stats.singleSession = false;

@@ -66,7 +66,7 @@ pub enum SshRouteResult<T> {
     TrustRequired { stage: String, host: SshHostInfo },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SshCredentials {
     Password {
@@ -108,6 +108,7 @@ impl<'a> From<&'a SshProfile> for SshAddress<'a> {
 pub(crate) struct SshRoute {
     pub(crate) connection: SshConnection,
     pub(crate) hops: Vec<SshConnection>,
+    pub(crate) public_key: String,
 }
 
 pub(crate) async fn connect_route(
@@ -144,7 +145,7 @@ pub(crate) async fn connect_route(
         .await
         .map_err(|error| format!("{stage} — {error}"))?
         {
-            Endpoint::Authenticated(connection) => connections.push(connection),
+            Endpoint::Authenticated { connection, .. } => connections.push(connection),
             Endpoint::TrustRequired(host) => {
                 return Ok(SshRouteResult::TrustRequired { stage, host })
             }
@@ -162,10 +163,11 @@ pub(crate) async fn connect_route(
     .await
     .map_err(|error| format!("{stage} — {error}"))?
     {
-        Endpoint::Authenticated(connection) => Ok(SshRouteResult::Open {
+        Endpoint::Authenticated { connection, public_key } => Ok(SshRouteResult::Open {
             session: SshRoute {
                 connection,
                 hops: connections,
+                public_key,
             },
         }),
         Endpoint::TrustRequired(host) => Ok(SshRouteResult::TrustRequired { stage, host }),
@@ -186,10 +188,32 @@ impl SshRoute {
         })
         .await;
     }
+
+    pub(crate) async fn reconnect_destination(
+        &self,
+        manager: Arc<SshManager>,
+        address: SshAddress<'_>,
+        credentials: SshCredentials,
+    ) -> Result<Self> {
+        let endpoint = timeout(
+            CONNECT_TIMEOUT,
+            connect(manager, address, credentials, self.hops.last(), false, None, Some(&self.public_key)),
+        )
+        .await
+        .map_err(|_| "파일 전용 SSH 연결 시간이 초과되었습니다.")??;
+        match endpoint {
+            Endpoint::Authenticated { connection, public_key } => Ok(Self {
+                connection,
+                hops: Vec::new(),
+                public_key,
+            }),
+            Endpoint::TrustRequired(_) => Err("SSH 호스트 키 지문을 다시 확인하세요.".into()),
+        }
+    }
 }
 
 pub(crate) enum Endpoint {
-    Authenticated(SshConnection),
+    Authenticated { connection: SshConnection, public_key: String },
     TrustRequired(SshHostInfo),
 }
 
@@ -273,6 +297,7 @@ pub(crate) async fn connect_endpoint(
             previous,
             capture_unknown,
             remote,
+            None,
         ),
     )
     .await
@@ -285,7 +310,7 @@ pub(crate) async fn connect_pinned(
     authentication: SshCredentials,
 ) -> Result<SshRoute> {
     match connect_endpoint(manager, address, authentication, None, false, None).await? {
-        Endpoint::Authenticated(connection) => Ok(SshRoute { connection, hops: Vec::new() }),
+        Endpoint::Authenticated { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key }),
         Endpoint::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     }
 }
@@ -297,6 +322,7 @@ async fn connect(
     previous: Option<&SshConnection>,
     capture_unknown: bool,
     remote: Option<Arc<RemoteForward>>,
+    expected_key: Option<&str>,
 ) -> Result<Endpoint> {
     let host = ssh::normalize_host(address.host)?;
     let port = address.port;
@@ -307,6 +333,9 @@ async fn connect(
     let pinned = tokio::task::spawn_blocking(move || keys.pinned_public_key(&key_host, port))
         .await
         .map_err(|_| "저장된 SSH 호스트 키를 확인할 수 없습니다.")??;
+    if expected_key.is_some_and(|expected| pinned.as_deref() != Some(expected)) {
+        return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
+    }
     if let SshCredentials::BoundPassword { public_key, .. } = &credentials {
         if pinned.as_ref() != Some(public_key) {
             return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
@@ -318,9 +347,9 @@ async fn connect(
         nodelay: true,
         ..client::Config::default()
     };
-    let key = match pinned {
+    let key = match pinned.as_ref() {
         Some(pinned) => {
-            let key = PublicKey::from_openssh(&pinned)
+            let key = PublicKey::from_openssh(pinned)
                 .map_err(|_| "저장된 SSH 호스트 키 형식을 읽을 수 없습니다.")?;
             let algorithms = match key.algorithm() {
                 Algorithm::Rsa { .. } => vec![
@@ -375,7 +404,8 @@ async fn connect(
         }
     };
     authenticate(&mut connection, &username, credentials).await?;
-    Ok(Endpoint::Authenticated(connection))
+    let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
+    Ok(Endpoint::Authenticated { connection, public_key })
 }
 
 async fn authenticate(

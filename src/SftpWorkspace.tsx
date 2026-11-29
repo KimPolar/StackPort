@@ -19,7 +19,7 @@ import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 
-type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string };
+type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
 type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean };
@@ -34,6 +34,12 @@ const names = new Intl.Collator("ko-KR", { numeric: true, sensitivity: "base" })
 const fileColumns = [["name", "이름"], ["size", "크기"], ["modified", "수정"]] as const;
 const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료" };
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
+
+function queueTerminalFileChange(requests: Map<string, Promise<void>>, id: string, change: () => Promise<void>) {
+  const request = (requests.get(id) ?? Promise.resolve()).then(change);
+  requests.set(id, request);
+  void request.then(() => { if (requests.get(id) === request) requests.delete(id); });
+}
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, terminalProjectName }: {
   projectName: string;
@@ -69,6 +75,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [localRefresh, setLocalRefresh] = useState(0);
   const [remoteRefresh, setRemoteRefresh] = useState(0);
   const [error, setError] = useState("");
+  const terminalFileRequests = useRef(new Map<string, Promise<void>>());
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
   const followPaused = Boolean(closing || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || permissionSelection || preview);
   const remote = linked ?? standalone;
@@ -91,7 +98,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       if (linkedTerminal !== terminalId) {
         setLinked(null);
         setFinished(null); setNameResult(null); setSavedDraftPath(""); setError("");
-        void invoke("close_sftp", { id: linkedId }).catch(() => {});
+        if (linkedTerminal) queueTerminalFileChange(terminalFileRequests.current, linkedTerminal,
+          () => invoke<void>("close_sftp", { id: linkedId }).catch(() => {}));
       }
       return;
     }
@@ -101,19 +109,26 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     }
     let current = true;
     setAttaching(true); setError("");
-    void invoke<Session>("open_terminal_sftp", { terminalId: terminalFiles.terminalId }).then(session => {
-      if (!current) {
-        void invoke("close_sftp", { id: session.id }).catch(() => {});
-        return;
-      }
-      setLinked({ ...session, ...terminalFiles, route: terminalFiles.route.map(hop => hop.name), projectName: terminalProjectName });
-      setFinished(null); setNameResult(null); setSavedDraftPath("");
-      setActivePane("remote");
-    }).catch(error => {
+    queueTerminalFileChange(terminalFileRequests.current, terminalFiles.terminalId, async () => {
       if (!current) return;
-      const detail = error as { channel_rejected?: boolean; message?: string } | null;
-      pauseTerminal(terminalFiles.terminalId, { message: detail?.message ?? String(error), channelRejected: detail?.channel_rejected === true });
-    }).finally(() => { if (current) setAttaching(false); });
+      try {
+        const session = await invoke<Session>("open_terminal_sftp", { terminalId: terminalFiles.terminalId });
+        if (!current) {
+          await invoke("close_sftp", { id: session.id }).catch(() => {});
+          return;
+        }
+        setLinked({ ...session, ...terminalFiles, route: terminalFiles.route.map(hop => hop.name),
+          projectName: terminalProjectName, separate: session.separate_transport });
+        setFinished(null); setNameResult(null); setSavedDraftPath("");
+        setActivePane("remote");
+      } catch (error) {
+        if (!current) return;
+        const detail = error as { channel_rejected?: boolean; message?: string } | null;
+        pauseTerminal(terminalFiles.terminalId, { message: detail?.message ?? String(error), channelRejected: detail?.channel_rejected === true });
+      } finally {
+        if (current) setAttaching(false);
+      }
+    });
     return () => { current = false; };
   }, [terminalFiles, terminalProjectName, pausedReason, linkedId, linkedTerminal, followPaused, connecting]);
 

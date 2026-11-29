@@ -482,10 +482,11 @@ async fn connect_gateway(
     .await
     .map_err(|error| format!("{stage} — {error}"))?
     {
-        Endpoint::Authenticated(connection) => Ok(SshRouteResult::Open {
+        Endpoint::Authenticated { connection, public_key } => Ok(SshRouteResult::Open {
             session: SshRoute {
                 connection,
                 hops: Vec::new(),
+                public_key,
             },
         }),
         Endpoint::TrustRequired(host) => Ok(SshRouteResult::TrustRequired { stage, host }),

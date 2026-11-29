@@ -655,11 +655,11 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       let terminal: TerminalInfo;
       if (profile) {
         terminal = await call<TerminalInfo>(native ? "open_saved_native_ssh_terminal" : "open_saved_ssh_terminal", {
-          profile, confirmation: prodConfirmation, ...credentials, rows: 24, cols: 80,
+          profile, confirmation: prodConfirmation, ...credentials, rows: 24, cols: 80, ...(native ? { withFiles } : {}),
         });
       } else {
         terminal = await call<TerminalInfo>(withFiles ? "open_direct_native_ssh_terminal" : "open_ssh_terminal", {
-          host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80,
+          host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80, ...(withFiles ? { withFiles } : {}),
         });
       }
       const launch: TerminalLaunch = profile
@@ -707,7 +707,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {!withFiles && authentication === "keyboard_interactive" && <p className="form-note">연결한 뒤 터미널에서 서버의 질문에 답하세요. 각 답변의 화면 표시 여부는 서버가 지정합니다.</p>}
       <div className="ssh-diagnostic-actions"><button type="button" className="secondary small" disabled={Boolean(busy) || !host.trim() || !port} onClick={() => void diagnose()}>DNS·TCP 진단</button><span>네트워크 연결을 시도하며 로그인하지 않습니다.</span></div>
       {diagnostic && <NetworkDiagnosticResult result={diagnostic} ssh />}
-      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "암호 또는 개인 키로 터미널과 파일 탐색을 같은 연결에서 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
+      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "암호 또는 개인 키로 터미널과 파일 탐색을 함께 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
       {info && <div className="ssh-verification">
         <strong>{info.host.includes(":") ? `[${info.host}]` : info.host}:{info.port} · {info.status === "trusted" ? "저장된 호스트 키" : info.status === "replacement" ? "호스트 키 재확인" : "확인이 필요한 호스트 키"}</strong>
         {info.status !== "trusted" ? <>{info.previous && <div className="ssh-previous"><span>기존에 신뢰한 지문</span><code>{info.previous.fingerprint}</code></div>}<p>이 지문은 서버가 제공한 값입니다. 서버 관리자에게 받은 지문과 별도의 경로로 비교한 후 신뢰할 키를 선택하세요.{info.previous && " 교체 후 새 연결에서는 기존 키가 차단되며, 이미 열린 세션은 유지됩니다."}</p><fieldset><legend>서버 지문 선택</legend>{info.keys.map(key => <label className="ssh-key" key={key.fingerprint}><input type="radio" name="ssh-key" value={key.fingerprint} disabled={Boolean(busy) || key.fingerprint === info.previous?.fingerprint} checked={fingerprint === key.fingerprint} onChange={() => setFingerprint(key.fingerprint)} /><span><strong>{key.algorithm}{key.fingerprint === info.previous?.fingerprint ? " · 현재 신뢰 키" : ""}</strong><code>{key.fingerprint}</code></span></label>)}</fieldset>{info.status === "replacement" && <label className="field ssh-confirm">키를 바꾸려면 교체 입력<input disabled={Boolean(busy)} value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="교체" /></label>}</> : <><p>실제 접속에서는 저장된 키만 허용합니다. 서버 키가 달라지면 연결이 차단됩니다.</p>{info.keys.map(key => <div className="ssh-key-value" key={key.fingerprint}><strong>{key.algorithm}</strong><code>{key.fingerprint}</code></div>)}<button type="button" className="secondary small ssh-reinspect" disabled={Boolean(busy)} onClick={() => void reinspect()}>다른 호스트 키 확인</button></>}
