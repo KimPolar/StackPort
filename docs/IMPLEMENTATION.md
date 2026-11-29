@@ -676,6 +676,22 @@ CLI는 `backup plans`에서 확인한 `profile_id`와 `revision`을 UTF-8 JSON �
 
 CLI의 단계별 `prefix`에는 `{"source":"literal","value":"nightly"}` 또는 `{"source":"previous_run","profile_id":"선행 계획 ID"}`를 지정합니다. `effective_prefix`는 실제로 적용한 입력이며, `output`에는 성공 시 기록된 파일 경로와 확인 가능한 크기 및 해시가 들어갑니다.
 
+### 백업 배치 일반 변수
+
+**작업 공간 일반 변수**에서 모든 배치에 적용할 기본값을 저장합니다. 개별 배치의 **배치 일반 변수**에서 `RUN_LABEL=nightly`처럼 입력해 해당 실행의 값을 지정할 수 있습니다. 단계별 **파일 이름 접두어 → 일반 변수**에서 `RUN_LABEL`을 참조합니다. 배치 입력, 작업 공간 설정, 실행 환경의 `STACKPORT_BACKUP_VAR_RUN_LABEL` 순으로 값을 찾습니다. Windows 사용자 환경 변수를 설정한 경우 해당 값을 상속한 앱이나 CLI에서 사용할 수 있습니다.
+
+이름은 영문 대문자로 시작하는 대문자·숫자·밑줄 1~40자이며, 값은 제어 문자를 제외한 1~256바이트입니다. 접두어로 사용할 값에는 파일 이름 규칙도 적용합니다. 일반 변수에는 실행 이력이나 템플릿에서 확인할 수 있는 값을 입력하세요.
+
+템플릿 파일에는 배치에 직접 지정한 값과 단계에서 참조한 변수 이름만 들어갑니다. 실행 시 참조한 값을 `resolved_variables`에 기록하며, 재개 시에는 이 값을 사용합니다. 참조에 필요한 값이 없으면 배치 등록 전에 알려줍니다.
+
+```powershell
+$env:STACKPORT_BACKUP_VAR_RUN_LABEL = 'nightly'
+$settings = & $cli backup variables list | ConvertFrom-Json
+& $cli backup variables replace --revision $settings.revision --file '.\workspace-variables.json'
+```
+
+작업 공간 변수 JSON은 `{"RUN_LABEL":"production"}`처럼 이름과 값으로 구성합니다. 배치 입력 JSON에서는 같은 형식의 `variables` 객체를 넣고, 단계의 `prefix`에 `{"source":"variable","name":"RUN_LABEL"}`을 지정합니다.
+
 ### 백업 배치 템플릿
 
 새 배치에서 계획을 선택한 뒤 **템플릿으로 저장**을 누르면 선택 순서, 선행 조건, 계획 버전, 단계별 파일 이름 접두어 설정 및 배치 동시 실행 한도를 보존합니다. **배치 템플릿**에서 원하는 버전을 열고 배치에 불러오거나 복제할 수 있습니다. **새 버전 저장**은 기존 이력을 보존합니다. 다른 창에서 최신 버전이 바뀌면 다시 열어 검토해야 합니다.

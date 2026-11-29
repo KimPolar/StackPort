@@ -3710,6 +3710,8 @@ fn main() {
             backup_schedule::set_backup_concurrency,
             backup_schedule::list_backup_history,
             backup_schedule::list_batch_backup_plans,
+            backup_schedule::backup_workspace_variables,
+            backup_schedule::save_backup_workspace_variables,
             backup_schedule::list_backup_batches,
             backup_schedule::backup_batch_status,
             backup_schedule::run_backup_batch,

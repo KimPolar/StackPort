@@ -3,7 +3,7 @@ use super::{
     batch::{
         dependency_order, sequential, validate_parallelism, BackupBatchPlan, BatchPrefix, MAX_STEPS,
     },
-    unix_now, BackupBatch, BackupBatchInput,
+    unix_now, variables, BackupBatch, BackupBatchInput, BackupVariables,
 };
 use crate::{db_error, local_file, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -41,6 +41,8 @@ pub struct BackupBatchTemplateFile {
     items: Vec<TemplatePlan>,
     #[serde(default = "sequential", skip_serializing_if = "is_sequential")]
     max_parallelism: u8,
+    #[serde(default, skip_serializing_if = "BackupVariables::is_empty")]
+    variables: BackupVariables,
 }
 
 fn is_sequential(value: &u8) -> bool {
@@ -228,6 +230,7 @@ impl Store {
             BackupBatchInput {
                 name: file.name,
                 max_parallelism: file.max_parallelism,
+                variables: file.variables,
                 items: file
                     .items
                     .into_iter()
@@ -254,6 +257,7 @@ fn review_plans(
 ) -> Result<BackupBatchTemplateFile> {
     validate_name(&input.name)?;
     validate_count(input.items.len())?;
+    let resolved = input.resolve_variables(db)?;
     let mut plans = list_plans(db, workspace, None)?
         .into_iter()
         .map(|plan| (plan.profile_id.clone(), plan))
@@ -277,6 +281,7 @@ fn review_plans(
                     &item.profile_id,
                     &plan.profile_name,
                     &item.depends_on,
+                    &resolved,
                 )?;
             }
             Ok(TemplatePlan {
@@ -297,6 +302,7 @@ fn review_plans(
         name: input.name,
         items,
         max_parallelism: input.max_parallelism,
+        variables: input.variables,
     })
 }
 
@@ -324,6 +330,7 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
     file.name = validate_name(&file.name)?.to_owned();
     validate_count(file.items.len())?;
     validate_parallelism(file.max_parallelism)?;
+    variables::validate(&file.variables)?;
     let mut ids = HashSet::new();
     for item in &file.items {
         if item.revision < 1
@@ -336,7 +343,7 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
             return Err("템플릿에 유효하지 않거나 중복된 백업 계획이 있습니다.".into());
         }
         if let Some(prefix) = &item.prefix {
-            prefix.preview(&item.depends_on)?;
+            prefix.validate_reference(&item.depends_on)?;
         }
     }
     dependency_order(file.items.iter().map(|item| {

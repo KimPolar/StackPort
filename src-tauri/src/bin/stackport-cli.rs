@@ -1,12 +1,10 @@
 #[path = "stackport-cli/backup_http.rs"]
 mod backup_http;
 
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Serialize};
 use stackport::data_location::DataLocation;
 use stackport_core::{
-    backup_schedule::{
-        BackupBatchInput, BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken,
-    },
+    backup_schedule::{BackupHistoryCursor, BackupHistoryFilter, BackupScope, BackupToken},
     Result, Store,
 };
 use std::{
@@ -32,6 +30,9 @@ const USAGE: &str = "StackPort CLI\n\
       batch status BATCH_ID                   항목별 입력과 결과 조회\n\
       batch cancel BATCH_ID                   배치 중단 요청\n\
       batch resume BATCH_ID [--confirm PROD]  시작하지 않은 항목을 이어서 실행\n\
+      variables list                          작업 공간의 일반 변수 조회\n\
+      variables replace --revision N --file FILE\n\
+                                              JSON으로 작업 공간 변수 전체 저장\n\
       template list                           저장된 배치 템플릿 목록\n\
       template save --file FILE               배치 입력 JSON을 템플릿으로 저장\n\
       template update ID --revision N --file FILE\n\
@@ -89,6 +90,11 @@ enum Command {
     ResumeBatch {
         id: String,
         production: bool,
+    },
+    ListVariables,
+    ReplaceVariables {
+        revision: i64,
+        file: PathBuf,
     },
     Template(TemplateCommand),
 }
@@ -230,6 +236,15 @@ fn parse(args: &[&str]) -> Result<Command> {
             id: (*id).into(),
             production: true,
         }),
+        ["backup", "variables", "list"] => Ok(Command::ListVariables),
+        ["backup", "variables", "replace", "--revision", revision, "--file", file] => {
+            Ok(Command::ReplaceVariables {
+                revision: revision
+                    .parse()
+                    .map_err(|_| "변수 설정의 버전을 확인하세요.")?,
+                file: (*file).into(),
+            })
+        }
         ["backup", "template", arguments @ ..] => Ok(Command::Template(parse_template(arguments)?)),
         ["backup", "serve", "--port", port] => Ok(Command::Serve(
             port.parse()
@@ -387,7 +402,7 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             return Ok(if revoked { 0 } else { 1 });
         }
         Command::RunBatch { file, production } => {
-            let input = read_batch_input(&file)?;
+            let input = read_backup_json(&file)?;
             let run = store.run_backup_batch(
                 input,
                 if production { "PROD" } else { "" },
@@ -414,6 +429,10 @@ fn execute(store: &Store, command: Command) -> Result<u8> {
             json(&run)?;
             return Ok(u8::from(run.summary.status != "succeeded"));
         }
+        Command::ListVariables => json(&store.backup_workspace_variables()?)?,
+        Command::ReplaceVariables { revision, file } => {
+            json(&store.save_backup_workspace_variables(revision, read_backup_json(&file)?)?)?;
+        }
         Command::Template(command) => return execute_template(store, command),
     }
     Ok(0)
@@ -426,7 +445,7 @@ fn execute_template(store: &Store, command: TemplateCommand) -> Result<u8> {
             let previous = previous
                 .as_ref()
                 .map(|(id, revision)| (id.as_str(), *revision));
-            json(&store.save_backup_batch_template(previous, read_batch_input(&file)?)?)?;
+            json(&store.save_backup_batch_template(previous, read_backup_json(&file)?)?)?;
         }
         TemplateCommand::Read { id, revision } => {
             json(&store.read_backup_batch_template(&id, revision)?)?
@@ -476,19 +495,19 @@ fn execute_template(store: &Store, command: TemplateCommand) -> Result<u8> {
     Ok(0)
 }
 
-fn read_batch_input(path: &Path) -> Result<BackupBatchInput> {
-    const LIMIT: usize = 32 * 1024;
-    let file =
-        File::open(path).map_err(|error| format!("배치 입력 파일을 열 수 없습니다. {error}"))?;
+fn read_backup_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    const LIMIT: usize = 64 * 1024;
+    let file = File::open(path)
+        .map_err(|error| format!("백업 JSON 입력 파일을 열 수 없습니다. {error}"))?;
     let mut bytes = Vec::new();
     file.take((LIMIT + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("배치 입력 파일을 읽을 수 없습니다. {error}"))?;
+        .map_err(|error| format!("백업 JSON 입력 파일을 읽을 수 없습니다. {error}"))?;
     if bytes.len() > LIMIT {
-        return Err("배치 JSON 입력은 32KiB 이하여야 합니다.".into());
+        return Err("백업 JSON 입력은 64KiB 이하여야 합니다.".into());
     }
     let input = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    serde_json::from_slice(input).map_err(|error| format!("배치 JSON 입력을 확인하세요. {error}"))
+    serde_json::from_slice(input).map_err(|error| format!("백업 JSON 입력을 확인하세요. {error}"))
 }
 
 fn json(value: &impl Serialize) -> Result<()> {

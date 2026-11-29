@@ -4,7 +4,7 @@ use stackport_core::{
         AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchTemplate, BackupBatchTemplateSummary,
         BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
-        MAX_CONCURRENT_BACKUPS,
+        BackupVariables, BackupWorkspaceVariables, MAX_CONCURRENT_BACKUPS,
     },
     BackupTunnelRoute, PostgresProfile, SshTunnelManager, Store,
 };
@@ -50,6 +50,18 @@ impl Scheduler {
 pub(crate) async fn list_backup_history(store: State<'_, Store>, filter: BackupHistoryFilter, before: Option<BackupHistoryCursor>) -> Result<BackupHistoryPage, String> {
     let store = store.inner().clone();
     super::worker(move || store.list_backup_history(filter, before)).await
+}
+
+#[tauri::command]
+pub(crate) async fn backup_workspace_variables(store: State<'_, Store>) -> Result<BackupWorkspaceVariables, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.backup_workspace_variables()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_backup_workspace_variables(store: State<'_, Store>, revision: i64, variables: BackupVariables) -> Result<BackupWorkspaceVariables, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.save_backup_workspace_variables(revision, variables)).await
 }
 
 #[tauri::command]

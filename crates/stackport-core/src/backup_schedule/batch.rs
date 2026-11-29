@@ -1,6 +1,7 @@
 use super::{
     automation::list_plans, backup_lock, file_name, read_plan, request_backup_cancellation,
-    unix_now, BackupRun, BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
+    unix_now, variables, BackupRun, BackupVariables, BACKUP_CAPACITY_REACHED,
+    MAX_CONCURRENT_BACKUPS,
 };
 use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -33,7 +34,8 @@ pub(super) const SCHEMA: &str = "
         cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
         started_at INTEGER NOT NULL,
         finished_at INTEGER,
-        max_parallelism INTEGER NOT NULL DEFAULT 1 CHECK(max_parallelism BETWEEN 1 AND 4)
+        max_parallelism INTEGER NOT NULL DEFAULT 1 CHECK(max_parallelism BETWEEN 1 AND 4),
+        resolved_variables TEXT NOT NULL DEFAULT '{}' CHECK(json_type(resolved_variables)='object')
     );
     CREATE INDEX IF NOT EXISTS backup_active_batches ON backup_batches(workspace_path) WHERE status='running';
     CREATE TABLE IF NOT EXISTS backup_batch_items (
@@ -72,6 +74,21 @@ pub struct BackupBatchInput {
     pub(super) items: Vec<BackupBatchPlan>,
     #[serde(default = "sequential")]
     pub(super) max_parallelism: u8,
+    #[serde(default)]
+    pub(super) variables: BackupVariables,
+}
+
+impl BackupBatchInput {
+    pub(super) fn resolve_variables(&self, db: &Connection) -> Result<BackupVariables> {
+        variables::resolve(
+            db,
+            &self.variables,
+            self.items.iter().filter_map(|item| match &item.prefix {
+                Some(BatchPrefix::Variable { name }) => Some(name.as_str()),
+                _ => None,
+            }),
+        )
+    }
 }
 
 pub(super) fn sequential() -> u8 {
@@ -104,18 +121,15 @@ pub(super) struct BackupBatchPlan {
 pub(super) enum BatchPrefix {
     Literal { value: String },
     PreviousRun { profile_id: String },
+    Variable { name: String },
 }
 
 impl BatchPrefix {
-    pub(super) fn preview(&self, depends_on: &[String]) -> Result<&str> {
+    pub(super) fn validate_reference(&self, depends_on: &[String]) -> Result<()> {
         match self {
-            Self::Literal { value } => {
-                file_name::validate_prefix(value)?;
-                Ok(value)
-            }
-            Self::PreviousRun { profile_id } if depends_on.contains(profile_id) => {
-                Ok("00000000-0000-0000-0000-000000000000")
-            }
+            Self::Literal { value } => file_name::validate_prefix(value),
+            Self::Variable { name } => variables::validate_name(name),
+            Self::PreviousRun { profile_id } if depends_on.contains(profile_id) => Ok(()),
             Self::PreviousRun { .. } => {
                 Err("실행 ID를 사용하려면 해당 선행 계획의 조건을 성공 후로 지정하세요.".into())
             }
@@ -128,8 +142,17 @@ impl BatchPrefix {
         profile_id: &str,
         profile_name: &str,
         depends_on: &[String],
+        variables: &BackupVariables,
     ) -> Result<()> {
-        let prefix = self.preview(depends_on)?;
+        self.validate_reference(depends_on)?;
+        let prefix = match self {
+            Self::Literal { value } => value.as_str(),
+            Self::PreviousRun { .. } => "00000000-0000-0000-0000-000000000000",
+            Self::Variable { name } => variables
+                .get(name)
+                .map(String::as_str)
+                .ok_or_else(|| format!("일반 변수 {name}에 값을 지정하세요."))?,
+        };
         let saved = read_plan(db, profile_id)?.ok_or("백업 계획을 저장하세요.")?;
         if !saved.file_name_template.contains("{prefix}") {
             return Err(format!("{profile_name}의 파일 이름 규칙에 {{prefix}}를 넣어야 배치 접두어를 사용할 수 있습니다."));
@@ -152,6 +175,7 @@ pub struct BackupBatch {
     pub summary: BackupBatchSummary,
     source_batch_id: Option<String>,
     resumed_batch_id: Option<String>,
+    resolved_variables: BackupVariables,
     items: Vec<BackupBatchItem>,
 }
 
@@ -393,13 +417,14 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let (input, source_id) = match request {
+        let (mut input, source_id) = match request {
             BatchRequest::New(input) => (input, None),
             BatchRequest::Resume(source_id) => {
                 (resume_input(&tx, &workspace, source_id)?, Some(source_id))
             }
         };
         validate_parallelism(input.max_parallelism)?;
+        input.variables = input.resolve_variables(&tx)?;
         let order = dependency_order(input.items.iter().map(|item| {
             (
                 item.profile_id.as_str(),
@@ -411,8 +436,11 @@ impl Store {
             .into_iter()
             .map(|plan| (plan.profile_id.clone(), plan))
             .collect::<HashMap<_, _>>();
-        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism) VALUES (?1, ?2, ?3, 'running', ?4, ?5)",
-            params![id, workspace, input.name, unix_now()?, input.max_parallelism]).map_err(db_error)?;
+        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism, resolved_variables)
+            VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6)",
+            params![id, workspace, input.name, unix_now()?, input.max_parallelism,
+                serde_json::to_string(&input.variables).map_err(|_| "배치에 적용한 변수를 기록하지 못했습니다.")?],
+        ).map_err(db_error)?;
         for (position, &index) in order.iter().enumerate() {
             let item = &input.items[index];
             let plan = plans
@@ -438,6 +466,7 @@ impl Store {
                     &item.profile_id,
                     &plan.profile_name,
                     &item.depends_on,
+                    &input.variables,
                 )?;
             }
             tx.execute(
@@ -554,6 +583,13 @@ impl Store {
                         {
                             let prefix = match &item.prefix {
                                 Some(BatchPrefix::Literal { value }) => Some(value.clone()),
+                                Some(BatchPrefix::Variable { name }) => Some(
+                                    input
+                                        .variables
+                                        .get(name)
+                                        .ok_or("배치에 적용한 변수 값을 찾을 수 없습니다.")?
+                                        .clone(),
+                                ),
                                 Some(BatchPrefix::PreviousRun { profile_id }) => Some(
                                     successful_runs
                                         .get(profile_id.as_str())
@@ -836,16 +872,16 @@ fn read_optional_json<T: serde::de::DeserializeOwned>(
 }
 
 fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
-    let (summary, source_batch_id, resumed_batch_id) = db
+    let (summary, source_batch_id, resumed_batch_id, resolved_variables) = db
         .query_row(
             &format!(
                 "SELECT {SUMMARY_COLUMNS},
           (SELECT source_id FROM backup_batch_continuations WHERE resumed_id=b.id),
-          (SELECT resumed_id FROM backup_batch_continuations WHERE source_id=b.id)
+          (SELECT resumed_id FROM backup_batch_continuations WHERE source_id=b.id), b.resolved_variables
          FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"
             ),
             params![id, workspace],
-            |row| Ok((summary(row)?, row.get(10)?, row.get(11)?)),
+            |row| Ok((summary(row)?, row.get(10)?, row.get(11)?, decode_json(&row.get::<_, String>(12)?, 12)?)),
         )
         .optional()
         .map_err(db_error)?
@@ -924,6 +960,7 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         summary,
         source_batch_id,
         resumed_batch_id,
+        resolved_variables,
         items,
     })
 }
@@ -996,5 +1033,6 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
         name: batch.summary.name,
         items,
         max_parallelism: batch.summary.max_parallelism,
+        variables: batch.resolved_variables,
     })
 }

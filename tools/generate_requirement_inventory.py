@@ -13,6 +13,7 @@ PARTIAL = {
     "SP-AU-001": "앱에 저장된 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 연결의 검증된 백업을 수동 또는 예약 실행",
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 휴일·제외 날짜 처리, 제외·밀린 예약 이력",
     "SP-AU-004": "백업 단계별 연결과 성공·실패 분기, 순환 검증, 순차·병렬 실행, 접두어 직접 입력과 선행 실행 ID 전달, 백업 파일 출력 이력, 템플릿과 재개",
+    "SP-AU-005": "백업 접두어 일반 변수의 Windows 사용자 환경·작업 공간·배치 우선순위, 데스크톱과 CLI 편집, 참조 값 이력과 재개 시 값 보존",
     "SP-AU-006": "여러 앱이 공유하는 작업 공간별 백업 동시 실행 한도 1~4개와 동일 연결 중복 차단, 계획별 0~5회·1~1,440분 재시도, SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 시간 제한·취소와 예정분·대기 재시도 중지, SQL Server와 Oracle에서 결과 미확인 시 계획 중지",
     "SP-AU-007": "Windows 앱이 실행 중일 때 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약을 처리하고, 앱이 닫힌 동안 지난 예약을 다음 실행에서 한 번 처리",
     "SP-AU-008": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 대기·실행 중·성공·실패·취소·시간 초과·건너뜀·완료 확인 필요, 예정 및 시작 시각·실행 시간·파일 크기·원인 이력, SQL Server 백업 세트와 Oracle 덤프 세트 ID",
@@ -436,6 +437,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/backup_schedule/batch.rs; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-AU-004":
                 evidence += "; crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx"
+            if requirement_id == "SP-AU-005":
+                evidence = "crates/stackport-core/src/backup_schedule/variables.rs; crates/stackport-core/src/backup_schedule/batch.rs; src/BackupWorkspaceVariablesDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-AU-011":
                 evidence = "crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-BK-012":

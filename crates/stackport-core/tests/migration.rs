@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 47;
+const CURRENT_WORKSPACE_VERSION: i64 = 48;
 
 #[test]
 fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
@@ -15,6 +15,7 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
         ALTER TABLE backup_batch_items DROP COLUMN branch_not_selected; ALTER TABLE backup_batches DROP COLUMN max_parallelism;
         ALTER TABLE backup_batch_items DROP COLUMN prefix_input; ALTER TABLE backup_batch_items DROP COLUMN effective_prefix;
         ALTER TABLE backup_batch_items DROP COLUMN output;
+        ALTER TABLE backup_batches DROP COLUMN resolved_variables; DROP TABLE backup_variable_settings;
         DROP TABLE backup_batch_continuations; PRAGMA user_version=42;").unwrap();
     db.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, finished_at)
         VALUES ('old-batch', ?1, '이전 배치', 'partial_success', 1, 3)", [path.canonicalize().unwrap().to_string_lossy().into_owned()]).unwrap();
@@ -28,6 +29,9 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     let batch = serde_json::to_value(store.backup_batch_status("old-batch").unwrap()).unwrap();
     assert_eq!(batch["succeeded_count"], 1);
     assert_eq!(batch["max_parallelism"], 1);
+    assert_eq!(batch["resolved_variables"], serde_json::json!({}));
+    let variables = serde_json::to_value(store.backup_workspace_variables().unwrap()).unwrap();
+    assert_eq!(variables, serde_json::json!({"revision": 1, "variables": {}}));
     assert_eq!(batch["items"][0]["run_id"], "run-id");
     assert_eq!(batch["items"][0]["unstarted"], false);
     assert_eq!(batch["items"][1]["unstarted"], true);

@@ -699,6 +699,8 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .backup-batch-prerequisites { margin: 0 10px 8px 30px; }
 .backup-batch-prerequisites summary { cursor: pointer; font-size: 12px; color: var(--text-muted); }
 .backup-batch-prerequisites label { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 5px 0; }
+.backup-batch-variable-result { padding: 0 18px 8px; }
+.backup-history-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .backup-template-items { max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
 .backup-history-entry { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .backup-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 12px; }

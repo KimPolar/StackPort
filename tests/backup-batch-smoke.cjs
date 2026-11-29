@@ -40,6 +40,12 @@ async function main() {
     await page.getByRole('button', { name: '백업 실행', exact: true }).click();
     await page.getByRole('button', { name: '백업 배치', exact: true }).click();
     const view = page.getByRole('region', { name: '백업 배치', exact: true });
+    await view.getByRole('button', { name: '작업 공간 일반 변수', exact: true }).click();
+    const workspaceVariables = page.getByRole('dialog', { name: '작업 공간 일반 변수', exact: true });
+    await workspaceVariables.getByLabel('변수 목록').fill('RUN_LABEL=workspace-default');
+    await workspaceVariables.getByRole('button', { name: '저장', exact: true }).click();
+    await workspaceVariables.getByText('작업 공간 변수를 저장했습니다.', { exact: true }).waitFor();
+    await workspaceVariables.getByRole('button', { name: '닫기', exact: true }).click();
     const form = view.getByRole('form', { name: '새 백업 배치' });
     const result = view.getByRole('region', { name: '배치 항목 결과' });
     const dependency = form.getByLabel('개발 백업 선행 계획');
@@ -63,6 +69,12 @@ async function main() {
       return submit;
     };
     const firstSubmit = await prepare('두 계획 확인');
+    await form.getByText('배치 일반 변수', { exact: true }).click();
+    await form.getByLabel('배치 변수 목록').fill('RUN_LABEL=batch-override');
+    await form.getByLabel('운영 백업 파일 이름 접두어').click();
+    await form.getByRole('combobox', { name: '운영 백업 접두어 방식', exact: true }).selectOption('variable');
+    await form.getByLabel('운영 백업 접두어 변수 이름').fill('RUN_LABEL');
+    await form.getByLabel('운영 백업 파일 이름 접두어').click();
     await prefix.click();
     await prefixMode.selectOption('previous_run');
     await prefix.click();
@@ -71,6 +83,9 @@ async function main() {
     await firstSubmit.click();
     await result.getByText('두 계획 확인', { exact: true }).waitFor();
     await result.getByText('성공', { exact: true }).waitFor();
+    await result.getByText('적용한 일반 변수', { exact: true }).click();
+    await result.getByText('RUN_LABEL=batch-override', { exact: true }).waitFor();
+    assert.match(fs.readdirSync(first.folder)[0], /^batch-override-/);
     await result.getByText(/동시 실행 최대 2개/).waitFor();
     const completed = result.getByRole('listitem');
     assert.equal(await completed.count(), 2);
@@ -100,9 +115,12 @@ async function main() {
     await openTemplate('두 계획 확인 · v1 · 2개');
     await library.getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
     await library.getByText('파일 이름 접두어 · 선행 실행 ID (운영 백업)', { exact: true }).waitFor();
+    await library.getByText('파일 이름 접두어 · 일반 변수 RUN_LABEL', { exact: true }).waitFor();
     await library.getByText('동시 실행 최대 2개', { exact: true }).waitFor();
     await library.getByRole('button', { name: '배치에 불러오기', exact: true }).click();
     assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
+    await form.getByText('배치 일반 변수 1개', { exact: true }).click();
+    assert.equal(await form.getByLabel('배치 변수 목록').inputValue(), 'RUN_LABEL=batch-override');
     assert.equal(await form.getByLabel('배치 동시 실행 한도').inputValue(), '2');
     await dependency.click();
     assert.equal(await prerequisite.inputValue(), 'succeeded');
@@ -176,7 +194,7 @@ async function main() {
       assert.equal(fs.readdirSync(second.folder).length, 3);
     } finally { fs.renameSync(unavailable, first.folder); }
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch resolved a prior run ID as a file prefix, displayed its output, and preserved branch and continuation behavior.');
+    console.log('Desktop configured workspace variables, overrode them in a batch, displayed the applied values, and preserved the template.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

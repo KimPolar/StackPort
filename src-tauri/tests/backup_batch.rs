@@ -304,6 +304,125 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 }
 
 #[test]
+fn backup_variables_resolve_by_scope_and_keep_the_original_batch_values_on_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = Store::open(root.join("workspace.sqlite")).unwrap();
+    let (first, first_db, _) = plan(root, &store, "변수 기본 백업", "DEV");
+    let (second, _, _) = plan(root, &store, "변수 후속 백업", "DEV");
+    let file = root.join("variables.json");
+    let input = root.join("variable-batch.json");
+    let vars_file = file.to_str().unwrap();
+    let manifest = input.to_str().unwrap();
+    let workspace = |args: &[&str]| backup_command(root, "variables", args);
+    let write =
+        |path: &Path, value: &Value| fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let process_defaults = |mut command: Command| {
+        command
+            .env("STACKPORT_BACKUP_VAR_RUN_LABEL", "user-label")
+            .env("STACKPORT_BACKUP_VAR_OTHER_LABEL", "user-other");
+        command
+    };
+    let initial = result(workspace(&["list"]).output().unwrap(), 0);
+    assert_eq!(initial, json!({"revision": 1, "variables": {}}));
+    write(&file, &json!({"RUN_LABEL": "workspace-label"}));
+    let set = ["replace", "--revision", "1", "--file", vars_file];
+    let saved = result(workspace(&set).output().unwrap(), 0);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(workspace(&set).output().unwrap().status.code(), Some(1));
+
+    let run = ["run", "--file", manifest];
+    let mut definition = json!({ "name": "변수 스코프", "items": [
+        { "profile_id": first.id, "revision": 1, "prefix": { "source": "variable", "name": "RUN_LABEL" } },
+        { "profile_id": second.id, "revision": 1, "prefix": { "source": "variable", "name": "OTHER_LABEL" } },
+    ] });
+    write(&input, &definition);
+    let missing = cli(root, &run)
+        .env_remove("STACKPORT_BACKUP_VAR_OTHER_LABEL")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("일반 변수 OTHER_LABEL"));
+    assert!(execute(&["list"], 0)["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let scoped = result(process_defaults(cli(root, &run)).output().unwrap(), 0);
+    assert_eq!(
+        scoped["resolved_variables"],
+        json!({ "RUN_LABEL": "workspace-label", "OTHER_LABEL": "user-other" })
+    );
+    assert_eq!(scoped["items"][0]["effective_prefix"], "workspace-label");
+    assert_eq!(scoped["items"][1]["effective_prefix"], "user-other");
+
+    definition["variables"] = json!({"RUN_LABEL": "batch-label"});
+    write(&input, &definition);
+    let template = |args: &[&str]| {
+        result(
+            process_defaults(backup_command(root, "template", args))
+                .output()
+                .unwrap(),
+            0,
+        )
+    };
+    let template_id = template(&["save", "--file", manifest])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let exported = template(&["export", &template_id, "--revision", "1"]);
+    assert_eq!(exported["variables"], json!({"RUN_LABEL": "batch-label"}));
+    assert!(!exported.to_string().contains("user-other"));
+    let overridden = template(&["run", &template_id, "--revision", "1"]);
+    assert_eq!(overridden["items"][0]["effective_prefix"], "batch-label");
+    assert_eq!(
+        overridden["resolved_variables"]["OTHER_LABEL"],
+        "user-other"
+    );
+
+    definition["name"] = json!("변수 유지 확인");
+    definition.as_object_mut().unwrap().remove("variables");
+    definition["items"][1]["prefix"]["name"] = json!("RUN_LABEL");
+    write(&input, &definition);
+    first_db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let worker = Worker::start(process_defaults(cli(root, &run)));
+    let deadline = Instant::now() + WAIT;
+    let id = loop {
+        let latest = &execute(&["list"], 0)["entries"][0];
+        if latest["name"] == "변수 유지 확인" {
+            let id = latest["id"].as_str().unwrap();
+            if execute(&["status", id], 0)["items"][0]["status"] == "running" {
+                break id.to_owned();
+            }
+        }
+        assert!(Instant::now() < deadline, "the batch did not start");
+        sleep(Duration::from_millis(50));
+    };
+    write(&file, &json!({"RUN_LABEL": "later-value"}));
+    result(
+        workspace(&["replace", "--revision", "2", "--file", vars_file])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(execute(&["cancel", &id], 0)["requested"], true);
+    first_db.execute_batch("ROLLBACK;").unwrap();
+    result(worker.finish(), 1);
+    let resumed = execute(&["resume", &id], 0);
+    assert_eq!(resumed["items"][0]["profile_id"], second.id);
+    assert_eq!(resumed["items"][0]["effective_prefix"], "workspace-label");
+    assert_eq!(
+        resumed["resolved_variables"],
+        json!({"RUN_LABEL": "workspace-label"})
+    );
+    assert_eq!(
+        result(workspace(&["list"]).output().unwrap(), 0)["variables"]["RUN_LABEL"],
+        "later-value"
+    );
+}
+
+#[test]
 fn batch_prefix_inputs_and_artifact_outputs_are_scoped_and_retained() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

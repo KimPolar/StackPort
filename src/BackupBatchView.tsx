@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
 import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BatchPrefix } from "./BackupBatchTemplateDialog";
+import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariables, parseBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 import { displayFilePath } from "./fileBrowse";
 
 type Plan = {
@@ -16,7 +17,7 @@ type Summary = {
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
 type RequiredOutcome = "succeeded" | "failed";
-type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; items: {
+type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; resolved_variables: BackupVariables; items: {
   position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
   plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; on_failure_of: string[];
   branch_not_selected: boolean; resumable: boolean;
@@ -34,6 +35,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [selection, setSelection] = useState<string[]>([]);
   const [dependencies, setDependencies] = useState<Record<string, Record<string, RequiredOutcome>>>({});
   const [prefixes, setPrefixes] = useState<Record<string, BatchPrefix | undefined>>({});
+  const [variableText, setVariableText] = useState("");
+  const [workspaceVariablesOpen, setWorkspaceVariablesOpen] = useState(false);
   const [name, setName] = useState("");
   const [maxParallelism, setMaxParallelism] = useState(1);
   const [confirmation, setConfirmation] = useState("");
@@ -60,9 +63,14 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const missingDependency = reviewed.some(plan => Object.keys(dependencies[plan.profile_id] ?? {}).some(id => !selection.includes(id)));
   const invalidPrefix = reviewed.some(plan => {
     const prefix = prefixes[plan.profile_id];
-    return prefix?.source === "literal" ? !/^[A-Za-z0-9_-]{1,40}$/.test(prefix.value)
-      : prefix?.source === "previous_run" && dependencies[plan.profile_id]?.[prefix.profile_id] !== "succeeded";
+    switch (prefix?.source) {
+      case "literal": return !/^[A-Za-z0-9_-]{1,40}$/.test(prefix.value);
+      case "previous_run": return dependencies[plan.profile_id]?.[prefix.profile_id] !== "succeeded";
+      case "variable": return !backupVariableName.test(prefix.name);
+      default: return false;
+    }
   });
+  const variableDraft = parseBackupVariables(variableText);
   const detailPending = detail?.id !== selectedId || detail.status === "running";
   const resumable = detail?.items.filter(item => item.resumable) ?? [];
   const sourceId = detail?.source_batch_id;
@@ -119,6 +127,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       ...(item.on_failure_of ?? []).map(id => [id, "failed"] as const),
     ])]) ?? []));
     setPrefixes(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, item.prefix]) ?? []));
+    setVariableText(formatBackupVariables(loaded?.definition.variables));
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
     setMaxParallelism(loaded?.definition.max_parallelism ?? 1);
@@ -137,7 +146,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function batchInput() {
-    return { name, max_parallelism: maxParallelism, items: reviewed.map(plan => {
+    return { name, max_parallelism: maxParallelism, variables: variableDraft.variables, items: reviewed.map(plan => {
       const conditions = Object.entries(dependencies[plan.profile_id] ?? {});
       return { profile_id: plan.profile_id, revision: plan.revision,
         depends_on: conditions.filter(([, outcome]) => outcome === "succeeded").map(([id]) => id),
@@ -151,7 +160,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   async function saveTemplate() {
-    if (submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix) return;
+    if (submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix || variableDraft.error) return;
     setSubmitting(true);
     setFormError("");
     setFormNotice("");
@@ -179,7 +188,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || (production && confirmation !== "PROD")) return;
+    if (submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || variableDraft.error || (production && confirmation !== "PROD")) return;
     await executeBatch(progress => invoke<Batch>("run_backup_batch", { input: batchInput(), confirmation, progress }), setFormError);
   }
 
@@ -232,6 +241,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       <button type="button" className="secondary small" onClick={onBack}>백업 실행 기록</button>
       <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>새 배치</button>
       <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(true)}>배치 템플릿</button>
+      <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
     </div>
     {formError && <p className="form-error" role="alert">{formError}</p>}
     {creating && <form className="backup-batch-form" aria-label="새 백업 배치" onSubmit={event => void run(event)}>
@@ -247,11 +257,18 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         </select>
       </label>
       {maxParallelism > 1 && <p className="form-note">백업 계획의 작업 공간 동시 백업 한도도 함께 적용됩니다.</p>}
+      <details className="backup-history-detail">
+        <summary>배치 일반 변수{variableText ? ` ${Object.keys(variableDraft.variables).length}개` : ""}</summary>
+        <label className="field">배치 변수 목록<textarea rows={4} spellCheck={false} disabled={submitting}
+          value={variableText} onChange={event => setVariableText(event.target.value)} /></label>
+        <p className="form-note">한 줄에 NAME=value로 입력하면 이번 배치에서 작업 공간 기본값보다 우선 적용됩니다.</p>
+      </details>
+      {variableDraft.error && <p className="form-error" role="alert">{variableDraft.error}</p>}
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
         {selection.length > 1 && <p className="form-note">선행 계획의 결과가 지정한 조건을 모두 충족하면 실행합니다.</p>}
         {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
-        {invalidPrefix && <p className="form-error" role="alert">접두어는 영문·숫자·하이픈·밑줄 1~40자 또는 성공 후로 지정한 선행 계획의 실행 ID를 사용하세요.</p>}
+        {invalidPrefix && <p className="form-error" role="alert">접두어 설정을 확인하세요. 직접 입력은 영문·숫자·하이픈·밑줄 1~40자, 변수 이름은 영문 대문자로 시작해야 합니다. 선행 실행 ID에는 성공 후 조건이 필요합니다.</p>}
         {!plans && !formError && <p role="status">백업 계획을 불러오는 중…</p>}
         {plans?.length === 0 && <p className="form-note">연결에서 백업 계획을 저장하세요.</p>}
         {plans && plans.length > 0 && <ul className="backup-batch-plans">
@@ -296,11 +313,13 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
                   switch (event.target.value) {
                     case "literal": updatePrefix({ source: "literal", value: "" }); break;
                     case "previous_run": updatePrefix({ source: "previous_run", profile_id: successSources[0] ?? "" }); break;
+                    case "variable": updatePrefix({ source: "variable", name: "" }); break;
                     default: updatePrefix();
                   }
                 }}>
                   <option value="">백업 계획 설정</option><option value="literal">직접 입력</option>
                   <option value="previous_run" disabled={!successSources.length && prefix?.source !== "previous_run"}>선행 실행 ID</option>
+                  <option value="variable">일반 변수</option>
                 </select></label>
                 {prefix?.source === "literal" && <label>접두어<input aria-label={`${plan.profile_name} 접두어 값`} maxLength={40}
                   value={prefix.value} onChange={event => updatePrefix({ source: "literal", value: event.target.value })} /></label>}
@@ -309,6 +328,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
                   {!successSources.includes(prefix.profile_id) && <option value={prefix.profile_id}>선행 계획을 다시 지정하세요</option>}
                   {successSources.map(id => <option key={id} value={id}>{planName(id)}</option>)}
                 </select></label>}
+                {prefix?.source === "variable" && <label>변수 이름<input aria-label={`${plan.profile_name} 접두어 변수 이름`} maxLength={40}
+                  value={prefix.name} onChange={event => updatePrefix({ source: "variable", name: event.target.value })} /></label>}
               </details>}
             </li>;
           })}
@@ -316,8 +337,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       </fieldset>
       {production && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <div className="backup-batch-toolbar">
-        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || (production && confirmation !== "PROD")}>배치 실행</button>
-        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix}
+        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || invalidPrefix || Boolean(variableDraft.error) || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency || invalidPrefix || Boolean(variableDraft.error)}
           onClick={() => void saveTemplate()}>{template ? "새 버전 저장" : "템플릿으로 저장"}</button>
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setCreating(false); setFormError(""); }}>닫기</button>
         <span className="form-note">{reviewed.length}개 선택</span>
@@ -360,6 +381,10 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
           }}>미실행 항목 이어서 실행</button>}
         </div>
       </header>
+      {Object.keys(detail.resolved_variables).length > 0 && <details className="backup-history-detail backup-batch-variable-result">
+        <summary>적용한 일반 변수</summary>
+        <pre>{formatBackupVariables(detail.resolved_variables)}</pre>
+      </details>}
       <ol className="audit-list">
         {detail.items.map(item => <li key={item.position} className="backup-history-entry">
           <div className="backup-history-row"><div>
@@ -401,5 +426,6 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       setTemplateLibrary(false);
       void prepare(loaded);
     }} />}
+    {workspaceVariablesOpen && <BackupWorkspaceVariablesDialog onClose={() => setWorkspaceVariablesOpen(false)} />}
   </section>;
 }

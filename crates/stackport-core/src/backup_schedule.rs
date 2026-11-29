@@ -8,6 +8,7 @@ mod execution;
 mod file_name;
 mod history;
 mod validation;
+mod variables;
 
 pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
@@ -18,6 +19,7 @@ pub use file_name::{preview_backup_file_name, preview_mongo_backup_file_name, pr
 pub(crate) use execution::{RunControl, Stop};
 pub use history::{BackupHistoryCursor, BackupHistoryFilter, BackupHistoryPage};
 pub use validation::BackupPlanValidation;
+pub use variables::{BackupVariables, BackupWorkspaceVariables};
 use validation::{validate_settings, ValidatedSettings};
 use calendar::CalendarSchedule;
 use crate::{
@@ -188,10 +190,15 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(automation_auth::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch::SCHEMA).map_err(db_error)?;
     db.execute_batch(batch_template::SCHEMA).map_err(db_error)?;
+    db.execute_batch(variables::SCHEMA).map_err(db_error)?;
     let has_column = |table, column| db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
         params![table, column], |row| row.get::<_, bool>(0),
     ).map_err(db_error);
+    if !has_column("backup_batches", "resolved_variables")? {
+        db.execute_batch("ALTER TABLE backup_batches ADD COLUMN resolved_variables TEXT NOT NULL DEFAULT '{}'
+            CHECK(json_type(resolved_variables)='object');").map_err(db_error)?;
+    }
     if !has_column("backup_batch_items", "depends_on")? {
         db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'
             CHECK(json_type(depends_on)='array');").map_err(db_error)?;

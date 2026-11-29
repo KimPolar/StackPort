@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatBackupTime } from "./BackupPlanDialog";
+import { formatBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 
-export type BatchPrefix = { source: "literal"; value: string } | { source: "previous_run"; profile_id: string };
+export type BatchPrefix = { source: "literal"; value: string } | { source: "previous_run"; profile_id: string } | { source: "variable"; name: string };
 
 export type BackupBatchTemplate = {
   id: string; revision: number; current_revision: number; reviewed: boolean; recorded_at: number;
-  definition: { name: string; max_parallelism?: number; items: {
+  definition: { name: string; max_parallelism?: number; variables?: BackupVariables; items: {
     profile_id: string; revision: number; project_name: string; profile_name: string; engine: string; environment: string;
     depends_on?: string[];
     on_failure_of?: string[];
@@ -105,12 +106,15 @@ export function BackupBatchTemplateDialog({ onApply, onClose }: { onApply: (temp
           </option>)}
         </select></label>
         {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
+        {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
+          <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
+        </details>}
         <ol className="audit-list backup-template-items" aria-label="버전의 백업 계획">
           {preview.definition.items.map(item => {
             const prefix = item.prefix;
             const prefixSource = prefix?.source === "previous_run" ? prefix.profile_id : null;
             const prefixLabel = prefixSource ? `선행 실행 ID (${preview.definition.items.find(plan => plan.profile_id === prefixSource)?.profile_name ?? prefixSource})`
-              : prefix?.source === "literal" ? prefix.value : "";
+              : prefix?.source === "literal" ? prefix.value : prefix?.source === "variable" ? `일반 변수 ${prefix.name}` : "";
             return <li key={item.profile_id} className="backup-history-row"><div>
               <strong>{item.profile_name}</strong>
               <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.revision}</p>
