@@ -6,6 +6,7 @@ export type BackupBatchTemplate = {
   id: string; revision: number; current_revision: number; reviewed: boolean; recorded_at: number;
   definition: { name: string; items: {
     profile_id: string; revision: number; project_name: string; profile_name: string; engine: string; environment: string;
+    depends_on?: string[];
   }[] };
 };
 type Summary = { id: string; revision: number; name: string; reviewed: boolean; recorded_at: number; item_count: number };
@@ -103,6 +104,8 @@ export function BackupBatchTemplateDialog({ onApply, onClose }: { onApply: (temp
           {preview.definition.items.map(item => <li key={item.profile_id} className="backup-history-row"><div>
             <strong>{item.profile_name}</strong>
             <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.revision}</p>
+            {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
+              preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
           </div></li>)}
         </ol>
         <div className="backup-batch-toolbar">

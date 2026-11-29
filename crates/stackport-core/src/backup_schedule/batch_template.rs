@@ -1,6 +1,6 @@
 use super::{
     automation::list_plans,
-    batch::{BackupBatchPlan, MAX_STEPS},
+    batch::{dependency_order, BackupBatchPlan, MAX_STEPS},
     unix_now, BackupBatch, BackupBatchInput,
 };
 use crate::{db_error, local_file, valid_name, Result, SshTunnelManager, Store};
@@ -48,6 +48,8 @@ struct TemplatePlan {
     profile_name: String,
     engine: String,
     environment: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -219,6 +221,7 @@ impl Store {
                     .map(|plan| BackupBatchPlan {
                         profile_id: plan.profile_id,
                         revision: plan.revision,
+                        depends_on: plan.depends_on,
                     })
                     .collect(),
             },
@@ -260,6 +263,7 @@ fn review_plans(
                 profile_name: plan.profile_name,
                 engine: plan.engine.into(),
                 environment: plan.environment,
+                depends_on: item.depends_on,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -305,6 +309,11 @@ fn validate_file(file: &mut BackupBatchTemplateFile) -> Result<()> {
             return Err("템플릿에 유효하지 않거나 중복된 백업 계획이 있습니다.".into());
         }
     }
+    dependency_order(
+        file.items
+            .iter()
+            .map(|item| (item.profile_id.as_str(), item.depends_on.as_slice())),
+    )?;
     Ok(())
 }
 

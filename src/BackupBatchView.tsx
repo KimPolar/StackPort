@@ -13,8 +13,8 @@ type Summary = {
 };
 type ItemStatus = BackupRun["status"] | "pending" | "rejected";
 type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; items: {
-  position: number; profile_name: string; project_name: string; engine: string; environment: string;
-  plan_revision: number; status: ItemStatus; message: string | null; unstarted: boolean;
+  position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
+  plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; resumable: boolean;
 }[] };
 type Page = { entries: Summary[]; next_before: number | null };
 
@@ -25,6 +25,7 @@ const limit = 32;
 export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; onFileBusy: (busy: boolean) => void }) {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
+  const [dependencies, setDependencies] = useState<Record<string, string[]>>({});
   const [name, setName] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(false);
@@ -47,12 +48,13 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const reviewed = selection.flatMap(id => plans?.find(plan => plan.profile_id === id) ?? []);
   const production = reviewed.some(plan => plan.environment === "PROD");
   const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
+  const missingDependency = reviewed.some(plan => dependencies[plan.profile_id]?.some(id => !selection.includes(id)));
   const detailPending = detail?.id !== selectedId || detail.status === "running";
-  const unstarted = detail?.items.filter(item => item.unstarted) ?? [];
+  const resumable = detail?.items.filter(item => item.resumable) ?? [];
   const sourceId = detail?.source_batch_id;
   const resumedId = detail?.resumed_batch_id;
-  const canResume = detail && detail.status !== "running" && !resumedId && unstarted.length > 0;
-  const resumeProduction = unstarted.some(item => item.environment === "PROD");
+  const canResume = detail && detail.status !== "running" && !resumedId && resumable.length > 0;
+  const resumeProduction = resumable.some(item => item.environment === "PROD");
 
   useEffect(() => {
     let active = true;
@@ -98,6 +100,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     setTemplate(loaded);
     setUnavailablePlans([]);
     setSelection([]);
+    setDependencies(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, item.depends_on ?? []]) ?? []));
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
     try {
@@ -115,11 +118,15 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function batchInput() {
-    return { name, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision })) };
+    return { name, items: reviewed.map(plan => ({ profile_id: plan.profile_id, revision: plan.revision, depends_on: dependencies[plan.profile_id] ?? [] })) };
+  }
+
+  function planName(id: string) {
+    return plans?.find(plan => plan.profile_id === id)?.profile_name ?? template?.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id;
   }
 
   async function saveTemplate() {
-    if (submitting || !name.trim() || reviewed.length < 2) return;
+    if (submitting || !name.trim() || reviewed.length < 2 || missingDependency) return;
     setSubmitting(true);
     setFormError("");
     setFormNotice("");
@@ -147,7 +154,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || reviewed.length < 2 || needsTemplateReview || (production && confirmation !== "PROD")) return;
+    if (submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || (production && confirmation !== "PROD")) return;
     await executeBatch(progress => invoke<Batch>("run_backup_batch", { input: batchInput(), confirmation, progress }), setFormError);
   }
 
@@ -210,11 +217,15 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
       <label className="field">배치 이름<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
+        {selection.length > 1 && <p className="form-note">선행 계획이 성공하면 해당 계획을 실행합니다. 실행 가능한 계획끼리는 선택 순서를 따릅니다.</p>}
+        {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
         {!plans && !formError && <p role="status">백업 계획을 불러오는 중…</p>}
         {plans?.length === 0 && <p className="form-note">연결에서 백업 계획을 저장하세요.</p>}
         {plans && plans.length > 0 && <ul className="backup-batch-plans">
           {plans.map(plan => {
             const index = selection.indexOf(plan.profile_id);
+            const required = dependencies[plan.profile_id] ?? [];
+            const choices = [...new Set([...selection.filter(id => id !== plan.profile_id), ...required])];
             return <li key={plan.profile_id}>
               <label>
                 <input type="checkbox" checked={index >= 0} disabled={plan.requires_review || (index < 0 && selection.length >= limit)}
@@ -223,16 +234,29 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
                   <span className="form-note">{plan.project_name} · {plan.engine} · {plan.environment} · 버전 {plan.revision}
                     {plan.requires_review ? " · 계획 검토 필요" : plan.requires_desktop_tunnel ? " · SSH 터널 필요" : ""}</span>
                 </span>
-                {index >= 0 && <span className="form-note">{index + 1}번째</span>}
+                {index >= 0 && <span className="form-note">선택 {index + 1}</span>}
               </label>
+              {index >= 0 && choices.length > 0 && <details className="backup-batch-prerequisites">
+                <summary aria-label={`${plan.profile_name} 선행 계획`}>선행 계획{required.length > 0 ? ` ${required.length}개` : ""}</summary>
+                {choices.map(id => <label key={id}>
+                  <input type="checkbox" checked={required.includes(id)} onChange={event => {
+                    const checked = event.target.checked;
+                    setDependencies(current => {
+                      const previous = current[plan.profile_id] ?? [];
+                      return { ...current, [plan.profile_id]: checked ? [...previous, id] : previous.filter(candidate => candidate !== id) };
+                    });
+                  }} />
+                  <span>{planName(id)}{selection.includes(id) ? "" : " · 선택되지 않음"}</span>
+                </label>)}
+              </details>}
             </li>;
           })}
         </ul>}
       </fieldset>
       {production && <label className="field">운영 환경 확인 <input placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <div className="backup-batch-toolbar">
-        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || (production && confirmation !== "PROD")}>배치 실행</button>
-        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2}
+        <button type="submit" className="primary small" disabled={submitting || reviewed.length < 2 || needsTemplateReview || missingDependency || (production && confirmation !== "PROD")}>배치 실행</button>
+        <button type="button" className="secondary small" disabled={submitting || !name.trim() || reviewed.length < 2 || missingDependency}
           onClick={() => void saveTemplate()}>{template ? "새 버전 저장" : "템플릿으로 저장"}</button>
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setCreating(false); setFormError(""); }}>닫기</button>
         <span className="form-note">{reviewed.length}개 선택</span>
@@ -278,6 +302,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
           <div className="backup-history-row"><div>
             <strong>{item.profile_name}</strong><span className={`audit-outcome ${item.status === "rejected" ? "failed" : item.status}`}>{itemStatus[item.status]}</span>
             <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.plan_revision}</p>
+            {item.depends_on.length > 0 && <p>선행 계획 · {item.depends_on.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
           </div></div>
           {item.message && <p className="backup-history-message">{item.message}</p>}
         </li>)}
@@ -286,7 +311,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     {canResume && reviewResume && <form className="backup-batch-form" aria-label="미실행 항목 검토" onSubmit={event => void resume(event)}>
       <p className="form-note">아래 항목을 새 배치에서 순서대로 실행합니다. 이전 배치의 결과는 기록에 남습니다.</p>
       <ol className="audit-list">
-        {unstarted.map(item => <li key={item.position} className="backup-history-entry">
+        {resumable.map(item => <li key={item.position} className="backup-history-entry">
           <strong>{item.profile_name}</strong>
           <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.plan_revision}</p>
         </li>)}

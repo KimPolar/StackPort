@@ -191,6 +191,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
         params![table, column], |row| row.get::<_, bool>(0),
     ).map_err(db_error);
+    if !has_column("backup_batch_items", "depends_on")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'
+            CHECK(json_type(depends_on)='array');").map_err(db_error)?;
+    }
     if !has_column("backup_plans", "postgres_tunnel")? {
         db.execute_batch("ALTER TABLE backup_plans ADD COLUMN postgres_tunnel TEXT
             CHECK (postgres_tunnel IS NULL OR postgres_profile_id IS NOT NULL);").map_err(db_error)?;

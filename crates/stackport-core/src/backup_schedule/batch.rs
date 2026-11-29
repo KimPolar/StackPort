@@ -3,7 +3,7 @@ use crate::{db_error, valid_name, Result, SshTunnelManager, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -14,6 +14,7 @@ pub(super) const MAX_STEPS: usize = 32;
 const PAGE_SIZE: usize = 40;
 const ABANDONED: &str = "배치 실행 프로세스가 종료되었습니다. 작업 결과를 확인하세요.";
 const STOPPED: &str = "배치 중단 요청으로 시작하지 않았습니다.";
+const DEPENDENCY_SKIPPED: &str = "선행 백업 계획이 성공하지 않아 시작하지 않았습니다.";
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS backup_batches (
@@ -40,6 +41,7 @@ pub(super) const SCHEMA: &str = "
         started_at INTEGER,
         finished_at INTEGER,
         message TEXT,
+        depends_on TEXT NOT NULL DEFAULT '[]' CHECK(json_type(depends_on)='array'),
         PRIMARY KEY (batch_id, position),
         UNIQUE (batch_id, profile_id)
     );
@@ -61,6 +63,8 @@ pub struct BackupBatchInput {
 pub(super) struct BackupBatchPlan {
     pub(super) profile_id: String,
     pub(super) revision: i64,
+    #[serde(default)]
+    pub(super) depends_on: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -98,7 +102,9 @@ struct BackupBatchItem {
     started_at: Option<i64>,
     finished_at: Option<i64>,
     message: Option<String>,
+    depends_on: Vec<String>,
     unstarted: bool,
+    resumable: bool,
 }
 
 #[derive(Serialize)]
@@ -157,6 +163,16 @@ impl BatchStep<'_> {
                 finished_at=?3, message=?4 WHERE batch_id=?1 AND position=?2 AND status IN ('pending','running')",
             params![self.id, self.position, unix_now()?, message],
         ).map_err(db_error)?;
+        Ok(())
+    }
+
+    fn dependency_skipped(self, db: &Connection) -> Result<()> {
+        db.execute(
+            "UPDATE backup_batch_items SET status='skipped', finished_at=?3, message=?4
+              WHERE batch_id=?1 AND position=?2 AND status='pending'",
+            params![self.id, self.position, unix_now()?, DEPENDENCY_SKIPPED],
+        )
+        .map_err(db_error)?;
         Ok(())
     }
 }
@@ -224,13 +240,20 @@ impl Store {
                 (resume_input(&tx, &workspace, source_id)?, Some(source_id))
             }
         };
+        let order = dependency_order(
+            input
+                .items
+                .iter()
+                .map(|item| (item.profile_id.as_str(), item.depends_on.as_slice())),
+        )?;
         let mut plans = list_plans(&tx, &workspace, None)?
             .into_iter()
             .map(|plan| (plan.profile_id.clone(), plan))
             .collect::<HashMap<_, _>>();
         tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at) VALUES (?1, ?2, ?3, 'running', ?4)",
             params![id, workspace, input.name, unix_now()?]).map_err(db_error)?;
-        for (position, item) in input.items.iter().enumerate() {
+        for (position, &index) in order.iter().enumerate() {
+            let item = &input.items[index];
             let plan = plans
                 .remove(&item.profile_id)
                 .ok_or("서로 다른 활성 백업 계획을 선택하세요.")?;
@@ -249,9 +272,10 @@ impl Store {
                 );
             }
             tx.execute(
-                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment],
+                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment,
+                    serde_json::to_string(&item.depends_on).map_err(|_| "선행 백업 계획을 기록하지 못했습니다.")?],
             ).map_err(db_error)?;
         }
         if let Some(source_id) = source_id {
@@ -263,7 +287,9 @@ impl Store {
         }
         tx.commit().map_err(db_error)?;
         started(&id);
-        for (position, item) in input.items.iter().enumerate() {
+        let mut succeeded = HashSet::new();
+        for (position, index) in order.into_iter().enumerate() {
+            let item = &input.items[index];
             let stopped = db
                 .query_row(
                     "SELECT cancel_requested FROM backup_batches WHERE id=?1",
@@ -275,7 +301,15 @@ impl Store {
                 break;
             }
             let step = BatchStep { id: &id, position };
-            if let Err(error) = self.run_automation_backup(
+            if !item
+                .depends_on
+                .iter()
+                .all(|id| succeeded.contains(id.as_str()))
+            {
+                step.dependency_skipped(&db)?;
+                continue;
+            }
+            match self.run_automation_backup(
                 &item.profile_id,
                 item.revision,
                 confirmation,
@@ -283,7 +317,11 @@ impl Store {
                 Some(step),
                 tunnels,
             ) {
-                step.rejected(&db, &error)?;
+                Ok(run) if run.status == "succeeded" => {
+                    succeeded.insert(item.profile_id.as_str());
+                }
+                Ok(_) => {}
+                Err(error) => step.rejected(&db, &error)?,
             }
         }
         finish_batch(&db, &id, false)?;
@@ -410,6 +448,41 @@ impl Store {
     }
 }
 
+pub(super) fn dependency_order<'a>(
+    plans: impl IntoIterator<Item = (&'a str, &'a [String])>,
+) -> Result<Vec<usize>> {
+    let plans = plans.into_iter().collect::<Vec<_>>();
+    let ids = plans.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
+    if ids.len() != plans.len() {
+        return Err("서로 다른 활성 백업 계획을 선택하세요.".into());
+    }
+    for &(id, dependencies) in &plans {
+        let mut seen = HashSet::new();
+        if dependencies.iter().any(|dependency| {
+            dependency == id || !ids.contains(dependency.as_str()) || !seen.insert(dependency)
+        }) {
+            return Err("선행 계획에는 배치에 포함된 다른 계획을 중복 없이 지정하세요.".into());
+        }
+    }
+    let mut ordered = Vec::with_capacity(plans.len());
+    let mut ready = HashSet::new();
+    while ordered.len() < plans.len() {
+        let (index, &(id, _)) = plans
+            .iter()
+            .enumerate()
+            .find(|(_, (id, dependencies))| {
+                !ready.contains(id)
+                    && dependencies
+                        .iter()
+                        .all(|dependency| ready.contains(dependency.as_str()))
+            })
+            .ok_or("선행 백업 계획이 서로를 기다리지 않도록 순환 의존성을 제거하세요.")?;
+        ready.insert(id);
+        ordered.push(index);
+    }
+    Ok(ordered)
+}
+
 struct BatchLease {
     file: Option<File>,
     path: PathBuf,
@@ -483,14 +556,22 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         .optional()
         .map_err(db_error)?
         .ok_or("이 작업 공간에 해당 배치가 없습니다.")?;
-    let items = {
+    let mut items = {
         let mut query = db.prepare("SELECT position, profile_id, plan_revision, project_name, profile_name, engine, environment,
-            status, run_id, started_at, finished_at, message FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
+            status, run_id, started_at, finished_at, message, depends_on FROM backup_batch_items WHERE batch_id=?1 ORDER BY position").map_err(db_error)?;
         let rows = query
             .query_map([id], |row| {
                 let status: String = row.get(7)?;
                 let run_id: Option<String> = row.get(8)?;
                 let started_at: Option<i64> = row.get(9)?;
+                let depends_on =
+                    serde_json::from_str(&row.get::<_, String>(12)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            12,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
                 // Admission assigns both fields before handing work to a backup engine.
                 let unstarted = matches!(status.as_str(), "skipped" | "rejected")
                     && run_id.is_none()
@@ -508,13 +589,26 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
                     started_at,
                     finished_at: row.get(10)?,
                     message: row.get(11)?,
+                    depends_on,
                     unstarted,
+                    resumable: false,
                 })
             })
             .map_err(db_error)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?
     };
+    let mut checkpoint = HashSet::new();
+    for item in &mut items {
+        item.resumable = item.unstarted
+            && item
+                .depends_on
+                .iter()
+                .all(|id| checkpoint.contains(id.as_str()));
+        if item.status == "succeeded" || item.resumable {
+            checkpoint.insert(item.profile_id.as_str());
+        }
+    }
     Ok(BackupBatch {
         summary,
         source_batch_id,
@@ -531,13 +625,24 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
     if batch.resumed_batch_id.is_some() {
         return Err("이미 이어서 실행한 배치입니다. 이어진 배치의 결과를 확인하세요.".into());
     }
+    let satisfied = batch
+        .items
+        .iter()
+        .filter(|item| item.status == "succeeded")
+        .map(|item| item.profile_id.clone())
+        .collect::<HashSet<_>>();
     let items = batch
         .items
         .into_iter()
-        .filter(|item| item.unstarted)
+        .filter(|item| item.resumable)
         .map(|item| BackupBatchPlan {
             profile_id: item.profile_id,
             revision: item.plan_revision,
+            depends_on: item
+                .depends_on
+                .into_iter()
+                .filter(|id| !satisfied.contains(id))
+                .collect(),
         })
         .collect::<Vec<_>>();
     if items.is_empty() {

@@ -197,6 +197,107 @@ fn plan(root: &Path, store: &Store, name: &str, env: &str) -> (Profile, Connecti
 }
 
 #[test]
+fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let store = Store::open(root.join("workspace.sqlite")).unwrap();
+    let (first, _, first_output) = plan(root, &store, "선행 계획", "DEV");
+    let (second, _, second_output) = plan(root, &store, "후속 계획", "DEV");
+    let (third, _, third_output) = plan(root, &store, "독립 계획", "DEV");
+    let (last, _, last_output) = plan(root, &store, "연쇄 계획", "DEV");
+    let file = root.join("pipeline.json");
+    let manifest = file.to_str().unwrap();
+    let run_args = ["run", "--file", manifest];
+    let mut definition = json!({ "name": "선행 조건 확인", "items": [
+        { "profile_id": second.id, "revision": 1, "depends_on": [first.id] },
+        { "profile_id": last.id, "revision": 1, "depends_on": [first.id, second.id] },
+        { "profile_id": first.id, "revision": 1 },
+        { "profile_id": third.id, "revision": 1 },
+    ] });
+    let write = |input: &Value| fs::write(&file, serde_json::to_vec(input).unwrap()).unwrap();
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    for (dependencies, expected) in [
+        (json!([second.id]), "순환 의존성"),
+        (json!([first.id]), "배치에 포함된 다른 계획"),
+        (json!(["missing"]), "배치에 포함된 다른 계획"),
+        (json!([third.id, third.id]), "중복 없이"),
+    ] {
+        definition["items"][2]["depends_on"] = dependencies;
+        write(&definition);
+        let rejected = cli(root, &run_args).output().unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(expected));
+    }
+    assert!(execute(&["list"], 0)["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    definition["items"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("depends_on");
+    write(&definition);
+    let template =
+        |args: &[&str]| result(backup_command(root, "template", args).output().unwrap(), 0);
+    let saved = template(&["save", "--file", manifest]);
+    let template_id = saved["id"].as_str().unwrap();
+    let exported = template(&["export", template_id, "--revision", "1"]);
+    assert_eq!(
+        exported["items"][1]["depends_on"],
+        json!([first.id, second.id])
+    );
+    write(&exported);
+    let imported = template(&["import", "--file", manifest]);
+    assert_eq!(imported["definition"], exported);
+    assert_eq!(imported["reviewed"], false);
+
+    let missing = root.join("unavailable-directory");
+    fs::rename(&first_output, &missing).unwrap();
+    write(&definition);
+    let failed = execute(&run_args, 1);
+    assert_eq!(failed["status"], "partial_success");
+    assert_eq!(failed["items"][0]["profile_id"], first.id);
+    assert_eq!(failed["items"][0]["status"], "failed");
+    assert_eq!(failed["items"][1]["depends_on"], json!([first.id]));
+    for position in [1, 2] {
+        let item = &failed["items"][position];
+        assert_eq!(item["status"], "skipped");
+        assert_eq!(item["unstarted"], true);
+        assert_eq!(item["resumable"], false);
+        assert!(item["run_id"].is_null());
+    }
+    assert_eq!(failed["items"][3]["status"], "succeeded");
+    let resume = cli(root, &["resume", failed["id"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(resume.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&resume.stderr).contains("미실행 항목이 없습니다"));
+    assert_eq!(fs::read_dir(&second_output).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&third_output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&last_output).unwrap().count(), 0);
+
+    fs::rename(missing, first_output).unwrap();
+    let success = template(&["run", template_id, "--revision", "1"]);
+    let ids = success["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["profile_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            json!(first.id),
+            json!(second.id),
+            json!(last.id),
+            json!(third.id)
+        ]
+    );
+    assert_eq!(fs::read_dir(second_output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(last_output).unwrap().count(), 1);
+}
+
+#[test]
 fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
@@ -325,7 +426,7 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     let crash_input = json!({ "name": "프로세스 중지", "items": [
         { "profile_id": second.id, "revision": 1 },
         { "profile_id": first.id, "revision": 1 },
-        { "profile_id": third.id, "revision": 1 },
+        { "profile_id": third.id, "revision": 1, "depends_on": [second.id] },
     ] });
     fs::write(manifest, serde_json::to_vec(&crash_input).unwrap()).unwrap();
     locked_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
@@ -344,6 +445,7 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     );
     assert_eq!(interrupted["items"][1]["status"], "interrupted");
     assert_eq!(interrupted["items"][2]["status"], "skipped");
+    assert_eq!(interrupted["items"][2]["resumable"], true);
     assert!(interrupted["resumed_batch_id"].is_null());
     let child = store
         .automation_backup_status(active["items"][1]["run_id"].as_str().unwrap())
@@ -352,6 +454,7 @@ fn cli_batches_preserve_results_and_resume_only_unstarted_plans() {
     let recovered = execute(&["resume", id, "--confirm", "PROD"], 0);
     assert_eq!(recovered["items"].as_array().unwrap().len(), 1);
     assert_eq!(recovered["items"][0]["profile_id"], third.id);
+    assert_eq!(recovered["items"][0]["depends_on"], json!([]));
     assert_eq!(execute(&["status", id], 0)["items"], interrupted["items"]);
     assert_eq!(fs::read_dir(&first_output).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&second_output).unwrap().count(), 3);

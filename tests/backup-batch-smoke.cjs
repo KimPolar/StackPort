@@ -42,11 +42,16 @@ async function main() {
     const view = page.getByRole('region', { name: '백업 배치', exact: true });
     const form = view.getByRole('form', { name: '새 백업 배치' });
     const result = view.getByRole('region', { name: '배치 항목 결과' });
+    const dependency = form.getByLabel('개발 백업 선행 계획');
+    const prerequisite = dependency.locator('..').getByRole('checkbox', { name: '운영 백업', exact: true });
     const prepare = async name => {
       await view.getByRole('button', { name: '새 배치', exact: true }).click();
       await form.getByLabel('배치 이름').fill(name);
-      await form.getByRole('checkbox', { name: /^운영 백업/ }).check();
       await form.getByRole('checkbox', { name: /^개발 백업/ }).check();
+      await form.getByRole('checkbox', { name: /^운영 백업/ }).check();
+      await dependency.click();
+      await prerequisite.check();
+      await dependency.click();
       const submit = form.getByRole('button', { name: '배치 실행', exact: true });
       assert.equal(await submit.isDisabled(), true);
       await form.getByLabel('운영 환경 확인').fill('PROD');
@@ -62,6 +67,7 @@ async function main() {
     assert.equal(await completed.count(), 2);
     await completed.nth(0).getByText('운영 백업', { exact: true }).waitFor();
     await completed.nth(1).getByText('개발 백업', { exact: true }).waitFor();
+    await completed.nth(1).getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
     for (const { folder } of [first, second]) {
       const [file] = fs.readdirSync(folder);
       const copy = new DatabaseSync(path.join(folder, file), { readOnly: true });
@@ -79,8 +85,16 @@ async function main() {
       await library.getByRole('button', { name: '배치에 불러오기', exact: true }).waitFor();
     };
     await openTemplate('두 계획 확인 · v1 · 2개');
+    await library.getByText('선행 계획 · 운영 백업', { exact: true }).waitFor();
     await library.getByRole('button', { name: '배치에 불러오기', exact: true }).click();
     assert.equal(await form.getByLabel('배치 이름').inputValue(), '두 계획 확인');
+    await dependency.click();
+    assert.equal(await prerequisite.isChecked(), true);
+    await prerequisite.uncheck();
+    await dependency.click();
+    const development = form.getByRole('checkbox', { name: /^개발 백업/ });
+    await development.uncheck();
+    await development.check();
     await form.getByLabel('배치 이름').fill('대기 항목 중단 확인');
     await form.getByRole('button', { name: '새 버전 저장', exact: true }).click();
     await form.getByText('템플릿 저장 완료 · v2', { exact: true }).waitFor();
@@ -123,7 +137,7 @@ async function main() {
     await result.getByRole('button', { name: '이어진 배치 보기', exact: true }).click();
     await result.getByRole('listitem').getByText('개발 백업', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('Desktop backup batch preserved template versions, stopped a batch, resumed only the unstarted item, and linked the original and resumed results.');
+    console.log('Desktop backup batch ordered prerequisites, preserved them in template history, and resumed eligible work after cancellation.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

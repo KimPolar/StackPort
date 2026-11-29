@@ -12,13 +12,14 @@ PARTIAL = {
     "SP-BK-012": "Windows SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 저장 폴더·파일 이름 규칙과 미리보기·보존 만료일·용량 확인, 단발·반복 예약, 최대 실행 시간·실행 취소·예약 중지·즉시 실행·이력·만료 파일 삭제, PostgreSQL 직접 TLS 또는 검토한 로컬 SSH 경로, Redis 단독 서버 전체 논리 DB의 RDB 백업과 MongoDB 데이터베이스 압축 아카이브, SQL Server 서버 디스크의 검증된 COPY_ONLY 백업 계획·세트 이력, Oracle 스키마 Data Pump 예약 덤프와 SHA-256 검증",
     "SP-AU-001": "앱에 저장된 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 연결의 검증된 백업을 수동 또는 예약 실행",
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 휴일·제외 날짜 처리, 제외·밀린 예약 이력",
+    "SP-AU-004": "백업 단계별 연결과 성공 선행 조건, 순환 검증 및 결정적인 순차 실행, 실패한 경로 건너뛰기, 템플릿과 재개에서 의존성 보존",
     "SP-AU-006": "여러 앱이 공유하는 작업 공간별 백업 동시 실행 한도 1~4개와 동일 연결 중복 차단, 계획별 0~5회·1~1,440분 재시도, SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 시간 제한·취소와 예정분·대기 재시도 중지, SQL Server와 Oracle에서 결과 미확인 시 계획 중지",
     "SP-AU-007": "Windows 앱이 실행 중일 때 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약을 처리하고, 앱이 닫힌 동안 지난 예약을 다음 실행에서 한 번 처리",
     "SP-AU-008": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 대기·실행 중·성공·실패·취소·시간 초과·건너뜀·완료 확인 필요, 예정 및 시작 시각·실행 시간·파일 크기·원인 이력, SQL Server 백업 세트와 Oracle 덤프 세트 ID",
     "SP-AU-009": "Windows 상태 표시줄에 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약 백업 및 재시도의 성공·실패 알림",
     "SP-AU-010": "데스크톱과 Windows CLI에서 서로 다른 프로젝트의 저장된 백업 계획을 순차 실행, 항목별 검토 버전·실행 ID·결과 및 부분 성공 기록, 중단과 실행 프로세스 종료 시 남은 항목 건너뛰기",
     "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 버전 이력과 복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
-    "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 원본 이력과 계획 버전 보존, 충돌하는 재개 요청 차단",
+    "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 이미 성공한 선행 조건 인정, 원본 이력과 계획 버전 보존, 충돌하는 재개 요청 차단",
     "SP-AU-012": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, PostgreSQL TLS 경로·MySQL 계열 덤프 도구·Redis RDB 및 MongoDB 아카이브 도구 확인, SQL Server 원본 DB 할당량·서버 폴더·백업 및 검증 권한 확인, Oracle 디렉터리·원본 스키마 할당량·체크섬 검사 권한 확인, 다음 달력 일정 미리보기와 즉시 백업",
     "SP-AU-015": "저장한 백업 계획의 Windows 로컬 CLI 목록·실행·상태·이력·중단과 승인된 루프백 HTTP 시작·조회·중단, 작업 공간과 프로젝트에 묶인 읽기·시작·중단 토큰의 발급·만료·회수 및 감사 기록",
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
@@ -431,8 +432,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/backup_schedule/validation.rs"
             if requirement_id == "SP-AU-015":
                 evidence = "src-tauri/src/bin/stackport-cli.rs; src-tauri/src/bin/stackport-cli/backup_http.rs; crates/stackport-core/src/backup_schedule/automation.rs; crates/stackport-core/src/backup_schedule/automation_auth.rs; crates/stackport-core/src/backup_schedule/execution.rs; src-tauri/tests/backup_cli.rs; src-tauri/tests/backup_http.rs; tests/sqlite-backup-plan-smoke.cjs; .github/workflows/windows-release.yml"
-            if requirement_id in {"SP-AU-010", "SP-AU-013"}:
+            if requirement_id in {"SP-AU-004", "SP-AU-010", "SP-AU-013"}:
                 evidence = "crates/stackport-core/src/backup_schedule/batch.rs; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
+            if requirement_id == "SP-AU-004":
+                evidence += "; crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx"
             if requirement_id == "SP-AU-011":
                 evidence = "crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-BK-012":
