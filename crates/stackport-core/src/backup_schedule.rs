@@ -229,6 +229,14 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN output TEXT
             CHECK(output IS NULL OR json_type(output)='object');").map_err(db_error)?;
     }
+    if !has_column("backup_batch_items", "retry_limit")? {
+        db.execute_batch("ALTER TABLE backup_batch_items ADD COLUMN retry_limit INTEGER NOT NULL DEFAULT 0 CHECK(retry_limit BETWEEN 0 AND 5);
+            ALTER TABLE backup_batch_items ADD COLUMN retry_delay_minutes INTEGER NOT NULL DEFAULT 1 CHECK(retry_delay_minutes BETWEEN 1 AND 1440);
+            ALTER TABLE backup_batch_items ADD COLUMN retry_at INTEGER;").map_err(db_error)?;
+    }
+    if !has_column("backup_batches", "retry_failed_steps")? {
+        db.execute_batch("ALTER TABLE backup_batches ADD COLUMN retry_failed_steps INTEGER NOT NULL DEFAULT 0 CHECK(retry_failed_steps IN (0,1));").map_err(db_error)?;
+    }
     if !has_column("backup_batches", "max_parallelism")? {
         db.execute_batch("ALTER TABLE backup_batches ADD COLUMN max_parallelism INTEGER NOT NULL DEFAULT 1
             CHECK(max_parallelism BETWEEN 1 AND 4);").map_err(db_error)?;
@@ -1029,7 +1037,7 @@ impl Store {
             .map_err(db_error)?;
         let batch_step = manual.and_then(|manual| manual.batch);
         if let Some(step) = batch_step {
-            step.require_pending(&tx, &workspace)?;
+            step.require_pending(&tx, &workspace, now)?;
         }
         if let Some(manual) = manual {
             if let Some(api) = manual.api {
@@ -1219,6 +1227,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let mut server_artifact = None;
+        let mut retryable_batch_failure = false;
         let (status, expires_at, size_bytes, message, artifact) = match result {
             Ok(CompletedBackup::Local(size_bytes, evidence, engine_version, warning)) => {
                 tx.execute(
@@ -1247,6 +1256,7 @@ impl Store {
                 ("succeeded", Some(finished_at + plan.retention_days * 86_400), report.bytes, report.warning, None)
             }
             Err(error) => {
+                retryable_batch_failure = error.status == "failed" && error.safe_to_retry;
                 let next_retry = match trigger_kind {
                     "scheduled" => Some(1),
                     "retry" => retry_attempt.map(|attempt| attempt.saturating_add(1)),
@@ -1290,7 +1300,7 @@ impl Store {
                 sha256: artifact.as_ref().map(|file| file.sha256.clone()),
                 server: server_artifact.is_some(),
             });
-            step.finished(&tx, status, finished_at, message.as_deref(), output)?;
+            step.finished(&tx, status, finished_at, message.as_deref(), output, retryable_batch_failure)?;
         }
         tx.commit().map_err(db_error)?;
         Ok(Some(BackupRun {

@@ -14,14 +14,14 @@ PARTIAL = {
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 휴일·제외 날짜 처리, 제외·밀린 예약 이력",
     "SP-AU-004": "백업 단계별 연결과 성공·실패 분기, 순환 검증, 순차·병렬 실행, 접두어 직접 입력과 선행 실행 ID 전달, 백업 파일 출력 이력, 템플릿과 재개",
     "SP-AU-005": "백업 접두어 일반 변수의 Windows 사용자 환경·작업 공간·배치 우선순위와 재개, 배치 알림 인증 토큰의 Windows 자격 증명 관리자 저장",
-    "SP-AU-006": "여러 앱이 공유하는 작업 공간별 백업 동시 실행 한도 1~4개와 동일 연결 중복 차단, 계획별 0~5회·1~1,440분 재시도, SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 시간 제한·취소와 예정분·대기 재시도 중지, SQL Server와 Oracle에서 결과 미확인 시 계획 중지",
+    "SP-AU-006": "작업 공간별 백업 동시 실행 한도 1~4개와 동일 연결 중복 차단, 계획별 0~5회·1~1,440분 재시도, 배치의 안전한 확정 실패 재시도와 시도 이력, 지원 DB의 실행 시간 제한·취소, SQL Server·Oracle의 결과 미확인 시 계획 중지",
     "SP-AU-007": "Windows 앱이 실행 중일 때 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 예약을 처리하고, 앱이 닫힌 동안 지난 예약을 다음 실행에서 한 번 처리",
     "SP-AU-008": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업의 실행 대기·실행 중·성공·실패·취소·시간 초과·건너뜀·완료 확인 필요, 예정 및 시작 시각·실행 시간·파일 크기·원인 이력, SQL Server 백업 세트와 Oracle 덤프 세트 ID",
     "SP-AU-009": "Windows 상태 표시줄의 예약 백업 결과 알림, 작업 공간별 배치 Webhook·SMTP 이메일, 전송 이력과 선택 가능한 결과 요약 JSON 첨부",
     "SP-AU-017": "배치 Webhook 토큰과 SMTP 암호의 Windows 보관, 설정 조회·이력에서 비밀값 제외, 본문과 첨부에 허용된 결과 필드만 전송, 리디렉션·평문 SMTP 차단",
     "SP-AU-010": "데스크톱과 Windows CLI에서 서로 다른 프로젝트의 저장된 백업 계획을 순차 실행, 항목별 검토 버전·실행 ID·결과 및 부분 성공 기록, 중단과 실행 프로세스 종료 시 남은 항목 건너뛰기",
     "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 버전 이력과 복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
-    "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 성공·실패 결과 인정, 확정 실패에 대한 사전 지정 대체 백업, 원본 이력과 계획 버전 보존",
+    "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 안전한 재시도와 마지막 결과에 따른 분기, 시도 이력과 계획 버전 보존",
     "SP-AU-012": "백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, DB 엔진별 도구와 백업 권한 확인, 다음 달력 일정 미리보기와 즉시 백업, 데스크톱·CLI에서 배치 순서·실행 조건·예상 저장 경로를 읽기 전용으로 검증",
     "SP-AU-015": "백업 계획·배치의 Windows 로컬 CLI와 승인된 루프백 HTTP 시작·조회·중단, 프로젝트별 배치 접수 및 단계 실행 직전 재승인, 작업 공간·프로젝트에 묶인 토큰의 발급·만료·회수와 감사 기록",
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
@@ -440,6 +440,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/backup_schedule/batch.rs; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-AU-004":
                 evidence += "; crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx"
+            if requirement_id == "SP-AU-006":
+                evidence += "; crates/stackport-core/src/backup_schedule/batch.rs; src/BackupBatchView.tsx; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-AU-005":
                 evidence = "crates/stackport-core/src/backup_schedule/variables.rs; crates/stackport-core/src/backup_schedule/batch.rs; src/BackupWorkspaceVariablesDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id in {"SP-AU-005", "SP-AU-009", "SP-AU-017"}:

@@ -12,6 +12,7 @@ pub struct BackupBatchPreview {
     max_parallelism: u8,
     workspace_limit: u8,
     effective_parallelism: u8,
+    retry_failed_steps: bool,
     steps: Vec<Step>,
 }
 
@@ -27,6 +28,8 @@ struct Step {
     on_failure_of: Vec<String>,
     requires_desktop_tunnel: bool,
     timeout_seconds: u32,
+    retry_limit: u8,
+    retry_delay_minutes: u16,
     server_destination: bool,
     destination_example: String,
     prefix_from_run: Option<String>,
@@ -68,6 +71,8 @@ pub fn preview_backup_batch_in_workspace(
         index,
         plan,
         timeout_seconds,
+        retry_limit,
+        retry_delay_minutes,
         server_destination,
         destination_example,
     } in batch.steps
@@ -88,6 +93,8 @@ pub fn preview_backup_batch_in_workspace(
             on_failure_of: item.on_failure_of.clone(),
             requires_desktop_tunnel: plan.requires_desktop_tunnel,
             timeout_seconds,
+            retry_limit,
+            retry_delay_minutes,
             server_destination,
             destination_example: destination_example.to_string_lossy().into_owned(),
             prefix_from_run,
@@ -100,6 +107,7 @@ pub fn preview_backup_batch_in_workspace(
         max_parallelism: input.max_parallelism,
         workspace_limit,
         effective_parallelism: input.max_parallelism.min(workspace_limit),
+        retry_failed_steps: input.retry_failed_steps,
         steps,
     })
 }

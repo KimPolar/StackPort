@@ -201,6 +201,117 @@ fn plan(root: &Path, store: &Store, name: &str, env: &str) -> (Profile, Connecti
 }
 
 #[test]
+fn batch_retries_confirmed_failures_before_releasing_dependencies() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let metadata = root.join("workspace.sqlite");
+    let store = Store::open(&metadata).unwrap();
+    let (original, _, output) = plan(root, &store, "재시도 대상", "DEV");
+    let (success, _, success_output) = plan(root, &store, "성공 분기", "DEV");
+    let (failure, _, _) = plan(root, &store, "실패 분기", "DEV");
+    let (independent, _, _) = plan(root, &store, "독립 단계", "DEV");
+    store.save_sqlite_backup_plan(&original.id, serde_json::from_value(json!({
+        "directory": output, "prefix": "retry-fixture", "retention_days": 7, "revision": 1,
+        "retry_limit": 1, "retry_delay_minutes": 2,
+    })).unwrap()).unwrap();
+    let file = root.join("retry-batch.json");
+    let input = file.to_str().unwrap();
+    let manifest = json!({ "name": "재시도 확인", "retry_failed_steps": true, "max_parallelism": 2,
+        "items": [
+            { "profile_id": original.id, "revision": 2 },
+            { "profile_id": success.id, "revision": 1, "depends_on": [original.id],
+              "prefix": { "source": "previous_run", "profile_id": original.id } },
+            { "profile_id": failure.id, "revision": 1, "on_failure_of": [original.id] },
+            { "profile_id": independent.id, "revision": 1 },
+        ] });
+    let write = |value: &Value| fs::write(&file, serde_json::to_vec(value).unwrap()).unwrap();
+    write(&manifest);
+    let execute = |args: &[&str], code| result(cli(root, args).output().unwrap(), code);
+    let preview = execute(&["preview", "--file", input], 0);
+    assert_eq!(preview["steps"][0]["retry_limit"], 1);
+    assert_eq!(preview["steps"][0]["retry_delay_minutes"], 2);
+    let saved = result(backup_command(root, "template", &["save", "--file", input]).output().unwrap(), 0);
+    assert_eq!(saved["definition"]["retry_failed_steps"], true);
+    let unavailable = root.join("temporarily-away");
+    let db = Connection::open(metadata).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let allow_next = |id: &str| {
+        assert_eq!(db.execute("UPDATE backup_batch_items SET retry_at=1 WHERE batch_id=?1 AND position=0 AND retry_at IS NOT NULL", [id]).unwrap(), 1);
+    };
+    let awaiting = || {
+        let expires = Instant::now() + WAIT;
+        loop {
+            let list = execute(&["list"], 0);
+            if let Some(id) = list["entries"][0]["id"].as_str() {
+                let current = execute(&["status", id], 0);
+                let steps = current["items"].as_array().unwrap();
+                if let Some(retry_at) = steps[0]["retry_at"].as_i64() {
+                    if steps[3]["status"] == "succeeded" {
+                        assert_eq!(current["status"], "running");
+                        assert_eq!(steps[0]["status"], "pending");
+                        assert_eq!(steps[0]["attempts"][0]["status"], "failed");
+                        assert_eq!(retry_at - steps[0]["attempts"][0]["finished_at"].as_i64().unwrap(), 120);
+                        assert_eq!(steps[1]["status"], "pending");
+                        assert_eq!(steps[2]["status"], "pending");
+                        return id.to_owned();
+                    }
+                }
+            }
+            assert!(Instant::now() < expires, "retry did not enter the recorded wait");
+            sleep(Duration::from_millis(40));
+        }
+    };
+
+    fs::rename(&output, &unavailable).unwrap();
+    let worker = Worker::spawn(root, &["run", "--file", input]);
+    let id = awaiting();
+    fs::rename(&unavailable, &output).unwrap();
+    allow_next(&id);
+    let passed = result(worker.finish(), 0);
+    let original_step = &passed["items"][0];
+    assert_eq!(original_step["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(original_step["attempts"][1]["status"], "succeeded");
+    assert_eq!(passed["items"][1]["effective_prefix"], original_step["attempts"][1]["run_id"]);
+    assert_eq!(passed["items"][2]["branch_not_selected"], true);
+    assert_eq!(fs::read_dir(&success_output).unwrap().count(), 1);
+
+    fs::rename(&output, &unavailable).unwrap();
+    let worker = Worker::spawn(root, &["run", "--file", input]);
+    let id = awaiting();
+    allow_next(&id);
+    let failed = result(worker.finish(), 1);
+    assert_eq!(failed["items"][0]["attempts"][1]["status"], "failed");
+    assert!(failed["items"][0]["retry_at"].is_null());
+    assert_eq!(failed["items"][1]["status"], "skipped");
+    assert_eq!(failed["items"][2]["status"], "succeeded");
+
+    let worker = Worker::spawn(root, &["run", "--file", input]);
+    let id = awaiting();
+    assert_eq!(execute(&["cancel", &id], 0)["requested"], true);
+    let stopped = result(worker.finish(), 1);
+    assert_eq!(stopped["items"][0]["attempts"].as_array().unwrap().len(), 1);
+    assert!(stopped["items"][0]["retry_at"].is_null());
+    assert_eq!(stopped["items"][0]["resumable"], false);
+    assert_eq!(stopped["items"][2]["status"], "skipped");
+
+    let worker = Worker::spawn(root, &["run", "--file", input]);
+    let id = awaiting();
+    drop(worker);
+    let abandoned = execute(&["status", &id], 0);
+    assert!(abandoned["items"][0]["retry_at"].is_null());
+    assert_eq!(abandoned["items"][0]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(abandoned["items"][0]["resumable"], false);
+
+    let mut default_run = manifest;
+    default_run.as_object_mut().unwrap().remove("retry_failed_steps");
+    write(&default_run);
+    let single_attempt = execute(&["run", "--file", input], 1);
+    assert_eq!(single_attempt["items"][0]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(single_attempt["items"][0]["retry_limit"], 0);
+    assert_eq!(single_attempt["items"][2]["status"], "succeeded");
+}
+
+#[test]
 fn batch_preview_uses_execution_order_and_never_writes_metadata_or_files() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -801,6 +912,7 @@ fn batch_failure_branches_follow_confirmed_outcomes_and_survive_continuation() {
     checkpoint_db.execute_batch("ROLLBACK;").unwrap();
     let original = execute(&["status", &interrupted_id], 0);
     assert_eq!(original["items"][1]["status"], "interrupted");
+    assert_eq!(original["items"][1]["attempts"][0]["status"], "interrupted");
     assert_eq!(original["items"][2]["resumable"], true);
     assert_eq!(original["items"][3]["resumable"], true);
     let resumed = execute(&["resume", &interrupted_id], 0);

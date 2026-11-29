@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 51;
+const CURRENT_WORKSPACE_VERSION: i64 = 52;
 
 #[test]
 fn v50_workspaces_keep_local_batches_private_when_adding_http_batches() {
@@ -33,7 +33,10 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     let path = dir.path().join("workspace.sqlite");
     Store::open(&path).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE backup_batch_items DROP COLUMN depends_on; ALTER TABLE backup_batch_items DROP COLUMN on_failure_of;
+    db.execute_batch("DROP TABLE backup_batch_attempts;
+        ALTER TABLE backup_batch_items DROP COLUMN retry_limit; ALTER TABLE backup_batch_items DROP COLUMN retry_delay_minutes;
+        ALTER TABLE backup_batch_items DROP COLUMN retry_at; ALTER TABLE backup_batches DROP COLUMN retry_failed_steps;
+        ALTER TABLE backup_batch_items DROP COLUMN depends_on; ALTER TABLE backup_batch_items DROP COLUMN on_failure_of;
         ALTER TABLE backup_batch_items DROP COLUMN branch_not_selected; ALTER TABLE backup_batches DROP COLUMN max_parallelism;
         ALTER TABLE backup_batch_items DROP COLUMN prefix_input; ALTER TABLE backup_batch_items DROP COLUMN effective_prefix;
         ALTER TABLE backup_batch_items DROP COLUMN output;
@@ -54,12 +57,15 @@ fn v42_workspace_preserves_batch_checkpoints_when_adding_continuations() {
     let batch = serde_json::to_value(store.backup_batch_status("old-batch").unwrap()).unwrap();
     assert_eq!(batch["succeeded_count"], 1);
     assert_eq!(batch["max_parallelism"], 1);
+    assert_eq!(batch["retry_failed_steps"], false);
     assert_eq!(batch["resolved_variables"], serde_json::json!({}));
     assert!(batch["webhook"].is_null());
     assert!(batch["email"].is_null());
     let variables = serde_json::to_value(store.backup_workspace_variables().unwrap()).unwrap();
     assert_eq!(variables, serde_json::json!({"revision": 1, "variables": {}}));
     assert_eq!(batch["items"][0]["run_id"], "run-id");
+    assert_eq!(batch["items"][0]["attempts"], serde_json::json!([]));
+    assert_eq!(batch["items"][0]["retry_limit"], 0);
     assert_eq!(batch["items"][0]["unstarted"], false);
     assert_eq!(batch["items"][1]["unstarted"], true);
     assert_eq!(batch["items"][1]["resumable"], true);
@@ -98,7 +104,7 @@ fn v40_workspace_gains_batch_history_and_keeps_approved_tokens() {
     let project = store.create_project("기존 프로젝트").unwrap();
     let token = store.issue_backup_token(&project.id, &[BackupScope::Read], 3600).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_api_batches; DROP TABLE backup_email_deliveries; DROP TABLE backup_webhook_deliveries; DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
+    db.execute_batch("DROP TABLE backup_batch_attempts; DROP TABLE backup_api_batches; DROP TABLE backup_email_deliveries; DROP TABLE backup_webhook_deliveries; DROP TABLE backup_batch_continuations; DROP TABLE backup_batch_items; DROP TABLE backup_batches; PRAGMA user_version=40;").unwrap();
     drop(db);
 
     let migrated = Store::open_existing(&path).unwrap();

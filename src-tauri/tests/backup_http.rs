@@ -480,6 +480,9 @@ fn http_batches_are_project_scoped_and_recheck_authorization_for_pending_steps()
     assert!(finished.get("resolved_variables").is_none());
     for item in finished["items"].as_array().unwrap() {
         assert!(item.get("message").is_none() && item.get("output").is_none());
+        for attempt in item["attempts"].as_array().unwrap() {
+            assert!(attempt.get("message").is_none());
+        }
     }
     assert!(!finished.to_string().contains("fixture-private-label"));
     assert!(!finished.to_string().contains("fixture-local-prefix"));

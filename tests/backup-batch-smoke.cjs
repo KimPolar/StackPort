@@ -23,7 +23,7 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
-    const define = async (name, environment) => {
+    const define = async (name, environment, retryLimit = 0) => {
       const project = await command('create_project', { name: `${name} 프로젝트` });
       const file = path.join(root, `${name}.sqlite`);
       const db = new DatabaseSync(file);
@@ -33,11 +33,11 @@ async function main() {
       const folder = fs.mkdtempSync(path.join(root, 'snapshot-'));
       await command('save_sqlite_backup_plan', {
         profileId: profile.id,
-        input: { directory: folder, prefix: 'batch-gui', retention_days: 7, timeout_seconds: 60 },
+        input: { directory: folder, prefix: 'batch-gui', retention_days: 7, timeout_seconds: 60, retry_limit: retryLimit },
       });
       return { db, folder };
     };
-    const first = await define('운영 백업', 'PROD');
+    const first = await define('운영 백업', 'PROD', 1);
     const second = await define('개발 백업', 'DEV');
     await page.getByRole('button', { name: '작업 기록', exact: true }).click();
     await page.getByRole('button', { name: '백업 실행', exact: true }).click();
@@ -212,6 +212,34 @@ async function main() {
       await result.getByRole('listitem').nth(1).getByText('실패 시 실행 · 운영 백업', { exact: true }).waitFor();
       assert.equal(fs.readdirSync(second.folder).length, 3);
     } finally { fs.renameSync(unavailable, first.folder); }
+
+    fs.renameSync(first.folder, unavailable);
+    try {
+      const retry = await prepare('재시도 후 성공', 'failed');
+      await form.getByLabel('계획의 재시도 설정 사용').check();
+      await form.getByRole('button', { name: '실행 미리보기', exact: true }).click();
+      await form.getByRole('region', { name: '배치 실행 미리보기' }).getByText(/재시도 최대 1회, 1분 간격/).waitFor();
+      await retry.click();
+      await result.getByText('재시도 후 성공', { exact: true }).waitFor();
+      await result.getByText('재시도 대기', { exact: true }).waitFor();
+      fs.renameSync(unavailable, first.folder);
+      const { entries } = await command('list_backup_batches', { before: null });
+      const batch = entries.find(entry => entry.name === '재시도 후 성공');
+      assert.ok(batch);
+      // Only the isolated fixture clock is advanced to avoid waiting a full minute.
+      const metadata = new DatabaseSync(path.join(data, 'workspace.sqlite'));
+      try {
+        metadata.exec('PRAGMA busy_timeout=5000');
+        assert.equal(metadata.prepare('UPDATE backup_batch_items SET retry_at=1 WHERE batch_id=? AND retry_at IS NOT NULL').run(batch.id).changes, 1);
+      } finally { metadata.close(); }
+      await result.getByText('성공', { exact: true }).waitFor();
+      await result.getByText('조건 미충족', { exact: true }).waitFor();
+      await result.getByText('시도 이력 2건', { exact: true }).click();
+      await result.getByText(/1번째 시도 · 실패/).waitFor();
+      await result.getByText(/2번째 시도 · 무결성 검사 통과/).waitFor();
+    } finally {
+      if (fs.existsSync(unavailable)) fs.renameSync(unavailable, first.folder);
+    }
     const requests = [];
     const receiver = createServer((request, response) => {
       const chunks = [];
@@ -286,7 +314,7 @@ async function main() {
     }
     await verifyEmail(page, command, view, result, prepare);
     assert.deepEqual(errors, []);
-    console.log('Desktop batch workflow passed, including the read-only execution preview, webhook and SMTP delivery receipts.');
+    console.log('Desktop batch workflow passed, including the retry policy preview, attempt history, webhook and SMTP delivery receipts.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();

@@ -31,6 +31,7 @@ const DEPENDENCY_SKIPPED: &str =
     "선행 백업 계획의 결과가 실행 조건을 충족하지 않아 시작하지 않았습니다.";
 const BRANCH_NOT_SELECTED: &str = "분기 조건에 해당하지 않아 실행하지 않았습니다.";
 const BATCH_POLL: Duration = Duration::from_millis(100);
+const RETRY_WAIT_POLL: Duration = Duration::from_secs(1);
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS backup_batches (
@@ -42,6 +43,7 @@ pub(super) const SCHEMA: &str = "
         started_at INTEGER NOT NULL,
         finished_at INTEGER,
         max_parallelism INTEGER NOT NULL DEFAULT 1 CHECK(max_parallelism BETWEEN 1 AND 4),
+        retry_failed_steps INTEGER NOT NULL DEFAULT 0 CHECK(retry_failed_steps IN (0,1)),
         resolved_variables TEXT NOT NULL DEFAULT '{}' CHECK(json_type(resolved_variables)='object')
     );
     CREATE INDEX IF NOT EXISTS backup_active_batches ON backup_batches(workspace_path) WHERE status='running';
@@ -65,8 +67,23 @@ pub(super) const SCHEMA: &str = "
         prefix_input TEXT CHECK(prefix_input IS NULL OR json_type(prefix_input)='object'),
         effective_prefix TEXT,
         output TEXT CHECK(output IS NULL OR json_type(output)='object'),
+        retry_limit INTEGER NOT NULL DEFAULT 0 CHECK(retry_limit BETWEEN 0 AND 5),
+        retry_delay_minutes INTEGER NOT NULL DEFAULT 1 CHECK(retry_delay_minutes BETWEEN 1 AND 1440),
+        retry_at INTEGER,
         PRIMARY KEY (batch_id, position),
         UNIQUE (batch_id, profile_id)
+    );
+    CREATE TABLE IF NOT EXISTS backup_batch_attempts (
+        batch_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        attempt INTEGER NOT NULL CHECK(attempt BETWEEN 1 AND 6),
+        run_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','cancelled','interrupted','timed_out')),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        message TEXT,
+        PRIMARY KEY(batch_id, position, attempt),
+        FOREIGN KEY(batch_id, position) REFERENCES backup_batch_items(batch_id, position) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS backup_batch_continuations (
         source_id TEXT PRIMARY KEY NOT NULL REFERENCES backup_batches(id),
@@ -81,6 +98,8 @@ pub struct BackupBatchInput {
     pub(super) items: Vec<BackupBatchPlan>,
     #[serde(default = "sequential")]
     pub(super) max_parallelism: u8,
+    #[serde(default)]
+    pub(super) retry_failed_steps: bool,
     #[serde(default)]
     pub(super) variables: BackupVariables,
 }
@@ -191,6 +210,7 @@ pub struct BackupBatch {
     source_batch_id: Option<String>,
     resumed_batch_id: Option<String>,
     resolved_variables: BackupVariables,
+    retry_failed_steps: bool,
     webhook: Option<batch_webhook::Delivery>,
     email: Option<batch_email::Delivery>,
     items: Vec<BackupBatchItem>,
@@ -242,8 +262,22 @@ struct BackupBatchItem {
     prefix: Option<BatchPrefix>,
     effective_prefix: Option<String>,
     output: Option<BatchOutput>,
+    retry_limit: u8,
+    retry_delay_minutes: u16,
+    retry_at: Option<i64>,
+    attempts: Vec<BatchAttempt>,
     unstarted: bool,
     resumable: bool,
+}
+
+#[derive(Serialize)]
+struct BatchAttempt {
+    attempt: u8,
+    run_id: String,
+    status: String,
+    started_at: i64,
+    finished_at: Option<i64>,
+    message: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -262,6 +296,12 @@ struct BatchExecution<'a> {
     confirmation: &'a str,
     tunnels: Option<&'a SshTunnelManager>,
     grant: Option<&'a BackupGrant>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingStep {
+    index: usize,
+    waiting_for_retry: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,11 +372,12 @@ pub(super) struct BatchStep<'a> {
 }
 
 impl BatchStep<'_> {
-    pub(super) fn require_pending(self, db: &Connection, workspace: &str) -> Result<()> {
+    pub(super) fn require_pending(self, db: &Connection, workspace: &str, now: i64) -> Result<()> {
         let pending = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM backup_batch_items i JOIN backup_batches b ON b.id=i.batch_id
-              WHERE b.id=?1 AND b.workspace_path=?2 AND b.status='running' AND NOT b.cancel_requested AND i.position=?3 AND i.status='pending')",
-            params![self.id, workspace, self.position], |row| row.get::<_, bool>(0),
+              WHERE b.id=?1 AND b.workspace_path=?2 AND b.status='running' AND NOT b.cancel_requested AND i.position=?3 AND i.status='pending'
+                AND (i.retry_at IS NULL OR i.retry_at<=?4))",
+            params![self.id, workspace, self.position, now], |row| row.get::<_, bool>(0),
         ).map_err(db_error)?;
         if !pending {
             return Err("이 배치 항목은 시작할 수 없습니다.".into());
@@ -352,9 +393,15 @@ impl BatchStep<'_> {
         effective_prefix: &str,
     ) -> Result<()> {
         crate::require_changed(db.execute(
-            "UPDATE backup_batch_items SET status='running', run_id=?3, started_at=?4, effective_prefix=?5 WHERE batch_id=?1 AND position=?2 AND status='pending'",
+            "UPDATE backup_batch_items SET status='running', run_id=?3, started_at=coalesce(started_at,?4), effective_prefix=?5, retry_at=NULL
+             WHERE batch_id=?1 AND position=?2 AND status='pending'",
             params![self.id, self.position, run_id, at, effective_prefix],
-        ).map_err(db_error)?, "배치 항목의 시작을 기록하지 못했습니다.")
+        ).map_err(db_error)?, "배치 항목의 시작을 기록하지 못했습니다.")?;
+        db.execute("INSERT INTO backup_batch_attempts (batch_id,position,attempt,run_id,status,started_at)
+            SELECT ?1,?2,coalesce(max(attempt),0)+1,?3,'running',?4 FROM backup_batch_attempts WHERE batch_id=?1 AND position=?2",
+            params![self.id, self.position, run_id, at],
+        ).map_err(db_error)?;
+        Ok(())
     }
 
     pub(super) fn finished(
@@ -364,25 +411,50 @@ impl BatchStep<'_> {
         at: i64,
         message: Option<&str>,
         output: Option<BatchOutput>,
+        retryable_failure: bool,
     ) -> Result<()> {
         let output = output
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "백업 결과를 기록하지 못했습니다.")?;
+        let attempt = db.query_row("UPDATE backup_batch_attempts SET status=?3, finished_at=?4, message=?5
+            WHERE batch_id=?1 AND position=?2 AND status='running' RETURNING attempt",
+            params![self.id, self.position, status, at, message], |row| row.get::<_, u8>(0),
+        ).map_err(db_error)?;
+        let retry_at: Option<i64> = if retryable_failure {
+            db.query_row("SELECT CASE WHEN NOT b.cancel_requested AND i.retry_limit>=?3 THEN ?4+i.retry_delay_minutes*60 END
+                FROM backup_batch_items i JOIN backup_batches b ON b.id=i.batch_id WHERE i.batch_id=?1 AND i.position=?2",
+                params![self.id, self.position, attempt, at], |row| row.get(0),
+            ).map_err(db_error)?
+        } else { None };
+        let (status, finished_at, message) = if retry_at.is_some() { ("pending", None, None) } else { (status, Some(at), message) };
         crate::require_changed(db.execute(
-            "UPDATE backup_batch_items SET status=?3, finished_at=?4, message=?5, output=?6 WHERE batch_id=?1 AND position=?2 AND status='running'",
-            params![self.id, self.position, status, at, message, output],
+            "UPDATE backup_batch_items SET status=?3, finished_at=?4, message=?5, output=?6, retry_at=?7
+             WHERE batch_id=?1 AND position=?2 AND status='running'",
+            params![self.id, self.position, status, finished_at, message, output, retry_at],
         ).map_err(db_error)?, "배치 항목의 결과를 기록하지 못했습니다.")
     }
 
+    fn retry_at(self, db: &Connection) -> Result<Option<i64>> {
+        db.query_row("SELECT retry_at FROM backup_batch_items WHERE batch_id=?1 AND position=?2",
+            params![self.id, self.position], |row| row.get(0),
+        ).map_err(db_error)
+    }
+
     fn rejected(self, db: &Connection, message: &str) -> Result<()> {
-        db.execute(
-            "UPDATE backup_batch_items SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'rejected' END,
-                finished_at=?3, message=?4 WHERE batch_id=?1 AND position=?2 AND status IN ('pending','running')",
-            params![self.id, self.position, unix_now()?, message],
+        let tx = db.unchecked_transaction().map_err(db_error)?;
+        let ended = unix_now()?;
+        tx.execute("UPDATE backup_batch_attempts SET status='interrupted', finished_at=?3, message=?4
+                WHERE batch_id=?1 AND position=?2 AND status='running'",
+            params![self.id, self.position, ended, message],
         ).map_err(db_error)?;
-        Ok(())
+        tx.execute(
+            "UPDATE backup_batch_items SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'rejected' END,
+                finished_at=?3, message=?4, retry_at=NULL WHERE batch_id=?1 AND position=?2 AND status IN ('pending','running')",
+            params![self.id, self.position, ended, message],
+        ).map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     fn dependency_skipped(self, db: &Connection, branch_not_selected: bool) -> Result<()> {
@@ -462,9 +534,9 @@ impl Store {
             &tx, &workspace, &input, execution.grant.map(|grant| grant.project_id.as_str()),
         )?;
         input.variables = prepared.variables;
-        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism, resolved_variables)
-            VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6)",
-            params![id, workspace, input.name, unix_now()?, input.max_parallelism,
+        tx.execute("INSERT INTO backup_batches (id, workspace_path, name, status, started_at, max_parallelism, retry_failed_steps, resolved_variables)
+            VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7)",
+            params![id, workspace, input.name, unix_now()?, input.max_parallelism, input.retry_failed_steps,
                 serde_json::to_string(&input.variables).map_err(|_| "배치에 적용한 변수를 기록하지 못했습니다.")?],
         ).map_err(db_error)?;
         for (position, step) in prepared.steps.iter().enumerate() {
@@ -479,12 +551,13 @@ impl Store {
                 );
             }
             tx.execute(
-                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of, prefix_input)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                "INSERT INTO backup_batch_items (batch_id, position, profile_id, plan_revision, project_name, profile_name, engine, environment, depends_on, on_failure_of, prefix_input, retry_limit, retry_delay_minutes)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![id, position, plan.profile_id, plan.revision, plan.project_name, plan.profile_name, plan.engine, plan.environment,
                     serde_json::to_string(&item.depends_on).map_err(|_| "선행 백업 계획을 기록하지 못했습니다.")?,
                     serde_json::to_string(&item.on_failure_of).map_err(|_| "실패 분기 조건을 기록하지 못했습니다.")?,
-                    item.prefix.as_ref().map(serde_json::to_string).transpose().map_err(|_| "배치 접두어를 기록하지 못했습니다.")?],
+                    item.prefix.as_ref().map(serde_json::to_string).transpose().map_err(|_| "배치 접두어를 기록하지 못했습니다.")?,
+                    step.retry_limit, step.retry_delay_minutes],
             ).map_err(db_error)?;
         }
         if let Some(source_id) = source_id {
@@ -539,10 +612,10 @@ impl Store {
         order: Vec<usize>,
         execution: BatchExecution<'_>,
     ) -> Result<()> {
-        let mut pending = order.into_iter().map(Some).collect::<Vec<_>>();
+        let mut pending = order.into_iter().map(|index| Some(PendingStep { index, waiting_for_retry: false })).collect::<Vec<_>>();
         let mut outcomes = HashMap::new();
         let mut successful_runs = HashMap::new();
-        let mut retry_at = Instant::now();
+        let mut capacity_retry_at = Instant::now();
         let coordinator = thread::current();
         thread::scope(|scope| {
             let mut running = Vec::<(
@@ -566,7 +639,12 @@ impl Store {
                     let outcome = worker
                         .join()
                         .map_err(|_| "백업 단계의 실행 스레드가 종료되었습니다.")?;
+                    let waiting_for_retry = input.retry_failed_steps && step.retry_at(db)?.is_some();
                     let outcome = match outcome {
+                        Ok(Some(_)) if waiting_for_retry => {
+                            pending[position] = Some(PendingStep { index, waiting_for_retry });
+                            continue;
+                        }
                         Ok(Some(run)) => {
                             let outcome = StepOutcome::recorded(&run.status, false);
                             if outcome == StepOutcome::Succeeded {
@@ -575,9 +653,9 @@ impl Store {
                             }
                             outcome
                         }
-                        Ok(None) if input.max_parallelism > 1 => {
-                            pending[position] = Some(index);
-                            retry_at = Instant::now() + BATCH_POLL;
+                        Ok(None) if input.max_parallelism > 1 || waiting_for_retry => {
+                            pending[position] = Some(PendingStep { index, waiting_for_retry });
+                            capacity_retry_at = Instant::now() + BATCH_POLL;
                             continue;
                         }
                         Ok(None) => {
@@ -598,8 +676,9 @@ impl Store {
                 ).map_err(db_error)?;
                 if !stopped {
                     let limit = usize::from(input.max_parallelism.min(workspace_limit));
+                    let now = unix_now()?;
                     for (position, next) in pending.iter_mut().enumerate() {
-                        let Some(index) = *next else { continue };
+                        let Some(PendingStep { index, waiting_for_retry }) = *next else { continue };
                         let item = &input.items[index];
                         let step = BatchStep {
                             id,
@@ -616,8 +695,9 @@ impl Store {
                             );
                             *next = None;
                         } else if running.len() < limit
-                            && Instant::now() >= retry_at
+                            && Instant::now() >= capacity_retry_at
                             && matches!(decision, Readiness::Ready)
+                            && (!waiting_for_retry || step.retry_at(db)?.is_none_or(|at| at <= now))
                         {
                             let prefix = match &item.prefix {
                                 Some(BatchPrefix::Literal { value }) => Some(value.clone()),
@@ -668,7 +748,11 @@ impl Store {
                 if running.is_empty() && (stopped || pending.iter().all(Option::is_none)) {
                     return Ok(());
                 }
-                thread::park_timeout(BATCH_POLL);
+                if running.is_empty() && pending.iter().flatten().any(|step| step.waiting_for_retry) {
+                    thread::park_timeout(RETRY_WAIT_POLL);
+                } else {
+                    thread::park_timeout(BATCH_POLL);
+                }
             }
         })
     }
@@ -765,9 +849,12 @@ impl Store {
                 Err(error) if error.kind() == ErrorKind::NotFound => None,
                 Err(_) => return Err("배치 실행 잠금을 열 수 없습니다.".into()),
             };
+            let ended = unix_now()?;
+            tx.execute("UPDATE backup_batch_attempts SET status='interrupted', finished_at=?2, message=?3
+                WHERE batch_id=?1 AND status='running'", params![id, ended, ABANDONED]).map_err(db_error)?;
             let interrupted = tx.execute("UPDATE backup_batch_items SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'skipped' END,
-                finished_at=?2, message=?3 WHERE batch_id=?1 AND status IN ('pending','running')",
-                params![id, unix_now()?, ABANDONED]).map_err(db_error)?;
+                finished_at=?2, message=?3, retry_at=NULL WHERE batch_id=?1 AND status IN ('pending','running')",
+                params![id, ended, ABANDONED]).map_err(db_error)?;
             finish_batch(&tx, &id, interrupted != 0)?;
             batch_webhook::abandon(&tx, &id)?;
             batch_email::abandon(&tx, &id)?;
@@ -796,7 +883,7 @@ fn request_batch_cancellation(db: &Connection, workspace: &str, id: &str) -> Res
     if changed == 0 {
         return Ok(false);
     }
-    db.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3 WHERE batch_id=?1 AND status='pending'",
+    db.execute("UPDATE backup_batch_items SET status='skipped', finished_at=?2, message=?3, retry_at=NULL WHERE batch_id=?1 AND status='pending'",
         params![id, unix_now()?, STOPPED]).map_err(db_error)?;
     let mut query = db.prepare("SELECT profile_id, run_id FROM backup_batch_items WHERE batch_id=?1 AND status='running'").map_err(db_error)?;
     let running = query
@@ -820,6 +907,8 @@ struct PreparedStep {
     index: usize,
     plan: AutomationBackupPlan,
     timeout_seconds: u32,
+    retry_limit: u8,
+    retry_delay_minutes: u16,
     server_destination: bool,
     destination_example: PathBuf,
 }
@@ -862,6 +951,8 @@ fn prepare_batch(db: &Connection, workspace: &str, input: &BackupBatchInput, pro
             index,
             plan,
             timeout_seconds: saved.timeout_seconds,
+            retry_limit: if input.retry_failed_steps { saved.retry_limit } else { 0 },
+            retry_delay_minutes: saved.retry_delay_minutes,
             server_destination: matches!(engine, PlanEngine::SqlServer | PlanEngine::Oracle),
             destination_example: saved.destination(&example)?,
         });
@@ -989,16 +1080,16 @@ fn read_optional_json<T: serde::de::DeserializeOwned>(
 }
 
 fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<BackupBatch> {
-    let (summary, source_batch_id, resumed_batch_id, resolved_variables) = db
+    let (summary, source_batch_id, resumed_batch_id, resolved_variables, retry_failed_steps) = db
         .query_row(
             &format!(
                 "SELECT {SUMMARY_COLUMNS},
           (SELECT source_id FROM backup_batch_continuations WHERE resumed_id=b.id),
-          (SELECT resumed_id FROM backup_batch_continuations WHERE source_id=b.id), b.resolved_variables
+          (SELECT resumed_id FROM backup_batch_continuations WHERE source_id=b.id), b.resolved_variables, b.retry_failed_steps
          FROM backup_batches b WHERE b.id=?1 AND b.workspace_path=?2"
             ),
             params![id, workspace],
-            |row| Ok((summary(row)?, row.get(10)?, row.get(11)?, decode_json(&row.get::<_, String>(12)?, 12)?)),
+            |row| Ok((summary(row)?, row.get(10)?, row.get(11)?, decode_json(&row.get::<_, String>(12)?, 12)?, row.get(13)?)),
         )
         .optional()
         .map_err(db_error)?
@@ -1006,7 +1097,8 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
     let mut items = {
         let mut query = db.prepare("SELECT i.position, i.profile_id, i.plan_revision, i.project_name, i.profile_name, i.engine, i.environment,
             i.status, i.run_id, i.started_at, i.finished_at, i.message, i.depends_on, i.on_failure_of, i.branch_not_selected,
-            i.prefix_input, i.effective_prefix, i.output, r.path, CAST(r.size_bytes AS TEXT), a.sha256, r.server_artifact IS NOT NULL
+            i.prefix_input, i.effective_prefix, i.output, r.path, CAST(r.size_bytes AS TEXT), a.sha256, r.server_artifact IS NOT NULL,
+            i.retry_limit, i.retry_delay_minutes, i.retry_at
             FROM backup_batch_items i
             LEFT JOIN backup_runs r ON i.output IS NULL AND i.status='succeeded' AND r.status='succeeded'
                 AND r.id=i.run_id AND r.profile_id=i.profile_id AND r.workspace_path=?2
@@ -1049,6 +1141,10 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
                     prefix: read_optional_json(row, 15)?,
                     effective_prefix: row.get(16)?,
                     output,
+                    retry_limit: row.get(22)?,
+                    retry_delay_minutes: row.get(23)?,
+                    retry_at: row.get(24)?,
+                    attempts: Vec::new(),
                     unstarted,
                     resumable: false,
                 })
@@ -1057,6 +1153,15 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?
     };
+    let mut query = db.prepare("SELECT position, attempt, run_id, status, started_at, finished_at, message
+        FROM backup_batch_attempts WHERE batch_id=?1 ORDER BY position, attempt").map_err(db_error)?;
+    let rows = query.query_map([id], |row| Ok((row.get::<_, u32>(0)?, BatchAttempt {
+        attempt: row.get(1)?, run_id: row.get(2)?, status: row.get(3)?, started_at: row.get(4)?, finished_at: row.get(5)?, message: row.get(6)?,
+    }))).map_err(db_error)?;
+    for row in rows {
+        let (position, attempt) = row.map_err(db_error)?;
+        if let Some(item) = items.iter_mut().find(|item| item.position == position) { item.attempts.push(attempt); }
+    }
     let mut outcomes = HashMap::new();
     let mut candidates = HashSet::new();
     for item in &mut items {
@@ -1078,6 +1183,7 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         source_batch_id,
         resumed_batch_id,
         resolved_variables,
+        retry_failed_steps,
         webhook: batch_webhook::read_delivery(db, id)?,
         email: batch_email::read_delivery(db, id)?,
         items,
@@ -1152,6 +1258,7 @@ fn resume_input(db: &Connection, workspace: &str, source_id: &str) -> Result<Bac
         name: batch.summary.name,
         items,
         max_parallelism: batch.summary.max_parallelism,
+        retry_failed_steps: batch.retry_failed_steps,
         variables: batch.resolved_variables,
     })
 }

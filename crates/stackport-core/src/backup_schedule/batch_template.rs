@@ -41,6 +41,8 @@ pub struct BackupBatchTemplateFile {
     items: Vec<TemplatePlan>,
     #[serde(default = "sequential", skip_serializing_if = "is_sequential")]
     max_parallelism: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    retry_failed_steps: bool,
     #[serde(default, skip_serializing_if = "BackupVariables::is_empty")]
     variables: BackupVariables,
 }
@@ -48,6 +50,8 @@ pub struct BackupBatchTemplateFile {
 fn is_sequential(value: &u8) -> bool {
     *value == sequential()
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +234,7 @@ impl Store {
             BackupBatchInput {
                 name: file.name,
                 max_parallelism: file.max_parallelism,
+                retry_failed_steps: file.retry_failed_steps,
                 variables: file.variables,
                 items: file
                     .items
@@ -302,6 +307,7 @@ fn review_plans(
         name: input.name,
         items,
         max_parallelism: input.max_parallelism,
+        retry_failed_steps: input.retry_failed_steps,
         variables: input.variables,
     })
 }

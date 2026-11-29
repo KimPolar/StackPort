@@ -7,7 +7,7 @@ export type BatchPrefix = { source: "literal"; value: string } | { source: "prev
 
 export type BackupBatchTemplate = {
   id: string; revision: number; current_revision: number; reviewed: boolean; recorded_at: number;
-  definition: { name: string; max_parallelism?: number; variables?: BackupVariables; items: {
+  definition: { name: string; max_parallelism?: number; retry_failed_steps?: boolean; variables?: BackupVariables; items: {
     profile_id: string; revision: number; project_name: string; profile_name: string; engine: string; environment: string;
     depends_on?: string[];
     on_failure_of?: string[];
@@ -106,6 +106,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose }: { onApply: (temp
           </option>)}
         </select></label>
         {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
+        {preview.definition.retry_failed_steps && <p className="form-note">계획의 재시도 설정 사용</p>}
         {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
           <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
         </details>}

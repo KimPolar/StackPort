@@ -40,6 +40,17 @@ struct Item {
     started_at: Option<i64>,
     finished_at: Option<i64>,
     branch_not_selected: bool,
+    retry_at: Option<i64>,
+    attempts: Vec<Attempt>,
+}
+
+#[derive(Serialize)]
+struct Attempt {
+    attempt: u8,
+    run_id: String,
+    status: String,
+    started_at: i64,
+    finished_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +85,18 @@ impl From<BackupBatch> for BackupApiBatch {
                     started_at: item.started_at,
                     finished_at: item.finished_at,
                     branch_not_selected: item.branch_not_selected,
+                    retry_at: item.retry_at,
+                    attempts: item
+                        .attempts
+                        .into_iter()
+                        .map(|attempt| Attempt {
+                            attempt: attempt.attempt,
+                            run_id: attempt.run_id,
+                            status: attempt.status,
+                            started_at: attempt.started_at,
+                            finished_at: attempt.finished_at,
+                        })
+                        .collect(),
                 })
                 .collect(),
             webhook: batch.webhook.map(|receipt| Delivery {

@@ -22,11 +22,14 @@ type ItemStatus = BackupRun["status"] | "pending" | "rejected";
 type RequiredOutcome = "succeeded" | "failed";
 type Delivery = { status: keyof typeof deliveryStatus; message: string | null };
 type Batch = Summary & { source_batch_id: string | null; resumed_batch_id: string | null; resolved_variables: BackupVariables;
+  retry_failed_steps: boolean;
   webhook: (Delivery & { http_status: number | null }) | null; email: Delivery | null; items: {
   position: number; profile_id: string; profile_name: string; project_name: string; engine: string; environment: string;
   plan_revision: number; status: ItemStatus; message: string | null; depends_on: string[]; on_failure_of: string[];
   branch_not_selected: boolean; resumable: boolean;
   run_id: string | null; effective_prefix: string | null;
+  retry_at: number | null; retry_limit: number; retry_delay_minutes: number;
+  attempts: { attempt: number; run_id: string; status: BackupRun["status"]; started_at: number; finished_at: number | null; message: string | null }[];
   output: { path: string; size_bytes: string | null; sha256: string | null; server: boolean } | null;
 }[] };
 type Page = { entries: Summary[]; next_before: number | null };
@@ -47,6 +50,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   const [emailOpen, setEmailOpen] = useState(false);
   const [name, setName] = useState("");
   const [maxParallelism, setMaxParallelism] = useState(1);
+  const [retryFailedSteps, setRetryFailedSteps] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(false);
   const [reviewResume, setReviewResume] = useState(false);
@@ -146,6 +150,7 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
     setConfirmation("");
     setName(loaded?.definition.name ?? "");
     setMaxParallelism(loaded?.definition.max_parallelism ?? 1);
+    setRetryFailedSteps(loaded?.definition.retry_failed_steps ?? false);
     try {
       const current = await invoke<Plan[]>("list_batch_backup_plans");
       if (loaded) {
@@ -161,7 +166,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
   }
 
   function batchInput() {
-    return { name, max_parallelism: maxParallelism, variables: variableDraft.variables, items: reviewed.map(plan => {
+    return { name, max_parallelism: maxParallelism, retry_failed_steps: retryFailedSteps,
+      variables: variableDraft.variables, items: reviewed.map(plan => {
       const conditions = Object.entries(dependencies[plan.profile_id] ?? {});
       return { profile_id: plan.profile_id, revision: plan.revision,
         depends_on: conditions.filter(([, outcome]) => outcome === "succeeded").map(([id]) => id),
@@ -288,6 +294,8 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         </select>
       </label>
       {maxParallelism > 1 && <p className="form-note">백업 계획의 작업 공간 동시 백업 한도도 함께 적용됩니다.</p>}
+      <label className="files-check"><input type="checkbox" checked={retryFailedSteps} disabled={submitting}
+        onChange={event => setRetryFailedSteps(event.target.checked)} /> 계획의 재시도 설정 사용</label>
       <details className="backup-history-detail">
         <summary>배치 일반 변수{variableText ? ` ${Object.keys(variableDraft.variables).length}개` : ""}</summary>
         <label className="field">배치 변수 목록<textarea rows={4} spellCheck={false} disabled={submitting}
@@ -431,12 +439,22 @@ export function BackupBatchView({ onBack, onFileBusy }: { onBack: () => void; on
         {detail.items.map(item => <li key={item.position} className="backup-history-entry">
           <div className="backup-history-row"><div>
             <strong>{item.profile_name}</strong><span className={`audit-outcome ${item.status === "rejected" ? "failed" : item.status}`}>
-              {item.branch_not_selected ? "조건 미충족" : itemStatus[item.status]}</span>
+              {item.branch_not_selected ? "조건 미충족" : item.retry_at !== null ? "재시도 대기" : itemStatus[item.status]}</span>
             <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.plan_revision}</p>
             {item.depends_on.length > 0 && <p>선행 계획 · {item.depends_on.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
             {item.on_failure_of.length > 0 && <p>실패 시 실행 · {item.on_failure_of.map(id => detail.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p>}
           </div></div>
+          {item.retry_at !== null && <p className="form-note">{formatBackupTime(item.retry_at)}부터 재시도합니다.</p>}
           {item.message && !item.branch_not_selected && <p className="backup-history-message">{item.message}</p>}
+          {detail.retry_failed_steps && item.attempts.length > 0 && <details className="backup-history-detail">
+            <summary>시도 이력 {item.attempts.length}건</summary>
+            <ol className="audit-list">{item.attempts.map(attempt => <li key={attempt.run_id}>
+              <p>{attempt.attempt}번째 시도 · {itemStatus[attempt.status]} · {formatBackupTime(attempt.started_at)}
+                {attempt.finished_at !== null && ` – ${formatBackupTime(attempt.finished_at)}`}</p>
+              <code>{attempt.run_id}</code>
+              {attempt.message && <p className="backup-history-message">{attempt.message}</p>}
+            </li>)}</ol>
+          </details>}
           {item.output && <details className="backup-history-detail">
             <summary>{item.output.server ? "서버 백업 파일" : "백업 파일"}</summary>
             <dl>
