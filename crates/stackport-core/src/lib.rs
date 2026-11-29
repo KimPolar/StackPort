@@ -91,6 +91,8 @@ mod schema_compare;
 pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDifferenceStatus, SchemaMemberDifference, SchemaObjectDifference};
 mod schema_sync;
 pub use schema_sync::{SchemaSyncPreview, SchemaSyncReport};
+mod sqlite_data_sync;
+pub use sqlite_data_sync::{SqliteDataComparison, SqliteDataComparisonInput, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable};
 mod schema_document;
 pub use schema_document::{SchemaDocumentFormat, SchemaDocumentReport};
 mod ssh;
@@ -367,6 +369,7 @@ pub struct Store {
     restore: Arc<restore::RestoreManager>,
     backup_removal: Arc<backup_artifact::RemovalReview>,
     schema_sync: Arc<schema_sync::SchemaSyncManager>,
+    sqlite_data_sync: Arc<sqlite_data_sync::Reviews>,
 }
 
 impl Store {
@@ -390,6 +393,7 @@ impl Store {
             restore: Arc::new(restore::RestoreManager::default()),
             backup_removal: Arc::new(backup_artifact::RemovalReview::default()),
             schema_sync: Arc::new(schema_sync::SchemaSyncManager::default()),
+            sqlite_data_sync: Arc::new(sqlite_data_sync::Reviews::default()),
         };
         let mut db = store.connect_workspace(create)?;
         let version: i64 = db
@@ -1063,6 +1067,7 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sqlite.export.json" => "sqlite-readonly-json-no-overwrite",
         "sqlite.schema.export" => "sqlite-readonly-schema-no-overwrite",
         "sqlite.schema.sync" => "sqlite-reviewed-schema-sync-with-backup",
+        "sqlite.data.sync" => "sqlite-reviewed-data-sync-with-backup",
         "project.duplicate" => "local-project-metadata-only",
         "workspace.copy" => "local-verified-copy-no-overwrite",
         "sftp.download" | "sftp.download.cancel" => "sftp-pinned-host-local-no-overwrite",

@@ -169,7 +169,10 @@ PARTIAL = {
     "SP-MG-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake·MongoDB CSV·JSON 내보내기 스트리밍과 진행 건수, 중단·시간 제한, 완료 파일만 저장, PostgreSQL 스크립트 실행 중 JSON으로 행 기록 및 취소 시 임시 파일 정리. Snowflake 실제 계정 검증 대기",
     "SP-MG-013": "SQLite 기준·대상 스키마의 객체와 선언 속성 차이, 한쪽 객체 생성·삭제와 뷰 재정의 SQL 초안",
     "SP-MG-014": "SQLite 새 일반 테이블·뷰와 출력 열이 같은 뷰의 재정의를 선택 검토한 뒤 대상 백업과 트랜잭션 적용",
-    "SP-MG-018": "SQLite 스키마 적용 후 선택 객체 정의·뷰 열·외래 키 검증, 적용 개수 및 백업 확인",
+    "SP-MG-015": "SQLite 일반 테이블 한 쌍에서 기본 키·사용자 복합 키로 행 차이 집계와 양쪽 타입·값 표본 비교",
+    "SP-MG-016": "SQLite 기준→대상에서 추가·수정·삭제 유형을 명시 선택하여 사전 백업 후 한 트랜잭션으로 적용하고 범위 충돌 행 보존",
+    "SP-MG-017": "SQLite 기준·대상 테이블과 조건을 각각 지정하고 키와 비교 열을 선택하여 반대쪽 범위 밖 키의 변경 방지",
+    "SP-MG-018": "SQLite 스키마 적용 후 객체 정의·뷰 열·외래 키 확인, 데이터 동기화 건수·양쪽 표본·바인딩 SQL 검토, 적용 후 대상 값·범위 및 SHA-256 확인",
     "SP-MG-024": "SQLite 선택 객체 또는 전체 스키마의 열·키·관계·규칙과 생성 SQL 주석을 Markdown·HTML로 내보내기",
     "SP-MG-026": "SQLite·PostgreSQL 파일 가져오기에서 대상과 환경, 추가 예정 건수와 값 미리보기, 운영 확인 및 실패 시 전체 롤백",
     "SP-MG-028": "SQLite·MySQL·MariaDB CSV·JSON 내보내기의 행 수·파일 크기·보호 필드 보고, SQLite·PostgreSQL 파일 가져오기의 예상·저장 행 수와 대상 작업 기록",
@@ -228,6 +231,7 @@ PARTIAL = {
     "SP-AT-018": "실제 MongoDB 서버에서 제한 계정·TLS·BSON 문서 조회, 문서 편집 및 동시 변경 차단, 표본 스키마 분석, 단계별 집계 미리보기와 파이프라인 저장·교환, 실제 Redis 서버에서 ACL·TLS·논리 DB·SCAN, 여섯 타입 조회·편집, 바이너리 입력, TTL 설정·해제, 선택 삭제의 동시 변경 차단, Pub/Sub 구독·발행·재연결·결과 미확인 검증. Redis JSON 명령 감지·검토·동시 변경 응답은 RESP 테스트로 확인하며 모듈 활성 서버 검증 대기",
     "SP-AT-010": "SQLite·PostgreSQL의 기본 키 기반 다중 셀·행 미리보기·적용·취소·롤백·동시 수정 검사, PostgreSQL 행 수준 보안과 커밋 제약 오류에서 전체 롤백, MySQL·MariaDB 복합 키·미리보기·적용·취소·롤백·동시 변경 확인",
     "SP-AT-011": "SQLite 바인딩·실행 계획·페이지·취소·시간 초과, PostgreSQL 타입별 바인딩·예상/실제 계획·SSH 경유 서버 취소, MySQL·MariaDB 매개변수 계획·실제 분석·요청 중단 확인",
+    "SP-AT-014": "Windows SQLite 조건부 추가·수정·삭제, 양쪽 표본·범위 충돌 보존, 운영 확인, 사전 백업·대상 값·건수·SHA-256 검증. 코어에서 동시 변경·제약·범위 이탈·연쇄 변경 롤백 확인",
     "SP-AT-007": "Windows 로컬 CMD·PowerShell 입출력과 종료 정리",
     "SP-AT-001": "SSH 동일 알고리즘 키 변경 차단·명시적 재확인·교체 후 이전 키 차단",
     "SP-AT-002": "저장된 SSH 접속과 인증을 공유하는 SFTP 파일 창에서 UTF-8 원격 파일 편집·저장·재조회",
@@ -293,6 +297,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/schema_compare.rs; crates/stackport-core/tests/schema_compare.rs; src/SchemaComparisonDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
             elif requirement_id in {"SP-MG-014", "SP-MG-018"}:
                 evidence = "crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/SchemaComparisonDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
+                if requirement_id == "SP-MG-018":
+                    evidence += "; crates/stackport-core/src/sqlite_data_sync.rs; crates/stackport-core/tests/sqlite_data_sync.rs; src/SqliteDataComparisonDialog.tsx; tests/sqlite-data-sync-smoke.cjs"
+            elif requirement_id in {"SP-MG-015", "SP-MG-016", "SP-MG-017", "SP-AT-014"}:
+                evidence = "crates/stackport-core/src/sqlite_data_sync.rs; crates/stackport-core/src/sqlite_data_sync/snapshot.rs; crates/stackport-core/tests/sqlite_data_sync.rs; src/SqliteDataComparisonDialog.tsx; src-tauri/src/main.rs; tests/sqlite-data-sync-smoke.cjs"
             elif requirement_id in {"SP-MD-016", "SP-MD-020", "SP-MG-024"}:
                 evidence = "crates/stackport-core/src/schema_document.rs; crates/stackport-core/tests/schema.rs; src/SchemaDocumentDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
             elif requirement_id in {"SP-MG-001", "SP-MG-004", "SP-MG-006", "SP-MG-007", "SP-MG-026"}:

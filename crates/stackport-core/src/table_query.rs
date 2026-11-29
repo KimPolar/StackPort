@@ -274,20 +274,9 @@ impl TableQueryClauses {
             Ok::<_, String>(format!("{qualifier}.{}", dialect.identifier(name)))
         };
         let mut sql = String::new();
-        let mut conditions = Vec::new();
-        for filter in &self.filters {
-            let column = source_column(&filter.column)?;
-            conditions.push(filter.condition.sql(&column, &dialect, |value, operand| {
-                bind(&filter.column, value, operand)
-            })?);
-        }
-        if !conditions.is_empty() {
-            let separator = match self.conjunction {
-                Conjunction::All => " AND ",
-                Conjunction::Any => " OR ",
-            };
+        if let Some(predicate) = self.predicate(&dialect, &source_column, &mut bind)? {
             sql.push_str("\nWHERE ");
-            sql.push_str(&conditions.join(separator));
+            sql.push_str(&predicate);
         }
 
         let mut seen = HashSet::new();
@@ -315,6 +304,57 @@ impl TableQueryClauses {
             sql.push_str(&order.join(", "));
         }
         Ok(sql)
+    }
+
+    pub(crate) fn sqlite_filter_expression<'a>(
+        &self,
+        columns: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(String, Vec<Value>)> {
+        self.validate_count()?;
+        if !self.sort.is_empty() {
+            return Err("동기화 범위에는 필터만 지정할 수 있습니다.".into());
+        }
+        let columns: HashSet<_> = columns.into_iter().collect();
+        let mut params = Vec::new();
+        let predicate = self.predicate(
+            &TableQueryDialect::Sqlite,
+            &|name| {
+                if !columns.contains(name) {
+                    return Err("테이블에 있는 열을 필터로 선택하세요.".into());
+                }
+                Ok(quote_identifier(name))
+            },
+            &mut |_, value, _| {
+                params.push(value.sqlite_value()?);
+                Ok("?".into())
+            },
+        )?;
+        Ok((predicate.unwrap_or_else(|| "1".into()), params))
+    }
+
+    fn predicate(
+        &self,
+        dialect: &TableQueryDialect,
+        column: &impl Fn(&str) -> Result<String>,
+        bind: &mut impl FnMut(&str, &FilterValue, FilterOperand) -> Result<String>,
+    ) -> Result<Option<String>> {
+        if self.filters.is_empty() {
+            return Ok(None);
+        }
+        let conditions: Vec<_> = self
+            .filters
+            .iter()
+            .map(|filter| {
+                filter.condition.sql(&column(&filter.column)?, dialect, |value, operand| {
+                    bind(&filter.column, value, operand)
+                })
+            })
+            .collect::<Result<_>>()?;
+        let separator = match self.conjunction {
+            Conjunction::All => " AND ",
+            Conjunction::Any => " OR ",
+        };
+        Ok(Some(conditions.join(separator)))
     }
 }
 

@@ -948,7 +948,7 @@ fn apply_row_changes(
     Ok(saved)
 }
 
-fn open_edit_db(path: &str) -> Result<Connection> {
+pub(super) fn open_edit_db(path: &str) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,

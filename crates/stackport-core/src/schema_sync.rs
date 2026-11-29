@@ -419,7 +419,7 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
     result.map(|_| ())
 }
 
-fn digest(db: &Connection) -> Result<[u8; 32]> {
+pub(super) fn digest(db: &Connection) -> Result<[u8; 32]> {
     let version: i64 = db
         .pragma_query_value(None, "schema_version", |row| row.get(0))
         .map_err(db_error)?;
@@ -437,12 +437,12 @@ fn digest(db: &Connection) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-fn identity(path: impl AsRef<Path>) -> Result<Handle> {
+pub(super) fn identity(path: impl AsRef<Path>) -> Result<Handle> {
     Handle::from_path(path)
         .map_err(|error| format!("데이터베이스 파일을 확인할 수 없습니다: {error}"))
 }
 
-fn ensure_identity(expected: &Handle, path: &str) -> Result<()> {
+pub(super) fn ensure_identity(expected: &Handle, path: &str) -> Result<()> {
     if &identity(path)? != expected {
         return Err("데이터베이스 파일이 교체되었습니다. 다시 검토하세요.".into());
     }

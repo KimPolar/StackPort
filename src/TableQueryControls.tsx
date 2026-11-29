@@ -49,12 +49,13 @@ function filterDraft(id: number, column: string, condition: Condition): FilterDr
   return base;
 }
 
-export function TableQueryControls({ columns, busy, apply, target, errorId }: {
+export function TableQueryControls({ columns, busy, apply, target, errorId, scope }: {
   columns: string[];
   busy: boolean;
   apply: (query: TableQueryClauses) => void;
   target: TableQueryTarget;
   errorId?: string;
+  scope?: { label: string; active: number };
 }) {
   const [conjunction, setConjunction] = useState<Conjunction>("all");
   const [filters, setFilters] = useState<FilterDraft[]>([]);
@@ -127,7 +128,8 @@ export function TableQueryControls({ columns, busy, apply, target, errorId }: {
   }
 
   return <><details className="table-query-controls">
-    <summary ref={summary}><SlidersHorizontal size={14} aria-hidden /> 필터 및 정렬</summary>
+    <summary ref={summary}><SlidersHorizontal size={14} aria-hidden /> {scope ? scope.label : "필터 및 정렬"}
+      {scope && <span className="subtle">{scope.active ? "적용 " + scope.active + "개" : "전체 행"}</span>}</summary>
     <form ref={form} aria-describedby={errorId} onSubmit={event => {
       event.preventDefault();
       apply(draft());
@@ -165,7 +167,7 @@ export function TableQueryControls({ columns, busy, apply, target, errorId }: {
         })}
         <button type="button" className="secondary small" disabled={!columns.length || filters.length >= 16} onClick={addFilter}><Plus size={14} /> 조건 추가</button>
       </fieldset>
-      <fieldset disabled={busy}>
+      {!scope && <fieldset disabled={busy}>
         <legend>정렬 <span className="subtle">위에서부터 적용</span></legend>
         {sort.map((row, index) => {
           const label = `정렬 ${index + 1}`;
@@ -188,12 +190,12 @@ export function TableQueryControls({ columns, busy, apply, target, errorId }: {
           </div>;
         })}
         <button type="button" className="secondary small" disabled={unusedSortColumn === undefined || sort.length >= 8} onClick={addSort}><Plus size={14} /> 정렬 열 추가</button>
-      </fieldset>
+      </fieldset>}
       <div className="table-query-actions">
-        <button type="button" className="secondary small" ref={presetsButton} disabled={busy}
-          onClick={() => setPresets({ target, clauses: draft(), valid: form.current?.checkValidity() ?? false })}>저장된 조건</button>
+        {!scope && <button type="button" className="secondary small" ref={presetsButton} disabled={busy}
+          onClick={() => setPresets({ target, clauses: draft(), valid: form.current?.checkValidity() ?? false })}>저장된 조건</button>}
         <button type="button" className="secondary small" disabled={busy} onClick={reset}>초기화</button>
-        <button type="submit" className="primary small" disabled={busy}>적용</button>
+        <button type="submit" className="primary small" disabled={busy}>{scope ? "범위 조건 적용" : "적용"}</button>
       </div>
     </form>
   </details>

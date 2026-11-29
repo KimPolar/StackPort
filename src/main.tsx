@@ -140,6 +140,7 @@ const SqlQueryBuilderDialog = React.lazy(() => import("./SqlQueryBuilderDialog")
 const SqlSchemaDiagramDialog = React.lazy(() => import("./SqlSchemaDiagramDialog").then(module => ({ default: module.SqlSchemaDiagramDialog })));
 const SchemaDocumentDialog = React.lazy(() => import("./SchemaDocumentDialog").then(module => ({ default: module.SchemaDocumentDialog })));
 const SchemaComparisonDialog = React.lazy(() => import("./SchemaComparisonDialog").then(module => ({ default: module.SchemaComparisonDialog })));
+const SqliteDataComparisonDialog = React.lazy(() => import("./SqliteDataComparisonDialog").then(module => ({ default: module.SqliteDataComparisonDialog })));
 const call = <T,>(command: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(command, args);
 const errorText = (error: unknown) => typeof error === "string" ? error : String(error);
 const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -266,6 +267,7 @@ function App() {
   const [diagramProfile, setDiagramProfile] = useState<string | null>(null);
   const [schemaDocumentRequest, setSchemaDocumentRequest] = useState<{ profileId: string; object: string | null } | null>(null);
   const [schemaComparisonSource, setSchemaComparisonSource] = useState<string | null>(null);
+  const [dataComparisonSource, setDataComparisonSource] = useState<string | null>(null);
   const nextSqlHistoryId = useRef(0);
   const pendingSqlHistory = useRef(new Map<number, { profileId: string; keepSource: boolean }>());
   const maskedOnlyHistory = useRef(new Set<string>());
@@ -1551,6 +1553,8 @@ function App() {
       run: () => setSchemaDocumentRequest({ profileId: profile.id, object: selectedObject?.name ?? null }) });
     if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:schema-comparison", title: "SQLite 스키마 비교", group: "작업",
       keywords: "schema compare diff 구조 차이", Icon: ArrowLeftRight, run: () => setSchemaComparisonSource(profile.id) });
+    if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:sqlite-data-comparison", title: "SQLite 데이터 비교", group: "작업",
+      keywords: "data compare sync diff 행 동기화", Icon: ArrowLeftRight, run: () => setDataComparisonSource(profile.id) });
     if (profile?.project_id === projectId && !loading) {
       for (const item of objects) commands.push({
         id: `object:${profile.id}:${item.name}`, title: item.name, group: item.kind === "view" ? "뷰" : "테이블",
@@ -1766,6 +1770,7 @@ function App() {
       <div className="content-header"><div className="database-target"><h1><Database size={21} aria-hidden /><span title={profile.name}>{profile.name}</span><span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span></h1><p className="path"><HardDrive size={13} aria-hidden /><span title={displayPath(profile.path)}>{displayPath(profile.path)}</span></p></div>
         <div className="header-actions"><span className="readonly"><ShieldCheck size={15} /> SQL 조회 전용</span>
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDiagramProfile(profile.id)}><Workflow size={14} aria-hidden /> 관계도</button>
+          <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDataComparisonSource(profile.id)}><ArrowLeftRight size={14} aria-hidden /> 데이터 비교</button>
           <button className="secondary" onClick={() => openModal("backup")}><Archive size={14} /> 백업</button><button className="icon-button" aria-label="연결 삭제" onClick={() => openModal("deleteProfile")}><Trash2 size={16} /></button></div>
       </div>
       {backupReport && <div className="success-banner" role="status"><strong>백업 생성 완료 · 무결성 검사 통과</strong><span>{displayPath(backupReport.path)} · {new Intl.NumberFormat("ko-KR").format(backupReport.size_bytes)} bytes</span><span>별도 파일에 복원해 검증할 수 있습니다.</span>{backupReport.audit_warning && <strong className="audit-warning">{backupReport.audit_warning}</strong>}</div>}
@@ -2294,6 +2299,16 @@ function App() {
         onBusy={busy => { localFileBusy.current = busy; }}
         onApplied={id => { if (id === profileId) void refreshObjects(); }} />
     </React.Suspense>}
+    {profile && dataComparisonSource === profile.id && <React.Suspense fallback={null}>
+      <SqliteDataComparisonDialog initial={dataComparisonSource} initialTable={selectedObject?.kind === "table" ? selectedObject.name : undefined}
+        onClose={() => setDataComparisonSource(null)} onBusy={busy => { localFileBusy.current = busy; }}
+        onApplied={(id, table) => {
+          const target = tableQueryResult?.target;
+          if (id === profileId && tableQueryResult?.profileId === id && target?.kind === "table" && target.request.object === table) {
+            void executeQuery(target);
+          }
+        }} />
+    </React.Suspense>}
     {profile && schemaDocumentRequest?.profileId === profile.id && <React.Suspense fallback={null}>
       <SchemaDocumentDialog profile={profile} object={schemaDocumentRequest.object}
         onClose={() => setSchemaDocumentRequest(null)} onBusy={busy => { localFileBusy.current = busy; }} />
@@ -2436,6 +2451,7 @@ const auditOperationNames: Record<string, string> = {
   "postgres.row.import": "PostgreSQL 파일 가져오기",
   "sqlite.schema.export": "SQLite 데이터 사전 저장",
   "sqlite.schema.sync": "SQLite 스키마 변경 적용",
+  "sqlite.data.sync": "SQLite 데이터 동기화",
   "sqlite.restore": "SQLite 복원",
   "sqlite.export.csv": "SQLite CSV 내보내기",
   "sqlite.export.json": "SQLite JSON 내보내기",
