@@ -2,7 +2,7 @@ use stackport_core::{
     backup_artifact::{RemovalPreview, RemovalResult},
     backup_schedule::{
         AutomationBackupPlan, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchTemplate, BackupBatchTemplateSummary,
-        BackupCalendar, BackupCapacity, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
+        BackupCalendar, BackupCapacity, BackupEmailSettings, BackupEmailWrite, BackupExecutionPolicy, BackupHistoryCursor, BackupHistoryFilter,
         BackupHistoryPage, BackupPlanState, BackupPlanValidation, BackupPlanWrite, BackupRun, CalendarOccurrence, ExpiredBackupPage,
         BackupVariables, BackupWebhookSettings, BackupWebhookWrite, BackupWorkspaceVariables, MAX_CONCURRENT_BACKUPS,
     },
@@ -62,6 +62,18 @@ pub(crate) async fn backup_webhook_settings(store: State<'_, Store>) -> Result<B
 pub(crate) async fn save_backup_webhook_settings(store: State<'_, Store>, input: BackupWebhookWrite) -> Result<BackupWebhookSettings, String> {
     let store = store.inner().clone();
     super::worker(move || store.save_backup_webhook_settings(input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn backup_email_settings(store: State<'_, Store>) -> Result<BackupEmailSettings, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.backup_email_settings()).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_backup_email_settings(store: State<'_, Store>, input: BackupEmailWrite) -> Result<BackupEmailSettings, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.save_backup_email_settings(input)).await
 }
 
 #[tauri::command]

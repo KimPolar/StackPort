@@ -3712,6 +3712,8 @@ fn main() {
             backup_schedule::list_batch_backup_plans,
             backup_schedule::backup_webhook_settings,
             backup_schedule::save_backup_webhook_settings,
+            backup_schedule::backup_email_settings,
+            backup_schedule::save_backup_email_settings,
             backup_schedule::backup_workspace_variables,
             backup_schedule::save_backup_workspace_variables,
             backup_schedule::list_backup_batches,

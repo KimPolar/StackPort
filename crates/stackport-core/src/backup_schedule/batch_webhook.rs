@@ -1,4 +1,4 @@
-use super::unix_now;
+use super::{batch::BatchResult, unix_now};
 use crate::{credential_store as vault, db_error, Result, Store};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -82,18 +82,6 @@ pub(super) struct Delivery {
     http_status: Option<u16>,
     finished_at: Option<i64>,
     message: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(super) struct BatchResult<'a> {
-    pub(super) event: &'static str,
-    pub(super) batch_id: &'a str,
-    pub(super) status: &'a str,
-    pub(super) started_at: i64,
-    pub(super) finished_at: Option<i64>,
-    pub(super) item_count: u32,
-    pub(super) succeeded_count: u32,
-    pub(super) not_selected_count: u32,
 }
 
 impl Store {
@@ -255,7 +243,7 @@ pub(super) fn deliver(
     store: &Store,
     db: &mut Connection,
     workspace: &str,
-    result: BatchResult<'_>,
+    result: &BatchResult<'_>,
 ) -> Result<Option<Delivery>> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -285,7 +273,7 @@ pub(super) fn deliver(
     .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
 
-    let (status, code, message) = match send(store, &settings, &result) {
+    let (status, code, message) = match send(store, &settings, result) {
         Ok(code) if (200..300).contains(&code) => ("delivered", Some(code), None),
         Ok(code) => (
             "failed",

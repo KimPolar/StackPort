@@ -304,7 +304,7 @@ fn batch_dependencies_order_execution_and_block_following_plans_on_prerequisite_
 }
 
 #[test]
-fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain() {
+fn delivery_config_changes_skip_queued_results_and_abandoned_sends_are_uncertain() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let path = root.join("workspace.sqlite");
@@ -319,6 +319,15 @@ fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain
             .unwrap(),
         )
     };
+    let save_email = |revision, configuration, enabled| {
+        store.save_backup_email_settings(serde_json::from_value(json!({ "revision": revision,
+            "configuration": configuration, "enabled": enabled })).unwrap())
+    };
+    let email_configuration = json!({ "host": "localhost", "port": 465, "security": "tls",
+        "from": "stackport@example.invalid", "to": "recipient@example.invalid", "username": "", "attach_result": true });
+    assert!(save_email(1, Value::Null, true).is_err());
+    save_email(1, email_configuration, true).unwrap();
+    assert!(save_email(1, Value::Null, false).is_err());
     assert!(save(1, "http://192.0.2.1/receiver", true).is_err());
     assert!(save(1, "https://user:secret@example.invalid/receiver", true).is_err());
     assert!(save(1, "https://example.invalid/receiver?token=invalid", true).is_err());
@@ -342,6 +351,7 @@ fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain
             let active = execute(&["status", id], 0);
             if active["items"][0]["status"] == "running" {
                 assert_eq!(active["webhook"]["status"], "pending");
+                assert_eq!(active["email"]["status"], "pending");
                 break id.to_owned();
             }
         }
@@ -349,10 +359,12 @@ fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain
         sleep(Duration::from_millis(50));
     };
     save(2, "", false).unwrap();
+    save_email(2, Value::Null, false).unwrap();
     first_db.execute_batch("ROLLBACK;").unwrap();
     let finished = result(worker.finish(), 0);
     assert_eq!(finished["status"], "succeeded");
     assert_eq!(finished["webhook"]["status"], "skipped");
+    assert_eq!(finished["email"]["status"], "skipped");
     assert!(finished["webhook"]["http_status"].is_null());
 
     // Simulate the durable state left by termination after committing a claim.
@@ -362,13 +374,16 @@ fn webhook_config_changes_skip_queued_delivery_and_abandoned_sends_are_uncertain
         [&id],
     )
     .unwrap();
+    db.execute("UPDATE backup_email_deliveries SET status='sending' WHERE batch_id=?1", [&id]).unwrap();
     let recovered = execute(&["status", &id], 0);
     assert_eq!(recovered["status"], "succeeded");
     assert_eq!(recovered["webhook"]["status"], "unknown");
+    assert_eq!(recovered["email"]["status"], "unknown");
     assert_eq!(
         execute(&["status", &id], 0)["webhook"],
         recovered["webhook"]
     );
+    assert_eq!(execute(&["status", &id], 0)["email"], recovered["email"]);
 }
 
 #[test]

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createServer } = require('node:http');
+const { createServer: createTcpServer } = require('node:net');
 const { once } = require('node:events');
 
 const root = process.env.STACKPORT_TEST_ROOT;
@@ -267,11 +268,82 @@ async function main() {
         await new Promise(resolve => receiver.close(resolve));
       }
     }
+    await verifyEmail(page, command, view, result, prepare);
     assert.deepEqual(errors, []);
-    console.log('Desktop batch workflow passed, including vault-backed webhook delivery, explicit payload fields, and redirect refusal.');
+    console.log('Desktop batch workflow passed, including vault-backed webhook delivery, SMTP settings and failure receipts, and refusing plaintext SMTP.');
   } finally {
     for (const source of sources) source.close();
     await browser.close();
+  }
+}
+
+async function verifyEmail(page, command, view, result, prepare) {
+  const commands = [];
+  const server = createTcpServer(socket => {
+    socket.on('error', () => {});
+    socket.setEncoding('utf8');
+    socket.write('220 fixture\r\n');
+    let pending = '';
+    socket.on('data', chunk => {
+      pending += chunk;
+      const lines = pending.split('\r\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        commands.push(line);
+        socket.write('250-fixture\r\n250 AUTH PLAIN\r\n');
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const email = page.getByRole('dialog', { name: '백업 결과 이메일', exact: true });
+  const openEmail = view.getByRole('button', { name: '백업 결과 이메일', exact: true });
+  const password = 'stackport-fixture-smtp-password';
+  try {
+    assert.equal((await command('backup_email_settings')).enabled, false);
+    await openEmail.click();
+    await email.getByLabel('SMTP 서버', { exact: true }).fill('127.0.0.1');
+    await email.getByLabel('연결 보안').selectOption('starttls');
+    assert.equal(await email.getByLabel('SMTP 포트').inputValue(), '587');
+    await email.getByLabel('SMTP 포트').fill(String(server.address().port));
+    await email.getByLabel('보내는 주소').fill('sender@example.invalid');
+    await email.getByLabel('받는 주소').fill('recipient@example.invalid');
+    await email.getByLabel('SMTP 사용자 이름').fill('smtp-fixture');
+    await email.getByLabel('SMTP 암호', { exact: true }).fill(password);
+    await email.getByLabel('결과 요약 JSON 첨부').check();
+    await email.getByLabel('배치 결과 이메일 전송').check();
+    await email.getByRole('button', { name: '저장', exact: true }).click();
+    await email.getByText('이메일 설정을 저장했습니다.', { exact: true }).waitFor();
+    const saved = await command('backup_email_settings');
+    assert.equal(saved.password_saved, true);
+    assert.equal(saved.configuration.attach_result, true);
+    assert.equal(JSON.stringify(saved).includes(password), false);
+    assert.equal(await email.getByLabel('SMTP 암호', { exact: true }).inputValue(), '');
+    await email.getByRole('button', { name: '닫기', exact: true }).click();
+
+    await (await prepare('암호화 없는 SMTP 거부')).click();
+    await result.getByText('암호화 없는 SMTP 거부', { exact: true }).waitFor();
+    await result.getByText('성공', { exact: true }).waitFor();
+    await result.getByText(/이메일 전송 실패.*TLS/).waitFor();
+    assert.deepEqual(commands, ['EHLO localhost']);
+
+    await openEmail.click();
+    await email.getByLabel('배치 결과 이메일 전송').uncheck();
+    await email.getByLabel('저장한 암호 삭제').check();
+    await email.getByRole('button', { name: '저장', exact: true }).click();
+    await email.getByText('이메일 설정을 저장했습니다.', { exact: true }).waitFor();
+    assert.equal((await command('backup_email_settings')).password_saved, false);
+    assert.equal(await email.getByRole('alert').count(), 0);
+    await email.getByRole('button', { name: '닫기', exact: true }).click();
+  } finally {
+    try {
+      const current = await command('backup_email_settings');
+      if (current.enabled || current.password_saved) await command('save_backup_email_settings', {
+        input: { revision: current.revision, configuration: null, enabled: false, clear_password: true },
+      });
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
   }
 }
 

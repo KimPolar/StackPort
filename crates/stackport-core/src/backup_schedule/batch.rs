@@ -1,5 +1,5 @@
 use super::{
-    automation::list_plans, backup_lock, batch_webhook, file_name, read_plan,
+    automation::list_plans, backup_lock, batch_email, batch_webhook, file_name, read_plan,
     request_backup_cancellation, unix_now, variables, BackupRun, BackupVariables,
     BACKUP_CAPACITY_REACHED, MAX_CONCURRENT_BACKUPS,
 };
@@ -177,7 +177,20 @@ pub struct BackupBatch {
     resumed_batch_id: Option<String>,
     resolved_variables: BackupVariables,
     webhook: Option<batch_webhook::Delivery>,
+    email: Option<batch_email::Delivery>,
     items: Vec<BackupBatchItem>,
+}
+
+#[derive(Serialize)]
+pub(super) struct BatchResult<'a> {
+    pub(super) event: &'static str,
+    pub(super) batch_id: &'a str,
+    pub(super) status: &'a str,
+    pub(super) started_at: i64,
+    pub(super) finished_at: Option<i64>,
+    pub(super) item_count: u32,
+    pub(super) succeeded_count: u32,
+    pub(super) not_selected_count: u32,
 }
 
 #[derive(Serialize)]
@@ -487,14 +500,15 @@ impl Store {
             .map_err(db_error)?;
         }
         batch_webhook::queue(&tx, &workspace, &id)?;
+        batch_email::queue(&tx, &workspace, &id)?;
         tx.commit().map_err(db_error)?;
         started(&id);
         self.run_batch_steps(&db, &id, &input, order, confirmation, tunnels)?;
         finish_batch(&db, &id, false)?;
         let mut batch = read_batch(&db, &workspace, &id)?;
-        if batch.webhook.is_some() {
+        if batch.webhook.is_some() || batch.email.is_some() {
             let summary = &batch.summary;
-            let result = batch_webhook::BatchResult {
+            let result = BatchResult {
                 event: "backup.batch.finished",
                 batch_id: &summary.id,
                 status: &summary.status,
@@ -504,8 +518,15 @@ impl Store {
                 succeeded_count: summary.succeeded_count,
                 not_selected_count: summary.not_selected_count,
             };
-            if let Ok(delivery) = batch_webhook::deliver(self, &mut db, &workspace, result) {
-                batch.webhook = delivery;
+            if batch.webhook.is_some() {
+                if let Ok(delivery) = batch_webhook::deliver(self, &mut db, &workspace, &result) {
+                    batch.webhook = delivery;
+                }
+            }
+            if batch.email.is_some() {
+                if let Ok(delivery) = batch_email::deliver(self, &mut db, &workspace, &result) {
+                    batch.email = delivery;
+                }
             }
         }
         Ok(batch)
@@ -767,6 +788,7 @@ impl Store {
                 params![id, unix_now()?, ABANDONED]).map_err(db_error)?;
             finish_batch(&tx, &id, interrupted != 0)?;
             batch_webhook::abandon(&tx, &id)?;
+            batch_email::abandon(&tx, &id)?;
             leases.push(BatchLease { file, path });
         }
         tx.commit().map_err(db_error)?;
@@ -780,7 +802,9 @@ impl Store {
 const ACTIVE_BATCHES: &str =
     "SELECT id FROM backup_batches WHERE workspace_path=?1 AND status='running'
     UNION SELECT b.id FROM backup_webhook_deliveries w JOIN backup_batches b ON b.id=w.batch_id
-    WHERE b.workspace_path=?1 AND w.status IN ('pending','sending')";
+    WHERE b.workspace_path=?1 AND w.status IN ('pending','sending')
+    UNION SELECT b.id FROM backup_email_deliveries e JOIN backup_batches b ON b.id=e.batch_id
+    WHERE b.workspace_path=?1 AND e.status IN ('pending','sending')";
 
 pub(super) fn dependency_order<'a>(
     plans: impl IntoIterator<Item = (&'a str, &'a [String], &'a [String])>,
@@ -988,6 +1012,7 @@ fn read_batch_snapshot(db: &Connection, workspace: &str, id: &str) -> Result<Bac
         resumed_batch_id,
         resolved_variables,
         webhook: batch_webhook::read_delivery(db, id)?,
+        email: batch_email::read_delivery(db, id)?,
         items,
     })
 }
