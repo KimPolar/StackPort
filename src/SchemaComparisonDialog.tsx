@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, Search, X } from "lucide-react";
+import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
 import "./schemaComparison.css";
 
 type Connection = { id: string; name: string; environment: string; project_name: string };
@@ -18,8 +19,6 @@ type Difference = {
   can_apply: boolean;
 };
 type Comparison = { unchanged: number; changes: Difference[] };
-type SyncPreview = { token: string; objects: string[]; sql: string; requires_production_confirmation: boolean };
-type SyncReport = { objects: number; backup_path: string; audit_warning: string | null };
 const labels: Record<Status, string> = { source_only: "기준에만 있음", target_only: "대상에만 있음", changed: "정의가 다름" };
 const describeKind = (kind: string | null) => kind === null ? "없음" : kind === "view" ? "뷰" : "테이블";
 const displayName = (name: string) => name || "(빈 이름)";
@@ -85,12 +84,9 @@ export function SchemaComparisonDialog({ initial, onClose, onBusy, onApplied }: 
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [applyNames, setApplyNames] = useState<string[]>([]);
-  const [review, setReview] = useState<SyncPreview | null>(null);
+  const [review, setReview] = useState<SchemaSyncPreview | null>(null);
   const [backup, setBackup] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
-  const [production, setProduction] = useState("");
-  const [reviewFailed, setReviewFailed] = useState(false);
-  const [applied, setApplied] = useState<SyncReport | null>(null);
+  const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let live = true;
@@ -115,43 +111,20 @@ export function SchemaComparisonDialog({ initial, onClose, onBusy, onApplied }: 
   async function prepareReview() {
     if (pending.current || !applyNames.length) return;
     pending.current = true;
-    setBusy(true); setError(""); setConfirmed(false); setProduction(""); setReviewFailed(false);
+    setBusy(true); setError("");
     try {
-      setReview(await invoke<SyncPreview>("preview_schema_sync", { sourceId: source, targetId: target, objects: applyNames }));
+      setReview(await invoke<SchemaSyncPreview>("preview_schema_sync", { sourceId: source, targetId: target, objects: applyNames }));
     } catch (reason) { setError(String(reason)); }
     finally { pending.current = false; setBusy(false); }
   }
 
-  async function chooseBackup() {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true); onBusy(true);
-    try {
-      const folder = await invoke<string | null>("choose_backup_directory");
-      if (folder !== null) {
-        const separator = /[\\/]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
-        setBackup(folder + separator + "StackPort-before-schema.sqlite");
-      }
-    } catch (reason) { setError(String(reason)); }
-    finally { pending.current = false; setBusy(false); onBusy(false); }
-  }
-
-  async function applyReview() {
-    if (!review || pending.current || reviewFailed || !confirmed || !backup.trim()
-      || (review.requires_production_confirmation && production !== "PROD")) return;
-    pending.current = true;
-    setBusy(true); onBusy(true); setError("");
-    try {
-      const report = await invoke<SyncReport>("apply_schema_sync", { token: review.token, destination: backup.trim(), confirmed, production });
-      clear();
-      setReview(null); setApplied(report);
-      onApplied(target);
-      try {
-        setResult(await invoke<Comparison>("compare_sqlite_schema", { sourceId: source, targetId: target }));
-      } catch (reason) { setError(String(reason)); }
-    } catch (reason) {
-      setError(String(reason)); setReviewFailed(true);
-    } finally { pending.current = false; setBusy(false); onBusy(false); }
+  async function reportApplied(report: SchemaSyncReport) {
+    clear();
+    setReview(null);
+    setApplied(report);
+    onApplied(target);
+    try { setResult(await invoke<Comparison>("compare_sqlite_schema", { sourceId: source, targetId: target })); }
+    catch (reason) { setError(String(reason)); }
   }
 
   async function compare() {
@@ -172,6 +145,7 @@ export function SchemaComparisonDialog({ initial, onClose, onBusy, onApplied }: 
   const found = result?.changes.filter(change => (filter === "all" || change.status === filter)
     && change.name.toLocaleLowerCase().includes(needle)) ?? [];
   const current = found.find(change => change.name === selected) ?? found[0];
+  const targetProfile = profiles?.find(profile => profile.id === target);
   const options = profiles?.map(profile => <option key={profile.id} value={profile.id}>
     {profile.project_name} / {profile.name} · {profile.environment}
   </option>);
@@ -183,32 +157,10 @@ export function SchemaComparisonDialog({ initial, onClose, onBusy, onApplied }: 
       <button type="button" className="icon-button" disabled={busy} aria-label="스키마 비교 닫기" onClick={() => dialog.current?.close()}><X size={17} aria-hidden /></button>
     </div>
     <div className="schema-compare-body">
-      {review ? <form className="schema-sync-review" onSubmit={event => { event.preventDefault(); void applyReview(); }}>
-        <h3>스키마 변경 검토</h3>
-        <p className="form-note">대상 연결 {profiles?.find(profile => profile.id === target)?.project_name} / {profiles?.find(profile => profile.id === target)?.name}</p>
-        <p className="form-note">선택한 객체 {review.objects.length}개 · {review.objects.map(displayName).join(", ")}</p>
-        <pre aria-label="적용할 SQL" tabIndex={0}>{review.sql}</pre>
-        <div className="field">
-          <label htmlFor="schema-sync-backup">대상 사전 백업 경로</label>
-          <div className="file-input">
-            <input id="schema-sync-backup" required value={backup} disabled={busy} onChange={event => setBackup(event.target.value)}
-              placeholder="새 .sqlite 파일의 절대 경로" />
-            <button type="button" className="secondary" disabled={busy} onClick={() => void chooseBackup()}>폴더 선택</button>
-          </div>
-        </div>
-        <label className="files-check"><input type="checkbox" checked={confirmed} disabled={busy}
-          onChange={event => setConfirmed(event.target.checked)} />선택한 대상 백업과 SQL을 검토했습니다.</label>
-        {review.requires_production_confirmation && <label className="field">운영 환경 확인
-          <input value={production} placeholder="PROD" disabled={busy} onChange={event => setProduction(event.target.value)} />
-        </label>}
-        {error && <p className="form-error" role="alert">{error}</p>}
-        {busy && <p className="form-note" role="status">스키마 변경을 처리하고 있습니다…</p>}
-        <div className="dialog-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={closeReview}>비교로 돌아가기</button>
-          <button type="submit" className="primary" disabled={busy || reviewFailed || !confirmed || !backup.trim()
-            || (review.requires_production_confirmation && production !== "PROD")}>백업 후 적용</button>
-        </div>
-      </form> : <>
+      {review ? <SchemaSyncReviewForm key={review.token} review={review}
+        target={targetProfile ? targetProfile.project_name + " / " + targetProfile.name : "SQLite"}
+        backup={backup} onBackup={setBackup} onBack={closeReview}
+        onBusy={value => { setBusy(value); onBusy(value); }} onApplied={reportApplied} /> : <>
       {!profiles && !error && <p className="form-note" role="status">SQLite 연결을 불러오는 중…</p>}
       {profiles && profiles.length < 2 && <p className="form-note" role="status">비교할 SQLite 연결을 두 개 이상 등록하세요.</p>}
       {profiles && profiles.length >= 2 && <form className="schema-compare-controls" onSubmit={event => { event.preventDefault(); void compare(); }}>

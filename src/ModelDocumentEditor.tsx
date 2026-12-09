@@ -12,7 +12,7 @@ import type { ModelPostgresConnection } from "./schemaModelNavigation";
 export type ModelTarget = { projectId: string; projectName: string; id: string };
 const timestamp = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function ModelDocumentEditor({ target, initial, postgresConnections, setExitGuard, onUpdated, onClose, onOpenCopy }: {
+export function ModelDocumentEditor({ target, initial, postgresConnections, setExitGuard, onUpdated, onClose, onOpenCopy, onSchemaBusy, onSchemaApplied }: {
   target: ModelTarget;
   initial: OpenSchemaModel;
   postgresConnections: ModelPostgresConnection[];
@@ -20,6 +20,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   onUpdated: () => void;
   onClose: () => void;
   onOpenCopy: (id: string) => void;
+  onSchemaBusy: (busy: boolean) => void;
+  onSchemaApplied: (profile: string) => void;
 }) {
   const { projectId, projectName, id } = target;
   const [document, setDocument] = useState(initial.draft?.document ?? initial.document);
@@ -190,7 +192,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       </div>
     </section>
     {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
-      revision={selectedVersion} onMerge={applyMergedDraft} onClose={() => setShowComparison(false)} />}
+      revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">

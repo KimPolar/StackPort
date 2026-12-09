@@ -2632,7 +2632,8 @@ function App() {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
       <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} request={modelRequest}
-        onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard} />
+        onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard}
+        onSchemaBusy={busy => { localFileBusy.current = busy; }} onSchemaApplied={id => { if (id === profileId) void refreshObjects(); }} />
     </React.Suspense>,
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>

@@ -10,12 +10,14 @@ import "./modelWorkspace.css";
 
 type Project = { id: string; name: string };
 
-export function ModelWorkspace({ project, postgresConnections, request, onRequestHandled, onExitGuard }: {
+export function ModelWorkspace({ project, postgresConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
   project: Project | undefined;
   postgresConnections: ModelPostgresConnection[];
   request: ModelTarget | null;
   onRequestHandled: () => void;
   onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
+  onSchemaBusy: (busy: boolean) => void;
+  onSchemaApplied: (profile: string) => void;
 }) {
   const [list, setList] = useState<{ project: string; entries: ModelListEntry[] } | null>(null);
   const [reload, setReload] = useState(0);
@@ -109,6 +111,7 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
       </aside>
       {active ? <ModelDocumentEditor key={active.target.id} target={active.target} initial={active.initial}
         postgresConnections={active.target.projectId === projectId ? postgresConnections : []}
+        onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied}
         setExitGuard={setGuard} onUpdated={updated} onClose={closeDocument}
         onOpenCopy={id => { updated(); void openModel({ ...active.target, id }); }} />
         : <div className="model-empty">{busy ? "모델을 여는 중…" : "프로젝트 모델을 선택하거나 새 모델을 만드세요."}</div>}

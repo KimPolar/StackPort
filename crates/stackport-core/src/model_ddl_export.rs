@@ -36,6 +36,13 @@ pub enum ModelDdlChange {
     ChangeDefault { entity: Uuid, column: Uuid },
 }
 
+pub(crate) struct ModelDdlStep {
+    pub(crate) schema: String,
+    pub(crate) table: String,
+    pub(crate) column: String,
+    pub(crate) sql: String,
+}
+
 struct Table<'a> {
     name: String,
     schema: &'a str,
@@ -224,6 +231,15 @@ pub fn preview_schema_model_changes(
     engine: ModelEngine,
     changes: &[ModelDdlChange],
 ) -> Result<String> {
+    let steps = model_ddl_steps(document, engine, changes)?;
+    transaction_sql(engine, steps.into_iter().map(|step| step.sql))
+}
+
+pub(crate) fn model_ddl_steps(
+    document: &ModelDefinition,
+    engine: ModelEngine,
+    changes: &[ModelDdlChange],
+) -> Result<Vec<ModelDdlStep>> {
     document.encode(false)?;
     if document.engine.is_some_and(|source| source != engine)
         || changes.is_empty()
@@ -263,21 +279,25 @@ pub fn preview_schema_model_changes(
         let entity = entities
             .get(&entity_id)
             .ok_or("변경할 테이블을 찾을 수 없습니다.")?;
-        let (name, columns) = match tables.entry(entity_id) {
+        let (schema, name, columns) = match tables.entry(entity_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert((
-                qualified_table(entity, engine)?.1,
-                entity
-                    .columns
-                    .iter()
-                    .map(|column| (column.id, column))
-                    .collect::<HashMap<_, _>>(),
-            )),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (schema, name) = qualified_table(entity, engine)?;
+                entry.insert((
+                    schema,
+                    name,
+                    entity
+                        .columns
+                        .iter()
+                        .map(|column| (column.id, column))
+                        .collect::<HashMap<_, _>>(),
+                ))
+            }
         };
         let column = columns
             .get(&column_id)
             .ok_or("변경할 열을 찾을 수 없습니다.")?;
-        if add {
+        let sql = if add {
             if column.required
                 || column.primary_key
                 || column.default_sql.is_some()
@@ -286,7 +306,7 @@ pub fn preview_schema_model_changes(
                 return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
             }
             let definition = column_sql(column, name, engine, dialect, true)?;
-            statements.push(format!("ALTER TABLE {name} ADD COLUMN {definition};"));
+            format!("ALTER TABLE {name} ADD COLUMN {definition};")
         } else {
             if engine != ModelEngine::Postgres {
                 return Err("기본값 변경 SQL은 PostgreSQL에서 사용할 수 있습니다.".into());
@@ -302,13 +322,19 @@ pub fn preview_schema_model_changes(
             } else {
                 "DROP DEFAULT".into()
             };
-            statements.push(format!(
+            format!(
                 "ALTER TABLE {name} ALTER COLUMN {} {update};",
                 quoted(&column.name)
-            ));
-        }
+            )
+        };
+        statements.push(ModelDdlStep {
+            schema: (*schema).into(),
+            table: entity.name.clone(),
+            column: column.name.clone(),
+            sql,
+        });
     }
-    transaction_sql(engine, statements)
+    Ok(statements)
 }
 
 pub fn preview_schema_model_ddl(

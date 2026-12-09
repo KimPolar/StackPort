@@ -48,6 +48,12 @@ async function main() {
     const saveDialog = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
 
     await dev.click();
+    if (process.env.STACKPORT_SCHEMA_SYNC_ONLY === '1') {
+      await verifySqlSchemaComparison(page, editor, invoke, isolatedPath);
+      assert.deepEqual(errors, []);
+      console.log('Windows SQLite schema comparison and reviewed application passed.');
+      return;
+    }
     if (process.env.STACKPORT_SQL_TEMPLATE_ONLY === '1') {
       await verifySqlTemplates(page, editor, sqlTabs);
       assert.deepEqual(errors, []);

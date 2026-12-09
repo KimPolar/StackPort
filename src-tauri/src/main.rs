@@ -489,6 +489,13 @@ async fn preview_schema_model_changes(document: stackport_core::ModelDefinition,
 }
 
 #[tauri::command]
+async fn preview_sqlite_model_sync(store: State<'_, Store>, baseline: String,
+    document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>) -> Result<SchemaSyncPreview, String> {
+    let store = store.inner().clone();
+    worker(move || store.preview_sqlite_model_sync(&baseline, &document, &changes)).await
+}
+
+#[tauri::command]
 async fn validate_schema_model_merge(document: stackport_core::ModelDefinition) -> Result<(), String> {
     worker(move || document.validate_for_save()).await
 }
@@ -3864,6 +3871,7 @@ fn main() {
             preview_schema_model_ddl,
             sqlite_model_baseline,
             preview_schema_model_changes,
+            preview_sqlite_model_sync,
             validate_schema_model_merge,
             create_schema_model,
             open_schema_model,

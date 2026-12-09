@@ -47,7 +47,13 @@ async function verifySqliteImport(command, projectId, oldId) {
     INSERT INTO Parent(version, code) VALUES (1, 'fixture');`);
   sqlite.close();
   const original = fs.readFileSync(database);
-  await command('create_sqlite_profile', { projectId, name: 'SQLite 모델 원본', path: database, environment: 'DEV' });
+  const source = await command('create_sqlite_profile', { projectId, name: 'SQLite 모델 원본', path: database, environment: 'DEV' });
+  const applyPath = path.join(root, 'model-apply-target.sqlite');
+  fs.copyFileSync(database, applyPath);
+  const target = new DatabaseSync(applyPath);
+  target.exec("INSERT INTO Child VALUES ('fixture', 1)");
+  target.close();
+  const applyProfile = await command('create_sqlite_profile', { projectId, name: 'SQLite 모델 적용 대상', path: applyPath, environment: 'PROD' });
   await withSecondDesktopInstance(root, async (invoke, page) => {
     await enterModels(page);
     await library(page).getByRole('button', { name: /주문 모델/ }).click();
@@ -116,6 +122,8 @@ async function verifySqliteImport(command, projectId, oldId) {
     await compare.click();
     await addedColumn.waitFor();
     await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
+    const profile = comparison.getByLabel('기준 SQLite 연결', { exact: true });
+    await profile.selectOption(source.id);
     await compare.click();
     await addedColumn.check();
     await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
@@ -139,11 +147,41 @@ async function verifySqliteImport(command, projectId, oldId) {
       assert.equal(altered.prepare('PRAGMA foreign_key_list(Child)').all().length, 2);
     } finally { altered.close(); }
     assert.deepEqual(fs.readFileSync(database), original);
+    await profile.selectOption(applyProfile.id);
+    await compare.click();
+    await addedColumn.check();
+    await comparison.getByRole('button', { name: 'SQLite 적용 검토', exact: true }).click();
+    const review = page.getByRole('dialog', { name: 'SQLite 모델 변경 적용', exact: true });
+    await review.getByText(/SQLite 모델 적용 대상 · PROD/).waitFor();
+    await review.getByText(/열 1개 추가/).waitFor();
+    const backupPath = path.join(root, 'before-model-apply.sqlite');
+    await review.getByLabel('대상 사전 백업 경로', { exact: true }).fill(backupPath);
+    const apply = review.getByRole('button', { name: '백업 후 적용', exact: true });
+    assert.equal(await apply.isDisabled(), true);
+    await review.getByRole('checkbox', { name: '선택한 대상 백업과 SQL을 검토했습니다.', exact: true }).check();
+    assert.equal(await apply.isDisabled(), true);
+    await review.getByRole('textbox', { name: '운영 환경 확인', exact: true }).fill('PROD');
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await review.screenshot({ path: process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT });
+    }
+    await apply.click();
+    await comparison.getByRole('status').getByText('테이블 1개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+    await comparison.getByRole('status').getByText('차이 0개 · 같은 엔터티 2개', { exact: true }).waitFor();
+    const beforeApply = new DatabaseSync(backupPath, { readOnly: true });
+    const afterApply = new DatabaseSync(applyPath, { readOnly: true });
+    try {
+      assert.equal(beforeApply.prepare('SELECT * FROM Child').get().code, 'fixture');
+      assert.equal(beforeApply.prepare('PRAGMA table_info(Child)').all().length, 2);
+      assert.equal(afterApply.prepare('SELECT * FROM Child').get().code, 'fixture');
+      assert.equal(afterApply.prepare('SELECT * FROM Child').get().메모, null);
+      assert.equal(afterApply.prepare('PRAGMA foreign_key_list(Child)').all().length, 2);
+    } finally { beforeApply.close(); afterApply.close(); }
     await comparison.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
     await inspector(page).locator('fieldset').filter({ has: page.locator('input[value="code"]') }).locator('textarea').fill("'Other'");
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
     await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
+    await profile.selectOption(source.id);
     await compare.click();
     await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
     await comparison.getByRole('button', { name: /^Parent 정의가 다름/ }).click();
@@ -320,7 +358,7 @@ async function main() {
     await verifyDdlImport(projectId);
     await verifyModelMerge(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (draft recovery, live and saved model merges, dependency conflicts, DDL round trips and change export).');
+    console.log('Windows schema models passed (draft merges, dependency conflicts, DDL export, SQLite review, backup, application and recheck).');
   } finally {
     await browser.close();
   }

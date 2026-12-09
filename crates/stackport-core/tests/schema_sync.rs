@@ -1,6 +1,7 @@
 use rusqlite::Connection;
-use stackport_core::Store;
+use stackport_core::{ModelDdlChange, ModelDefinition, Store};
 use std::path::Path;
+use uuid::Uuid;
 
 fn exists(db: &Connection, name: &str) -> bool {
     db.query_row(
@@ -9,6 +10,120 @@ fn exists(db: &Connection, name: &str) -> bool {
         |row| row.get(0),
     )
     .unwrap()
+}
+
+#[test]
+fn applies_only_reviewed_model_columns_and_rejects_a_stale_baseline() {
+    let root = tempfile::tempdir().unwrap();
+    let target_path = root.path().join("model-target.sqlite");
+    let target = Connection::open(&target_path).unwrap();
+    target.execute_batch("CREATE TABLE entry (id INTEGER PRIMARY KEY, payload TEXT); INSERT INTO entry VALUES (1, 'retain');
+        CREATE TABLE strict_entry (id INTEGER) STRICT; CREATE VIEW entries AS SELECT * FROM entry;").unwrap();
+    let store = Store::open(root.path().join("manager.sqlite")).unwrap();
+    let project = store.create_project("model sync").unwrap();
+    let profile = store
+        .create_sqlite_profile(&project.id, "model target", path(&target_path), "PROD")
+        .unwrap();
+    let entity = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let strict = Uuid::new_v4();
+    let strict_column = Uuid::new_v4();
+    let document: ModelDefinition = serde_json::from_value(serde_json::json!({
+        "format": 2, "kind": "physical", "engine": "sqlite", "name": "model sync",
+        "entities": [
+            {"id": entity, "name": "entry", "columns": [
+                {"id": first, "name": "model note", "data_type": "TEXT", "required": false, "primary_key": false},
+                {"id": second, "name": "score", "data_type": "INTEGER", "required": false, "primary_key": false}
+            ]},
+            {"id": strict, "name": "strict_entry", "columns": [
+                {"id": strict_column, "name": "future", "data_type": "TEXT", "required": false, "primary_key": false}
+            ]}
+        ], "relationships": []
+    })).unwrap();
+    let changes = [
+        ModelDdlChange::AddColumn {
+            entity,
+            column: first,
+        },
+        ModelDdlChange::AddColumn {
+            entity,
+            column: second,
+        },
+    ];
+    let baseline = store
+        .sqlite_model_baseline(&project.id, &profile.id)
+        .unwrap();
+    assert!(store
+        .preview_sqlite_model_sync(
+            &baseline.review_token,
+            &document,
+            &[ModelDdlChange::AddColumn {
+                entity: strict,
+                column: strict_column
+            }]
+        )
+        .is_err());
+    let review = store
+        .preview_sqlite_model_sync(&baseline.review_token, &document, &changes)
+        .unwrap();
+    assert!(review.sql.contains("ADD COLUMN \"model note\" TEXT"));
+    assert_eq!(review.objects, vec!["entry"]);
+    let rejected = root.path().join("unused.sqlite");
+    assert!(store
+        .apply_schema_sync(&review.token, path(&rejected), true, "DEV")
+        .is_err());
+    target
+        .execute_batch("CREATE TABLE external_schema_change (id INTEGER);")
+        .unwrap();
+    assert!(store
+        .apply_schema_sync(&review.token, path(&rejected), true, "PROD")
+        .unwrap_err()
+        .contains("대상 구조"));
+    assert!(store
+        .preview_sqlite_model_sync(&baseline.review_token, &document, &changes)
+        .unwrap_err()
+        .contains("대상 구조"));
+    assert!(!rejected.exists());
+
+    let baseline = store
+        .sqlite_model_baseline(&project.id, &profile.id)
+        .unwrap();
+    let review = store
+        .preview_sqlite_model_sync(&baseline.review_token, &document, &changes)
+        .unwrap();
+    let backup = root.path().join("before-model.sqlite");
+    let report = store
+        .apply_schema_sync(&review.token, path(&backup), true, "PROD")
+        .unwrap();
+    assert_eq!(report.objects, 1);
+    let row: (String, Option<String>, Option<i64>) = target
+        .query_row(
+            "SELECT payload, \"model note\", score FROM entry",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("retain".into(), None, None));
+    assert!(exists(&target, "entries"));
+    let before = Connection::open(&backup).unwrap();
+    let count: i64 = before
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('entry')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
+    assert!(store
+        .apply_schema_sync(&review.token, path(&rejected), true, "PROD")
+        .is_err());
+    assert!(store
+        .list_audit_events(None)
+        .unwrap()
+        .events
+        .iter()
+        .any(|event| event.operation == "sqlite.model.sync" && event.outcome == "succeeded"));
 }
 
 fn path(path: &Path) -> &str {

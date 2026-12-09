@@ -26,6 +26,7 @@ pub struct DiagramTable {
 pub struct SqliteModelBaseline {
     tables: Vec<DiagramTable>,
     restricted_tables: Vec<String>,
+    pub review_token: String,
 }
 
 impl Store {
@@ -46,6 +47,7 @@ impl Store {
         {
             return Err("같은 프로젝트의 SQLite 연결을 선택하세요.".into());
         }
+        let file = crate::schema_sync::identity(&profile.path)?;
         let db = open_schema_db(Path::new(&profile.path))?;
         let tables = Self::schema_diagram_on(&db)?;
         let mut restricted = db.prepare(
@@ -56,9 +58,11 @@ impl Store {
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;
+        let review_token = self.record_sqlite_model_baseline(profile, file, &db)?;
         Ok(SqliteModelBaseline {
             tables,
             restricted_tables,
+            review_token,
         })
     }
 

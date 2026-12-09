@@ -1,16 +1,18 @@
 use super::{
     db_error, insert_audit, open_schema_db, open_user_db, quote_identifier, schema_compare,
-    snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, Profile, Result, Store,
+    snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, ColumnInfo, ModelDdlChange,
+    ModelDefinition, ModelEngine, Profile, Result, Store,
 };
+use crate::model_ddl_export::model_ddl_steps;
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
-    Connection, OpenFlags, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior,
 };
 use same_file::Handle;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::Mutex,
     time::{Duration, Instant},
@@ -23,6 +25,7 @@ const MAX_OBJECTS: usize = 32;
 #[derive(Default)]
 pub(crate) struct SchemaSyncManager {
     reviews: Mutex<HashMap<String, PendingSync>>,
+    model_baselines: Mutex<HashMap<String, ModelBaselineReview>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,9 +45,7 @@ pub struct SchemaSyncReport {
 
 struct PendingSync {
     created: Instant,
-    source: Profile,
-    source_identity: Handle,
-    source_digest: [u8; 32],
+    source: SyncSource,
     target: Profile,
     target_identity: Handle,
     target_digest: [u8; 32],
@@ -52,9 +53,31 @@ struct PendingSync {
     steps: Vec<Step>,
 }
 
+enum SyncSource {
+    Database {
+        profile: Profile,
+        identity: Handle,
+        digest: [u8; 32],
+    },
+    Model(BTreeMap<String, ModelTableAddition>),
+}
+
+struct ModelBaselineReview {
+    created: Instant,
+    profile: Profile,
+    identity: Handle,
+    digest: [u8; 32],
+}
+
+struct ModelTableAddition {
+    previous: Vec<ColumnInfo>,
+    added: Vec<String>,
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum StepKind {
     Table,
+    AddColumn,
     DropView,
     View,
     Index,
@@ -144,10 +167,155 @@ impl Store {
         let target_digest = digest(&target_db)?;
         ensure_identity(&source_identity, &source.path)?;
         ensure_identity(&target_identity, &target.path)?;
+        self.register_schema_review(PendingSync {
+            created: Instant::now(),
+            source: SyncSource::Database {
+                profile: source,
+                identity: source_identity,
+                digest: source_digest,
+            },
+            target,
+            target_identity,
+            target_digest,
+            objects,
+            steps,
+        })
+    }
+
+    pub(super) fn record_sqlite_model_baseline(
+        &self,
+        profile: Profile,
+        file: Handle,
+        db: &Connection,
+    ) -> Result<String> {
+        let digest = digest(db)?;
+        ensure_identity(&file, &profile.path)?;
+        let mut baselines = self
+            .schema_sync
+            .model_baselines
+            .lock()
+            .map_err(|_| "모델 비교 기준을 보관할 수 없습니다.")?;
+        baselines.retain(|_, review| review.created.elapsed() < REVIEW_LIFETIME);
+        if baselines.len() >= 16 {
+            return Err("열려 있는 모델 비교를 닫고 다시 시도하세요.".into());
+        }
+        let token = Uuid::new_v4().to_string();
+        baselines.insert(
+            token.clone(),
+            ModelBaselineReview {
+                created: Instant::now(),
+                profile,
+                identity: file,
+                digest,
+            },
+        );
+        Ok(token)
+    }
+
+    pub fn preview_sqlite_model_sync(
+        &self,
+        baseline: &str,
+        document: &ModelDefinition,
+        changes: &[ModelDdlChange],
+    ) -> Result<SchemaSyncPreview> {
+        if changes.is_empty()
+            || changes.len() > MAX_OBJECTS
+            || changes
+                .iter()
+                .any(|change| !matches!(change, ModelDdlChange::AddColumn { .. }))
+        {
+            return Err(format!(
+                "적용할 일반 열 추가를 1~{MAX_OBJECTS}개 선택하세요."
+            ));
+        }
+        let planned = model_ddl_steps(document, ModelEngine::Sqlite, changes)?;
+        let (target, target_identity, target_digest) = {
+            let mut baselines = self
+                .schema_sync
+                .model_baselines
+                .lock()
+                .map_err(|_| "모델 비교 기준을 읽을 수 없습니다.")?;
+            baselines.retain(|_, review| review.created.elapsed() < REVIEW_LIFETIME);
+            let baseline = baselines
+                .get(baseline)
+                .ok_or("모델 비교 기준이 만료되었습니다. 다시 비교하세요.")?;
+            let file = identity(&baseline.profile.path)?;
+            if file != baseline.identity || file == identity(&self.path)? {
+                return Err(
+                    "대상 데이터베이스 파일이 바뀌었거나 작업 공간을 가리킵니다. 다시 비교하세요."
+                        .into(),
+                );
+            }
+            (baseline.profile.clone(), file, baseline.digest)
+        };
+        ensure_active_model_profile(self, &target)?;
+        let db = open_schema_db(Path::new(&target.path))?;
+        if digest(&db)? != target_digest {
+            return Err("대상 구조가 변경되었습니다. 다시 비교하세요.".into());
+        }
+        ensure_identity(&target_identity, &target.path)?;
+        let mut additions = BTreeMap::<String, ModelTableAddition>::new();
+        let mut steps = Vec::with_capacity(planned.len());
+        for planned in planned {
+            if planned.schema != "main" {
+                return Err("SQLite 기본 스키마의 일반 테이블을 선택하세요.".into());
+            }
+            let table = db.query_row(
+                "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND strict = 0
+                  AND name = ?1 COLLATE NOCASE AND substr(name, 1, 7) <> 'sqlite_' COLLATE NOCASE",
+                [&planned.table], |row| row.get::<_, String>(0),
+            ).optional().map_err(db_error)?.ok_or_else(|| format!("{}은 대상의 일반 테이블이 아닙니다.", planned.table))?;
+            let entry = match additions.entry(table.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(ModelTableAddition {
+                        previous: Self::object_columns(&db, &table)?,
+                        added: Vec::new(),
+                    })
+                }
+            };
+            if entry
+                .previous
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(&planned.column))
+                || entry
+                    .added
+                    .iter()
+                    .any(|column| column.eq_ignore_ascii_case(&planned.column))
+            {
+                return Err(format!(
+                    "{table}.{} 열이 이미 있습니다. 다시 비교하세요.",
+                    planned.column
+                ));
+            }
+            entry.added.push(planned.column);
+            steps.push(Step {
+                kind: StepKind::AddColumn,
+                object: table,
+                sql: planned.sql,
+            });
+        }
+        let objects = additions
+            .keys()
+            .map(|name| (name.clone(), "table".into()))
+            .collect();
+        self.register_schema_review(PendingSync {
+            created: Instant::now(),
+            source: SyncSource::Model(additions),
+            target,
+            target_identity,
+            target_digest,
+            objects,
+            steps,
+        })
+    }
+
+    fn register_schema_review(&self, review: PendingSync) -> Result<SchemaSyncPreview> {
         let token = Uuid::new_v4().to_string();
         let sql = format!(
             "BEGIN IMMEDIATE;\n\n{}COMMIT;\n",
-            steps
+            review
+                .steps
                 .iter()
                 .map(|step| format!("{}\n\n", step.sql))
                 .collect::<String>()
@@ -157,9 +325,13 @@ impl Store {
         }
         let preview = SchemaSyncPreview {
             token: token.clone(),
-            objects: objects.iter().map(|(name, _)| name.clone()).collect(),
+            objects: review
+                .objects
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect(),
             sql,
-            requires_production_confirmation: target.environment == "PROD",
+            requires_production_confirmation: review.target.environment == "PROD",
         };
         let mut reviews = self
             .schema_sync
@@ -170,20 +342,7 @@ impl Store {
         if reviews.len() >= 16 {
             return Err("열려 있는 스키마 미리보기를 닫고 다시 시도하세요.".into());
         }
-        reviews.insert(
-            token,
-            PendingSync {
-                created: Instant::now(),
-                source,
-                source_identity,
-                source_digest,
-                target,
-                target_identity,
-                target_digest,
-                objects,
-                steps,
-            },
-        );
+        reviews.insert(token, review);
         Ok(preview)
     }
 
@@ -192,6 +351,11 @@ impl Store {
             .reviews
             .lock()
             .map_err(|_| "스키마 적용 작업을 열 수 없습니다.")?
+            .remove(token);
+        self.schema_sync
+            .model_baselines
+            .lock()
+            .map_err(|_| "모델 비교 기준을 읽을 수 없습니다.")?
             .remove(token);
         Ok(())
     }
@@ -223,7 +387,10 @@ impl Store {
         };
         let audit = |outcome, affected_count| AuditRecord {
             correlation_id: token,
-            operation: "sqlite.schema.sync",
+            operation: match &review.source {
+                SyncSource::Database { .. } => "sqlite.schema.sync",
+                SyncSource::Model(_) => "sqlite.model.sync",
+            },
             project_id: Some(&review.target.project_id),
             profile_id: Some(&review.target.id),
             environment: Some(&review.target.environment),
@@ -252,22 +419,45 @@ impl Store {
     }
 }
 
+fn ensure_active_model_profile(store: &Store, target: &Profile) -> Result<()> {
+    if crate::workspace_resume::active_project_name(&store.connect()?, &target.project_id)?
+        .is_none()
+        || store.profile(&target.id)? != *target
+    {
+        return Err("대상 연결 설정이 변경되었습니다. 다시 비교하세요.".into());
+    }
+    Ok(())
+}
+
 fn apply_review(
     store: &Store,
     review: &PendingSync,
     destination: &str,
 ) -> Result<SchemaSyncReport> {
-    if store.profile(&review.source.id)? != review.source
-        || store.profile(&review.target.id)? != review.target
-    {
-        return Err("연결 설정이 변경되었습니다. 다시 검토하세요.".into());
-    }
-    ensure_identity(&review.source_identity, &review.source.path)?;
+    let source_db = match &review.source {
+        SyncSource::Database {
+            profile,
+            identity,
+            digest: expected,
+        } => {
+            if store.profile(&profile.id)? != *profile
+                || store.profile(&review.target.id)? != review.target
+            {
+                return Err("연결 설정이 변경되었습니다. 다시 검토하세요.".into());
+            }
+            ensure_identity(identity, &profile.path)?;
+            let db = open_schema_db(Path::new(&profile.path))?;
+            if digest(&db)? != *expected {
+                return Err("기준 구조가 변경되었습니다. 다시 검토하세요.".into());
+            }
+            Some(db)
+        }
+        SyncSource::Model(_) => {
+            ensure_active_model_profile(store, &review.target)?;
+            None
+        }
+    };
     ensure_identity(&review.target_identity, &review.target.path)?;
-    let source_db = open_schema_db(Path::new(&review.source.path))?;
-    if digest(&source_db)? != review.source_digest {
-        return Err("기준 구조가 변경되었습니다. 다시 검토하세요.".into());
-    }
     let mut target = Connection::open_with_flags(
         &review.target.path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -312,10 +502,36 @@ fn apply_review(
         for step in &review.steps {
             execute_step(&tx, step)?;
         }
-        for (name, kind) in &review.objects {
-            if schema_compare::object_difference(&source_db, name, &tx, Some(name))?.is_some() {
-                return Err(format!("{name} 적용 결과가 기준 구조와 일치하지 않습니다."));
+        if let Some(source_db) = &source_db {
+            for (name, _) in &review.objects {
+                if schema_compare::object_difference(source_db, name, &tx, Some(name))?.is_some() {
+                    return Err(format!("{name} 적용 결과가 기준 구조와 일치하지 않습니다."));
+                }
             }
+        }
+        if let SyncSource::Model(additions) = &review.source {
+            for (table, expected) in additions {
+                let actual = Store::object_columns(&tx, table)?;
+                if actual.len() != expected.previous.len() + expected.added.len()
+                    || actual[..expected.previous.len()] != expected.previous
+                    || actual[expected.previous.len()..]
+                        .iter()
+                        .zip(&expected.added)
+                        .any(|(actual, expected)| {
+                            actual.name != *expected
+                                || actual.not_null
+                                || actual.primary_key_position != 0
+                                || actual.default_value.is_some()
+                                || actual.hidden != 0
+                        })
+                {
+                    return Err(format!(
+                        "{table}의 열 구성이 검토한 변경과 일치하지 않습니다."
+                    ));
+                }
+            }
+        }
+        for (name, kind) in &review.objects {
             if kind == "table" {
                 tx.prepare(&format!(
                     "EXPLAIN INSERT INTO main.{} DEFAULT VALUES",
@@ -362,6 +578,7 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
     let name = step.object.clone();
     let allowed_kind = match step.kind {
         StepKind::Table => "table",
+        StepKind::AddColumn => "add_column",
         StepKind::View => "view",
         StepKind::DropView => "drop_view",
         StepKind::Index => "index",
@@ -370,6 +587,14 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
     db.authorizer(Some(move |context: AuthContext<'_>| {
         let main = context.database_name == Some("main");
         let allowed = match context.action {
+            AuthAction::AlterTable {
+                database_name,
+                table_name,
+            } => {
+                allowed_kind == "add_column"
+                    && database_name == "main"
+                    && table_name.eq_ignore_ascii_case(&name)
+            }
             AuthAction::CreateTable { table_name } => {
                 main && allowed_kind == "table"
                     && (table_name.eq_ignore_ascii_case(&name) || table_name == "sqlite_sequence")
@@ -400,9 +625,18 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
                         && table_name.eq_ignore_ascii_case(&name)
             }
             AuthAction::Read { .. } | AuthAction::Reindex { .. } => main,
-            AuthAction::Select => matches!(allowed_kind, "view" | "trigger"),
+            AuthAction::Select => matches!(allowed_kind, "view" | "trigger" | "add_column"),
             AuthAction::Function { function_name } => {
                 allowed_kind == "index" && !function_name.eq_ignore_ascii_case("load_extension")
+                    || allowed_kind == "add_column"
+                        && matches!(
+                            function_name,
+                            "printf"
+                                | "substr"
+                                | "length"
+                                | "sqlite_rename_test"
+                                | "sqlite_rename_quotefix"
+                        )
             }
             _ => false,
         };
@@ -425,7 +659,11 @@ pub(super) fn digest(db: &Connection) -> Result<[u8; 32]> {
 
 pub(super) fn digest_in(db: &Connection, schema: &str) -> Result<[u8; 32]> {
     let version: i64 = db
-        .pragma_query_value(Some(rusqlite::DatabaseName::Attached(schema)), "schema_version", |row| row.get(0))
+        .pragma_query_value(
+            Some(rusqlite::DatabaseName::Attached(schema)),
+            "schema_version",
+            |row| row.get(0),
+        )
         .map_err(db_error)?;
     let mut hash = Sha256::new();
     hash.update(version.to_le_bytes());
