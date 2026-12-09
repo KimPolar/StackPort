@@ -2,7 +2,7 @@
 use crate::{db_error, insert_audit, require_changed, AuditRecord, Result, Store};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const TABLES: &[&str] = &[
@@ -48,7 +48,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum DatabaseFolderEngine {
     Sqlite,
@@ -104,6 +104,14 @@ pub struct DatabasePlacement {
     pub engine: DatabaseFolderEngine,
     pub profile_id: String,
     pub folder_id: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseFolderMove {
+    pub engine: DatabaseFolderEngine,
+    pub profile_id: String,
+    pub previous_folder_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -209,24 +217,54 @@ impl Store {
         previous: Option<&str>,
         folder: Option<&str>,
     ) -> Result<()> {
+        self.move_database_connections(
+            project,
+            &[DatabaseFolderMove {
+                engine,
+                profile_id: profile.to_owned(),
+                previous_folder_id: previous.map(str::to_owned),
+            }],
+            folder,
+        )
+    }
+
+    pub fn move_database_connections(
+        &self,
+        project: &str,
+        connections: &[DatabaseFolderMove],
+        folder: Option<&str>,
+    ) -> Result<()> {
+        if connections.is_empty() {
+            return Err("이동할 데이터베이스 연결을 선택하세요.".into());
+        }
+        let mut identities = HashSet::with_capacity(connections.len());
+        if connections
+            .iter()
+            .any(|item| !identities.insert((item.engine, item.profile_id.as_str())))
+        {
+            return Err("이동할 연결 목록의 중복 항목을 확인하세요.".into());
+        }
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         active_project(&tx, project)?;
         check_parent(&tx, project, folder, None)?;
-        let (table, discriminator, engine_name) = engine.table();
-        let changed = tx.execute(&format!(
-            "UPDATE {table} SET folder_id=?1 WHERE project_id=?2 AND id=?3 AND folder_id IS ?4 AND {discriminator} IS ?5"
-        ), params![folder, project, profile, previous, engine_name]).map_err(db_error)?;
-        require_changed(changed, CHANGED)?;
-        if previous != folder {
-            audit(
-                &tx,
-                project,
-                Some(profile),
-                "database_folder.place_connection",
-            )?;
+        for item in connections {
+            let (table, discriminator, engine_name) = item.engine.table();
+            let previous = item.previous_folder_id.as_deref();
+            let changed = tx.execute(&format!(
+                "UPDATE {table} SET folder_id=?1 WHERE project_id=?2 AND id=?3 AND folder_id IS ?4 AND {discriminator} IS ?5"
+            ), params![folder, project, item.profile_id, previous, engine_name]).map_err(db_error)?;
+            require_changed(changed, CHANGED)?;
+            if previous != folder {
+                audit(
+                    &tx,
+                    project,
+                    Some(&item.profile_id),
+                    "database_folder.place_connection",
+                )?;
+            }
         }
         tx.commit().map_err(db_error)
     }
@@ -268,7 +306,9 @@ pub(crate) fn copy_database_folders(
     let rows = query
         .query_map([source], folder_from_row)
         .map_err(db_error)?;
-    let folders = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+    let folders = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?;
     let mut copied = folders.len();
     let mut mapping = HashMap::<String, String>::new();
     for folder in folders {
@@ -283,8 +323,13 @@ pub(crate) fn copy_database_folders(
             })
             .transpose()?;
         let copy = insert_folder(db, destination, parent, &folder.name)?;
-        copied += crate::workspace_favorites::copy_project_target_references(db,
-            crate::workspace_favorites::FavoriteReference::Folder, source, destination, &folder.id, &copy.id,
+        copied += crate::workspace_favorites::copy_project_target_references(
+            db,
+            crate::workspace_favorites::FavoriteReference::Folder,
+            source,
+            destination,
+            &folder.id,
+            &copy.id,
         )?;
         mapping.insert(folder.id, copy.id);
     }

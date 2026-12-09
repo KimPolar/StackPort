@@ -3600,6 +3600,7 @@ fn main() {
             database_folders::create_database_folder,
             database_folders::update_database_folder,
             database_folders::move_database_connection,
+            database_folders::move_database_connections,
             database_folders::delete_database_folder,
             set_workspace_favorite,
             list_workspace_groups,

@@ -1,5 +1,7 @@
 use rusqlite::Connection;
-use stackport_core::{DatabaseFolderEngine as Engine, PostgresProfileInput, Store};
+use stackport_core::{
+    DatabaseFolderEngine as Engine, DatabaseFolderMove, PostgresProfileInput, Store,
+};
 
 #[test]
 fn folders_scope_moves_and_preserve_same_named_profiles_in_project_copies() {
@@ -99,6 +101,66 @@ fn folders_scope_moves_and_preserve_same_named_profiles_in_project_copies() {
         store.postgres_profile(&postgres.id).unwrap().revision,
         postgres.revision
     );
+
+    let sqlite_move = DatabaseFolderMove {
+        engine: Engine::Sqlite,
+        profile_id: first.id.clone(),
+        previous_folder_id: Some(qa.id.clone()),
+    };
+    let mut postgres_move = DatabaseFolderMove {
+        engine: Engine::Postgres,
+        profile_id: postgres.id.clone(),
+        previous_folder_id: None,
+    };
+    let verify_placement = |expected: &str| {
+        let folders = store.database_folders(&project).unwrap();
+        for profile in [&first.id, &postgres.id] {
+            let placement = folders
+                .placements
+                .iter()
+                .find(|item| &item.profile_id == profile)
+                .unwrap();
+            assert_eq!(placement.folder_id, expected);
+        }
+        assert!(folders
+            .placements
+            .iter()
+            .any(|item| item.profile_id == second.id && item.folder_id == another_qa.id));
+    };
+    assert!(store
+        .move_database_connections(
+            &project,
+            &[sqlite_move.clone(), postgres_move.clone()],
+            Some(&ops.id)
+        )
+        .is_err());
+    verify_placement(&qa.id);
+    assert!(store
+        .move_database_connections(
+            &project,
+            &[sqlite_move.clone(), sqlite_move.clone()],
+            Some(&ops.id)
+        )
+        .is_err());
+    verify_placement(&qa.id);
+    postgres_move.previous_folder_id = Some(qa.id.clone());
+    store
+        .move_database_connections(&project, &[sqlite_move, postgres_move], Some(&ops.id))
+        .unwrap();
+    verify_placement(&ops.id);
+    let return_moves = [
+        (Engine::Sqlite, &first.id),
+        (Engine::Postgres, &postgres.id),
+    ]
+    .map(|(engine, profile_id)| DatabaseFolderMove {
+        engine,
+        profile_id: profile_id.clone(),
+        previous_folder_id: Some(ops.id.clone()),
+    });
+    store
+        .move_database_connections(&project, &return_moves, Some(&qa.id))
+        .unwrap();
+    verify_placement(&qa.id);
 
     let renamed = store
         .update_database_folder(&project, &qa.id, qa.revision, Some(&ops.id), "검증")

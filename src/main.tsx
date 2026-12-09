@@ -10,8 +10,9 @@ import {
 } from "lucide-react";
 import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
-import { DatabaseProfileExchange, type DatabaseExchangeMode } from "./DatabaseProfileExchange";
-import { duplicateConnectionName, profileActionVerb, profileSubmitVerb } from "./profileActions";
+import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
+import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
 import { gridGeometry, useGridLayout, visibleColumns } from "./GridColumnLayout";
@@ -258,7 +259,7 @@ function App() {
   const mysqlId = networkProfile?.engine === "mysql" ? networkProfile.id : "";
   const [mysqlAction, setMysqlAction] = useState<MysqlProfileAction | null>(null);
   const [databasePicker, setDatabasePicker] = useState(false);
-  const [databaseExchange, setDatabaseExchange] = useState<DatabaseExchangeMode | null>(null);
+  const [databaseExchange, setDatabaseExchange] = useState<ProfileExchangeRequest<DatabaseConnectionRef> | null>(null);
   const mysqlProfile = mysqlProfiles.find(item => item.id === mysqlId && item.project_id === projectId);
   const [mongoProfiles, setMongoProfiles] = useState<MongoProfile[]>([]);
   const [mongoAction, setMongoAction] = useState<MongoProfileAction | null>(null);
@@ -285,7 +286,7 @@ function App() {
   const sqliteWorkspace = !postgresProfile && !redisProfile && !mysqlProfile && !mongoProfile && !sqlServerProfile && !oracleProfile && !snowflakeProfile;
   const [sshProfiles, setSshProfiles] = useState<SshProfile[]>([]);
   const [sshProfileDialog, setSshProfileDialog] = useState<{ mode: SshProfileMode; profile?: SshProfile; initial?: SshProfileDraft } | null>(null);
-  const [sshExchange, setSshExchange] = useState<"import" | "export" | null>(null);
+  const [sshExchange, setSshExchange] = useState<ProfileExchangeRequest<string> | null>(null);
   const [sshOpenRequest, setSshOpenRequest] = useState<SshOpenRequest | null>(null);
   const [terminalDirectory, setTerminalDirectory] = useState<TerminalDirectory | null>(null);
   const [terminalFiles, setTerminalFiles] = useState<TerminalFiles | null>(null);
@@ -597,7 +598,7 @@ function App() {
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
-    setSshProfileDialog(null);
+    setSshProfileDialog(null); setSshExchange(null);
     setModal(current => current === "duplicateProfile" ? null : current);
     setProfileId(""); setCatalog(null); setTableQueryResult(null);
     setRestoreReport(null);
@@ -1532,7 +1533,7 @@ function App() {
   }
 
   function runExplorerSshAction(action: ExplorerSshAction, item?: SshProfile) {
-    if (action === "import" || action === "export") setSshExchange(action);
+    if (action === "import" || action === "export") setSshExchange({ mode: action });
     else if (action === "refresh") {
       if (projectId) void reloadSshProfiles(projectId).catch(error => setError(errorText(error)));
     } else if (action === "duplicate") {
@@ -1674,8 +1675,8 @@ function App() {
       if (desktop) commands.push({ id: "create:oracle", title: "Oracle Database 연결 추가", group: "작업", Icon: Database, run: () => setOracleAction({ kind: "create" }) });
       if (desktop) commands.push({ id: "create:snowflake", title: "Snowflake 연결 추가", group: "작업", Icon: Database, run: () => setSnowflakeAction({ kind: "create" }) });
       if (desktop) commands.push(
-        { id: "import:database-connections", title: "데이터베이스 연결 가져오기", group: "작업", Icon: FileUp, run: () => setDatabaseExchange("import") },
-        { id: "export:database-connections", title: "데이터베이스 연결 내보내기", group: "작업", Icon: FileDown, run: () => setDatabaseExchange("export") },
+        { id: "import:database-connections", title: "데이터베이스 연결 가져오기", group: "작업", Icon: FileUp, run: () => setDatabaseExchange({ mode: "import" }) },
+        { id: "export:database-connections", title: "데이터베이스 연결 내보내기", group: "작업", Icon: FileDown, run: () => setDatabaseExchange({ mode: "export" }) },
       );
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
@@ -2313,7 +2314,7 @@ function App() {
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
-          onDatabaseExchange={setDatabaseExchange}
+          onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })}
           sqlite={{ profiles, loadedId: profileId, active: sqliteWorkspace, objects, selected: sqliteWorkspace ? selectedObject?.name : undefined,
             loading, displayPath, open: selectSqliteProfile, openObject, openPinnedObject, refresh: refreshObjects, duplicate: duplicateSqliteProfile,
             restore: () => { setRestoreOpen(true); showTool("workspace"); } }}
@@ -2558,8 +2559,11 @@ function App() {
     {sqlServerAction && project && <SqlServerProfileDialog action={sqlServerAction} projectId={project.id} onClose={() => setSqlServerAction(null)} onSaved={saveSqlServerProfile} />}
     {oracleAction && project && <OracleProfileDialog action={oracleAction} projectId={project.id} onClose={() => setOracleAction(null)} onSaved={saveOracleProfile} />}
     {snowflakeAction && project && <SnowflakeProfileDialog action={snowflakeAction} projectId={project.id} onClose={() => setSnowflakeAction(null)} onSaved={saveSnowflakeProfile} />}
-    {sshExchange && project && <SshProfileExchange mode={sshExchange} projectId={project.id} profiles={sshProfiles} onClose={() => setSshExchange(null)} onImported={() => { void reloadSshProfiles(project.id).catch(e => setError(errorText(e))); }} />}
-    {databaseExchange && project && <DatabaseProfileExchange mode={databaseExchange} projectId={project.id}
+    {sshExchange && project && <SshProfileExchange mode={sshExchange.mode} projectId={project.id} profiles={sshProfiles}
+      selection={sshExchange.mode === "export" ? sshExchange.selection : undefined} onClose={() => setSshExchange(null)}
+      onImported={() => { void reloadSshProfiles(project.id).catch(e => setError(errorText(e))); }} />}
+    {databaseExchange && project && <DatabaseProfileExchange mode={databaseExchange.mode} projectId={project.id}
+      selection={databaseExchange.mode === "export" ? databaseExchange.selection : undefined}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
   </div></QueryPresetRequestContext></WorkspaceGroups></WorkspaceFavoriteContext>;

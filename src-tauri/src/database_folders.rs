@@ -1,4 +1,6 @@
-use stackport_core::{DatabaseFolder, DatabaseFolderEngine, DatabaseFolderState, Store};
+use stackport_core::{
+    DatabaseFolder, DatabaseFolderEngine, DatabaseFolderMove, DatabaseFolderState, Store,
+};
 use tauri::State;
 
 #[tauri::command]
@@ -56,6 +58,20 @@ pub(crate) async fn move_database_connection(
             previous_folder_id.as_deref(),
             folder_id.as_deref(),
         )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn move_database_connections(
+    store: State<'_, Store>,
+    project_id: String,
+    connections: Vec<DatabaseFolderMove>,
+    folder_id: Option<String>,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    super::worker(move || {
+        store.move_database_connections(&project_id, &connections, folder_id.as_deref())
     })
     .await
 }

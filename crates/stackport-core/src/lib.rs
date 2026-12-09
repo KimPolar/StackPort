@@ -75,7 +75,7 @@ pub use postgres::{PostgresStatementStats, PostgresStatementStatsInput};
 pub use postgres::{PostgresValuePage, PostgresValueRepresentation, PostgresValueSave, PostgresValueTarget};
 mod project_lifecycle;
 mod database_folders;
-pub use database_folders::{DatabaseFolder, DatabaseFolderEngine, DatabaseFolderState, DatabasePlacement};
+pub use database_folders::{DatabaseFolder, DatabaseFolderEngine, DatabaseFolderMove, DatabaseFolderState, DatabasePlacement};
 pub use project_lifecycle::ArchivedProject;
 mod query;
 pub use query::{QueryOutcome, SqlParameterValue};

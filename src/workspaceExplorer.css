@@ -18,6 +18,13 @@
 .explorer-top { margin-bottom: 5px; }
 .explorer-top label { color: var(--text-strong); font-size: 13px; font-weight: 700; }
 .explorer-header-actions { gap: 3px; }
+.explorer-header-actions > button[aria-pressed="true"] { background: var(--surface-selected); color: var(--text-accent); }
+.explorer-batch { margin-top: 8px; padding: 7px 8px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-inset); }
+.explorer-batch-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.explorer-batch-clear { border: 0; border-radius: 4px; padding: 4px; background: transparent; color: var(--text-accent); font-size: inherit; }
+.explorer-batch-clear:not(:disabled):hover { background: var(--surface-hover); }
+.explorer-batch-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.explorer-batch-actions .secondary.small { padding: 4px 6px; }
 .explorer-project-menu { position: relative; }
 .explorer-project-menu > button[aria-expanded="true"] { background: var(--surface-selected); color: var(--text-accent); }
 .explorer-project-actions {
@@ -125,6 +132,10 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 .database-profile-action-strip { justify-content: flex-end; padding-inline: 4px; background: var(--surface-hover); border-radius: 5px; }
 .sidebar-empty { margin: 6px 6px 10px; color: var(--text-muted); font-size: 12px; line-height: 1.55; }
 .explorer-profile { display: flex; align-items: center; min-width: 0; gap: 2px; }
+.explorer-profile-select { flex: 0 0 auto; margin: 0 4px 0 5px; accent-color: var(--primary); }
+.database-folder-move-list { display: grid; gap: 8px; max-height: min(28dvh, 220px); overflow: auto; margin: 0 0 14px; padding: 8px 10px; border: 1px solid var(--divider); border-radius: 5px; list-style: none; }
+.database-folder-move-list li { display: grid; gap: 2px; font-size: 12px; overflow-wrap: anywhere; }
+.database-folder-move-list span { color: var(--text-muted); }
 .profile-row, .object-row {
   display: flex;
   align-items: center;

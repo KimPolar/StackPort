@@ -8,6 +8,8 @@ export const folderEngines = {
 } as const;
 
 export type FolderEngine = typeof folderEngines[keyof typeof folderEngines];
+export type DatabaseConnectionRef = { engine: FolderEngine; id: string };
+type FolderMove = DatabaseConnectionRef & { name: string; folderId: string | null };
 export type DatabaseFolder = { id: string; parent_id: string | null; name: string; revision: number };
 export type DatabaseFolderState = {
   folders: DatabaseFolder[];
@@ -16,7 +18,8 @@ export type DatabaseFolderState = {
 export type FolderAction =
   | { kind: "create"; parentId: string | null }
   | { kind: "edit"; folder: DatabaseFolder }
-  | { kind: "place"; engine: FolderEngine; id: string; name: string; folderId: string | null };
+  | ({ kind: "place" } & FolderMove)
+  | { kind: "place_many"; connections: FolderMove[] };
 
 export function databaseFolderPaths(folders: DatabaseFolder[]) {
   const byId = new Map(folders.map(folder => [folder.id, folder]));
@@ -34,13 +37,17 @@ export function databaseFolderPaths(folders: DatabaseFolder[]) {
 }
 
 const rootName = "데이터베이스 최상위";
+const unselected = "unselected";
 
 export function DatabaseFolderDialog({ projectId, action, paths, onClose, onChanged, onSubfolder }: {
   projectId: string; action: FolderAction; paths: Map<string, string>; onClose: () => void;
   onChanged: (folderId: string | null) => void; onSubfolder: (parentId: string) => void;
 }) {
-  const originalParent = action.kind === "create" ? action.parentId : action.kind === "edit" ? action.folder.parent_id : action.folderId;
-  const [parentId, setParentId] = useState(originalParent ?? "");
+  const batch = action.kind === "place_many" ? action.connections : null;
+  const moving = action.kind === "place" || action.kind === "place_many";
+  const originalParent = action.kind === "create" ? action.parentId : action.kind === "edit" ? action.folder.parent_id :
+    action.kind === "place" ? action.folderId : null;
+  const [parentId, setParentId] = useState(batch ? unselected : originalParent ?? "");
   const [name, setName] = useState(action.kind === "edit" ? action.folder.name : "");
   const [removing, setRemoving] = useState(false);
   const [pending, setPending] = useState(false);
@@ -53,19 +60,27 @@ export function DatabaseFolderDialog({ projectId, action, paths, onClose, onChan
   const choices = [...paths].filter(([id, path]) => !edited || (id !== edited.id && !path.startsWith(`${editedPath} / `)))
     .sort((left, right) => left[1].localeCompare(right[1], "ko", { numeric: true }));
   const title = removing ? "연결 폴더 삭제" : action.kind === "create" ? "연결 폴더 만들기" :
-    action.kind === "edit" ? "연결 폴더 설정" : "연결을 폴더로 이동";
+    action.kind === "edit" ? "연결 폴더 설정" : batch ? "선택한 연결을 폴더로 이동" : "연결을 폴더로 이동";
+  const destination = parentId || null;
+  const moveReady = batch ? parentId !== unselected && batch.some(item => item.folderId !== destination) : destination !== originalParent;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy.current) return;
+    if (busy.current || (moving && !moveReady)) return;
     busy.current = true;
     setPending(true);
     setError("");
-    const parent = parentId || null;
+    const parent = destination;
     try {
       if (action.kind === "place") {
         await invoke("move_database_connection", { projectId, engine: action.engine, profileId: action.id,
           previousFolderId: action.folderId, folderId: parent });
+        onChanged(parent);
+      } else if (action.kind === "place_many") {
+        const connections = action.connections.map(item => ({
+          engine: item.engine, profile_id: item.id, previous_folder_id: item.folderId,
+        }));
+        await invoke("move_database_connections", { projectId, connections, folderId: parent });
         onChanged(parent);
       } else if (action.kind === "create") {
         const folder = await invoke<DatabaseFolder>("create_database_folder", { projectId, parentId: parent, name });
@@ -92,11 +107,19 @@ export function DatabaseFolderDialog({ projectId, action, paths, onClose, onChan
       {removing && edited ? <p className="confirm-copy" id={descriptionId}>
         <strong>{edited.name}</strong> 폴더와 하위 폴더를 삭제합니다. 그 안의 연결은 <strong>{originalParent ? paths.get(originalParent) : rootName}</strong> 위치로 옮깁니다.
       </p> : <>
-        {action.kind === "place" ? <p className="confirm-copy"><strong>{action.name}</strong></p> :
+        {batch ? <>
+          <p className="confirm-copy">선택한 데이터베이스 연결 {batch.length}개</p>
+          <ul className="database-folder-move-list" aria-label="이동할 연결과 현재 폴더">
+            {batch.map(item => <li key={`${item.engine}:${item.id}`}>
+              <strong>{item.name}</strong><span>{paths.get(item.folderId ?? "") ?? rootName}</span>
+            </li>)}
+          </ul>
+        </> : action.kind === "place" ? <p className="confirm-copy"><strong>{action.name}</strong></p> :
           <label className="field">폴더 이름<input required maxLength={100} autoFocus value={name}
             disabled={pending} onChange={event => setName(event.target.value)} /></label>}
-        <label className="field">{action.kind === "place" ? "이동할 폴더" : "상위 폴더"}
-          <select value={parentId} autoFocus={action.kind === "place"} disabled={pending} onChange={event => setParentId(event.target.value)}>
+        <label className="field">{moving ? "이동할 폴더" : "상위 폴더"}
+          <select value={parentId} autoFocus={moving} disabled={pending} onChange={event => setParentId(event.target.value)}>
+            {batch && <option value={unselected} disabled>폴더를 선택하세요</option>}
             <option value="">{rootName}</option>
             {choices.map(([id, path]) => <option key={id} value={id}>{path}</option>)}
           </select>
@@ -111,8 +134,8 @@ export function DatabaseFolderDialog({ projectId, action, paths, onClose, onChan
         {removing && <button ref={cancel} type="button" className="secondary" disabled={pending}
           onClick={() => { setError(""); setRemoving(false); }}>취소</button>}
         <button type="submit" className={removing ? "danger" : "primary"} disabled={pending ||
-          (action.kind === "place" && (parentId || null) === originalParent) || (action.kind !== "place" && !removing && !name.trim())}>
-          {removing ? "폴더 삭제" : action.kind === "place" ? "연결 이동" : action.kind === "create" ? "폴더 만들기" : "저장"}
+          (moving && !moveReady) || (!moving && !removing && !name.trim())}>
+          {removing ? "폴더 삭제" : moving ? "연결 이동" : action.kind === "create" ? "폴더 만들기" : "저장"}
         </button>
       </div>
     </form>

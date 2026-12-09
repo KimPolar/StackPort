@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 
 export type DatabaseExchangeMode = "import" | "export";
-type Engine = "sqlite" | "postgres" | "mysql" | "redis" | "mongodb" | "sql_server" | "oracle" | "snowflake";
-type Source = { engine: Engine; id: string; revision: number | null };
+
+type Engine = DatabaseConnectionRef["engine"];
+type Source = DatabaseConnectionRef & { revision: number | null };
 type Summary = { name: string; target: string; environment: string };
 type Candidate = Summary & { source: Source };
 type ImportProfile = Summary & { engine: Engine; requires_ca: boolean; requires_client_identity: boolean };
@@ -25,8 +27,8 @@ const localFileLabel: Record<LocalFile, string> = {
   client_key_path: "클라이언트 개인 키 경로",
 };
 
-export function DatabaseProfileExchange({ mode, projectId, onClose, onImported }: {
-  mode: DatabaseExchangeMode; projectId: string; onClose: () => void; onImported: () => Promise<void>;
+export function DatabaseProfileExchange({ mode, projectId, selection, onClose, onImported }: {
+  mode: DatabaseExchangeMode; projectId: string; selection?: DatabaseConnectionRef[]; onClose: () => void; onImported: () => Promise<void>;
 }) {
   const importing = mode === "import";
   const [path, setPath] = useState("");
@@ -36,6 +38,7 @@ export function DatabaseProfileExchange({ mode, projectId, onClose, onImported }
   const [loading, setLoading] = useState(!importing);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [missingSelection, setMissingSelection] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const pending = useRef(false);
   const selections = Object.keys(selected).map(Number);
@@ -44,11 +47,22 @@ export function DatabaseProfileExchange({ mode, projectId, onClose, onImported }
     if (importing) return;
     let live = true;
     void invoke<Candidate[]>("list_database_exchange_candidates", { projectId })
-      .then(items => { if (live) setCandidates(items); })
+      .then(items => {
+        if (!live) return;
+        if (!selection) {
+          setCandidates(items);
+          return;
+        }
+        const keys = new Set(selection.map(item => `${item.engine}:${item.id}`));
+        const reviewed = items.filter(item => keys.has(`${item.source.engine}:${item.source.id}`));
+        setCandidates(reviewed);
+        setMissingSelection(reviewed.length !== keys.size);
+        setSelected(Object.fromEntries(reviewed.map((item, index) => [index, { name: item.name }])));
+      })
       .catch(cause => { if (live) setError(String(cause)); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [importing, projectId]);
+  }, [importing, projectId, selection]);
 
   function updatePath(value: string) {
     setPath(value);
@@ -96,7 +110,7 @@ export function DatabaseProfileExchange({ mode, projectId, onClose, onImported }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (pending.current || loading || report) return;
+    if (pending.current || loading || report || missingSelection) return;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -167,10 +181,11 @@ export function DatabaseProfileExchange({ mode, projectId, onClose, onImported }
           : <p className="form-note">저장된 데이터베이스 연결이 없습니다.</p>}
       </fieldset>}
       {selections.length > 200 && <p className="form-error" role="alert">한 번에 최대 200개를 선택할 수 있습니다.</p>}
+      {missingSelection && <p className="form-error" role="alert">선택한 연결이 변경되었습니다. 탐색기에서 다시 선택하세요.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
-        <button type="submit" className="primary" disabled={busy || loading || (reviewing && !selections.length) || selections.length > 200}>
+        <button type="submit" className="primary" disabled={busy || loading || missingSelection || (reviewing && !selections.length) || selections.length > 200}>
           {busy ? "처리 중…" : buttonLabel}
         </button>
       </div>

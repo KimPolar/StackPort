@@ -3,6 +3,10 @@ export type ProfileAction<Profile extends { settings: unknown }> =
   | { kind: "duplicate"; initial: Profile["settings"] }
   | { kind: "edit" | "delete"; profile: Profile };
 
+export type ProfileExchangeRequest<Profile> =
+  | { mode: "import" }
+  | { mode: "export"; selection?: Profile[] };
+
 export const profileActionVerb = {
   create: "추가", duplicate: "복제", edit: "수정", delete: "삭제",
 };
