@@ -107,6 +107,9 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
 
   const empty = catalog?.length === 0;
   const hasTemplates = !!catalog?.length;
+  const importAction = <button type="button" className={hasTemplates ? "secondary small" : "primary small"} disabled={busy} onClick={importFile}>
+    <Upload size={14} aria-hidden /> JSON 가져오기
+  </button>;
   return <Dialog title="백업 배치 템플릿" className="backup-template-dialog" onClose={onClose} busy={busy}>
     <div className="backup-template-shell">
       {(error || notice) && <div className="backup-template-message">
@@ -114,13 +117,14 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
         {notice && <p className="form-note" role="status">{notice}</p>}
       </div>}
       {!catalog && !error && <p className="backup-template-loading" role="status">템플릿을 불러오는 중…</p>}
-      {empty && <div className="backup-template-empty">
+      {empty && <section className="backup-template-empty" aria-labelledby="batch-template-empty-title">
         <span className="backup-template-empty-icon"><Archive size={18} aria-hidden /></span>
         <div>
-          <h3>저장된 템플릿이 없습니다</h3>
-          <p>백업 배치를 템플릿으로 저장하면 여기에 표시됩니다.</p>
+          <h3 id="batch-template-empty-title">저장된 템플릿이 없습니다</h3>
+          <p>백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.</p>
+          {importAction}
         </div>
-      </div>}
+      </section>}
       {hasTemplates && <div className="backup-template-browser">
         <section className="backup-template-catalog" aria-labelledby="batch-template-catalog">
           <h3 id="batch-template-catalog">템플릿 목록</h3>
@@ -184,7 +188,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
             {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
               <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
             </details>}
-            <div className="backup-batch-toolbar backup-template-tools" role="group" aria-label="선택한 템플릿 작업">
+            <div className="backup-template-tools" role="group" aria-label="선택한 템플릿 작업">
               <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
               <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>
                 <Copy size={13} aria-hidden /> 이 버전 복제
@@ -196,14 +200,12 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
           </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
         </section>
       </div>}
-      <footer className="backup-template-footer">
-        <button type="button" className={hasTemplates ? "secondary small" : "primary small"} disabled={busy} onClick={importFile}>
-          <Upload size={14} aria-hidden /> JSON 가져오기
-        </button>
+      {!empty && (hasTemplates || error) && <footer className="backup-template-footer">
+        {importAction}
         {hasTemplates && <button type="button" className="primary small" disabled={busy || !preview} onClick={() => {
           if (preview) onApply(preview);
         }}>배치에 불러오기</button>}
-      </footer>
+      </footer>}
     </div>
   </Dialog>;
 }

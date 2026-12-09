@@ -435,22 +435,23 @@ async function verifyBackupFavorites(page, command, define) {
   const closeLibrary = library.getByRole('button', { name: '닫기', exact: true });
   const applyTemplate = library.getByRole('button', { name: '배치에 불러오기', exact: true });
   await openLibrary.click();
-  const empty = library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true });
+  const emptyState = library.getByRole('region', { name: '저장된 템플릿이 없습니다', exact: true });
+  const empty = emptyState.getByRole('heading');
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = library.getByText('백업 배치를 템플릿으로 저장하면 여기에 표시됩니다.', { exact: true });
+  const emptyCopy = emptyState.getByText('백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.', { exact: true });
+  assert.equal(await emptyState.getByRole('button', { name: 'JSON 가져오기', exact: true }).count(), 1);
   const [frame, title, emptyTitle, importAction, closeAction, copy] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), empty.boundingBox(),
     importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(),
   ]);
   assert.ok(frame && title && emptyTitle && importAction && closeAction && copy && frame.height <= 200 &&
     title.x >= frame.x + 16 && emptyTitle.x > title.x &&
-    importAction.y >= copy.y + copy.height &&
-    Math.abs(importAction.x + importAction.width - (closeAction.x + closeAction.width)) <= 1 &&
+    importAction.y >= copy.y + copy.height && Math.abs(importAction.x - emptyTitle.x) <= 1 &&
     closeAction.y + closeAction.height <= emptyTitle.y && closeAction.x >= title.x + title.width &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    importAction.y + importAction.height <= frame.y + frame.height - 10,
-  'The compact empty library keeps its title and close control in the header and import at the right of the footer.');
+    importAction.y + importAction.height <= frame.y + frame.height - 16,
+  `The empty library aligns its action with the empty-state text. ${JSON.stringify({ frame, title, emptyTitle, importAction, closeAction, copy })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
