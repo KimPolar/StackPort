@@ -8,7 +8,8 @@ export type ModelMergeChange =
   | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string }
   | { kind: "relation"; baseline?: string; current?: string; physicalOnly?: boolean }
   | { kind: "model_kind" };
-type Member = { category: string; name: string; before: string | null; after: string | null; change?: ModelDdlChange; merge?: ModelMergeChange };
+export type ChangeOrigin = { kind: "database" | "model" | "conflict" | "uncertain"; common: string | null };
+type Member = { category: string; name: string; before: string | null; after: string | null; change?: ModelDdlChange; merge?: ModelMergeChange; origin?: ChangeOrigin };
 export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[]; merge?: ModelMergeChange };
 export type ModelMatch = { baseline: string; current: string; columns: [string, string][] };
 type LiveBaseline = {
@@ -16,6 +17,9 @@ type LiveBaseline = {
   blockedAdds: ReadonlySet<string>;
   blockedDefaults?: ReadonlyMap<string, ReadonlySet<string>>;
   omittedDefaults?: ReadonlyMap<string, ReadonlySet<string>>;
+  common?: ModelDocument;
+  limitedCatalog?: boolean;
+  unresolvedRelations?: boolean;
 };
 type ComparisonOptions = { sameModel: boolean; live?: LiveBaseline };
 
@@ -66,9 +70,19 @@ function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: bool
   return literal !== undefined && literal === plainText.exec(next)?.[1];
 }
 
+function changeOrigin<T>(common: T | undefined, database: T | undefined, model: T | undefined,
+  equal: (a: T, b: T) => boolean, describe: (value: T) => string | null, uncertain: boolean): ChangeOrigin {
+  const detail = common === undefined ? null : describe(common);
+  if (uncertain) return { kind: "uncertain", common: detail };
+  const matches = (value: T | undefined) => value === undefined || common === undefined ? value === common : equal(common, value);
+  const databaseChanged = !matches(database);
+  const modelChanged = !matches(model);
+  return { kind: databaseChanged && modelChanged ? "conflict" : databaseChanged ? "database" : modelChanged ? "model" : "uncertain", common: detail };
+}
+
 function relationIndex(document: ModelDocument, physicalOnly: boolean, identity: (entity: ModelEntity) => string, nameKey: (name: string) => string, sameModel: boolean) {
   const entities = new Map(document.entities.map(entity => [entity.id, { entity, columns: new Map(entity.columns.map(column => [column.id, column.name])) }]));
-  const bySource = new Map<string, { id: string; key: string; label: string; description: string }[]>();
+  const bySource = new Map<string, { id: string; key: string; targetKey: string; label: string; description: string }[]>();
   const linked = new Set<string>();
   for (const relation of document.relationships) {
     const source = entities.get(relation.source);
@@ -80,11 +94,12 @@ function relationIndex(document: ModelDocument, physicalOnly: boolean, identity:
       return [source.columns.get(field.source) ?? "?", target.columns.get(field.target) ?? "?"];
     });
     const label = `→ ${modelEntityLabel(target.entity)} (${mapping.map(([from, to]) => `${from} → ${to}`).join(", ")})`;
-    const key = sameModel ? JSON.stringify([target.entity.id, relation.fields]) : JSON.stringify([identity(target.entity), mapping.map(pair => pair.map(nameKey))]);
+    const targetKey = identity(target.entity);
+    const key = sameModel ? JSON.stringify([target.entity.id, relation.fields]) : JSON.stringify([targetKey, mapping.map(pair => pair.map(nameKey))]);
     const description = [!physicalOnly && `${cardinalities[relation.cardinality]} · ${relation.identifying ? "식별" : "비식별"} · ${relation.optional ? "선택" : "필수"}`,
       `삭제 ${relation.on_delete ?? "NO ACTION"}`, `갱신 ${relation.on_update ?? "NO ACTION"}`].filter(Boolean).join(" · ");
     const list = bySource.get(relation.source) ?? [];
-    list.push({ id: relation.id, key, label, description });
+    list.push({ id: relation.id, key, targetKey, label, description });
     bySource.set(relation.source, list);
   }
   return { bySource, linked };
@@ -95,9 +110,13 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   if (current.engine && baseline.engine && current.engine !== baseline.engine) {
     throw new Error("같은 DB 엔진의 모델을 선택하세요.");
   }
+  const common = live?.common;
+  if (common?.engine && engine && common.engine !== engine) throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
   const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" ? (name: string) => name : (name: string) => name.toLowerCase();
   const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : "");
   const identity = (entity: ModelEntity) => JSON.stringify([nameKey(schema(entity)), nameKey(entity.name)]);
+  const columnEqual = (a: ModelColumn, b: ModelColumn) =>
+    a.name === b.name && a.data_type === b.data_type && a.required === b.required && sameDefault(a, b, engine === "postgres" && !!live);
   const scoped = (document: ModelDocument) => live?.schema === undefined ? document
     : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
   const beforeModel = scoped(baseline);
@@ -105,6 +124,10 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const beforeLinks = relationIndex(beforeModel, !!live, identity, nameKey, sameModel);
   const afterLinks = relationIndex(afterModel, !!live, identity, nameKey, sameModel);
   const allAfterLinks = live?.schema === undefined ? afterLinks : relationIndex(current, true, identity, nameKey, sameModel);
+  const commonModel = common && scoped(common);
+  const commonTables = new Map(commonModel?.entities.map(entity => [identity(entity), entity]));
+  const commonLinks = commonModel && relationIndex(commonModel, true, identity, nameKey, false);
+  const observedTables = new Set(common && live?.limitedCatalog ? beforeModel.entities.map(identity) : []);
   const differences: ModelDifference[] = [];
   const matches: ModelMatch[] = [];
   let unchanged = 0;
@@ -115,13 +138,20 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const title = modelEntityLabel(entity);
     const beforeName = modelEntityLabel(before);
     const afterName = modelEntityLabel(after);
+    const ancestor = commonTables.get(identity(entity));
+    const unknownDatabaseTable = !before && !!live?.limitedCatalog;
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
-    if (renamed && before && after) members.push({ category: "엔터티", name: "이름", before: beforeName, after: afterName,
-      merge: { kind: "identity", baseline: before.id, current: after.id } });
+    if (renamed && before && after) {
+      const origin = common && changeOrigin(ancestor ? modelEntityLabel(ancestor) : undefined, beforeName, afterName,
+        (a, b) => a === b, value => value, false);
+      members.push({ category: "엔터티", name: "이름", before: beforeName, after: afterName,
+        merge: { kind: "identity", baseline: before.id, current: after.id }, ...(origin && { origin }) });
+    }
     const mayAlter = before && after && !renamed;
     const omittedDefaults = before && live?.omittedDefaults?.get(before.id);
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
+    const ancestorPrimary = primaryPositions(ancestor?.columns ?? []);
     const matchedColumns = pairs(before?.columns ?? [], after?.columns ?? [], sameModel, column => nameKey(column.name));
     const columnMatches = matchedColumns.flatMap(([previous, next]): [string, string][] => previous && next ? [[previous.id, next.id]] : []);
     if (before && after) {
@@ -132,21 +162,29 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       if (beforeKeys.length !== afterKeys.length || beforeKeys.some((id, index) => translation.get(id) !== afterKeys[index])) {
         const keyNames = (entity: ModelEntity, keys: string[]) => {
           const names = new Map(entity.columns.map(column => [column.id, column.name]));
-          return keys.map(id => names.get(id)).join(", ") || null;
+          return keys.map(id => names.get(id)!);
         };
-        members.push({ category: "기본 키", name: "구성과 순서", before: keyNames(before, beforeKeys), after: keyNames(after, afterKeys),
-          merge: { kind: "primary_key", baseline: before.id, current: after.id } });
+        const describeKeys = (keys: string[]) => keys.join(", ") || null;
+        const databaseKeys = keyNames(before, beforeKeys);
+        const modelKeys = keyNames(after, afterKeys);
+        const origin = common && changeOrigin(ancestor ? keyNames(ancestor, [...ancestorPrimary.keys()]) : [], databaseKeys, modelKeys,
+          (a, b) => a.length === b.length && a.every((name, index) => nameKey(name) === nameKey(b[index])), describeKeys, false);
+        members.push({ category: "기본 키", name: "구성과 순서", before: describeKeys(databaseKeys), after: describeKeys(modelKeys),
+          merge: { kind: "primary_key", baseline: before.id, current: after.id }, ...(origin && { origin }) });
       }
     }
+    const ancestorColumns = new Map(ancestor?.columns.map(column => [nameKey(column.name), column]));
     for (const [previous, next] of matchedColumns) {
       const column = next ?? previous;
       if (!column) continue;
       const beforePk = previous && beforePrimary.get(previous.id);
       const afterPk = next && afterPrimary.get(next.id);
-      const defaultsMatch = previous && next && sameDefault(previous, next, engine === "postgres" && !!live);
-      if (previous && next && previous.name === next.name && previous.data_type === next.data_type && previous.required === next.required && defaultsMatch) continue;
+      if (previous && next && columnEqual(previous, next)) continue;
+      const origin = common && changeOrigin(ancestorColumns.get(nameKey(column.name)), previous, next, columnEqual,
+        field => describeColumn(field, ancestorPrimary.get(field.id)),
+        unknownDatabaseTable || !!(previous && omittedDefaults?.has(previous.name)));
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
-        before: previous ? describeColumn(previous, beforePk) : null, after: next ? describeColumn(next, afterPk) : null };
+        before: previous ? describeColumn(previous, beforePk) : null, after: next ? describeColumn(next, afterPk) : null, ...(origin && { origin }) };
       if (before && after && (previous || !live) && !(previous && omittedDefaults?.has(previous.name))) {
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id };
       }
@@ -157,7 +195,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
           member.change = { operation: "add_column", entity: after.id, column: next.id };
         } else if (engine === "postgres" && previous?.name === next.name && previous.data_type === next.data_type
           && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
-          && !defaultsMatch) {
+          && !sameDefault(previous, next, !!live)) {
           member.change = { operation: "change_default", entity: after.id, column: next.id };
         }
       }
@@ -165,12 +203,19 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     }
     const old = before ? beforeLinks.bySource.get(before.id) ?? [] : [];
     const desired = after ? afterLinks.bySource.get(after.id) ?? [] : [];
+    const ancestorLinks = ancestor ? commonLinks?.bySource.get(ancestor.id) ?? [] : [];
     const appendRelation = (previous: typeof old[number] | undefined, next: typeof desired[number] | undefined) => {
       const link = next ?? previous;
       if (!link) return;
+      const candidates = ancestorLinks.filter(item => item.key === link.key);
+      const unknownDatabaseRelation = !previous && (!!live?.unresolvedRelations
+        || (!!live?.limitedCatalog && !observedTables.has(link.targetKey)));
+      const origin = common && changeOrigin(candidates.length === 1 ? candidates[0].description : undefined, previous?.description, next?.description,
+        (a, b) => a === b, value => value, unknownDatabaseTable || unknownDatabaseRelation || candidates.length > 1
+        || old.filter(item => item.key === link.key).length > 1 || desired.filter(item => item.key === link.key).length > 1);
       members.push({ category: "관계", name: link.label,
         before: previous ? `${previous.description}${next && previous.key !== next.key ? ` · ${previous.label}` : ""}` : null,
-        after: next?.description ?? null,
+        after: next?.description ?? null, ...(origin && { origin }),
         ...((previous || !live) && { merge: { kind: "relation", baseline: previous?.id, current: next?.id,
           ...(live && next && { physicalOnly: true }) } }) });
     };

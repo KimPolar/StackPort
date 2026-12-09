@@ -112,6 +112,54 @@ test("ignores PostgreSQL's implicit text cast when comparing a live default", ()
   assert.equal(compareSchemaModels(baseline, draft, options).differences[0].members[0].change.operation, "change_default");
 });
 
+test("compares database and model edits against the same stored schema", () => {
+  const tables = [
+    { name: "entry", columns: [column("status", 0, false, "'ready'"), column("title"), column("code", 1), column("parent_id")],
+      foreign_keys: [foreignKey(1, 0, "parent", "parent_id", "id")] },
+    { name: "parent", columns: [column("id", 1)], foreign_keys: [] },
+  ];
+  const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["entry", "parent"])), "Fixture", "sqlite");
+  const common = load();
+  const database = load();
+  const draft = structuredClone(common);
+  const [db] = database.entities;
+  const [edited] = draft.entities;
+  db.columns[0].default_sql = "'archived'";
+  db.columns[1].required = true;
+  db.columns[1].primary_key = true;
+  db.columns[2].primary_key = false;
+  database.relationships[0].on_delete = "NO ACTION";
+  edited.columns[0].default_sql = "'active'";
+  edited.columns[0].primary_key = true;
+  edited.columns[2].primary_key = false;
+  edited.columns.splice(2, 0, { id: "notes", name: "notes", data_type: "TEXT", required: false, primary_key: false });
+  draft.relationships[0].on_delete = "SET NULL";
+  const live = { blockedAdds: new Set(), common };
+  const [entry] = compareSchemaModels(database, draft, { sameModel: false, live }).differences;
+  assert.deepEqual(entry.members.map(({ name, origin }) => [name, origin.kind]), [
+    ["구성과 순서", "conflict"], ["status", "conflict"], ["title", "database"], ["notes", "model"], ["→ parent (parent_id → id)", "conflict"],
+  ]);
+  assert.equal(entry.members[0].origin.common, "code");
+  assert.match(entry.members[1].origin.common, /기본값 'ready'/);
+  assert.equal(entry.members[3].origin.common, null);
+  edited.columns[0].default_sql = "'archived'";
+  assert.ok(!compareSchemaModels(database, draft, { sameModel: false, live }).differences[0].members.some(item => item.name === "status"));
+});
+
+test("leaves live differences uncertain when table access or a default is unverified", () => {
+  const tables = [{ name: "entry", columns: [column("status", 0, false, "'ready'")], foreign_keys: [] }];
+  const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["entry"])), "Fixture", "postgres");
+  const common = load();
+  const current = load();
+  const database = load();
+  current.entities[0].columns[0].default_sql = "'edited'";
+  delete database.entities[0].columns[0].default_sql;
+  const live = { blockedAdds: new Set(), common, limitedCatalog: true,
+    omittedDefaults: new Map([[database.entities[0].id, new Set(["status"])]]) };
+  assert.equal(compareSchemaModels(database, current, { sameModel: false, live }).differences[0].members[0].origin.kind, "uncertain");
+  assert.equal(compareSchemaModels({ ...database, entities: [] }, current, { sameModel: false, live }).differences[0].members[0].origin.kind, "uncertain");
+});
+
 test("imports an implicit composite SQLite reference in declared key order", () => {
   const parent = { name: "Parent", columns: [column("version", 2, true), column("code", 1, true, "'New'")], foreign_keys: [] };
   const child = { name: "Child", columns: [column("code"), column("p_version", 0, true)], foreign_keys: [

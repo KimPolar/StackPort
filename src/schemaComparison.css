@@ -20,6 +20,14 @@
 .schema-compare-details .table-wrap { max-height: 36vh; }
 .schema-compare-details table :is(td, th) { padding: 6px 8px; }
 .schema-compare-details table tbody th { overflow-wrap: anywhere; white-space: normal; }
+.schema-compare-details .model-conflict-table { table-layout: fixed; }
+.schema-compare-details .model-conflict-table :is(th, td) { overflow-wrap: anywhere; white-space: normal; }
+.model-conflict-table tbody :is(th, td) { vertical-align: top; }
+.model-conflict-table :is(th, td) code { white-space: pre-wrap; }
+.model-change-origin { display: table; margin-top: 4px; padding: 2px 5px; border-radius: 4px; background: var(--surface-inset); color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.model-change-origin[data-origin="conflict"], .model-change-origin[data-origin="uncertain"] { background: var(--warning-surface); color: var(--warning-text); }
+.schema-compare-list .model-conflict-filter { margin: 8px 0; }
+.model-compare-summary { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .schema-compare-details details { margin-top: 10px; border-top: 1px solid var(--divider); padding: 7px 0; font-size: 12px; }
 .schema-compare-details summary { cursor: pointer; }
 .schema-compare-details pre { max-height: 260px; margin: 6px 0 0; padding: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-inset); }

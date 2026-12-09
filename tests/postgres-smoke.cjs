@@ -3012,6 +3012,7 @@ async function verifyPostgresModelImport(browser, fixture) {
     ALTER TABLE report.meta_child OWNER TO fixture_reader;
     INSERT INTO report.meta_child DEFAULT VALUES;
   `);
+  updateFixture("ALTER TABLE report.meta_child ALTER COLUMN status SET DEFAULT 'DB 변경';");
   await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'적용'");
   await inspector.getByRole('button', { name: '속성 추가', exact: true }).click();
   await inspector.getByLabel('속성 이름', { exact: true }).last().fill('model_note');
@@ -3019,11 +3020,11 @@ async function verifyPostgresModelImport(browser, fixture) {
   await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
   await comparison.getByLabel('비교 기준', { exact: true }).selectOption('postgres');
   await schemaScope.selectOption({ label: 'report' });
+  await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
   const newColumn = comparison.getByRole('checkbox', { name: 'report.meta_child model_note 변경 SQL에 포함', exact: true });
   const reviewApply = page.getByRole('dialog', { name: 'PostgreSQL 모델 변경 적용', exact: true });
   const apply = reviewApply.getByRole('button', { name: '선택한 변경 적용', exact: true });
   const reviewSelected = async () => {
-    await compare.click();
     await changesList.getByRole('button', { name: /^report\.meta_child / }).click();
     await statusChange.check();
     await newColumn.check();
@@ -3038,6 +3039,25 @@ async function verifyPostgresModelImport(browser, fixture) {
     assert.equal(await apply.isDisabled(), true);
     await reviewApply.getByLabel('운영 환경 확인').fill('PROD');
   };
+  await compare.click();
+  await comparison.getByRole('status').getByText('충돌 1개', { exact: true }).waitFor();
+  await changesList.getByRole('button', { name: /^report\.meta_child / }).click();
+  const conflict = comparison.getByRole('row', { name: /열 · status 충돌/ });
+  const values = conflict.getByRole('cell');
+  assert.match(await values.nth(0).textContent(), /'대기'/);
+  assert.match(await values.nth(1).textContent(), /'DB 변경'/);
+  assert.match(await values.nth(2).textContent(), /'적용'/);
+  await changesList.getByLabel('충돌만 보기', { exact: true }).check();
+  assert.equal(await newColumn.count(), 0);
+  await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
+  await conflict.getByRole('checkbox', { name: /status 병합에 포함/ }).check();
+  await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+  await comparison.getByRole('region', { name: '초안에 반영할 항목', exact: true }).getByText(/'DB 변경'/).waitFor();
+  if (process.env.STACKPORT_TEST_MODEL_CONFLICT_SCREENSHOT) {
+    await comparison.screenshot({ path: process.env.STACKPORT_TEST_MODEL_CONFLICT_SCREENSHOT });
+  }
+  await changesList.getByLabel('충돌만 보기', { exact: true }).uncheck();
+  await comparison.getByRole('button', { name: '변경 SQL', exact: true }).click();
   await reviewSelected();
   updateFixture('ALTER TABLE report.meta_child ADD COLUMN other_note text;');
   await apply.click();
@@ -3051,6 +3071,7 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   await reviewApply.getByRole('button', { name: '비교로 돌아가기', exact: true }).click();
+  await compare.click();
   await reviewSelected();
   await reviewApply.getByRole('button', { name: '사전 백업', exact: true }).click();
   const backup = page.getByRole('dialog', { name: 'PostgreSQL 백업', exact: true });
@@ -3064,6 +3085,7 @@ async function verifyPostgresModelImport(browser, fixture) {
   await apply.click();
   await comparison.getByRole('status').getByText('테이블 1개 변경 적용 및 검증 완료', { exact: true }).waitFor();
   await comparison.getByRole('status').getByText(/ · report$/).waitFor();
+  await comparison.getByRole('status').getByText('충돌 0개', { exact: true }).waitFor();
   assert.equal(await statusChange.count(), 0);
   assert.equal(await newColumn.count(), 0);
   updateFixture(`

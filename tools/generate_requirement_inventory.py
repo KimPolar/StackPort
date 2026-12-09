@@ -164,7 +164,7 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL 관계도의 읽기 스냅샷에서 테이블 선택·필터 후 복합 외래 키를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL 모델의 생성 DDL과 참조 의존 관계 미리보기, 선택한 NULL 허용 열 추가 및 PostgreSQL 기본값 변경 DDL 저장",
-    "SP-MD-009": "SQLite·PostgreSQL 읽기 스냅샷 비교와 선택 구조 병합, 변경 SQL 저장, SQLite 일반 열 추가와 PostgreSQL 소유 테이블의 열 추가·기본값 변경 검토, 대상 재검증과 재비교",
+    "SP-MD-009": "SQLite·PostgreSQL과 저장 버전의 3자 비교로 열·기본 키·외래 키 동작의 충돌 검토, 선택 병합·변경 SQL 저장, SQLite 열 추가와 PostgreSQL 소유 테이블의 열 추가·기본값 변경 적용 및 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 열, 기본값·키·인덱스·트리거·외래 키와 제약을 담은 구조 문서 자동 생성",

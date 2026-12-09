@@ -148,7 +148,9 @@ async function verifySqliteImport(command, projectId, oldId) {
     } finally { altered.close(); }
     assert.deepEqual(fs.readFileSync(database), original);
     await profile.selectOption(applyProfile.id);
+    await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
     await compare.click();
+    await comparison.getByRole('row', { name: /열 · 메모 모델에서 변경/ }).waitFor();
     await addedColumn.check();
     await comparison.getByRole('button', { name: 'SQLite 적용 검토', exact: true }).click();
     const review = page.getByRole('dialog', { name: 'SQLite 모델 변경 적용', exact: true });
@@ -167,6 +169,7 @@ async function verifySqliteImport(command, projectId, oldId) {
     await apply.click();
     await comparison.getByRole('status').getByText('테이블 1개 변경 적용 및 검증 완료', { exact: true }).waitFor();
     await comparison.getByRole('status').getByText('차이 0개 · 같은 엔터티 2개', { exact: true }).waitFor();
+    await comparison.getByRole('status').getByText('충돌 0개', { exact: true }).waitFor();
     const beforeApply = new DatabaseSync(backupPath, { readOnly: true });
     const afterApply = new DatabaseSync(applyPath, { readOnly: true });
     try {

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { compareSchemaModels, type ModelDdlChange, type ModelDifference, type ModelMergeChange } from "./modelComparison";
+import { compareSchemaModels, type ChangeOrigin, type ModelDdlChange, type ModelDifference, type ModelMergeChange } from "./modelComparison";
 import { prepareModelImport, toImportedModel } from "./modelImport";
 import { mergeSchemaModel } from "./modelMerge";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
@@ -20,10 +20,15 @@ type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type Source = "model" | "sqlite" | "postgres";
 type Profile = { id: string; name: string; environment: string };
+type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
-  sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string> };
+  checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string> };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
+const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
+  database: "DB에서 변경", model: "모델에서 변경", conflict: "충돌", uncertain: "확인 필요",
+};
+const countConflicts = (item: ModelDifference) => item.members.filter(member => member.origin?.kind === "conflict").length;
 const pageSize = 100;
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
@@ -48,6 +53,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [model, setModel] = useState(id);
   const [versions, setVersions] = useState<{ model: string; items: ModelVersion[] } | null>(null);
   const [version, setVersion] = useState(revision);
+  const [commonVersion, setCommonVersion] = useState(0);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profile, setProfile] = useState("");
   const [connection, setConnection] = useState("");
@@ -58,6 +64,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [comparison, setResult] = useState<Result | null>(null);
   const [selection, setSelection] = useState("");
   const [filter, setFilter] = useState("");
+  const [conflictsOnly, setConflictsOnly] = useState(false);
   const [selectedChanges, setSelectedChanges] = useState<Map<string, ModelDdlChange>>(new Map());
   const [sql, setSql] = useState("");
   const [mode, setMode] = useState<"sql" | "merge">("sql");
@@ -81,8 +88,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const postgresToken = comparison?.postgresToken;
   const postgresReviewId = postgresReview?.connection.id;
   const postgresReviewToken = postgresReview?.plan.token;
+  const versionModel = source === "model" ? model : id;
+  const commonVersions = versions?.model === id ? versions.items : null;
   const canCompare = source === "model" ? !!version && versions?.model === model
-    : source === "sqlite" ? !!profile : !!postgresId && postgresSchemas !== null;
+    : (!commonVersion || !!commonVersions?.some(item => item.revision === commonVersion))
+      && (source === "sqlite" ? !!profile : !!postgresId && postgresSchemas !== null);
 
   useEffect(() => () => {
     if (sqliteToken) void invoke("cancel_schema_sync", { token: sqliteToken }).catch(() => {});
@@ -113,13 +123,13 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
 
   useEffect(() => {
     let live = true;
-    void invoke<ModelVersion[]>("list_schema_model_versions", { projectId, id: model }).then(items => {
+    void invoke<ModelVersion[]>("list_schema_model_versions", { projectId, id: versionModel }).then(items => {
       if (!live) return;
-      setVersions({ model, items });
-      setVersion(model === id && items.some(item => item.revision === revision) ? revision : items[0]?.revision ?? 0);
+      setVersions({ model: versionModel, items });
+      setVersion(versionModel === id && items.some(item => item.revision === revision) ? revision : items[0]?.revision ?? 0);
     }).catch(cause => { if (live) setError(String(cause)); });
     return () => { live = false; };
-  }, [projectId, model, id, revision]);
+  }, [projectId, versionModel, id, revision]);
 
   useEffect(() => {
     if (source !== "postgres" || !postgresId) return;
@@ -142,6 +152,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setResult(null);
     setSelection("");
     setFilter("");
+    setConflictsOnly(false);
     setSelectedChanges(new Map());
     setSql("");
     setMode("sql");
@@ -161,16 +172,17 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     finally { pending.current = false; setBusy(false); }
   }
 
-  async function readSqliteComparison(profileId: string) {
+  async function readSqliteComparison(profileId: string, checkpoint?: Checkpoint) {
     const baseline = await invoke<SqliteBaseline>("sqlite_model_baseline", { projectId, profileId });
     const { model, omittedDefaults, ...warnings } = diagramModel(baseline.tables, "sqlite");
     const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
     const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
-    return { ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds, omittedDefaults } }),
-      baseline: model, ...warnings, sqliteToken: baseline.review_token };
+    return { ...compareSchemaModels(model, document, { sameModel: false,
+      live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0 } }),
+      baseline: model, ...warnings, checkpoint, sqliteToken: baseline.review_token };
   }
 
-  async function readPostgresComparison(connectionId: string, schema: number | null) {
+  async function readPostgresComparison(connectionId: string, schema: number | null, checkpoint?: Checkpoint) {
     const baseline = await invoke<PostgresBaseline>("postgres_model_baseline", { projectId, id: connectionId, schema });
     const tables = postgresDiagramTables(baseline.diagram);
     const { model, omittedDefaults, ...warnings } = diagramModel(tables, "postgres");
@@ -185,26 +197,29 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name)));
     }
     const compared = compareSchemaModels(model, document, { sameModel: false,
-      live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined } });
-    return { ...compared, baseline: model, ...warnings, postgresSession: connectionId,
+      live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined,
+        common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0 } });
+    return { ...compared, baseline: model, ...warnings, checkpoint, postgresSession: connectionId,
       postgresScope: baseline.schema ?? "조회 가능한 전체 스키마", postgresToken: baseline.review_token,
       postgresApplyEntities: new Set(compared.matches.filter(match => owned.has(match.baseline)).map(match => match.current)) };
   }
 
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
+    const checkpoint = result?.checkpoint;
     clear();
     setReview(null);
     setApplied(report);
     onSchemaApplied(profileId);
-    try { setResult(await readSqliteComparison(profileId)); }
+    try { setResult(await readSqliteComparison(profileId, checkpoint)); }
     catch (cause) { setError(String(cause)); }
   }
 
   async function reportPostgresApplied(report: PostgresModelSyncReport, connectionId: string, schema: number | null, backupPath?: string) {
+    const checkpoint = result?.checkpoint;
     clear();
     setPostgresReview(null);
     setApplied({ objects: report.objects, backup_path: backupPath ?? "", audit_warning: report.audit_warning ? "완료 작업 기록을 저장하지 못했습니다." : null });
-    try { setResult(await readPostgresComparison(connectionId, schema)); }
+    try { setResult(await readPostgresComparison(connectionId, schema, checkpoint)); }
     catch (cause) { setError(String(cause)); }
   }
 
@@ -216,11 +231,15 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       if (source === "model") {
         const baseline = await invoke<ModelDocument>("read_schema_model_version", { projectId, id: model, revision: version });
         setResult({ ...compareSchemaModels(baseline, document, { sameModel: model === id }), baseline, unresolved: 0, longDefaults: 0 });
-      } else if (source === "sqlite") {
-        setResult(await readSqliteComparison(profile));
-      } else if (postgresId) {
-        setResult(await readPostgresComparison(postgresId, postgresSchema));
+        return;
       }
+      const checkpoint = commonVersion ? { revision: commonVersion,
+        document: await invoke<ModelDocument>("read_schema_model_version", { projectId, id, revision: commonVersion }) } : undefined;
+      if (checkpoint?.document.engine && checkpoint.document.engine !== source) {
+        throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
+      }
+      if (source === "sqlite") setResult(await readSqliteComparison(profile, checkpoint));
+      else if (postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
     });
   }
 
@@ -277,7 +296,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const canReviewPostgres = eligible.some(change => result?.postgresApplyEntities?.has(change.entity));
   const unsupportedPostgresSelection = selectedSqlChanges.some(change => !result?.postgresApplyEntities?.has(change.entity));
   const mergeMode = mergeItems.length > 0 && (mode === "merge" || eligible.length === 0);
-  const items = result?.differences.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
+  const conflictCounts = new Map(result?.checkpoint ? result.differences.map(item => [item.id, countConflicts(item)]) : []);
+  const conflicts = [...conflictCounts.values()].reduce((sum, count) => sum + count, 0);
+  const items = result?.differences.filter(item => (!conflictsOnly || conflictCounts.get(item.id))
+    && item.name.toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
   const selected = items.find(item => item.id === selection) ?? items[0];
   const target = profiles.find(item => item.id === review?.profile);
   return <Dialog title="모델 비교" busy={busy || reviewBusy} onClose={onClose} className="schema-comparison-dialog">
@@ -325,8 +347,18 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             </select>
           </div>}
         </>}
+        {source !== "model" && <div className="field">
+          <label htmlFor={field + "-common"}>공통 기준 버전</label>
+          <select id={field + "-common"} value={commonVersion} disabled={busy || !commonVersions?.length}
+            aria-describedby={field + "-common-help"}
+            onChange={event => { clear(); setCommonVersion(Number(event.target.value)); }}>
+            <option value={0}>DB와 현재 모델 비교</option>
+            {commonVersions?.map(item => <option key={item.revision} value={item.revision}>v{item.revision} · {item.name}</option>)}
+          </select>
+        </div>}
         <button type="submit" className="primary" disabled={busy || !canCompare}>비교</button>
       </form>
+      {source !== "model" && <p className="form-note" id={field + "-common-help"}>DB와 모델이 같았던 저장 버전을 선택하면 양쪽의 변경과 충돌을 구분할 수 있습니다.</p>}
       {source === "postgres" && !postgresId && <p className="form-note">데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {applied && <div className="success-banner" role="status">
@@ -335,8 +367,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {applied.audit_warning && <span>{applied.audit_warning}</span>}
       </div>}
       {result && <>
-        <p className="form-note" role="status">차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
-          {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}</p>
+        <p className="form-note model-compare-summary" role="status">
+          <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
+            {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}</span>
+          {result.checkpoint && <strong>충돌 {conflicts}개</strong>}
+        </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
@@ -347,19 +382,22 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           {!!result.differences.length &&
           <aside className="schema-compare-list" aria-label="차이가 있는 엔터티">
             <label className="field">엔터티 검색<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label>
+            {conflicts > 0 && <label className="files-check model-conflict-filter"><input type="checkbox" checked={conflictsOnly}
+              onChange={event => setConflictsOnly(event.target.checked)} />충돌만 보기</label>}
             <ul>{items.map(item => <li key={item.id}><button type="button" aria-pressed={item.id === selected?.id} onClick={() => setSelection(item.id)}>
-              <strong>{item.name}</strong><small>{status[item.status]}</small>
+              <strong>{item.name}</strong><small>{conflictCounts.get(item.id) ? `충돌 ${conflictCounts.get(item.id)}개` : status[item.status]}</small>
             </button></li>)}</ul>
             {!items.length && <p className="form-note">검색 결과가 없습니다.</p>}
           </aside>}
           <div className="model-compare-review">
-            {selected && <Difference key={selected.id} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle}
+            {selected && <Difference key={`${selected.id}-${conflictsOnly}`} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle}
+              checkpoint={result.checkpoint?.revision} conflictsOnly={conflictsOnly}
               mergeMode={mergeMode} selectedMerge={selectedMerge} onSelectMerge={toggleMerge} />}
             {mergeMode && <div className="model-compare-export">
               {result.kindChange && <label className="files-check"><input type="checkbox" disabled={busy}
                 checked={selectedMerge.has(mergeKey({ kind: "model_kind" }))}
                 onChange={event => toggleMerge({ kind: "model_kind" }, event.target.checked)} /> 기준 모델 유형 {result.kindChange[0]} 병합</label>}
-              <p className="form-note">선택한 기준 값 {selectedMerge.size}개를 현재 초안에 병합합니다.</p>
+              <p className="form-note">선택한 {source === "model" ? "기준" : "DB"} 값 {selectedMerge.size}개를 현재 초안에 병합합니다.</p>
               <button type="button" className="secondary small" disabled={busy || !selectedMerge.size} onClick={prepareMerge}>병합 미리보기</button>
               {mergePreview && <section className="model-merge-preview" aria-label="초안에 반영할 항목">
                 <h3>초안에 반영할 항목</h3>
@@ -416,13 +454,15 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
 const changeKey = (change: ModelDdlChange) => JSON.stringify([change.entity, change.column, change.operation]);
 const mergeKey = (change: ModelMergeChange) => JSON.stringify(change);
 
-function Difference({ item, busy, selected, onSelect, mergeMode, selectedMerge, onSelectMerge }: {
+function Difference({ item, busy, selected, onSelect, checkpoint, conflictsOnly, mergeMode, selectedMerge, onSelectMerge }: {
   item: ModelDifference; busy: boolean; selected: ReadonlyMap<string, ModelDdlChange>;
   onSelect: (change: ModelDdlChange, enabled: boolean) => void;
+  checkpoint?: number; conflictsOnly: boolean;
   mergeMode: boolean; selectedMerge: ReadonlySet<string>; onSelectMerge: (change: ModelMergeChange, enabled: boolean) => void;
 }) {
   const [page, setPage] = useState(0);
-  const pages = Math.ceil(item.members.length / pageSize);
+  const members = conflictsOnly ? item.members.filter(member => member.origin?.kind === "conflict") : item.members;
+  const pages = Math.ceil(members.length / pageSize);
   const entityMerge = item.merge;
   return <section className="schema-compare-details" aria-label="선택한 엔터티의 차이">
     <h3>{item.name}</h3>
@@ -432,12 +472,19 @@ function Difference({ item, busy, selected, onSelect, mergeMode, selectedMerge, 
       onChange={event => onSelectMerge(entityMerge, event.target.checked)} />
       {item.status === "added" ? "현재 초안에서 엔터티 제거" : "기준의 엔터티와 열 가져오기"}</label>}
     <div className="table-wrap sql-result-differences" role="region" tabIndex={0} aria-label="엔터티 속성 차이 스크롤 영역">
-      <table aria-label="엔터티 속성 차이"><thead><tr><th scope="col">속성</th><th scope="col">기준</th><th scope="col">현재 모델</th></tr></thead>
-        <tbody>{item.members.slice(page * pageSize, (page + 1) * pageSize).map((member, index) => {
+      <table aria-label="엔터티 속성 차이" className={checkpoint ? "model-conflict-table" : undefined}><thead><tr>
+        <th scope="col">속성</th>{checkpoint && <th scope="col">공통 기준 v{checkpoint}</th>}
+        <th scope="col">{checkpoint ? "현재 DB" : "기준"}</th><th scope="col">현재 모델</th>
+      </tr></thead>
+        <tbody>{members.slice(page * pageSize, (page + 1) * pageSize).map((member, index) => {
           const change = member.change;
           const merge = member.merge;
           return <tr key={index}>
-            <th scope="row">{member.category} · {member.name}</th><td><code>{member.before ?? "—"}</code>
+            <th scope="row">{member.category} · {member.name}
+              {member.origin && <span className="model-change-origin" data-origin={member.origin.kind}>{changeOriginLabels[member.origin.kind]}</span>}
+            </th>
+            {checkpoint && <td><code>{member.origin?.common ?? "—"}</code></td>}
+            <td><code>{member.before ?? "—"}</code>
               {mergeMode && merge && <label className="files-check"><input type="checkbox" disabled={busy}
                 checked={selectedMerge.has(mergeKey(merge))} aria-label={`${item.name} ${member.name} 병합에 포함`}
                 onChange={event => onSelectMerge(merge, event.target.checked)} /> {member.before === null ? "현재 초안에서 제거" : "병합에 포함"}</label>}</td>
