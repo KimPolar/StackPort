@@ -1,5 +1,10 @@
+use socket2::{Domain, Protocol, Socket, Type};
 use stackport_core::NetworkManager;
-use std::{io::Read, net::TcpListener, time::Duration};
+use std::{
+    io::Read,
+    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    time::Duration,
+};
 
 #[test]
 fn tcp_probe_connects_to_loopback_without_sending_application_data() {
@@ -44,9 +49,17 @@ fn invalid_targets_and_unavailable_tcp_ports_do_not_look_connected() {
     let manager = NetworkManager::default();
     assert!(manager.diagnose("-oProxyCommand=bad", 22).is_err());
     assert!(manager.diagnose("127.0.0.1", 0).is_err());
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Keep the port reserved without listening, so another test cannot acquire it.
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+    socket
+        .bind(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into())
+        .unwrap();
+    let port = socket
+        .local_addr()
+        .unwrap()
+        .as_socket_ipv4()
+        .unwrap()
+        .port();
     let report = manager.diagnose("127.0.0.1", port).unwrap();
     assert!(matches!(
         report.tcp.status,
