@@ -1,0 +1,191 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { createServer } = require('node:net');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
+
+const root = process.env.STACKPORT_TEST_ROOT;
+const data = process.env.STACKPORT_DATA_DIR;
+assert.ok(root && data && path.resolve(data).startsWith(path.resolve(root) + path.sep));
+const named = name => ({ name, exact: true });
+const bulk = text => `$${Buffer.byteLength(text)}\r\n${text}\r\n`;
+
+// Only the commands issued by a read-only fixture connection are implemented here.
+async function redisFixture(key) {
+  const sockets = new Set();
+  const unexpected = [];
+  let accepted = 0;
+  const server = createServer(socket => {
+    accepted++;
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => sockets.delete(socket));
+    let buffer = '';
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8');
+      while (buffer.includes('\r\n')) {
+        const header = buffer.indexOf('\r\n');
+        const count = Number(buffer.slice(1, header));
+        if (buffer[0] !== '*' || !Number.isInteger(count) || count < 1 || count > 12) return socket.destroy();
+        const args = [];
+        let offset = header + 2;
+        for (let i = 0; i < count; i++) {
+          const end = buffer.indexOf('\r\n', offset);
+          if (end === -1) return;
+          const length = Number(buffer.slice(offset + 1, end));
+          if (buffer[offset] !== '$' || !Number.isInteger(length) || length < 0 || length > 1024) return socket.destroy();
+          const start = end + 2;
+          if (buffer.length < start + length + 2) return;
+          args.push(buffer.slice(start, start + length));
+          offset = start + length + 2;
+        }
+        buffer = buffer.slice(offset);
+        switch (args[0]) {
+          case 'INFO': socket.write(bulk(args[1] === 'cluster' ? 'cluster_enabled:0\r\n' : 'redis_version:7.2.0\r\n')); break;
+          case 'COMMAND': socket.write('*2\r\n$-1\r\n$-1\r\n'); break;
+          case 'SCAN': socket.write(`*2\r\n${bulk('0')}*1\r\n${bulk(key)}`); break;
+          case 'DBSIZE': socket.write(':1\r\n'); break;
+          default:
+            unexpected.push(args[0]);
+            socket.write('-ERR unsupported fixture command\r\n');
+        }
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { port: server.address().port, sockets, unexpected, admitted: () => accepted,
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+    },
+  };
+}
+
+async function verify(page, dev, prod) {
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const invoke = (command, args) => page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
+  const { id: projectId } = await invoke('create_project', { name: 'DB 그룹 접속 검증' });
+  const other = await invoke('create_project', { name: '별도 DB 프로젝트' });
+  const file = path.join(root, 'group.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec('CREATE TABLE group_fixture (value INTEGER); INSERT INTO group_fixture VALUES (29)');
+  db.close();
+  const sqlite = await invoke('create_sqlite_profile', { projectId, name: '검증 파일', path: file, environment: 'DEV' });
+  const create = (name, port, environment) => invoke('create_redis_profile', { projectId, input: {
+    name, host: '127.0.0.1', port, database: 0, username: '', environment, tls: false, ca_path: null,
+  } });
+  const first = await create('검증 개발', dev.port, 'DEV');
+  const second = await create('검증 운영', prod.port, 'PROD');
+  for (const name of ['SQL 작업 1', 'SQL 작업 2']) {
+    await invoke('create_postgres_profile', { projectId: other.id, input: {
+      name, host: 'localhost', port: 5432, database: 'fixture', username: 'fixture', environment: 'DEV', ca_path: null,
+    } });
+  }
+  await invoke('write_workspace_group', { projectId, write: { kind: 'create', name: 'DB 테스트' } });
+  const [group] = await invoke('list_workspace_groups', { projectId });
+  for (const target of [{ kind: 'sqlite', profile_id: sqlite.id }, { kind: 'redis', profile_id: first.id }, { kind: 'redis', profile_id: second.id }]) {
+    await invoke('change_workspace_group_memberships', { projectId, target, addTo: [group.id], removeFrom: [], sessionId: null });
+  }
+
+  await page.reload();
+  const projects = page.getByLabel('프로젝트', { exact: true });
+  await projects.selectOption(projectId);
+  const explorer = page.getByRole('complementary', named('작업 공간 탐색기'));
+  const button = name => explorer.getByRole('button', named(name));
+  const tabs = page.getByRole('tablist', named('데이터베이스 연결 탭'));
+  const tab = name => tabs.getByRole('tab', named(name));
+  const redis = page.getByRole('dialog', named('Redis 연결'));
+  await button('여러 연결 선택').click();
+  for (const name of ['SQLite 검증 파일', 'Redis 검증 개발', 'Redis 검증 운영']) {
+    await explorer.getByRole('checkbox', named(`${name} 선택`)).check();
+  }
+  await button('DB 그룹 접속').click();
+  await tab('SQLite 검증 파일').waitFor();
+  assert.equal(await tabs.getByRole('tab').count(), 3);
+  assert.equal(await tab('SQLite 검증 파일').getAttribute('aria-selected'), 'true');
+  await explorer.getByRole('button', named('group_fixture')).waitFor();
+  assert.equal(dev.admitted(), 0);
+  assert.equal(prod.admitted(), 0);
+
+  await tab('SQLite 검증 파일').press('ArrowRight');
+  assert.equal(await tab('Redis 검증 개발').evaluate(element => element === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await redis.getByText('검증 개발 · DEV', { exact: true }).waitFor();
+  await redis.getByRole('button', named('연결')).click();
+  await page.getByRole('button', named('fixture-development')).waitFor();
+  assert.equal(dev.sockets.size, 1);
+
+  await tab('Redis 검증 운영').click();
+  await redis.getByText('검증 운영 · PROD', { exact: true }).waitFor();
+  const connect = redis.getByRole('button', named('연결'));
+  assert.equal(await connect.isDisabled(), true);
+  assert.equal(prod.admitted(), 0);
+  await redis.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await connect.click();
+  await page.getByRole('button', named('fixture-production')).waitFor();
+  assert.equal(prod.sockets.size, 1);
+  assert.equal(dev.sockets.size, 1);
+  await tab('Redis 검증 개발').click();
+  await page.getByRole('button', named('fixture-development')).waitFor();
+  assert.equal(await redis.count(), 0);
+  assert.equal(dev.admitted(), 1);
+
+  const devSocket = [...dev.sockets][0];
+  await tab('Redis 검증 개발').press('Delete');
+  await tab('Redis 검증 개발').waitFor({ state: 'detached' });
+  if (!devSocket.closed) await once(devSocket, 'close', { signal: AbortSignal.timeout(8000) });
+  assert.equal(prod.sockets.size, 1);
+  await button('DB 테스트 DB 그룹 접속').click();
+  await tab('Redis 검증 개발').waitFor();
+  assert.equal(await tabs.getByRole('tab').count(), 3);
+  if (await tab('Redis 검증 개발').getAttribute('aria-selected') === 'true') {
+    await redis.getByText('검증 개발 · DEV', { exact: true }).waitFor();
+    await redis.getByRole('button', named('닫기')).click();
+  }
+  await tab('Redis 검증 운영').click();
+  await page.getByRole('button', named('fixture-production')).waitFor();
+  assert.equal(prod.admitted(), 1);
+  const prodSocket = [...prod.sockets][0];
+  await projects.selectOption(other.id);
+  await tabs.waitFor({ state: 'detached' });
+  if (!prodSocket.closed) await once(prodSocket, 'close', { signal: AbortSignal.timeout(8000) });
+
+  await button('여러 연결 선택').click();
+  await button('모두 선택').click();
+  await button('DB 그룹 접속').click();
+  const postgres = page.getByRole('dialog', named('PostgreSQL 연결'));
+  const sql = page.getByRole('textbox', named('PostgreSQL SQL 쿼리'));
+  await postgres.getByRole('button', named('취소')).click();
+  await page.getByRole('button', named('SQL 편집기')).click();
+  await sql.fill('SELECT 1');
+  const firstEditor = await sql.getAttribute('id');
+  await tab('PostgreSQL SQL 작업 2').click();
+  await postgres.getByRole('button', named('취소')).click();
+  await page.getByRole('button', named('SQL 편집기')).click();
+  await sql.fill('SELECT 2');
+  assert.notEqual(await sql.getAttribute('id'), firstEditor);
+  await tab('PostgreSQL SQL 작업 1').click();
+  assert.equal(await sql.inputValue(), 'SELECT 1');
+  assert.equal(await postgres.count(), 0);
+  assert.deepEqual([...dev.unexpected, ...prod.unexpected, ...errors], []);
+}
+
+async function main() {
+  const dev = await redisFixture('fixture-development');
+  const prod = await redisFixture('fixture-production');
+  const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+  try {
+    const page = browser.contexts()[0].pages()[0];
+    await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
+    await verify(page, dev, prod);
+    console.log('Windows database groups preserved two live Redis connections beside SQLite, with production approval and scoped cleanup.');
+  } finally {
+    await browser.close();
+    await Promise.all([dev.close(), prod.close()]);
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

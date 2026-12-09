@@ -14,7 +14,7 @@ import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type Postg
 import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDialog";
 import type { PostgresDiagramTable } from "./PostgresSchemaDiagramDialog";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
-import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import { PostgresValueDialog, type PostgresValueFormat, type PostgresValueRow, type PostgresValueTarget } from "./PostgresValueDialog";
 import { gridGeometry, postgresPinLimit, postgresProjection, useGridLayout } from "./GridColumnLayout";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
@@ -26,7 +26,7 @@ import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValueP
 import { PostgresPager as Pager } from "./PostgresPager";
 import type { PostgresBindings } from "./PostgresParameterDialog";
 import { PostgresSqlWorkspace, PostgresValue, type PostgresCell } from "./PostgresSqlWorkspace";
-import { useSqlScriptReveal, type SqlEditorState } from "./SqlTabs";
+import { sqlDocumentEditorId, useSqlScriptReveal, type SqlEditorState } from "./SqlTabs";
 import { PostgresResultExport, type PostgresExportTarget } from "./PostgresResultExport";
 import type { ExportReport } from "./ResultExportDialog";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
@@ -77,10 +77,10 @@ function filterBindings(query: TableQueryClauses, types: number[]): PostgresBind
   return { types, values: values.map(value => ({ kind: "text", value })) };
 }
 
-export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onQueryActivity,
+export function PostgresWorkspace({ profile, editor, visible, initialLogin = false, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onQueryActivity,
   objectRequest, onObjectHandled, favorites, favoriteScope }: {
   profile: PostgresProfile; editor: SqlEditorState; onFileBusy: (busy: boolean) => void;
-  visible: boolean;
+  visible: boolean; initialLogin?: boolean;
   onEditExitGuard: (guard: GridEditExitGuard | null) => void;
   onOpenTunnels: () => void;
   onConnectionChange: (connection: PostgresConnection | null) => void;
@@ -90,7 +90,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [view, setView] = useState<"catalog" | "sql" | "monitor">("catalog");
-  useSqlScriptReveal(editor.revealRequest, "postgres-sql-editor", () => setView("sql"));
+  useSqlScriptReveal(editor.revealRequest, sqlDocumentEditorId(editor.tabs.activeId), () => setView("sql"));
   const [dialog, setDialog] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState("");
@@ -109,6 +109,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
   const { name, host, port, database, environment } = profile.settings;
   const online = session !== null && !loss;
   const activeId = online ? session.id : null;
+  useInitialDatabaseLogin(initialLogin, online, () => setDialog(true));
 
   useEffect(() => () => { if (active.current) void invoke("close_postgres", { id: active.current }).catch(() => {}); }, []);
   useEffect(() => {

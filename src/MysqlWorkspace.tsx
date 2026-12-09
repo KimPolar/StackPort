@@ -4,7 +4,7 @@ import { Activity, Archive, ArchiveRestore, Code2, Database, Download, Plug, Ref
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource } from "./catalogPalette";
 import { Dialog } from "./Dialog";
-import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import { DatabasePreviewGrid, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -46,9 +46,10 @@ type Sample = {
   edit?: { rows: (MysqlRowStamp | null)[]; keys: string[]; columns: string[] };
 };
 
-export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource,
+export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource,
   favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
+  initialLogin?: boolean;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
   favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
@@ -196,6 +197,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
     objectHeading.current?.focus();
   }, [object, mode]);
   const openFavoriteLogin = useEffectEvent(openLogin);
+  useInitialDatabaseLogin(initialLogin, Boolean(session), openLogin);
   useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
   useOpenNetworkFavorite<MysqlObjectInfo>({ target: favoriteRequest, sessionId: session?.id, onOpen: openSelectedObject,
     onError: setError, onHandled: onFavoriteHandled });

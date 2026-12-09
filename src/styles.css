@@ -100,7 +100,7 @@ h1, h2, p { margin-top: 0; }
 .result-identity > :not(strong), .database-results .results-actions { flex-shrink: 0; }
 .result-identity > .sql-result-source { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .database-results .table-wrap th, .database-results .table-wrap td { padding-block: 7px; }
-.main-content .database-results, .main-content > .schema-card { margin-top: 12px; }
+.main-content .database-results, :is(.main-content, .sqlite-database-pane) > .schema-card { margin-top: 12px; }
 .subtle { color: var(--text-muted); font-size: 11px; font-weight: 400; }
 .primary, .secondary, .danger { border-radius: 6px; border: 1px solid transparent; padding: 9px 13px; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .primary { color: var(--on-primary); background: var(--primary); }.primary:not(:disabled):hover { background: var(--primary-hover); }.primary svg { color: inherit; }
@@ -635,6 +635,13 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .terminal-group-result ul { display: grid; gap: 5px; max-height: 160px; margin: 8px 0 0; padding: 0; overflow: auto; list-style: none; }
 .terminal-group-result li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; overflow-wrap: anywhere; }
 .terminal-group-result li span { color: var(--text-muted); }
+.database-connection-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 4px 4px 7px; margin-bottom: 12px; border-bottom: 1px solid var(--divider); }
+.database-connection-tab { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; max-width: 220px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.database-connection-tab[data-active="true"] { border-color: var(--border-accent); background: var(--surface-selected); }
+.database-connection-tab [role="tab"] { display: grid; gap: 2px; min-width: 0; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: start; }
+.database-connection-tab [role="tab"] strong { overflow: hidden; font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
+.database-connection-tab small { color: var(--text-muted); font-size: 10px; }
+.database-connection-tab .icon-button { flex: 0 0 26px; width: 26px; height: 26px; margin-inline-end: 3px; }
 .ssh-group-progress { margin: 0 0 8px; }
 .ssh-connection-actions { flex-wrap: wrap; }
 .terminal-empty { display: flex; flex: 1; min-height: 240px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-muted); text-align: center; font-size: 12px; }

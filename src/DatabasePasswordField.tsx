@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PostgresProfile } from "./PostgresWorkspace";
 
@@ -12,6 +12,16 @@ const passwordLabels: Record<Engine, string> = {
 
 function credentialArgs(engine: Engine, profile: Profile) {
   return engine === "postgres" ? { profile } : { profileId: profile.id, revision: profile.revision };
+}
+
+export function useInitialDatabaseLogin(requested: boolean, connected: boolean, open: () => void) {
+  const prompted = useRef(false);
+  const openLogin = useEffectEvent(open);
+  useEffect(() => {
+    if (!requested || prompted.current) return;
+    prompted.current = true;
+    if (!connected) openLogin();
+  }, [requested, connected]);
 }
 
 export function useDatabaseCredentials<E extends Engine>(engine: E, profile: (E extends "postgres" ? PostgresProfile : Profile) | null) {

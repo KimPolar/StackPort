@@ -28,7 +28,7 @@ PARTIAL = {
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
     "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기",
-    "SP-UI-003": "연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
+    "SP-UI-003": "그룹으로 연 DB 연결별 탭과 세션 유지·종료, 연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "두 도구의 좌우·상하 분할, 2×2 프리셋과 최대 네 영역의 개별 분할·크기 조절, 작업 상태를 유지하는 도구 교체·이동",
     "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
@@ -37,14 +37,14 @@ PARTIAL = {
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·SQLite 연결·도구 배치·분할 크기·탐색기 상태 복원, 저장된 SSH 정의 다시 표시",
-    "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 SSH 순차 접속 및 서버별 확인·결과, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
+    "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-019": "SQLite·PostgreSQL 탭·앱 닫기 시 탭별 초안 확인 및 개별 파일 저장, SFTP 편집기·앱 닫기 시 확인과 로컬 초안 보관",
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
     "SP-CN-002": "SSH 연결의 DNS·TCP 단계 진단과 호스트 키 사전 조회; 인증·권한 검사는 미제공",
-    "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, SSH 순차 접속과 항목별 확인·건너뛰기·중단",
+    "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, DB 그룹 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
     "SP-CN-008": "Windows SSH 세션에서 키 파일 1~8개 선택과 암호화된 키의 터미널 암호 입력",
@@ -571,6 +571,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/tests/postgres_profiles.rs"
             if requirement_id == "SP-CN-003":
                 evidence += "; src/profileActions.ts; tests/profile-actions.test.mjs; tests/desktop-smoke.cjs; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs"
+            if requirement_id in {"SP-CN-003", "SP-UI-003", "SP-UI-013"}:
+                evidence += "; src/DatabaseConnectionTabs.tsx; src/DatabaseNetworkPane.tsx; tests/database-group-smoke.cjs"
             if requirement_id in {
                 "SP-UI-014", "SP-UI-019", "SP-SQ-001", "SP-SQ-003", "SP-SQ-007", "SP-SQ-008", "SP-SQ-009",
                 "SP-SQ-018", "SP-SQ-022", "SP-SQ-025", "SP-SQ-026",

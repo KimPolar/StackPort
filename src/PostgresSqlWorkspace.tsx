@@ -8,7 +8,7 @@ import { PostgresParameterDialog, type PostgresBindings, type PostgresParameter 
 import { PostgresQueryPlan, type PostgresPlan } from "./PostgresQueryPlan";
 import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport";
 import { PostgresScriptResults, type PostgresScriptOutcome } from "./PostgresScriptResults";
-import { sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
+import { sqlDocumentEditorId, sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import type { QueryActivity } from "./WorkspaceStatus";
 import { needsSqlReview, SqlRiskSummary, type SqlExecutionReview } from "./SqlRiskReview";
@@ -29,7 +29,6 @@ type ScriptTarget = PostgresExportTarget & { tab: string; mode: "script"; autoco
 type QueryTarget = (PostgresExportTarget & { tab: string; mode: Exclude<Mode, "script"> }) | ScriptTarget;
 type Running = QueryTarget & { request: string };
 type ParameterRequest = { id: string; target: QueryTarget; parameters: PostgresParameter[]; error: string | null; parameterScope: string };
-const editorId = "postgres-sql-editor";
 const resultPageSize = 25;
 const retainedPreviews = 4;
 const resultViews: ResultView[] = ["data", "plan", "script"];
@@ -65,6 +64,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   onQueryActivity: (activity: QueryActivity) => void;
   onRunFile: () => void;
 }) {
+  const editorId = sqlDocumentEditorId(editor.tabs.activeId);
   const input = useRef<HTMLTextAreaElement>(null);
   const active = useRef<Running | null>(null);
   const [running, setRunning] = useState<Running | null>(null);

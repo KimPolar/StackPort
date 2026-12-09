@@ -74,6 +74,7 @@ type ExplorerProps = {
   onDatabaseExchange: (request: ProfileExchangeRequest<DatabaseConnectionRef>) => void;
   onSshExport: (profileIds: string[]) => void;
   onSshGroupOpen: (profileIds: string[]) => void;
+  onDatabaseGroupOpen: (targets: DatabaseConnectionRef[]) => void;
   onBackupBatch: (connections: BackupBatchConnection[]) => void;
   localSqlImpact: (profileId: string) => LocalSqlImpact;
   onDeletedConnections: (projectId: string, targets: ConnectionDeleteTarget[]) => void;
@@ -88,6 +89,7 @@ const projectActions = [
   { id: "copy", label: "데이터 복사", Icon: FileDown },
 ] as const;
 const connectionEngineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake", ssh: "SSH" };
+const databaseEngineNames = new Set<string>(Object.values(folderEngines));
 
 function ExplorerButton({ label, Icon, onClick, disabled, pressed, busy }: {
   label: string; Icon: LucideIcon; onClick: () => void; disabled?: boolean; pressed?: boolean; busy?: boolean;
@@ -172,7 +174,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
 
 export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
-  onSshGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections }: ExplorerProps) {
+  onSshGroupOpen, onDatabaseGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<{ id: string; term: string; page: number } | null>(null);
@@ -724,6 +726,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           </button>
           <button type="button" className="secondary small" disabled={selectedSsh.length < 2}
             onClick={() => onSshGroupOpen(selectedSsh)}>SSH 그룹 접속</button>
+          <button type="button" className="secondary small" disabled={selectedDb.length < 2}
+            onClick={() => onDatabaseGroupOpen(selectedDb.map(({ engine, id }) => ({ engine, id })))}>DB 그룹 접속</button>
           <button type="button" className="secondary small" disabled={!selectedDb.length || !layout?.folders.length}
             onClick={() => setFolderAction({ kind: "place_many", connections: selectedDb })}>DB 폴더 이동</button>
           <button type="button" className="secondary small" disabled={!selectedDb.length}
@@ -789,10 +793,13 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           {groups.loading && !visibleGroupCount && <p className="sidebar-empty" role="status">그룹을 불러오는 중…</p>}
           {groupedEntries.map(({ group, entries, visible }) => {
             const sshIds = group.members.filter(target => target.kind === "ssh").map(target => target.profile_id);
+            const dbTargets = group.members.flatMap(target => databaseEngineNames.has(target.kind)
+              ? [{ engine: target.kind as DatabaseConnectionRef["engine"], id: target.profile_id }] : []);
             return <div key={group.id} className="explorer-virtual-group" hidden={!visible}>
               <ExplorerGroup id={`workspace-group-${group.id}`} name={group.name} Icon={Tags} count={entries.length}
                 unit="항목" filtering={filtering} defaultExpanded={false} showEmpty actions={<>
                   {sshIds.length >= 2 && <ExplorerButton Icon={Plug} label={`${group.name} SSH 그룹 접속`} onClick={() => onSshGroupOpen(sshIds)} />}
+                  {dbTargets.length >= 2 && <ExplorerButton Icon={Database} label={`${group.name} DB 그룹 접속`} onClick={() => onDatabaseGroupOpen(dbTargets)} />}
                   <ExplorerButton Icon={Pencil} label={`${group.name} 그룹 이름 변경`} onClick={() => groups.open({ kind: "rename", group })} />
                   <ExplorerButton Icon={Trash2} label={`${group.name} 그룹 삭제`} onClick={() => groups.open({ kind: "delete", group })} />
                 </>}>

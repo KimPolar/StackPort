@@ -13,7 +13,7 @@ import { RedisPersistenceDialog } from "./RedisPersistenceDialog";
 import { RedisBackupFileDialog } from "./RedisBackupFileDialog";
 import { RedisRdbDownloadDialog } from "./RedisRdbDownloadDialog";
 import { RedisPubSubDialog } from "./RedisPubSubDialog";
-import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import { RedisConsoleDialog, type RedisConsoleEntry } from "./RedisConsoleDialog";
 import { useNativeRead } from "./usePostgresRead";
 import "./redisWorkspace.css";
@@ -36,9 +36,10 @@ function hasJsonFilter(support: JsonSupport | undefined) {
   return support === "read_write" || support === "read_only";
 }
 
-export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource }: {
+export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource, initialLogin = false }: {
   profile: RedisProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
+  initialLogin?: boolean;
 }) {
   const settings = profile.settings;
   const [session, setSession] = useState<Session | null>(null);
@@ -83,6 +84,7 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
   const source = useMemo<CatalogSource | null>(() => session && ({ id: session.id, engine: "redis", profileId: profile.id,
     revision: profile.revision, database: settings.database }), [session, profile.id, profile.revision, settings.database]);
   useCatalogSource(source, publishCatalogSource);
+  useInitialDatabaseLogin(initialLogin, Boolean(session), openLogin);
   const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "redis"
     ? catalogObjectRequest.object.item : null;
 
@@ -114,6 +116,10 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
     setKeySelection([]); setSelectingKeys(false);
     setCursors(["0"]); setSelected(null); setPositions([null]);
     setRevision(value => value + 1);
+  }
+
+  function openLogin() {
+    setError(""); setConfirmation(""); setAllowEdits(false); setAllowPublish(false); setAllowPersistence(false); setConnectOpen(true);
   }
 
   async function connect(event: FormEvent) {
@@ -183,7 +189,7 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
         {!session && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setBackupDialog("inspect")}>
           백업 파일 검사</button>}
         {session ? <button type="button" className="secondary" onClick={() => void disconnect()}>Redis 연결 끊기</button> :
-          <button type="button" className="primary" onClick={() => { setError(""); setConfirmation(""); setAllowEdits(false); setAllowPublish(false); setAllowPersistence(false); setConnectOpen(true); }}>
+          <button type="button" className="primary" onClick={openLogin}>
             <Plug size={15} aria-hidden /> Redis 연결</button>}
       </div>
     </div>

@@ -4,7 +4,7 @@ import { Database, Download, Plug, RefreshCw, ShieldCheck, Upload } from "lucide
 import { Dialog } from "./Dialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
-import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import { mongoCollectionLabel, useCatalogSource, type CatalogObjectRequest, type CatalogSource,
   type MongoCatalogCollection as Collection, type PublishCatalogSource } from "./catalogPalette";
 import { MongoSchemaAnalysis } from "./MongoSchemaAnalysis";
@@ -31,9 +31,10 @@ type Index = { name: string; keys: string; unique: boolean; ttl_seconds: number 
 const defaultQuery: MongoDocumentQuery = { filter: "", projection: "", sort_field: "_id", descending: false, page: 0 };
 const displayNumber = new Intl.NumberFormat("ko-KR");
 
-export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource,
+export function MongoWorkspace({ profile, onBusy, initialLogin = false, displayPath, catalogObjectRequest, publishCatalogSource,
   favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MongoProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
+  initialLogin?: boolean;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
   favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
@@ -64,6 +65,7 @@ export function MongoWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
     if (favoriteRequest) onFavoriteHandled(favoriteRequest);
   }
   const openFavoriteLogin = useEffectEvent(openLogin);
+  useInitialDatabaseLogin(initialLogin, Boolean(session), openLogin);
   useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
 
   useEffect(() => {

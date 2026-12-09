@@ -12,7 +12,9 @@ import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
 import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
-import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab } from "./DatabaseConnectionTabs";
+import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane";
 import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
@@ -43,7 +45,7 @@ import {
 import { ResultExportDialog, type ExportReport, type ExportSource } from "./ResultExportDialog";
 import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
 import type { WorkspaceCommand } from "./CommandPalette";
-import type { CatalogObject, CatalogObjectRequest, CatalogSource, RelationalEngine } from "./catalogPalette";
+import type { CatalogObject, CatalogObjectRequest, CatalogSource, PublishCatalogSource } from "./catalogPalette";
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
@@ -61,17 +63,13 @@ import type { ResultComparisonSource } from "./SqlResultComparison";
 import { SqlQueryMetrics } from "./SqlQueryMetrics";
 import { resultPageBytes, type QueryPage, type Cell } from "./sqlResults";
 import { NetworkWorkspace } from "./NetworkWorkspace";
-import { PostgresWorkspace, type PostgresProfile, type PostgresProfileAction, type PostgresConnection } from "./PostgresWorkspace";
+import type { PostgresProfile, PostgresProfileAction, PostgresConnection } from "./PostgresWorkspace";
 import { RedisProfileDialog, type RedisProfile, type RedisProfileAction } from "./RedisProfileDialog";
-import { RedisWorkspace } from "./RedisWorkspace";
 import { MongoProfileDialog, mongoAddress, type MongoProfile, type MongoProfileAction } from "./MongoProfileDialog";
-import { MongoWorkspace } from "./MongoWorkspace";
 import { SqlServerProfileDialog, type SqlServerProfile, type SqlServerProfileAction } from "./SqlServerProfileDialog";
-import { RelationalWorkspace } from "./RelationalWorkspace";
-import { OracleProfileDialog, ORACLE_TCP_NOTE, type OracleProfile, type OracleProfileAction } from "./OracleProfileDialog";
+import { OracleProfileDialog, type OracleProfile, type OracleProfileAction } from "./OracleProfileDialog";
 import { SnowflakeProfileDialog, type SnowflakeProfile, type SnowflakeProfileAction } from "./SnowflakeProfileDialog";
 import { MysqlProfileDialog, type MysqlProfile, type MysqlProfileAction } from "./MysqlProfileDialog";
-import { MysqlWorkspace } from "./MysqlWorkspace";
 import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
 import { SftpWorkspace } from "./SftpWorkspace";
@@ -163,6 +161,14 @@ const emptySqlQueryView: SqlQueryView = { result: null, plan: null, batch: null,
 const maxResultPins = 8;
 const maxPinnedResultBytes = 8 * 1024 * 1024;
 
+function updateNetworkSlot<T>(slots: Record<string, T>, id: string, value: T | null) {
+  if ((slots[id] ?? null) === value) return slots;
+  if (value !== null) return { ...slots, [id]: value };
+  const next = { ...slots };
+  delete next[id];
+  return next;
+}
+
 function App() {
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
@@ -193,10 +199,10 @@ function App() {
   const [terminalTabCount, setTerminalTabCount] = useState(0);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
-  const [postgresConnection, setPostgresConnection] = useState<PostgresConnection | null>(null);
-  const [catalogSource, setCatalogSource] = useState<CatalogSource | null>(null);
+  const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
+  const [catalogSources, setCatalogSources] = useState<Record<string, CatalogSource>>({});
   const [catalogObjectRequest, setCatalogObjectRequest] = useState<CatalogObjectRequest | null>(null);
-  const [postgresActivity, setPostgresActivity] = useState<QueryActivity>(null);
+  const [postgresActivities, setPostgresActivities] = useState<Record<string, Exclude<QueryActivity, null>>>({});
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [workspaceCopyOpen, setWorkspaceCopyOpen] = useState(false);
   const [loadedPages, setLoadedPages] = useState<ReadonlySet<WorkspacePage>>(() => new Set(["workspace"]));
@@ -248,8 +254,11 @@ function App() {
   }, [finishQueryPresetObject]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
+  const [databaseGroup, setDatabaseGroup] = useState<DatabaseConnectionRef[] | null>(null);
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
   const postgresId = networkProfile?.engine === "postgres" ? networkProfile.id : "";
+  const postgresConnection = postgresConnections[postgresId] ?? null;
+  const postgresActivity = postgresActivities[postgresId] ?? null;
   const [postgresAction, setPostgresAction] = useState<PostgresProfileAction | null>(null);
   const postgresProfile = postgresProfiles.find(item => item.id === postgresId && item.project_id === projectId);
   const [redisProfiles, setRedisProfiles] = useState<RedisProfile[]>([]);
@@ -280,7 +289,7 @@ function App() {
   const snowflakeProfile = snowflakeProfiles.find(item => item.id === snowflakeId && item.project_id === projectId);
   const postgresCatalogSource = useMemo<CatalogSource | null>(() => postgresConnection && { ...postgresConnection, engine: "postgres" }, [postgresConnection]);
   const catalogProfile = postgresProfile ?? mysqlProfile ?? sqlServerProfile ?? oracleProfile ?? snowflakeProfile ?? mongoProfile ?? redisProfile;
-  const activeCatalog = postgresProfile ? postgresCatalogSource : catalogSource;
+  const activeCatalog = postgresProfile ? postgresCatalogSource : catalogSources[networkProfile?.id ?? ""];
   const availableCatalog = activeCatalog && catalogProfile?.id === activeCatalog.profileId && catalogProfile.revision === activeCatalog.revision
     ? { source: activeCatalog, name: catalogProfile.settings.name, environment: catalogProfile.settings.environment, open: openCatalogObject }
     : undefined;
@@ -398,6 +407,8 @@ function App() {
   const sftpExitGuard = useRef<(() => void) | null>(null);
   const gridEditExitGuard = useRef<GridEditExitGuard | null>(null);
   const localFileBusy = useRef(false);
+  const networkBusy = useRef(new Set<string>());
+  const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
   const startupProfile = useRef<{ projectId: string; profileId: string } | null>(null);
   const updateTerminalCount = useCallback((count: number) => {
     terminalCount.current = count;
@@ -417,12 +428,46 @@ function App() {
   const consumeRdpTarget = useCallback(() => { setRdpTarget(null); }, []);
   const setSftpExitGuard = useCallback((guard: (() => void) | null) => { sftpExitGuard.current = guard; }, []);
   const setGridEditExitGuard = useCallback((guard: GridEditExitGuard | null) => { gridEditExitGuard.current = guard; }, []);
+  const setNetworkBusy = useCallback((id: string, busy: boolean) => {
+    if (busy) networkBusy.current.add(id);
+    else networkBusy.current.delete(id);
+  }, []);
+  const setNetworkEditGuard = useCallback((id: string, guard: GridEditExitGuard | null) => {
+    if (guard) networkEditGuards.current.set(id, guard);
+    else networkEditGuards.current.delete(id);
+  }, []);
+  const setNetworkCatalog = useCallback((id: string, update: Parameters<PublishCatalogSource>[0]) => {
+    setCatalogSources(current => updateNetworkSlot(current, id, typeof update === "function" ? update(current[id] ?? null) : update));
+  }, []);
+  const setNetworkPostgres = useCallback((id: string, connection: PostgresConnection | null) => {
+    setPostgresConnections(current => updateNetworkSlot(current, id, connection));
+  }, []);
+  const setNetworkActivity = useCallback((id: string, activity: QueryActivity) => {
+    setPostgresActivities(current => updateNetworkSlot(current, id, activity));
+  }, []);
   // Drafts stay in memory: SQL can contain sensitive literals, so the editor
   // must not silently write them to browser storage or workspace metadata.
   const drafts = useRef(sqlTabSets);
   drafts.current = sqlTabSets;
   const project = projects.find(item => item.id === projectId);
   const profile = profiles.find(item => item.id === profileId && item.project_id === projectId);
+  const networkDatabases = useMemo(() => new Map<string, NetworkDatabase>([
+    ...postgresProfiles.map(profile => ({ engine: "postgres" as const, profile })),
+    ...mysqlProfiles.map(profile => ({ engine: "mysql" as const, profile })),
+    ...redisProfiles.map(profile => ({ engine: "redis" as const, profile })),
+    ...mongoProfiles.map(profile => ({ engine: "mongo" as const, profile })),
+    ...sqlServerProfiles.map(profile => ({ engine: "sqlServer" as const, profile })),
+    ...oracleProfiles.map(profile => ({ engine: "oracle" as const, profile })),
+    ...snowflakeProfiles.map(profile => ({ engine: "snowflake" as const, profile })),
+  ].filter(item => item.profile.project_id === projectId).map(item => [item.profile.id, item])),
+  [projectId, postgresProfiles, mysqlProfiles, redisProfiles, mongoProfiles, sqlServerProfiles, oracleProfiles, snowflakeProfiles]);
+  const activeNetwork = networkProfile ? networkDatabases.get(networkProfile.id) : undefined;
+  const activeDatabase: DatabaseConnectionRef | undefined = activeNetwork ? { engine: folderEngines[activeNetwork.engine], id: activeNetwork.profile.id } :
+    profile ? { engine: "sqlite", id: profile.id } : undefined;
+  const tabTargets = databaseGroup && activeDatabase && !databaseGroup.some(item => item.id === activeDatabase.id)
+    ? [...databaseGroup, activeDatabase] : databaseGroup;
+  const connectionTabs = tabTargets?.flatMap(tab => databaseTab(tab) ?? []) ?? [];
+  const networkTabs = (tabTargets ?? (activeDatabase ? [activeDatabase] : [])).flatMap(tab => lookupNetworkDatabase(tab) ?? []);
   useEffect(() => {
     if (!desktop) return;
     let timer: number | undefined;
@@ -597,7 +642,7 @@ function App() {
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
-    setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null); setNetworkObjectRequest(null);
+    setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null); setNetworkObjectRequest(null); setDatabaseGroup(null);
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
@@ -644,7 +689,7 @@ function App() {
 
   useEffect(() => {
     function warnBeforeClose(event: BeforeUnloadEvent) {
-      if (!closeApproved.current && (localFileBusy.current || gridEditExitGuard.current || sftpExitGuard.current || terminalCount.current > 0 || rdpCount.current > 0 || tunnelCount.current > 0 || hasDirtySqlTabs(drafts.current))) {
+      if (!closeApproved.current && (localFileBusy.current || networkBusy.current.size || gridEditExitGuard.current || networkEditGuards.current.size || sftpExitGuard.current || terminalCount.current > 0 || rdpCount.current > 0 || tunnelCount.current > 0 || hasDirtySqlTabs(drafts.current))) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -654,7 +699,7 @@ function App() {
   }, []);
 
   const finishAppClose = useCallback(() => {
-    if (closeApproved.current || closePending.current || localFileBusy.current) return;
+    if (closeApproved.current || closePending.current || localFileBusy.current || networkBusy.current.size) return;
     closePending.current = true;
     setExitClosing(true);
     setExitError("");
@@ -673,9 +718,10 @@ function App() {
   }, [flushResume]);
 
   const requestAppClose: () => void = useCallback(() => {
-    if (closeApproved.current || closePending.current || localFileBusy.current || exitPromptOpen.current) return;
-    if (gridEditExitGuard.current) {
-      gridEditExitGuard.current(requestAppClose);
+    if (closeApproved.current || closePending.current || localFileBusy.current || networkBusy.current.size || exitPromptOpen.current) return;
+    const guard = gridEditExitGuard.current ?? networkEditGuards.current.values().next().value;
+    if (guard) {
+      guard(requestAppClose);
       return;
     }
     if (sftpExitGuard.current) {
@@ -829,9 +875,7 @@ function App() {
 
   function requestNewSqlTabFocus(target: SqlTarget) {
     const group = sqlTabSets[target.profileId] ?? initialSqlTabs(target);
-    sqlFocusRequest.current = target.profileId === profileId ? "sql-editor"
-      : target.profileId === postgresId ? "postgres-sql-editor"
-      : sqlDocumentEditorId(sqlTabId(target.profileId, group.nextNumber));
+    sqlFocusRequest.current = target.profileId === profileId ? "sql-editor" : sqlDocumentEditorId(sqlTabId(target.profileId, group.nextNumber));
   }
 
   function sqlEditorState(target: SqlTarget, language: SqlHistoryLanguage): SqlEditorState {
@@ -892,6 +936,7 @@ function App() {
   }
 
   function removeSqlConnections(ids: Set<string>) {
+    removeDatabaseGroupMembers(ids);
     if (ids.has(profileId)) {
       resetActiveQuery();
       setParameterRequest(null);
@@ -1016,7 +1061,7 @@ function App() {
 
   function openSqlTemplates(initialTemplateId?: string) {
     if (networkSqlTarget && networkSqlEditor) {
-      const editor = document.getElementById(postgresProfile ? "postgres-sql-editor" : sqlDocumentEditorId(networkSqlEditor.tabs.activeId));
+      const editor = document.getElementById(sqlDocumentEditorId(networkSqlEditor.tabs.activeId));
       if (editor instanceof HTMLTextAreaElement && editor.getClientRects().length) {
         showSqlTemplates(editor, networkSqlTarget, networkSqlLanguage, "", initialTemplateId);
         return;
@@ -1379,6 +1424,7 @@ function App() {
     setNetworkObjectRequest(null);
     setNetworkProfile(null);
     setProfileId(id);
+    if (id) addDatabaseGroupMember({ engine: "sqlite", id });
     showTool("workspace");
   }
 
@@ -1389,8 +1435,63 @@ function App() {
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
     setNetworkProfile({ engine, id });
+    addDatabaseGroupMember({ engine: folderEngines[engine], id });
     setHistoryOpen(false);
     showTool("workspace");
+  }
+
+  function lookupNetworkDatabase(target: DatabaseConnectionRef) {
+    const saved = networkDatabases.get(target.id);
+    return saved && folderEngines[saved.engine] === target.engine ? saved : undefined;
+  }
+
+  function databaseTab(target: DatabaseConnectionRef): DatabaseConnectionTab | undefined {
+    const name = target.engine === "sqlite" ? profiles.find(item => item.id === target.id && item.project_id === projectId)?.name
+      : lookupNetworkDatabase(target)?.profile.settings.name;
+    return name === undefined ? undefined : { ...target, name };
+  }
+
+  function addDatabaseGroupMember(target: DatabaseConnectionRef) {
+    setDatabaseGroup(current => current && !current.some(item => item.id === target.id) ? [...current, target] : current);
+  }
+
+  function removeDatabaseGroupMembers(ids: Set<string>) {
+    setDatabaseGroup(current => {
+      const remaining = current?.filter(tab => !ids.has(tab.id));
+      return remaining?.length ? remaining : null;
+    });
+  }
+
+  function openDatabaseTab(target: DatabaseConnectionRef) {
+    if (target.engine === "sqlite") selectSqliteProfile(target.id);
+    else {
+      const saved = lookupNetworkDatabase(target);
+      if (saved) selectNetworkProfile(saved.engine, target.id);
+    }
+  }
+
+  function openDatabaseGroup(targets: DatabaseConnectionRef[]) {
+    const available = targets.filter(target => databaseTab(target));
+    if (available.length < 2) return;
+    setDatabaseGroup(current => Array.from(new Map([...(current ?? []), ...(activeDatabase ? [activeDatabase] : []), ...available]
+      .map(tab => [tab.id, tab])).values()));
+    openDatabaseTab(available[0]);
+  }
+
+  function closeDatabaseTab(target: DatabaseConnectionRef) {
+    if (networkBusy.current.has(target.id)) return;
+    function close() {
+      const remaining = connectionTabs.filter(tab => tab.id !== target.id);
+      removeDatabaseGroupMembers(new Set([target.id]));
+      if (activeDatabase?.id !== target.id) return;
+      const index = connectionTabs.findIndex(tab => tab.id === target.id);
+      const next = remaining[index] ?? remaining.at(-1);
+      if (next) openDatabaseTab(next);
+      else selectSqliteProfile("");
+    }
+    const guard = target.engine === "sqlite" && activeDatabase?.id === target.id ? gridEditExitGuard.current : networkEditGuards.current.get(target.id);
+    if (guard) guard(close);
+    else close();
   }
 
   const selectPostgresProfile = (id: string) => selectNetworkProfile("postgres", id);
@@ -1439,12 +1540,6 @@ function App() {
     }
   }
 
-  function relationalFavoriteProps(profileId: string, engine: RelationalEngine) {
-    const request = networkObjectRequest;
-    return { favorites, favoriteScope, onFavoriteHandled: finishNetworkObject,
-      favoriteRequest: request?.kind === "native_relational_object" && request.engine === engine && request.profile_id === profileId ? request : null };
-  }
-
   function openCatalogObject(object: CatalogObject) {
     if (!availableCatalog) return;
     if (object.engine === "postgres") {
@@ -1476,7 +1571,10 @@ function App() {
     setRedisProfiles(current => [...current.filter(item => item.id !== previous), ...(saved ? [saved] : [])]
       .sort((left, right) => left.settings.name.localeCompare(right.settings.name)));
     if (redisAction.kind === "create" && saved) selectRedisProfile(saved.id);
-    if (!saved && previous === redisId) setNetworkProfile(null);
+    if (!saved && previous) {
+      removeDatabaseGroupMembers(new Set([previous]));
+      if (previous === redisId) setNetworkProfile(null);
+    }
     setRedisAction(null);
   }
 
@@ -1498,7 +1596,10 @@ function App() {
     const previous = "profile" in mongoAction ? mongoAction.profile.id : null;
     setMongoProfiles(current => [...current.filter(item => item.id !== previous), ...(saved ? [saved] : [])]);
     if (mongoAction.kind === "create" && saved) selectMongoProfile(saved.id);
-    if (!saved && previous === mongoId) setNetworkProfile(null);
+    if (!saved && previous) {
+      removeDatabaseGroupMembers(new Set([previous]));
+      if (previous === mongoId) setNetworkProfile(null);
+    }
     setMongoAction(null);
   }
 
@@ -1952,48 +2053,26 @@ function App() {
       <code>{restoreReport.sha256}</code>
       {restoreReport.audit_warning && <strong className="audit-warning">{restoreReport.audit_warning}</strong>}
     </div>}
-    {redisProfile && <div hidden={historyOpen}>
-      <RedisWorkspace key={`${redisProfile.id}:${redisProfile.revision}`} profile={redisProfile} displayPath={displayPath}
-        catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-        onBusy={busy => { localFileBusy.current = busy; }} />
-    </div>}
-    {mysqlProfile && networkSqlEditor && <div hidden={historyOpen}>
-      <MysqlWorkspace key={`${mysqlProfile.id}:${mysqlProfile.revision}`} profile={mysqlProfile} editor={networkSqlEditor}
-        catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-        favoriteRequest={networkObjectRequest?.kind === "mysql_object" && networkObjectRequest.profile_id === mysqlProfile.id ? networkObjectRequest : null}
-        onFavoriteHandled={finishNetworkObject} favoriteScope={favoriteScope} favorites={favorites}
-        onOpenTunnels={openTunnels} displayPath={displayPath} onFileBusy={busy => { localFileBusy.current = busy; }} />
-    </div>}
-    {mongoProfile && <div hidden={historyOpen}><MongoWorkspace key={`${mongoProfile.id}:${mongoProfile.revision}`} profile={mongoProfile} displayPath={displayPath}
-      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-      favoriteRequest={networkObjectRequest?.kind === "mongodb_object" && networkObjectRequest.profile_id === mongoProfile.id ? networkObjectRequest : null}
-      onFavoriteHandled={finishNetworkObject} favoriteScope={favoriteScope} favorites={favorites}
-      onBusy={busy => { localFileBusy.current = busy; }} /></div>}
-    {sqlServerProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${sqlServerProfile.id}:${sqlServerProfile.revision}`} editor={networkSqlEditor}
-      engine="SQL Server" prefix="sql_server" profile={sqlServerProfile} database={sqlServerProfile.settings.database}
-      {...relationalFavoriteProps(sqlServerProfile.id, "sql_server")}
-      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-      onFileBusy={busy => { localFileBusy.current = busy; }}
-      passwordless={sqlServerProfile.settings.authentication === "windows"} onBackupPlan={() => setSqlServerBackupPlan(sqlServerProfile)} /></div>}
-    {oracleProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${oracleProfile.id}:${oracleProfile.revision}`} editor={networkSqlEditor}
-      engine="Oracle Database" prefix="oracle" profile={oracleProfile} database={oracleProfile.settings.service} passwordLimit={256}
-      {...relationalFavoriteProps(oracleProfile.id, "oracle")}
-      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-      transportNote={oracleProfile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined}
-      onBackupPlan={() => setOracleBackupPlan(oracleProfile)} /></div>}
-    {snowflakeProfile && networkSqlEditor && <div hidden={historyOpen}><RelationalWorkspace key={`${snowflakeProfile.id}:${snowflakeProfile.revision}`} editor={networkSqlEditor}
-      engine="Snowflake" prefix="snowflake" profile={snowflakeProfile} database={snowflakeProfile.settings.database}
-      {...relationalFavoriteProps(snowflakeProfile.id, "snowflake")}
-      catalogObjectRequest={catalogObjectRequest} publishCatalogSource={setCatalogSource}
-      tokenLabel={snowflakeProfile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} /></div>}
-    {postgresProfile && networkSqlEditor && <div hidden={historyOpen}>
-      <PostgresWorkspace key={`${postgresProfile.id}:${postgresProfile.revision}`} profile={postgresProfile} onEditExitGuard={setGridEditExitGuard}
-        visible={!historyOpen && toolVisible("workspace")}
-        onOpenTunnels={openTunnels} onConnectionChange={setPostgresConnection} onQueryActivity={setPostgresActivity}
-        objectRequest={postgresObjectRequest?.profile_id === postgresProfile.id ? postgresObjectRequest : null}
-        onObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}
-        onFileBusy={busy => { localFileBusy.current = busy; }} editor={networkSqlEditor} />
-    </div>}
+    {!historyOpen && connectionTabs.length > 0 && <DatabaseConnectionTabs tabs={connectionTabs} activeId={activeDatabase?.id ?? ""}
+      onOpen={openDatabaseTab} onClose={closeDatabaseTab} />}
+    {networkTabs.map(target => {
+      const id = target.profile.id;
+      const selected = activeNetwork?.profile.id === id;
+      const visible = selected && !historyOpen && toolVisible("workspace");
+      const language: SqlHistoryLanguage = target.engine === "sqlServer" ? "tsql" :
+        target.engine === "mongo" || target.engine === "redis" ? "sqlite" : target.engine;
+      const editor = sqlEditorState({ profileId: id, projectId, projectName: project?.name ?? "", profileName: target.profile.settings.name }, language);
+      return <div key={`${id}:${target.profile.revision}`} id={databasePanelId(id)} hidden={!selected || historyOpen}
+        role={databaseGroup ? "tabpanel" : undefined} aria-label={target.profile.settings.name}>
+        <DatabaseNetworkPane target={target} editor={editor} visible={visible} initialLogin={visible && Boolean(databaseGroup)}
+          displayPath={displayPath} onOpenTunnels={openTunnels} onSqlServerBackup={setSqlServerBackupPlan} onOracleBackup={setOracleBackupPlan}
+          catalogObjectRequest={catalogObjectRequest} objectRequest={networkObjectRequest} postgresObjectRequest={postgresObjectRequest}
+          onObjectHandled={finishNetworkObject} onPostgresObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}
+          setBusy={setNetworkBusy} setCatalog={setNetworkCatalog} setPostgres={setNetworkPostgres} setActivity={setNetworkActivity} setEditGuard={setNetworkEditGuard} />
+      </div>;
+    })}
+    {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>
+      <div key={tab.id} id={databasePanelId(tab.id)} role="tabpanel" aria-label={tab.name} hidden />)}
     {historyOpen ? <AuditPanel key={auditPosition.request} location={auditPosition.location} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
@@ -2001,7 +2080,8 @@ function App() {
     }} /> : !desktop ? <EmptyState title="데스크톱 앱에서 시작하세요" text="브라우저에서 로컬 파일에 직접 연결할 수 없습니다. 브라우저용 게이트웨이는 아직 제공되지 않습니다." /> :
     !project ? <EmptyState title="첫 프로젝트를 만드세요" text="데이터베이스와 SSH 연결을 프로젝트별로 관리할 수 있습니다." action="프로젝트 만들기" onAction={() => openModal("project")} /> :
     !sqliteWorkspace ? null :
-    !profile ? <EmptyState title="데이터베이스를 연결하세요" text="저장된 연결을 탐색기에서 열 수 있습니다." action="데이터베이스 연결 추가" onAction={() => setDatabasePicker(true)} /> : <>
+    !profile ? <EmptyState title="데이터베이스를 연결하세요" text="저장된 연결을 탐색기에서 열 수 있습니다." action="데이터베이스 연결 추가" onAction={() => setDatabasePicker(true)} /> :
+    <div id={databasePanelId(profile.id)} className="sqlite-database-pane" role={databaseGroup ? "tabpanel" : undefined} aria-label={profile.name}>
       <div className="content-header"><div className="database-target"><h1><Database size={21} aria-hidden /><span title={profile.name}>{profile.name}</span><span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span></h1><p className="path"><HardDrive size={13} aria-hidden /><span title={displayPath(profile.path)}>{displayPath(profile.path)}</span></p></div>
         <div className="header-actions"><span className="readonly"><ShieldCheck size={15} /> SQL 조회 전용</span>
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDiagramProfile(profile.id)}><Workflow size={14} aria-hidden /> 관계도</button>
@@ -2267,7 +2347,7 @@ function App() {
         <GridColumnLayoutDialog title={tableLayoutTarget.object} columns={result.columns} layout={sqliteGrid.layout}
           onProfiles={profiles => sqliteGrid.apply({ ...sqliteGrid.layout, profiles })}
           onClose={closeSqliteLayout} onApply={next => { sqliteGrid.apply(next); closeSqliteLayout(); }} />}
-    </>}
+    </div>}
     {!profile && error && <div className="error-banner" role="alert">{error}</div>}
   </div>;
 
@@ -2343,6 +2423,7 @@ function App() {
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
           onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })} onSshGroupOpen={openSshGroup}
+          onDatabaseGroupOpen={openDatabaseGroup}
           onBackupBatch={connections => showHistory(undefined, { kind: "selection", projectId, connections })}
           localSqlImpact={id => ({ tabs: sqlTabSets[id]?.tabs.length ?? 0, history: sqlHistory.filter(entry => entry.profileId === id).length })}
           onDeletedConnections={applyDeletedConnections}

@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormE
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
-import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
+import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
   type RelationalCatalogObject as ServerObject, type RelationalEngine } from "./catalogPalette";
 import { Dialog } from "./Dialog";
@@ -41,9 +41,10 @@ type Profile = { id: string; project_id: string; revision: number; settings: { n
 type Favorites = { favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites };
 
-export function RelationalWorkspace({ profile, editor, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,
+export function RelationalWorkspace({ profile, editor, initialLogin = false, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,
   catalogObjectRequest, publishCatalogSource, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: Adapter & Favorites & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
+  initialLogin?: boolean;
   onBackupPlan?: () => void;
   onFileBusy?: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null;
@@ -93,6 +94,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
     setError(""); setConfirmation(""); setLogin(true);
   }
   const openFavoriteLogin = useEffectEvent(openLogin);
+  useInitialDatabaseLogin(initialLogin, Boolean(session), openLogin);
   useEffect(() => { if (favoriteRequest && !session) openFavoriteLogin(); }, [favoriteRequest, session]);
 
   async function connect(event: FormEvent) {
