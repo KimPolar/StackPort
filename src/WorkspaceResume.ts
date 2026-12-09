@@ -1,9 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type SplitDirection, type ToolPane, type WorkspaceLayout } from "./WorkspaceLayout";
+import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import type { DatabaseTabRef } from "./DatabaseConnectionTabs";
 
 type SavedLayout = ToolPane | { kind: "split"; direction: SplitDirection; size: number; first: SavedLayout; second: SavedLayout };
-export type ResumeState = { project_id: string | null; profile_id: string | null; explorer_open: boolean; layout: SavedLayout };
+export type ResumeDatabaseSelection = { active: DatabaseConnectionRef | null; tabs: DatabaseTabRef[] };
+export type ResumeState = {
+  project_id: string | null; profile_id: string | null; explorer_open: boolean; layout: SavedLayout;
+  database_selection: ResumeDatabaseSelection | null;
+};
 export type ResumeRecord = { revision: number; state: ResumeState | null; recovered: boolean };
 type ResumeWrite = { status: "saved" | "conflict"; revision: number };
 type ResumeNotice = { message: string; retry: boolean };

@@ -1,6 +1,8 @@
 use rusqlite::Connection;
 use stackport_core::{
-    ResumeDirection, ResumeLayout, ResumeTool, Store, WorkspaceResume, WorkspaceResumeWrite,
+    DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
+    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeTool, Store, WorkspaceResume,
+    WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -11,6 +13,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
     WorkspaceResume {
         project_id: None,
         profile_id: None,
+        database_selection: None,
         explorer_open,
         layout: ResumeLayout::Split {
             direction: ResumeDirection::Stack,
@@ -19,6 +22,113 @@ fn state(explorer_open: bool) -> WorkspaceResume {
             second: Box::new(tool(ResumeTool::Terminal)),
         },
     }
+}
+
+#[test]
+fn restores_ordered_tabs_and_active_profile_within_the_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Project").unwrap();
+    let other = store.create_project("Other").unwrap();
+    let create = |project: &str| {
+        store
+            .create_redis_profile(
+                project,
+                RedisSettings {
+                    name: "Redis".into(),
+                    host: "127.0.0.1".into(),
+                    port: 6379,
+                    username: String::new(),
+                    database: 0,
+                    environment: "PROD".into(),
+                    tls: false,
+                    ca_path: None,
+                },
+            )
+            .unwrap()
+    };
+    let redis = create(&project.id);
+    let unrelated = create(&other.id);
+    let file = directory.path().join("local.sqlite");
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch("CREATE TABLE fixture (id INTEGER)")
+        .unwrap();
+    let sqlite = store
+        .create_sqlite_profile(&project.id, "SQLite", file.to_str().unwrap(), "DEV")
+        .unwrap();
+    let tab = |engine, id: &str, pinned| ResumeDatabaseTab {
+        engine,
+        id: id.into(),
+        pinned,
+    };
+    let pinned = tab(Engine::Redis, &redis.id, true);
+    let local = tab(Engine::Sqlite, &sqlite.id, false);
+    let active = ResumeDatabaseRef {
+        engine: Engine::Redis,
+        id: redis.id.clone(),
+    };
+    let mut requested = state(false);
+    requested.project_id = Some(project.id.clone());
+    requested.database_selection = Some(ResumeDatabaseSelection {
+        active: Some(active.clone()),
+        tabs: vec![
+            pinned.clone(),
+            tab(Engine::Postgres, &sqlite.id, true),
+            local.clone(),
+            tab(Engine::Redis, &unrelated.id, false),
+            tab(Engine::Redis, &redis.id, false),
+        ],
+    });
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    store.save_workspace_resume(1, requested).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE workspace_resume SET database_selection='damaged' WHERE slot=0",
+            [],
+        )
+        .unwrap();
+    let restarted = Store::open(&path).unwrap();
+    let recovered = restarted.workspace_resume().unwrap();
+    assert!(recovered.recovered);
+    assert_eq!(recovered.revision, 2);
+    assert_eq!(
+        recovered.state.unwrap().database_selection,
+        Some(ResumeDatabaseSelection {
+            active: Some(active),
+            tabs: vec![pinned, local.clone()],
+        })
+    );
+
+    Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM redis_profiles WHERE id=?1", [&redis.id])
+        .unwrap();
+    assert_eq!(
+        restarted
+            .workspace_resume()
+            .unwrap()
+            .state
+            .unwrap()
+            .database_selection,
+        Some(ResumeDatabaseSelection {
+            active: Some(ResumeDatabaseRef {
+                engine: Engine::Sqlite,
+                id: sqlite.id
+            }),
+            tabs: vec![local],
+        })
+    );
+    store.archive_project(&project.id).unwrap();
+    assert!(restarted
+        .workspace_resume()
+        .unwrap()
+        .state
+        .unwrap()
+        .database_selection
+        .is_none());
 }
 
 #[test]

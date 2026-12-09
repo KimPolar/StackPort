@@ -1,6 +1,7 @@
-use crate::{db_error, Result, Store};
+use crate::{db_error, DatabaseFolderEngine, Result, Store};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     slot INTEGER PRIMARY KEY CHECK(slot IN (0, 1)),
@@ -8,8 +9,22 @@ pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
     explorer_open INTEGER NOT NULL CHECK(explorer_open IN (0, 1)),
-    layout TEXT NOT NULL CHECK(length(layout) <= 4096)
+    layout TEXT NOT NULL CHECK(length(layout) <= 4096),
+    database_selection TEXT
 );";
+
+pub(super) fn migrate_database_selection(db: &Connection) -> Result<()> {
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_resume') WHERE name='database_selection')",
+        [],
+        |row| row.get(0),
+    ).map_err(db_error)?;
+    if !installed {
+        db.execute_batch("ALTER TABLE workspace_resume ADD COLUMN database_selection TEXT;")
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +64,29 @@ pub struct WorkspaceResume {
     pub profile_id: Option<String>,
     pub explorer_open: bool,
     pub layout: ResumeLayout,
+    pub database_selection: Option<ResumeDatabaseSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeDatabaseSelection {
+    pub active: Option<ResumeDatabaseRef>,
+    pub tabs: Vec<ResumeDatabaseTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeDatabaseRef {
+    pub engine: DatabaseFolderEngine,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeDatabaseTab {
+    pub engine: DatabaseFolderEngine,
+    pub id: String,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,6 +109,7 @@ struct StoredResume {
     profile_id: Option<String>,
     explorer_open: bool,
     layout: String,
+    database_selection: Option<String>,
 }
 
 impl StoredResume {
@@ -79,11 +118,18 @@ impl StoredResume {
         if !valid_layout(&layout, 0, &mut Vec::new()) {
             return None;
         }
+        let database_selection = self
+            .database_selection
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .ok()?;
         Some(WorkspaceResume {
             project_id: self.project_id.clone(),
             profile_id: self.profile_id.clone(),
             explorer_open: self.explorer_open,
             layout,
+            database_selection,
         })
     }
 }
@@ -115,7 +161,7 @@ fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>
 
 fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
     db.query_row(
-        "SELECT revision, project_id, profile_id, explorer_open, layout FROM workspace_resume WHERE slot=?1",
+        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection FROM workspace_resume WHERE slot=?1",
         [slot],
         |row| Ok(StoredResume {
             revision: row.get(0)?,
@@ -123,6 +169,7 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
             profile_id: row.get(2)?,
             explorer_open: row.get(3)?,
             layout: row.get(4)?,
+            database_selection: row.get(5)?,
         }),
     )
     .optional()
@@ -143,20 +190,55 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
             state.project_id = None;
         }
     }
-    if let (Some(project), Some(profile)) = (&state.project_id, &state.profile_id) {
-        let belongs: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND project_id=?2)",
-                [profile, project],
-                |row| row.get(0),
-            )
-            .map_err(db_error)?;
-        if belongs {
-            return Ok(());
+    let Some(project) = &state.project_id else {
+        state.profile_id = None;
+        state.database_selection = None;
+        return Ok(());
+    };
+    if let Some(profile) = &state.profile_id {
+        if !contains_profile(db, project, DatabaseFolderEngine::Sqlite, profile)? {
+            state.profile_id = None;
         }
     }
-    state.profile_id = None;
+    if let Some(selection) = &mut state.database_selection {
+        let mut seen = HashSet::new();
+        let mut tabs = Vec::new();
+        for tab in std::mem::take(&mut selection.tabs) {
+            if contains_profile(db, project, tab.engine, &tab.id)? && seen.insert(tab.id.clone()) {
+                tabs.push(tab);
+            }
+        }
+        if let Some(active) = &selection.active {
+            if !contains_profile(db, project, active.engine, &active.id)? {
+                selection.active = None;
+            }
+        }
+        if selection.active.is_none() {
+            selection.active = tabs.first().map(|tab| ResumeDatabaseRef {
+                engine: tab.engine,
+                id: tab.id.clone(),
+            });
+        }
+        selection.tabs = tabs;
+        if selection.active.is_none() {
+            state.database_selection = None;
+        }
+    }
     Ok(())
+}
+
+fn contains_profile(
+    db: &Connection,
+    project: &str,
+    engine: DatabaseFolderEngine,
+    id: &str,
+) -> Result<bool> {
+    let (table, discriminator, kind) = engine.table();
+    db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1 AND project_id=?2 AND {discriminator} IS ?3)"),
+        params![id, project, kind],
+        |row| row.get(0),
+    ).map_err(db_error)
 }
 
 impl Store {
@@ -204,18 +286,24 @@ impl Store {
             .checked_add(1)
             .ok_or("작업 공간 저장 버전 한도를 넘었습니다.")?;
         retain_live_selection(&tx, &mut state)?;
+        let database_selection = state
+            .database_selection
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "데이터베이스 탭을 저장할 수 없습니다.".to_owned())?;
         if current.as_ref().and_then(StoredResume::decode).is_some() {
             tx.execute(
-                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout)
-                 SELECT 1, revision, project_id, profile_id, explorer_open, layout FROM workspace_resume WHERE slot=0",
+                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection)
+                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection FROM workspace_resume WHERE slot=0",
                 [],
             )
             .map_err(db_error)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5)",
-            params![next, state.project_id, state.profile_id, state.explorer_open, layout],
+            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection],
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

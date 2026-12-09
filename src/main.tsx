@@ -91,7 +91,7 @@ import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
   type SplitDirection, type WorkspaceLayout,
 } from "./WorkspaceLayout";
-import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeRecord } from "./WorkspaceResume";
+import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord } from "./WorkspaceResume";
 import {
   applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
   subscribeSystemTheme, systemTheme, type ThemePreference, type WorkspaceDensity,
@@ -137,7 +137,10 @@ type AuditPage = { events: AuditEvent[]; next_cursor: number | null };
 type SshTrustEvent = { sequence: number; id: string; host: string; port: number; action: "accepted" | "replaced"; previous_fingerprint: string | null; fingerprint: string; occurred_at: string };
 type SshTrustPage = { events: SshTrustEvent[]; next_cursor: number | null };
 type Modal = "project" | "profile" | "duplicateProfile" | "rename" | "duplicateProject" | "archiveProject" | "deleteProject" | "deleteProfile" | "backup" | null;
-type NetworkEngine = "postgres" | "mysql" | "redis" | "mongo" | "sqlServer" | "oracle" | "snowflake";
+type NetworkEngine = Exclude<keyof typeof folderEngines, "sqlite">;
+const networkEngines: Record<Exclude<DatabaseConnectionRef["engine"], "sqlite">, NetworkEngine> = {
+  postgres: "postgres", mysql: "mysql", redis: "redis", mongodb: "mongo", sql_server: "sqlServer", oracle: "oracle", snowflake: "snowflake",
+};
 type SshProfileMode = "create" | "duplicate" | "edit" | "delete";
 type SshProfileDraft = NetworkAddress & Partial<Pick<SshProfile, "name" | "environment">>;
 
@@ -259,6 +262,8 @@ function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
   const [databaseGroup, setDatabaseGroup] = useState<DatabaseTabRef[] | null>(null);
+  const [databaseProject, setDatabaseProject] = useState("");
+  const [restoredDatabaseTabs, setRestoredDatabaseTabs] = useState<ReadonlySet<string>>(() => new Set());
   const [recentDatabaseTabs, setRecentDatabaseTabs] = useState<DatabaseConnectionRef[]>([]);
   const [databaseTabNotice, setDatabaseTabNotice] = useState("");
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
@@ -415,7 +420,7 @@ function App() {
   const localFileBusy = useRef(false);
   const networkBusy = useRef(new Set<string>());
   const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
-  const startupProfile = useRef<{ projectId: string; profileId: string } | null>(null);
+  const startupDatabase = useRef<{ projectId: string; profileId: string | null; selection: ResumeDatabaseSelection | null } | null>(null);
   const updateTerminalCount = useCallback((count: number) => {
     terminalCount.current = count;
     setTerminalTabCount(count);
@@ -524,13 +529,15 @@ function App() {
   const sql = sqlDraft?.document.text ?? "";
   const fileTarget = sqlFileAction && (sqlFileAction.mode === "save" ? sqlFileAction.draft : sqlFileAction.target);
   const sqlToRun = sqlSelection ? sql.slice(sqlSelection.start, sqlSelection.end) : sql;
-  const restoringProfile = startupProfile.current?.projectId === projectId ? startupProfile.current.profileId : null;
+  const selectedDatabase: DatabaseConnectionRef | null = networkProfile ? { engine: folderEngines[networkProfile.engine], id: networkProfile.id }
+    : profileId ? { engine: "sqlite", id: profileId } : null;
   const { initialize: initializeResume, flush: flushResume, notice: resumeNotice, retry: retryResume } = useWorkspaceResume(
-    desktop && startupLoaded ? {
+    desktop && startupLoaded && databaseProject === projectId ? {
       project_id: project?.id ?? null,
-      profile_id: profile?.id ?? restoringProfile,
+      profile_id: selectedDatabase?.engine === "sqlite" ? selectedDatabase.id : null,
       explorer_open: explorerOpen,
       layout: saveLayout(layout),
+      database_selection: databaseGroup || networkProfile ? { active: selectedDatabase, tabs: tabTargets ?? [] } : null,
     } : null,
   );
 
@@ -557,14 +564,7 @@ function App() {
         if (live()) accept(items);
       }).catch(e => { if (live()) setError(errorText(e)); });
     };
-    const sqlite = load<Profile>("list_profiles", items => {
-      if (startupProfile.current?.projectId === id) {
-        const restoredProfile = startupProfile.current.profileId;
-        startupProfile.current = null;
-        if (items.some(item => item.id === restoredProfile)) setProfileId(restoredProfile);
-      }
-      setProfiles(items);
-    });
+    const sqlite = load<Profile>("list_profiles", setProfiles);
     const loads = [sqlite, load<PostgresProfile>("list_postgres_profiles", setPostgresProfiles)];
     if (desktop) {
       loads.push(
@@ -589,8 +589,10 @@ function App() {
         const next = projectResult.value;
         const restoredProject = next.find(item => item.id === saved?.project_id);
         const initialProject = restoredProject?.id ?? next[0]?.id ?? "";
-        const initialProfile = restoredProject ? saved?.profile_id ?? null : null;
-        if (initialProfile) startupProfile.current = { projectId: initialProject, profileId: initialProfile };
+        const initialSelection = restoredProject ? saved?.database_selection ?? null : null;
+        const active = initialSelection?.active;
+        const initialProfile = active?.engine === "sqlite" ? active.id : !active && restoredProject ? saved?.profile_id ?? null : null;
+        if (restoredProject) startupDatabase.current = { projectId: initialProject, profileId: initialProfile, selection: initialSelection };
         setProjects(next);
         setProjectId(initialProject);
         if (resume.status === "fulfilled") initializeResume(resume.value, {
@@ -598,6 +600,7 @@ function App() {
           profile_id: initialProfile,
           explorer_open: saved?.explorer_open ?? true,
           layout: saved?.layout ?? toolPane("workspace"),
+          database_selection: initialSelection,
         });
       } else {
         setError(errorText(projectResult.reason));
@@ -640,6 +643,10 @@ function App() {
 
   useEffect(() => {
     let live = true;
+    const saved = startupDatabase.current?.projectId === projectId ? startupDatabase.current : null;
+    startupDatabase.current = null;
+    const active = saved?.selection?.active;
+    const savedTabs = saved?.selection?.tabs ?? [];
     resetActiveQuery();
     objectGeneration.current++;
     favoriteTaskRequest.current++;
@@ -650,14 +657,18 @@ function App() {
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
-    setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null); setNetworkObjectRequest(null); setDatabaseGroup(null);
+    setMongoProfiles([]); setMongoAction(null); setNetworkObjectRequest(null);
+    setNetworkProfile(active && active.engine !== "sqlite" ? { engine: networkEngines[active.engine], id: active.id } : null);
+    setDatabaseGroup(savedTabs.length ? savedTabs : null);
+    setRestoredDatabaseTabs(new Set([...(active ? [active.id] : []), ...savedTabs.map(tab => tab.id)]));
     setRecentDatabaseTabs([]); setDatabaseTabNotice("");
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
     setSshProfileDialog(null); setSshExchange(null);
     setModal(current => current === "duplicateProfile" ? null : current);
-    setProfileId(""); setCatalog(null); setTableQueryResult(null);
+    setProfileId(saved?.profileId ?? ""); setCatalog(null); setTableQueryResult(null);
+    setDatabaseProject(projectId);
     setRestoreReport(null);
     if (projectId) {
       void reloadDatabaseProfiles(projectId, () => live);
@@ -1444,6 +1455,7 @@ function App() {
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
     setNetworkProfile({ engine, id });
+    setRestoredDatabaseTabs(current => current.has(id) ? new Set([...current].filter(tab => tab !== id)) : current);
     addDatabaseGroupMember({ engine: folderEngines[engine], id });
     setHistoryOpen(false);
     showTool("workspace");
@@ -2178,7 +2190,7 @@ function App() {
       const editor = sqlEditorState({ profileId: id, projectId, projectName: project?.name ?? "", profileName: target.profile.settings.name }, language);
       return <div key={`${id}:${target.profile.revision}`} id={databasePanelId(id)} hidden={!selected || historyOpen}
         role={databaseGroup ? "tabpanel" : undefined} aria-label={target.profile.settings.name}>
-        <DatabaseNetworkPane target={target} editor={editor} visible={visible} initialLogin={visible && Boolean(databaseGroup)}
+        <DatabaseNetworkPane target={target} editor={editor} visible={visible} initialLogin={visible && Boolean(databaseGroup) && !restoredDatabaseTabs.has(id)}
           displayPath={displayPath} onOpenTunnels={openTunnels} onSqlServerBackup={setSqlServerBackupPlan} onOracleBackup={setOracleBackupPlan}
           catalogObjectRequest={catalogObjectRequest} objectRequest={networkObjectRequest} postgresObjectRequest={postgresObjectRequest}
           onObjectHandled={finishNetworkObject} onPostgresObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}

@@ -8,6 +8,7 @@ const path = require('node:path');
 const projectName = 'Z 재시작 복원 검증';
 const secondProjectName = 'A 재시작 기본 프로젝트';
 const profileName = '복구 SQLite';
+const remoteProfileName = '복구 Redis';
 const secondProfileName = '다른 프로젝트 SQLite';
 const draft = "SELECT 'SYNTHETIC_RESUME_PRIVATE_DRAFT'";
 const discardedDraft = "SELECT 'SYNTHETIC_DISCARDED_DRAFT'";
@@ -36,6 +37,10 @@ async function writeLayout(page, invoke) {
   await invoke('create_sqlite_profile', {
     projectId: project.id, name: profileName, path: process.env.STACKPORT_TEST_DATABASE, environment: 'DEV',
   });
+  await invoke('create_redis_profile', { projectId: project.id, input: {
+    name: remoteProfileName, host: '127.0.0.1', port: Number(process.env.STACKPORT_RESUME_REDIS_PORT || 1),
+    database: 0, username: '', environment: 'PROD', tls: false, ca_path: null,
+  } });
   await invoke('create_ssh_profile', {
     projectId: project.id,
     input: { name: '복구 SSH 정의', host: 'example.test', port: 22, username: 'stackport', environment: 'PROD' },
@@ -81,6 +86,20 @@ async function writeLayout(page, invoke) {
   await page.getByRole('button', { name: '이 창의 배치 저장', exact: true }).click();
   await waitForSavedLayout(invoke, layout => layout?.size === 55);
 
+  await explorer.getByRole('button', { name: '여러 연결 선택', exact: true }).click();
+  await explorer.getByRole('checkbox', { name: `SQLite ${profileName} 선택`, exact: true }).check();
+  await explorer.getByRole('checkbox', { name: `Redis ${remoteProfileName} 선택`, exact: true }).check();
+  await explorer.getByRole('button', { name: 'DB 그룹 접속', exact: true }).click();
+  const remoteTab = page.getByRole('tab', { name: `Redis ${remoteProfileName}`, exact: true });
+  await remoteTab.press('Shift+F10');
+  const tabManager = page.getByRole('dialog', { name: 'DB 탭 관리', exact: true });
+  await tabManager.getByRole('button', { name: '탭 고정', exact: true }).click();
+  await tabManager.getByRole('button', { name: '닫기', exact: true }).click();
+  await remoteTab.click();
+  const login = page.getByRole('dialog', { name: 'Redis 연결', exact: true });
+  await login.getByText(`${remoteProfileName} · PROD`, { exact: true }).waitFor();
+  await login.getByRole('button', { name: '닫기', exact: true }).click();
+
   await rootSeparator.press('ArrowDown');
   await page.getByRole('button', { name: '탐색기 접기', exact: true }).click();
   const exit = page.getByRole('dialog', { name: '앱 종료', exact: true });
@@ -93,7 +112,10 @@ async function writeLayout(page, invoke) {
   await pending.getByText(`${secondProjectName} · ${secondProfileName}`, { exact: true }).waitFor();
   await exit.getByRole('button', { name: '계속 작업', exact: true }).click();
   await exit.waitFor({ state: 'detached' });
+  assert.equal(await remoteTab.getAttribute('aria-selected'), 'true');
+  await page.getByRole('tab', { name: `SQLite ${profileName}`, exact: true }).click();
   assert.equal(await editor.inputValue(), draft);
+  await remoteTab.click();
 
   toClose();
   await pending.getByRole('button', { name: `${projectName} · ${profileName} · SQL 1 SQL 파일로 저장`, exact: true }).click();
@@ -119,9 +141,27 @@ async function writeLayout(page, invoke) {
 
 async function readLayout(page, invoke) {
   const editor = page.getByRole('textbox', { name: 'SQL 쿼리', exact: true });
-  await page.getByRole('heading', { name: new RegExp(profileName) }).waitFor();
+  const tabs = page.getByRole('tablist', { name: '데이터베이스 연결 탭', exact: true });
+  const remoteTab = tabs.getByRole('tab', { name: `Redis ${remoteProfileName}`, exact: true });
+  await remoteTab.waitFor();
+  await page.getByRole('button', { name: 'Redis 연결', exact: true }).waitFor();
   const record = await invoke('get_workspace_resume');
-  assert.deepEqual(Object.keys(record.state).sort(), ['explorer_open', 'layout', 'profile_id', 'project_id']);
+  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id']);
+  const { active, tabs: savedTabs } = record.state.database_selection;
+  assert.deepEqual(active, { engine: 'redis', id: savedTabs[0].id });
+  assert.deepEqual(savedTabs.map(tab => [tab.engine, tab.pinned]), [['redis', true], ['sqlite', false]]);
+  assert.deepEqual(await tabs.getByRole('tab').evaluateAll(items => items.map(tab => tab.getAttribute('aria-label'))),
+    [`Redis ${remoteProfileName}`, `SQLite ${profileName}`]);
+  assert.equal(await remoteTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await remoteTab.getAttribute('aria-description'), '고정한 탭');
+  const login = page.getByRole('dialog', { name: 'Redis 연결', exact: true });
+  assert.equal(await login.count(), 0);
+  await remoteTab.click();
+  await login.getByText(`${remoteProfileName} · PROD`, { exact: true }).waitFor();
+  assert.equal(await login.getByRole('button', { name: '연결', exact: true }).isDisabled(), true);
+  await login.getByRole('button', { name: '닫기', exact: true }).click();
+  await tabs.getByRole('tab', { name: `SQLite ${profileName}`, exact: true }).click();
+  await page.getByRole('heading', { name: new RegExp(profileName) }).waitFor();
   assert.equal(record.state.layout.direction, 'stack');
   assert.equal(record.state.layout.size, 60);
   assert.equal(record.state.explorer_open, false);
