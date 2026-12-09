@@ -37,7 +37,7 @@ PARTIAL = {
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 연결 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB의 수동 재접속, 저장된 SSH 정의 다시 표시",
-    "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
+    "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-019": "SQLite·PostgreSQL 탭·앱 닫기 시 탭별 초안 확인 및 개별 파일 저장, SFTP 편집기·앱 닫기 시 확인과 로컬 초안 보관",
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
@@ -346,7 +346,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-UI-012", "SP-ST-006", "SP-ST-017"}:
                 evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; src/WorkspaceResume.ts; src/main.tsx"
             elif requirement_id == "SP-UI-013":
-                evidence = "src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; src/DatabaseFolderDialog.tsx; crates/stackport-core/tests/database_folders.rs; src/ConnectionDeleteDialog.tsx; crates/stackport-core/tests/connection_delete.rs; tests/workspace-batch-selection-smoke.cjs; src/BackupBatchView.tsx; tests/backup-batch-smoke.cjs"
+                evidence = "src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; src/DatabaseFolderDialog.tsx; crates/stackport-core/tests/database_folders.rs; src/ConnectionRenameDialog.tsx; crates/stackport-core/tests/connection_rename.rs; src/ConnectionDeleteDialog.tsx; crates/stackport-core/tests/connection_delete.rs; tests/workspace-batch-selection-smoke.cjs; src/BackupBatchView.tsx; tests/backup-batch-smoke.cjs"
             elif requirement_id in {"SP-UI-015", "SP-ST-001"}:
                 evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-016"}:

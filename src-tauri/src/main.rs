@@ -3,6 +3,7 @@
 mod backup_schedule;
 mod database_folders;
 mod connection_delete;
+mod connection_rename;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -3641,6 +3642,8 @@ fn main() {
             resolve_workspace_task_favorite,
             database_folders::list_database_folders,
             connection_delete::preview_connection_delete,
+            connection_rename::list_connection_names,
+            connection_rename::rename_connections,
             connection_delete::delete_reviewed_connections,
             database_folders::create_database_folder,
             database_folders::update_database_folder,

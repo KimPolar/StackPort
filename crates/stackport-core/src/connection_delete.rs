@@ -1,27 +1,13 @@
 use crate::{
-    db_error, workspace_favorites::active_project, DatabaseFolderEngine as Engine, Result, Store,
+    db_error, workspace_favorites::active_project, ConnectionDeleteTarget,
+    DatabaseFolderEngine as Engine, Result, Store,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const STALE: &str = "연결 또는 관련 설정이 변경되었습니다. 삭제 영향을 다시 확인하세요.";
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ConnectionDeleteTarget {
-    Database { engine: Engine, id: String },
-    Ssh { id: String },
-}
-
-impl ConnectionDeleteTarget {
-    fn id(&self) -> &str {
-        match self {
-            Self::Database { id, .. } | Self::Ssh { id } => id,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,41 +192,24 @@ fn inspect_connection<'a>(
     project: &str,
     target: &'a ConnectionDeleteTarget,
 ) -> Result<Snapshot<'a>> {
-    let (table, discriminator, engine_name, reference, revision, environment) = match target {
-        ConnectionDeleteTarget::Ssh { .. } => (
-            "ssh_profiles",
-            "NULL",
-            None,
-            "ssh_id",
-            "revision",
-            "environment",
-        ),
-        ConnectionDeleteTarget::Database { engine, .. } => {
-            let (table, discriminator, engine_name) = engine.table();
-            let (reference, revision, environment) = match engine {
-                Engine::Sqlite => ("sqlite_id", "NULL", "environment"),
-                Engine::Postgres => ("postgres_id", "revision", "environment"),
-                Engine::Mysql => (
-                    "mysql_id",
-                    "revision",
-                    "json_extract(settings_json, '$.environment')",
-                ),
-                Engine::Redis => ("redis_id", "revision", "environment"),
-                _ => (
-                    "native_id",
-                    "revision",
-                    "json_extract(settings_json, '$.environment')",
-                ),
-            };
-            (
-                table,
-                discriminator,
-                engine_name,
-                reference,
-                revision,
-                environment,
-            )
-        }
+    let (table, discriminator, engine_name) = target.table();
+    let (reference, revision, environment) = match target {
+        ConnectionDeleteTarget::Ssh { .. } => ("ssh_id", "revision", "environment"),
+        ConnectionDeleteTarget::Database { engine, .. } => match engine {
+            Engine::Sqlite => ("sqlite_id", "NULL", "environment"),
+            Engine::Postgres => ("postgres_id", "revision", "environment"),
+            Engine::Mysql => (
+                "mysql_id",
+                "revision",
+                "json_extract(settings_json, '$.environment')",
+            ),
+            Engine::Redis => ("redis_id", "revision", "environment"),
+            _ => (
+                "native_id",
+                "revision",
+                "json_extract(settings_json, '$.environment')",
+            ),
+        },
     };
     let id = target.id();
     let (name, environment, revision) = db.query_row(

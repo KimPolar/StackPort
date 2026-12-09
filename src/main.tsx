@@ -12,6 +12,8 @@ import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
 import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
+import type { ConnectionName } from "./ConnectionRenameDialog";
+import type { ConnectionProfileTarget } from "./connectionTarget";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
@@ -263,7 +265,7 @@ function App() {
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
   const [databaseGroup, setDatabaseGroup] = useState<DatabaseTabRef[] | null>(null);
   const [databaseProject, setDatabaseProject] = useState("");
-  const [restoredDatabaseTabs, setRestoredDatabaseTabs] = useState<ReadonlySet<string>>(() => new Set());
+  const [manualDatabaseTabs, setManualDatabaseTabs] = useState<ReadonlySet<string>>(() => new Set());
   const [recentDatabaseTabs, setRecentDatabaseTabs] = useState<DatabaseConnectionRef[]>([]);
   const [databaseTabNotice, setDatabaseTabNotice] = useState("");
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
@@ -660,7 +662,7 @@ function App() {
     setMongoProfiles([]); setMongoAction(null); setNetworkObjectRequest(null);
     setNetworkProfile(active && active.engine !== "sqlite" ? { engine: networkEngines[active.engine], id: active.id } : null);
     setDatabaseGroup(savedTabs.length ? savedTabs : null);
-    setRestoredDatabaseTabs(new Set([...(active ? [active.id] : []), ...savedTabs.map(tab => tab.id)]));
+    setManualDatabaseTabs(new Set([...(active ? [active.id] : []), ...savedTabs.map(tab => tab.id)]));
     setRecentDatabaseTabs([]); setDatabaseTabNotice("");
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
@@ -980,6 +982,27 @@ function App() {
     const sshIds = new Set(targets.filter(target => target.kind === "ssh").map(target => target.id));
     if (sshIds.size) {
       setSshOpenRequest(current => current && "profile" in current && sshIds.has(current.profile.id) ? null : current);
+      void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
+    }
+    void refreshFavorites();
+  }
+
+  function checkRenameBusy(targets: ConnectionProfileTarget[]) {
+    return targets.some(target => target.kind === "database" && target.engine !== "sqlite" &&
+      (networkBusy.current.has(target.id) || networkEditGuards.current.has(target.id)));
+  }
+
+  function applyRenamedConnections(project: string, names: ConnectionName[]) {
+    const databaseNames = new Map(names.flatMap(({ target, name }) => target.kind === "database" ? [[target.id, name] as const] : []));
+    if (databaseNames.size) setSqlTabSets(current => Object.fromEntries(Object.entries(current).map(([id, group]) => {
+      const profileName = databaseNames.get(id);
+      return [id, profileName === undefined ? group : { ...group, tabs: group.tabs.map(tab => ({ ...tab, profileName })) }];
+    })));
+    if (selectedProject.current !== project) return;
+    const networkIds = names.flatMap(({ target }) => target.kind === "database" && target.engine !== "sqlite" ? [target.id] : []);
+    if (networkIds.length) setManualDatabaseTabs(current => new Set([...current, ...networkIds]));
+    if (databaseNames.size) void reloadDatabaseProfiles(project, () => selectedProject.current === project);
+    if (names.some(({ target }) => target.kind === "ssh")) {
       void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
     }
     void refreshFavorites();
@@ -1455,7 +1478,7 @@ function App() {
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
     setNetworkProfile({ engine, id });
-    setRestoredDatabaseTabs(current => current.has(id) ? new Set([...current].filter(tab => tab !== id)) : current);
+    setManualDatabaseTabs(current => current.has(id) ? new Set([...current].filter(tab => tab !== id)) : current);
     addDatabaseGroupMember({ engine: folderEngines[engine], id });
     setHistoryOpen(false);
     showTool("workspace");
@@ -2190,7 +2213,7 @@ function App() {
       const editor = sqlEditorState({ profileId: id, projectId, projectName: project?.name ?? "", profileName: target.profile.settings.name }, language);
       return <div key={`${id}:${target.profile.revision}`} id={databasePanelId(id)} hidden={!selected || historyOpen}
         role={databaseGroup ? "tabpanel" : undefined} aria-label={target.profile.settings.name}>
-        <DatabaseNetworkPane target={target} editor={editor} visible={visible} initialLogin={visible && Boolean(databaseGroup) && !restoredDatabaseTabs.has(id)}
+        <DatabaseNetworkPane target={target} editor={editor} visible={visible} initialLogin={visible && Boolean(databaseGroup) && !manualDatabaseTabs.has(id)}
           displayPath={displayPath} onOpenTunnels={openTunnels} onSqlServerBackup={setSqlServerBackupPlan} onOracleBackup={setOracleBackupPlan}
           catalogObjectRequest={catalogObjectRequest} objectRequest={networkObjectRequest} postgresObjectRequest={postgresObjectRequest}
           onObjectHandled={finishNetworkObject} onPostgresObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}
@@ -2554,6 +2577,7 @@ function App() {
           onBackupBatch={connections => showHistory(undefined, { kind: "selection", projectId, connections })}
           localSqlImpact={id => ({ tabs: sqlTabSets[id]?.tabs.length ?? 0, history: sqlHistory.filter(entry => entry.profileId === id).length })}
           onDeletedConnections={applyDeletedConnections}
+          checkRenameBusy={checkRenameBusy} onRenamedConnections={applyRenamedConnections}
           sqlite={{ profiles, loadedId: profileId, active: sqliteWorkspace, objects, selected: sqliteWorkspace ? selectedObject?.name : undefined,
             loading, displayPath, open: selectSqliteProfile, openObject, openPinnedObject, refresh: refreshObjects, duplicate: duplicateSqliteProfile,
             restore: () => { setRestoreOpen(true); showTool("workspace"); } }}

@@ -143,6 +143,16 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 .connection-delete-items li + li { border-top: 1px solid var(--divider); }
 .connection-delete-items li span { color: var(--text-muted); }
 .connection-delete-items li p { margin: 0; }
+.dialog.connection-rename-dialog { width: min(580px, calc(100vw - 32px)); }
+.connection-rename-list { max-height: min(42dvh, 330px); margin: 0; padding: 0 12px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; list-style: none; }
+.connection-rename-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: center; gap: 12px; padding: 10px 0; }
+.connection-rename-list li + li { border-top: 1px solid var(--divider); }
+.connection-rename-list .field { margin: 0; }
+.connection-rename-current { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.connection-rename-current small { color: var(--text-muted); }
+@media (max-width: 480px) {
+  .connection-rename-list li { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
 .profile-row, .object-row {
   display: flex;
   align-items: center;

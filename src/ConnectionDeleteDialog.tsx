@@ -1,25 +1,19 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { backupPlanEngineLabels } from "./backupPlanTarget";
-import type { FolderEngine } from "./DatabaseFolderDialog";
+import { connectionTargetKey as key, connectionTargetLabel, type ConnectionProfileTarget } from "./connectionTarget";
 import { Dialog } from "./Dialog";
 import { useNativeRead } from "./usePostgresRead";
 
-export type ConnectionDeleteTarget = { kind: "database"; engine: FolderEngine; id: string } | { kind: "ssh"; id: string };
+export type ConnectionDeleteTarget = ConnectionProfileTarget;
 export type LocalSqlImpact = { tabs: number; history: number };
 type Outcome = { target: ConnectionDeleteTarget; error: string | null };
 const impactLabels = {
   favorites: "즐겨찾기", group_members: "가상 그룹 항목", query_presets: "저장 조회 조건", backup_plans: "백업 계획",
   backup_runs: "백업 실행 기록", tunnels: "SSH 터널 설정", sync_profiles: "SFTP 동기화 설정", transfer_profiles: "DB 전송 설정",
 } as const;
-const engines = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 type Impact = Partial<Record<keyof typeof impactLabels, number>>;
 type Item = { target: ConnectionDeleteTarget; name: string; environment: string; impact: Impact; running_backup: boolean };
 type Preview = { fingerprint: string; items: Item[]; totals: Impact };
-
-function key(target: ConnectionDeleteTarget) {
-  return `${target.kind === "database" ? target.engine : "ssh"}:${target.id}`;
-}
 
 function impactText(impact: Impact, local: LocalSqlImpact) {
   return [...Object.keys(impactLabels).flatMap(key => {
@@ -81,7 +75,7 @@ export function ConnectionDeleteDialog({ projectId, targets, localSqlImpact, onD
             const impact = impactText(item.impact, local.get(key(item.target)) ?? { tabs: 0, history: 0 });
             return <li key={key(item.target)}>
               <strong>{item.name}</strong>
-              <span>{item.target.kind === "database" ? engines[item.target.engine] : "SSH"} · {item.environment}</span>
+              <span>{connectionTargetLabel(item.target)} · {item.environment}</span>
               {result ? <p className={result.error ? "form-error" : "form-note"}>{result.error ?? "삭제 완료"}</p> : <>
                 {impact && <span>{impact}</span>}
                 {item.running_backup && <p className="form-error">백업 실행 중 · 삭제 보류</p>}

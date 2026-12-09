@@ -94,6 +94,25 @@ async function verify(page) {
   assert.equal(exportedSsh.version, 1);
   assert.deepEqual(exportedSsh.profiles.map(item => item.name), ['작업 서버']);
 
+  await button('이름 변경…').click();
+  const rename = page.getByRole('dialog', named('연결 이름 일괄 변경'));
+  const newName = label => rename.getByRole('textbox', named(`${label} 새 이름`));
+  await newName('SQLite 배치 파일').fill('업무 파일');
+  await newName('PostgreSQL 배치 분석').fill('별도 분석');
+  await newName('SSH 작업 서버').fill('업무 서버');
+  const applyNames = rename.getByRole('button', named('이름 3개 변경'));
+  await applyNames.click();
+  await rename.getByRole('alert').getByText(/이름의 연결이 이미 있습니다/).waitFor();
+  assert.equal((await invoke('list_profiles', { projectId }))[0].name, '배치 파일');
+  assert.ok((await invoke('list_ssh_profiles', { projectId })).some(item => item.name === '작업 서버'));
+  await newName('PostgreSQL 배치 분석').fill('업무 분석');
+  await applyNames.click();
+  await rename.getByRole('status').getByText('연결 3개의 이름을 변경했습니다.', { exact: true }).waitFor();
+  await rename.getByRole('button', named('완료')).click();
+  await moved.getByRole('checkbox', { ...named('SQLite 업무 파일 선택'), checked: true }).waitFor();
+  await moved.getByRole('checkbox', { ...named('PostgreSQL 업무 분석 선택'), checked: true }).waitFor();
+  await explorer.getByRole('checkbox', { ...named('SSH 업무 서버 선택'), checked: true }).waitFor();
+
   await button('선택 해제').click();
   await actions.getByText('연결 0개 선택', { exact: true }).waitFor();
   await button('모두 선택').click();
@@ -107,28 +126,28 @@ async function verify(page) {
   assert.ok(folder.folders.some(item => item.id === destination.id));
   await invoke('write_workspace_group', { projectId, write: { kind: 'create', name: '삭제 검증 그룹' } });
   const [virtualGroup] = await invoke('list_workspace_groups', { projectId });
-  const ssh = (await invoke('list_ssh_profiles', { projectId })).find(item => item.name === '작업 서버');
+  const ssh = (await invoke('list_ssh_profiles', { projectId })).find(item => item.name === '업무 서버');
   const sshTarget = { kind: 'ssh', profile_id: ssh.id };
   await invoke('change_workspace_group_memberships', { projectId, target: sshTarget, addTo: [virtualGroup.id], removeFrom: [], sessionId: null });
   const sqliteTarget = { kind: 'sqlite', profile_id: sqlite.id };
   await invoke('set_workspace_favorite', { projectId, scope: 'project', target: sqliteTarget, present: true });
 
-  await button('배치 파일 DEV').click();
+  await button('업무 파일 DEV').click();
   await page.getByRole('button', named('새 SQL 탭')).click();
   await page.getByRole('textbox', named('SQL 쿼리')).fill('SELECT value FROM sample');
   await page.getByRole('button', named('쿼리 실행')).click();
   await page.getByRole('cell', named('17')).waitFor();
   await button('여러 연결 선택').click();
-  await explorer.getByRole('checkbox', named('SQLite 배치 파일 선택')).check();
-  await explorer.getByRole('checkbox', named('SSH 작업 서버 선택')).check();
+  await explorer.getByRole('checkbox', named('SQLite 업무 파일 선택')).check();
+  await explorer.getByRole('checkbox', named('SSH 업무 서버 선택')).check();
   const deletion = page.getByRole('alertdialog', named('선택한 연결 삭제'));
   const deleteSelection = deletion.getByRole('button', named('선택한 연결 삭제'));
   const affected = deletion.getByRole('list', named('연결별 삭제 영향'));
   async function openDelete() {
     await button('연결 삭제…').click();
     await deletion.getByText('삭제 대상 연결 2개', { exact: true }).waitFor();
-    await affected.getByRole('listitem').filter({ hasText: '배치 파일' }).getByText(/즐겨찾기 1개.*SQL 탭 [1-9].*SQL 실행 이력 1건/).waitFor();
-    await affected.getByRole('listitem').filter({ hasText: '작업 서버' }).getByText('가상 그룹 항목 1개', { exact: true }).waitFor();
+    await affected.getByRole('listitem').filter({ hasText: '업무 파일' }).getByText(/즐겨찾기 1개.*SQL 탭 [1-9].*SQL 실행 이력 1건/).waitFor();
+    await affected.getByRole('listitem').filter({ hasText: '업무 서버' }).getByText('가상 그룹 항목 1개', { exact: true }).waitFor();
   }
   await openDelete();
   assert.equal(await deletion.getByRole('button', named('취소')).evaluate(element => element === document.activeElement), true);
@@ -153,7 +172,7 @@ async function verify(page) {
   assert.equal((await invoke('list_postgres_profiles', { projectId })).length, 2);
   assert.deepEqual((await invoke('list_workspace_groups', { projectId }))[0].members, []);
   assert.deepEqual(await invoke('list_workspace_favorites', { projectId }), []);
-  await button('배치 파일 DEV').waitFor({ state: 'detached' });
+  await button('업무 파일 DEV').waitFor({ state: 'detached' });
   assert.ok(fs.existsSync(file));
   const preserved = new DatabaseSync(file);
   try { assert.equal(preserved.prepare('SELECT value FROM sample').get().value, 17); }
@@ -167,7 +186,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     await verify(page);
-    console.log('Windows explorer batch selection, folder move, DB and SSH export, project reset, and reviewed mixed deletion passed.');
+    console.log('Windows explorer batch rename, conflict rollback, folder move, DB and SSH export, project reset, and reviewed mixed deletion passed.');
   } finally {
     await browser.close();
   }

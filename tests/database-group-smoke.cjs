@@ -187,6 +187,29 @@ async function verify(page, dev, prod) {
   await tab('Redis 검증 운영').click();
   await page.getByRole('button', named('fixture-production')).waitFor();
   assert.equal(prod.admitted(), 1);
+  const previousSocket = [...prod.sockets][0];
+  await button('선택 해제').click();
+  await explorer.getByRole('checkbox', named('Redis 검증 운영 선택')).check();
+  await button('이름 변경…').click();
+  const rename = page.getByRole('dialog', named('연결 이름 일괄 변경'));
+  await rename.getByRole('textbox', named('Redis 검증 운영 새 이름')).fill('이름 변경 운영');
+  await rename.getByRole('button', named('이름 1개 변경')).click();
+  await rename.getByRole('status').getByText('연결 1개의 이름을 변경했습니다.', { exact: true }).waitFor();
+  await rename.getByRole('button', named('완료')).click();
+  const renamedTab = tab('Redis 이름 변경 운영');
+  await renamedTab.waitFor();
+  assert.equal(await renamedTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await renamedTab.getAttribute('aria-description'), '고정한 탭');
+  if (!previousSocket.closed) await once(previousSocket, 'close', { signal: AbortSignal.timeout(8000) });
+  assert.equal(await redis.count(), 0);
+  assert.equal(prod.admitted(), 1);
+  await renamedTab.click();
+  await redis.getByText('이름 변경 운영 · PROD', { exact: true }).waitFor();
+  assert.equal(await connect.isDisabled(), true);
+  await redis.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await connect.click();
+  await page.getByRole('button', named('fixture-production')).waitFor();
+  assert.equal(prod.admitted(), 2);
   const prodSocket = [...prod.sockets][0];
   await projects.selectOption(other.id);
   await tabs.waitFor({ state: 'detached' });
@@ -237,7 +260,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     await verify(page, dev, prod);
-    console.log('Windows database groups passed, including Redis session isolation, tab pinning and order, scoped history, and reopened SQL drafts.');
+    console.log('Windows database groups passed, including session isolation, pinned tab rename and explicit reconnect, scoped history, and reopened SQL drafts.');
   } finally {
     await browser.close();
     await Promise.all([dev.close(), prod.close()]);
