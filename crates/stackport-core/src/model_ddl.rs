@@ -1,0 +1,619 @@
+use crate::{
+    open_sql_file_with_encoding,
+    schema_diagram::{DiagramColumn, DiagramTable},
+    ForeignKeyInfo, ModelEngine, Result, SqlFileEncoding,
+};
+use serde::Serialize;
+use sqlparser::{
+    ast::{
+        AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, Expr,
+        ForeignKeyConstraint, Ident, ObjectName, ObjectType, PrimaryKeyConstraint, Set, Statement,
+        TableConstraint, Value,
+    },
+    dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
+    parser::Parser,
+    tokenizer::{Token, TokenWithSpan, Tokenizer},
+};
+use std::collections::{HashMap, HashSet};
+
+const TABLE_LIMIT: usize = 512;
+const FIELD_LIMIT: usize = 30_000;
+const STATEMENT_LIMIT: usize = 4_096;
+
+#[derive(Serialize)]
+pub struct DdlModelSnapshot {
+    tables: Vec<DdlTable>,
+    ignored_statements: usize,
+    omitted_options: usize,
+}
+
+#[derive(Serialize)]
+struct DdlTable {
+    #[serde(flatten)]
+    diagram: DiagramTable,
+    source: DdlName,
+    label: String,
+}
+
+#[derive(Serialize)]
+struct DdlName {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<String>,
+    name: String,
+}
+
+type NameKey = (String, String);
+
+struct TableSpec {
+    name: DdlName,
+    columns: Vec<DiagramColumn>,
+    foreign_keys: Vec<ForeignKeySpec>,
+}
+
+struct ForeignKeySpec {
+    columns: Vec<String>,
+    targets: Vec<NameKey>,
+    referred_columns: Vec<String>,
+    on_delete: String,
+    on_update: String,
+}
+
+struct Catalog {
+    engine: ModelEngine,
+    search_path: Vec<String>,
+    by_name: HashMap<NameKey, usize>,
+    tables: Vec<TableSpec>,
+    ignored: usize,
+    omitted: usize,
+}
+
+impl DdlName {
+    fn label(&self, engine: ModelEngine) -> String {
+        if engine == ModelEngine::Sqlite
+            && self
+                .schema
+                .as_deref()
+                .is_none_or(|schema| schema.eq_ignore_ascii_case("main"))
+        {
+            return self.name.clone();
+        }
+        fn quote(value: &str) -> String {
+            let mut bytes = value.bytes();
+            if bytes
+                .next()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                && bytes.all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'$')
+                })
+            {
+                value.into()
+            } else {
+                format!("\"{}\"", value.replace('"', "\"\""))
+            }
+        }
+        self.schema.as_ref().map_or_else(
+            || quote(&self.name),
+            |schema| format!("{}.{}", quote(schema), quote(&self.name)),
+        )
+    }
+}
+
+fn name_part(ident: &Ident, engine: ModelEngine) -> String {
+    if engine == ModelEngine::Postgres && ident.quote_style.is_none() {
+        ident.value.to_ascii_lowercase()
+    } else {
+        ident.value.clone()
+    }
+}
+
+fn key_part(value: &str, engine: ModelEngine) -> String {
+    if engine == ModelEngine::Sqlite {
+        value.to_ascii_lowercase()
+    } else {
+        value.into()
+    }
+}
+
+fn key_candidates(name: &DdlName, search: &[String], engine: ModelEngine) -> Vec<NameKey> {
+    let name_key = key_part(&name.name, engine);
+    if let Some(schema) = &name.schema {
+        vec![(key_part(schema, engine), name_key)]
+    } else {
+        search
+            .iter()
+            .map(|schema| (key_part(schema, engine), name_key.clone()))
+            .collect()
+    }
+}
+
+fn object_name(name: &ObjectName, engine: ModelEngine) -> Result<DdlName> {
+    let parts = name
+        .0
+        .iter()
+        .map(|part| {
+            part.as_ident()
+                .map(|ident| name_part(ident, engine))
+                .ok_or("고정된 이름으로 선언한 테이블을 선택하세요.")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    match parts.as_slice() {
+        [name] => Ok(DdlName {
+            schema: None,
+            name: name.clone(),
+        }),
+        [schema, name] => Ok(DdlName {
+            schema: Some(schema.clone()),
+            name: name.clone(),
+        }),
+        _ => Err("스키마와 테이블 두 부분까지의 이름을 사용할 수 있습니다.".into()),
+    }
+}
+
+fn column_mut<'a>(
+    table: &'a mut TableSpec,
+    name: &str,
+    engine: ModelEngine,
+) -> Option<&'a mut DiagramColumn> {
+    let name = key_part(name, engine);
+    table
+        .columns
+        .iter_mut()
+        .find(|column| key_part(&column.name, engine) == name)
+}
+
+fn assign_primary(table: &mut TableSpec, names: Vec<String>, engine: ModelEngine) -> Result<()> {
+    if names.is_empty()
+        || table
+            .columns
+            .iter()
+            .any(|column| column.primary_key_position != 0)
+    {
+        return Err(
+            "기본 키 선언을 확인하세요. 한 테이블에는 기본 키를 하나 지정할 수 있습니다.".into(),
+        );
+    }
+    for (index, name) in names.iter().enumerate() {
+        let column =
+            column_mut(table, name, engine).ok_or("기본 키에 해당하는 열을 찾을 수 없습니다.")?;
+        if column.primary_key_position != 0 {
+            return Err("기본 키에 동일한 열이 여러 번 지정되었습니다.".into());
+        }
+        column.primary_key_position = (index + 1) as i64;
+        if engine == ModelEngine::Postgres {
+            column.not_null = true;
+        }
+    }
+    Ok(())
+}
+
+fn primary_columns(key: &PrimaryKeyConstraint, engine: ModelEngine) -> Result<Vec<String>> {
+    key.columns
+        .iter()
+        .map(|column| match &column.column.expr {
+            Expr::Identifier(ident) => Ok(name_part(ident, engine)),
+            _ => Err("열 이름으로 선언한 기본 키를 가져올 수 있습니다.".into()),
+        })
+        .collect()
+}
+
+fn bounded_default(value: &Expr) -> String {
+    value
+        .to_string()
+        .chars()
+        .take(crate::schema_model::DEFAULT_SQL_LIMIT + 1)
+        .collect()
+}
+
+fn foreign_key(
+    key: ForeignKeyConstraint,
+    columns: Vec<String>,
+    table: &DdlName,
+    search: &[String],
+    engine: ModelEngine,
+) -> Result<ForeignKeySpec> {
+    if columns.is_empty()
+        || (!key.referred_columns.is_empty() && key.referred_columns.len() != columns.len())
+    {
+        return Err("외래 키의 양쪽 열 수를 확인하세요.".into());
+    }
+    let target_scope = if engine == ModelEngine::Sqlite {
+        table.schema.as_ref().map_or(search, std::slice::from_ref)
+    } else {
+        search
+    };
+    let targets = key_candidates(
+        &object_name(&key.foreign_table, engine)?,
+        target_scope,
+        engine,
+    );
+    Ok(ForeignKeySpec {
+        columns,
+        targets,
+        referred_columns: key
+            .referred_columns
+            .iter()
+            .map(|column| name_part(column, engine))
+            .collect(),
+        on_delete: key
+            .on_delete
+            .map_or_else(|| "NO ACTION".into(), |action| action.to_string()),
+        on_update: key
+            .on_update
+            .map_or_else(|| "NO ACTION".into(), |action| action.to_string()),
+    })
+}
+
+fn add_constraint(
+    table: &mut TableSpec,
+    constraint: TableConstraint,
+    search: &[String],
+    engine: ModelEngine,
+) -> Result<usize> {
+    match constraint {
+        TableConstraint::PrimaryKey(key) => {
+            let omitted = usize::from(
+                key.characteristics.is_some()
+                    || key.index_type.is_some()
+                    || !key.index_options.is_empty()
+                    || !key.include.is_empty(),
+            );
+            assign_primary(table, primary_columns(&key, engine)?, engine)?;
+            Ok(omitted)
+        }
+        TableConstraint::ForeignKey(key) => {
+            let omitted = usize::from(key.match_kind.is_some() || key.characteristics.is_some());
+            let columns = key
+                .columns
+                .iter()
+                .map(|column| name_part(column, engine))
+                .collect();
+            table
+                .foreign_keys
+                .push(foreign_key(key, columns, &table.name, search, engine)?);
+            Ok(omitted)
+        }
+        _ => Ok(1),
+    }
+}
+
+fn add_column(
+    table: &mut TableSpec,
+    column: ColumnDef,
+    if_absent: bool,
+    search: &[String],
+    engine: ModelEngine,
+) -> Result<usize> {
+    let name = name_part(&column.name, engine);
+    if column_mut(table, &name, engine).is_some() {
+        return if if_absent {
+            Ok(0)
+        } else {
+            Err("테이블에 같은 이름의 열이 여러 번 선언되었습니다.".into())
+        };
+    }
+    let not_null = column
+        .options
+        .iter()
+        .any(|option| matches!(option.option, ColumnOption::NotNull));
+    table.columns.push(DiagramColumn {
+        name: name.clone(),
+        declared_type: column.data_type.to_string(),
+        primary_key_position: 0,
+        not_null,
+        default_sql: None,
+    });
+    let mut omitted = 0;
+    for option in column.options {
+        match option.option {
+            ColumnOption::NotNull | ColumnOption::Null => {}
+            ColumnOption::Default(value) => {
+                table.columns.last_mut().expect("new column").default_sql =
+                    Some(bounded_default(&value));
+            }
+            ColumnOption::PrimaryKey(key) => {
+                omitted +=
+                    usize::from(key.characteristics.is_some() || !key.index_options.is_empty());
+                assign_primary(table, vec![name.clone()], engine)?;
+            }
+            ColumnOption::ForeignKey(key) => {
+                omitted += usize::from(key.match_kind.is_some() || key.characteristics.is_some());
+                table.foreign_keys.push(foreign_key(
+                    key,
+                    vec![name.clone()],
+                    &table.name,
+                    search,
+                    engine,
+                )?);
+            }
+            _ => omitted += 1,
+        }
+    }
+    Ok(omitted)
+}
+
+impl Catalog {
+    fn set_path(&mut self, values: Vec<Expr>) -> Result<()> {
+        let mut search = Vec::new();
+        for value in values {
+            let schema = match value {
+                Expr::Identifier(ident)
+                    if ident.quote_style.is_none()
+                        && ident.value.eq_ignore_ascii_case("default") =>
+                {
+                    "public".into()
+                }
+                Expr::Identifier(ident) => name_part(&ident, self.engine),
+                Expr::Value(value) => match value.value {
+                    Value::SingleQuotedString(schema) => schema,
+                    _ => return Err("DDL의 search_path에 스키마 이름을 지정하세요.".into()),
+                },
+                _ => return Err("DDL의 search_path에 스키마 이름을 지정하세요.".into()),
+            };
+            if !matches!(schema.as_str(), "$user" | "pg_catalog" | "") {
+                search.push(schema);
+            }
+        }
+        self.search_path = search;
+        Ok(())
+    }
+
+    fn read(&mut self, statement: Statement) -> Result<()> {
+        match statement {
+            Statement::CreateTable(table) => {
+                if table.query.is_some() || table.like.is_some() || table.clone.is_some() || table.inherits.is_some()
+                    || table.partition_of.is_some() || table.external
+                {
+                    self.ignored += 1;
+                    return Ok(());
+                }
+                let mut name = object_name(&table.name, self.engine)?;
+                if name.schema.is_none() && self.engine == ModelEngine::Postgres {
+                    name.schema = Some(self.search_path.first().ok_or("테이블 이름에 스키마를 지정하세요.")?.clone());
+                }
+                if name.schema.is_none() && table.temporary && self.engine == ModelEngine::Sqlite {
+                    name.schema = Some("temp".into());
+                }
+                let key = key_candidates(&name, &self.search_path, self.engine).remove(0);
+                if self.by_name.contains_key(&key) {
+                    return if table.if_not_exists { Ok(()) } else { Err("같은 테이블이 여러 번 선언되었습니다.".into()) };
+                }
+                if self.tables.len() >= TABLE_LIMIT {
+                    return Err("DDL 파일에서 최대 512개 테이블을 가져올 수 있습니다.".into());
+                }
+                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new() };
+                self.omitted += usize::from(table.strict || table.without_rowid || table.partition_by.is_some() || table.temporary || table.unlogged);
+                for column in table.columns {
+                    self.omitted += add_column(&mut spec, column, false, &self.search_path, self.engine)?;
+                }
+                for constraint in table.constraints {
+                    self.omitted += add_constraint(&mut spec, constraint, &self.search_path, self.engine)?;
+                }
+                self.by_name.insert(key, self.tables.len());
+                self.tables.push(spec);
+            }
+            Statement::AlterTable(alter) => {
+                let name = object_name(&alter.name, self.engine)?;
+                let mut keys = key_candidates(&name, &self.search_path, self.engine);
+                if name.schema.is_none() && self.engine == ModelEngine::Sqlite {
+                    keys.insert(0, ("temp".into(), key_part(&name.name, self.engine)));
+                }
+                let Some(position) = keys.iter().find_map(|key| self.by_name.get(key)).copied() else {
+                    self.ignored += 1;
+                    return Ok(());
+                };
+                let table = &mut self.tables[position];
+                for operation in alter.operations {
+                    match operation {
+                        AlterTableOperation::AddConstraint { constraint, not_valid } => {
+                            self.omitted += usize::from(not_valid) + add_constraint(table, constraint, &self.search_path, self.engine)?;
+                        }
+                        AlterTableOperation::AddColumn { column_def, if_not_exists, column_position: None, .. } => {
+                            self.omitted += add_column(table, column_def, if_not_exists, &self.search_path, self.engine)?;
+                        }
+                        AlterTableOperation::AlterColumn { column_name, op } => {
+                            let column = column_mut(table, &name_part(&column_name, self.engine), self.engine)
+                                .ok_or("ALTER TABLE에 지정한 열을 찾을 수 없습니다.")?;
+                            match op {
+                                AlterColumnOperation::SetNotNull => column.not_null = true,
+                                AlterColumnOperation::DropNotNull => column.not_null = false,
+                                AlterColumnOperation::SetDefault { value } => column.default_sql = Some(bounded_default(&value)),
+                                AlterColumnOperation::DropDefault => column.default_sql = None,
+                                AlterColumnOperation::SetDataType { data_type, using, .. } => {
+                                    column.declared_type = data_type.to_string();
+                                    self.omitted += usize::from(using.is_some());
+                                }
+                                AlterColumnOperation::AddGenerated { .. } => self.omitted += 1,
+                            }
+                        }
+                        AlterTableOperation::OwnerTo { .. } | AlterTableOperation::EnableRowLevelSecurity
+                        | AlterTableOperation::DisableRowLevelSecurity => self.omitted += 1,
+                        _ => return Err("모델에 반영할 수 없는 ALTER TABLE 변경이 있습니다. 최종 테이블 정의가 담긴 SQL 파일을 선택하세요.".into()),
+                    }
+                }
+            }
+            Statement::Set(Set::SingleAssignment { variable, values, .. })
+                if self.engine == ModelEngine::Postgres && variable.to_string().eq_ignore_ascii_case("search_path") => self.set_path(values)?,
+            Statement::Drop { object_type: ObjectType::Table | ObjectType::Schema, .. } =>
+                return Err("테이블 또는 스키마를 삭제하는 DDL이 있습니다. 최종 테이블 정의가 담긴 SQL 파일을 선택하세요.".into()),
+            _ => self.ignored += 1,
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<DdlModelSnapshot> {
+        if self.tables.is_empty() {
+            return Err("가져올 테이블 정의를 찾을 수 없습니다.".into());
+        }
+        let columns: Vec<HashMap<String, String>> = self
+            .tables
+            .iter()
+            .map(|table| {
+                table
+                    .columns
+                    .iter()
+                    .map(|column| (key_part(&column.name, self.engine), column.name.clone()))
+                    .collect()
+            })
+            .collect();
+        let mut remaining = FIELD_LIMIT;
+        let tables = self
+            .tables
+            .into_iter()
+            .enumerate()
+            .map(|(index, table)| {
+                remaining = remaining
+                    .checked_sub(table.columns.len())
+                    .ok_or("DDL 파일의 열과 외래 키 대응이 30,000개를 넘습니다.")?;
+                let mut foreign_keys = Vec::new();
+                for (group, key) in table.foreign_keys.into_iter().enumerate() {
+                    let target = key
+                        .targets
+                        .iter()
+                        .find_map(|candidate| self.by_name.get(candidate))
+                        .copied();
+                    remaining = remaining
+                        .checked_sub(key.columns.len())
+                        .ok_or("DDL 파일의 열과 외래 키 대응이 30,000개를 넘습니다.")?;
+                    for (sequence, source) in key.columns.iter().enumerate() {
+                        let from_column = columns[index]
+                            .get(&key_part(source, self.engine))
+                            .cloned()
+                            .ok_or("외래 키에 해당하는 시작 열을 찾을 수 없습니다.")?;
+                        let to_column = key.referred_columns.get(sequence).map(|name| {
+                            target
+                                .and_then(|position| {
+                                    columns[position].get(&key_part(name, self.engine))
+                                })
+                                .cloned()
+                                .unwrap_or_else(|| name.clone())
+                        });
+                        foreign_keys.push(ForeignKeyInfo {
+                            id: group as i64,
+                            sequence: sequence as i64,
+                            target_table: target.map_or_else(
+                                || format!("missing:{group}"),
+                                |position| position.to_string(),
+                            ),
+                            from_column,
+                            to_column,
+                            on_delete: key.on_delete.clone(),
+                            on_update: key.on_update.clone(),
+                        });
+                    }
+                }
+                let label = table.name.label(self.engine);
+                let mut source = table.name;
+                if self.engine == ModelEngine::Sqlite
+                    && source
+                        .schema
+                        .as_deref()
+                        .is_none_or(|schema| schema.eq_ignore_ascii_case("main"))
+                {
+                    source.schema = None;
+                }
+                Ok(DdlTable {
+                    label,
+                    source,
+                    diagram: DiagramTable {
+                        name: index.to_string(),
+                        columns: table.columns,
+                        foreign_keys,
+                    },
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(DdlModelSnapshot {
+            tables,
+            ignored_statements: self.ignored,
+            omitted_options: self.omitted,
+        })
+    }
+}
+
+fn dump_tokens(mut tokens: Vec<TokenWithSpan>, text: &str) -> Vec<TokenWithSpan> {
+    let lines: Vec<&str> = text.lines().collect();
+    let markers: HashSet<u64> = tokens
+        .iter()
+        .filter_map(|token| {
+            if token.token != Token::Backslash || token.span.start.column != 1 {
+                return None;
+            }
+            let row = token.span.start.line;
+            let line = lines.get(row.checked_sub(1)? as usize)?;
+            let mut words = line.split_ascii_whitespace();
+            let recognized = matches!(words.next(), Some("\\restrict" | "\\unrestrict"))
+                && words
+                    .next()
+                    .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+                && words.next().is_none();
+            recognized.then_some(row)
+        })
+        .collect();
+    tokens.retain(|token| !markers.contains(&token.span.start.line));
+    tokens
+}
+
+pub fn read_schema_model_ddl(
+    source: &str,
+    engine: ModelEngine,
+    encoding: Option<SqlFileEncoding>,
+) -> Result<DdlModelSnapshot> {
+    let document = open_sql_file_with_encoding(source, encoding)?;
+    let dialect: &dyn Dialect = match engine {
+        ModelEngine::Sqlite => &SQLiteDialect {},
+        ModelEngine::Postgres => &PostgreSqlDialect {},
+    };
+    let tokens = Tokenizer::new(dialect, &document.text)
+        .tokenize_with_location()
+        .map_err(|error| {
+            format!(
+                "SQL DDL 파일의 {}행 {}열에서 구문을 읽을 수 없습니다.",
+                error.location.line, error.location.column
+            )
+        })?;
+    let tokens = if engine == ModelEngine::Postgres {
+        dump_tokens(tokens, &document.text)
+    } else {
+        tokens
+    };
+    let statements = Parser::new(dialect)
+        .with_recursion_limit(48)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
+        .map_err(|error| {
+            let message = error.to_string();
+            let line = message.rsplit_once("Line: ").map(|(_, tail)| {
+                tail.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            });
+            match line.filter(|line| !line.is_empty()) {
+                Some(line) => format!(
+                    "SQL DDL 파일의 {line}행을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요."
+                ),
+                None => "SQL DDL 파일을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요.".into(),
+            }
+        })?;
+    if statements.len() > STATEMENT_LIMIT {
+        return Err("DDL 파일은 최대 4,096개 SQL 문장까지 분석할 수 있습니다.".into());
+    }
+    let mut catalog = Catalog {
+        engine,
+        search_path: vec![if engine == ModelEngine::Sqlite {
+            "main"
+        } else {
+            "public"
+        }
+        .into()],
+        by_name: HashMap::new(),
+        tables: Vec::new(),
+        ignored: 0,
+        omitted: 0,
+    };
+    for statement in statements {
+        catalog.read(statement)?;
+    }
+    catalog.finish()
+}

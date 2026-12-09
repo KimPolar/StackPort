@@ -4,7 +4,7 @@ import type { ForeignKeyInfo } from "./SqlSchemaDetails";
 export type DiagramTable = {
   name: string;
   label?: string;
-  source?: { schema: string; name: string };
+  source?: { schema?: string; name: string };
   columns: { name: string; declared_type: string; primary_key_position: number; not_null?: boolean; default_sql?: string | null }[];
   foreign_keys: ForeignKeyInfo[];
 };

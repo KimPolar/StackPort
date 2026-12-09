@@ -208,7 +208,9 @@ pub mod backup_schedule;
 pub mod backup_artifact;
 
 mod schema_model;
-pub use schema_model::{ModelDefinition, ModelListEntry, ModelVersion, OpenSchemaModel};
+pub use schema_model::{ModelDefinition, ModelEngine, ModelListEntry, ModelVersion, OpenSchemaModel};
+mod model_ddl;
+pub use model_ddl::{read_schema_model_ddl, DdlModelSnapshot};
 
 const SCHEMA_VERSION: i64 = 68;
 pub const PAGE_SIZE: usize = 100;

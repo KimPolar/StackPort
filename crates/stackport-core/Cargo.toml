@@ -14,6 +14,7 @@ portable-pty = "=0.8.1"
 russh = { version = "0.65.3", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = { version = "4.0.0", features = ["raw-string"] }
 rusqlite = { version = "0.32.1", features = ["backup", "bundled", "hooks", "limits"] }
+sqlparser = "=0.63.0"
 same-file = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }

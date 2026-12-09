@@ -87,6 +87,45 @@ async function verifySqliteImport(command, projectId, oldId) {
   });
 }
 
+async function verifyDdlImport(projectId) {
+  const source = path.join(root, 'model-source.sql');
+  const sql = `CREATE TABLE public."Customer" ("ID" bigint PRIMARY KEY);
+    CREATE TABLE public.orders (customer bigint, contact bigint);
+    ALTER TABLE public.orders ADD FOREIGN KEY (customer) REFERENCES public."Customer"("ID") ON DELETE CASCADE;
+    ALTER TABLE public.orders ADD FOREIGN KEY (contact) REFERENCES public.contacts(id);
+    INSERT INTO public.orders VALUES (1, 2);`;
+  fs.writeFileSync(source, sql);
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    const before = await invoke('list_schema_models', { projectId });
+    await page.getByRole('button', { name: 'SQL DDL 가져오기', exact: true }).click();
+    const file = page.getByRole('dialog', { name: 'SQL DDL 가져오기', exact: true });
+    await file.getByLabel('SQL DDL 파일 경로').fill(source);
+    await file.getByLabel('SQL 방언').selectOption('postgres');
+    await file.getByRole('button', { name: '구조 읽기', exact: true }).click();
+    const preview = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+    await preview.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+    await preview.getByText('참조 대상을 확인할 수 없는 관계 1개 제외', { exact: true }).waitFor();
+    await preview.getByText('모델로 옮기지 않은 SQL 문장 1개', { exact: true }).waitFor();
+    assert.deepEqual(await invoke('list_schema_models', { projectId }), before);
+    const customer = preview.getByRole('checkbox', { name: 'public."Customer"', exact: true });
+    await customer.uncheck();
+    await preview.getByText('선택 범위 밖의 관계 1개 제외', { exact: true }).waitFor();
+    await customer.check();
+    const name = 'DDL 가져온 모델';
+    await preview.getByLabel('모델 이름', { exact: true }).fill(name);
+    await preview.getByRole('button', { name: '모델 만들기', exact: true }).click();
+    await editor(page).getByRole('heading', { name, exact: true }).waitFor();
+    const { id } = (await invoke('list_schema_models', { projectId })).find(model => model.name === name);
+    const { document } = await invoke('open_schema_model', { projectId, id });
+    assert.equal(document.engine, 'postgres');
+    assert.equal(document.entities.find(entity => entity.name === 'Customer').schema, 'public');
+    assert.equal(document.relationships.length, 1);
+    assert.equal(document.relationships[0].on_delete, 'CASCADE');
+    assert.equal(fs.readFileSync(source, 'utf8'), sql);
+  });
+}
+
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const primary = browser.contexts()[0].pages()[0];
@@ -154,8 +193,9 @@ async function main() {
       assert.equal(previous.relationships[0].fields.length, 1);
     });
     await verifySqliteImport(command, projectId, id);
+    await verifyDdlImport(projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (entity and FK editing, immutable versions, crash draft, hidden-pane exit and discard).');
+    console.log('Windows schema models passed (editing, versions, draft recovery, SQLite schema import and offline PostgreSQL DDL import).');
   } finally {
     await browser.close();
   }

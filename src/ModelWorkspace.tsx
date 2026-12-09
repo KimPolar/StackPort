@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus } from "lucide-react";
+import { FileUp, Plus } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { ModelDocumentEditor, type ModelTarget } from "./ModelDocumentEditor";
+import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
 import { modelKinds, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
 import "./modelWorkspace.css";
 
@@ -18,6 +19,7 @@ export function ModelWorkspace({ project, request, onRequestHandled, onExitGuard
   const [reload, setReload] = useState(0);
   const [active, setActive] = useState<{ target: ModelTarget; initial: OpenSchemaModel } | null>(null);
   const [creating, setCreating] = useState<Project | null>(null);
+  const [ddlProject, setDdlProject] = useState<Project | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const guard = useRef<GridEditExitGuard | null>(null);
@@ -80,8 +82,12 @@ export function ModelWorkspace({ project, request, onRequestHandled, onExitGuard
   return <section className="network-workspace model-workspace" aria-label="데이터 모델">
     <header className="model-heading">
       <div><h1>데이터 모델</h1>{project && <p className="form-note">{project.name}</p>}</div>
-      <button type="button" className="secondary small" disabled={busy || !project}
-        onClick={() => switchDocument(() => setCreating(project ?? null))}><Plus size={14} aria-hidden /> 새 모델</button>
+      <div className="model-actions">
+        <button type="button" className="secondary small" disabled={busy || !project}
+          onClick={() => setDdlProject(project ?? null)}><FileUp size={14} aria-hidden /> SQL DDL 가져오기</button>
+        <button type="button" className="secondary small" disabled={busy || !project}
+          onClick={() => switchDocument(() => setCreating(project ?? null))}><Plus size={14} aria-hidden /> 새 모델</button>
+      </div>
     </header>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="model-workspace-columns">
@@ -109,6 +115,12 @@ export function ModelWorkspace({ project, request, onRequestHandled, onExitGuard
       setCreating(null);
       updated();
       void openModel(target);
+    }} />}
+    {ddlProject && <ModelDdlImportDialog project={ddlProject} onClose={() => setDdlProject(null)} onCreated={id => {
+      const target = { id, projectId: ddlProject.id, projectName: ddlProject.name };
+      setDdlProject(null);
+      updated();
+      switchDocument(() => void openModel(target));
     }} />}
   </section>;
 }
