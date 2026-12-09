@@ -35,6 +35,10 @@ type SshDialogRequest = {
   withFiles?: boolean;
   reopen?: number;
 };
+const groupOutcome = { opened: "탭 열림", skipped: "건너뜀", stopped: "중단됨", changed: "연결 정의 변경" };
+type GroupOutcome = keyof typeof groupOutcome;
+type SshGroup = { sequence: number; projectId: string; profiles: SshProfile[]; outcomes: GroupOutcome[] };
+type GroupStep = { position: number; total: number; skip: () => void };
 type SshKey = { algorithm: string; fingerprint: string };
 type SshAuthenticationMode = "automatic" | "key_files" | "password" | "keyboard_interactive" | "profile_password";
 type SshHost = { status: "trusted" | "unknown" | "replacement"; host: string; port: number; token: string | null; keys: SshKey[]; previous: SshKey | null };
@@ -64,13 +68,14 @@ function terminalTheme(host: HTMLElement) {
   };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, onCountChange, request, sshProfiles, onRequestHandled, onDirectoryChange, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, onCountChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, onFilesChange, filesVisible, onShowFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
   onCountChange: (count: number) => void;
   request: SshOpenRequest | null;
   sshProfiles: SshProfile[];
-  onRequestHandled: () => void;
+  projectId: string;
+  onRequestHandled: (sequence: number) => void;
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
   onFilesChange: (files: TerminalFiles | null) => void;
   filesVisible: boolean;
@@ -83,6 +88,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   const [dropTarget, setDropTarget] = useState("");
   const [opening, setOpening] = useState(false);
   const [sshDialog, setSshDialog] = useState<SshDialogRequest | null>(null);
+  const [group, setGroup] = useState<SshGroup | null>(null);
   const [sshOpening, setSshOpening] = useState(false);
   const [closing, setClosing] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -97,6 +103,14 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.launch;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
+  const groupIndex = group?.outcomes.length ?? 0;
+  const groupProfile = group?.profiles[groupIndex];
+  const groupProjectCurrent = group?.projectId === projectId;
+  const groupProfileCurrent = groupProjectCurrent && groupProfile !== undefined && sshProfiles.some(item =>
+    item.project_id === projectId && item.id === groupProfile.id && item.revision === groupProfile.revision);
+  const connectionDialog: SshDialogRequest | null = sshDialog ??
+    (groupProfile && (groupProfileCurrent || sshOpening) ? { profile: groupProfile } : null);
+  const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}` : "single";
 
   useEffect(() => { onCountChange(tabs.length + (opening ? 1 : 0) + (sshOpening ? 1 : 0)); }, [tabs.length, opening, sshOpening, onCountChange]);
   useEffect(() => { onFilesChange(activeFiles ?? null); }, [activeFiles, onFilesChange]);
@@ -118,11 +132,33 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       : current);
   }, [visible, activeId]);
   useEffect(() => {
-    if (!request) return;
+    if (!request || sshDialog || groupProfile || sshOpening) return;
     sshRequestGeneration.current++;
-    setSshDialog("profile" in request ? { profile: request.profile } : { profile: null, target: request.target });
-    onRequestHandled();
-  }, [request, onRequestHandled]);
+    if ("group" in request) {
+      if (request.group.projectId === projectId) setGroup({ ...request.group, sequence: request.sequence, outcomes: [] });
+    } else if ("profile" in request) {
+      if (request.profile.project_id === projectId) setSshDialog({ profile: request.profile });
+    } else setSshDialog({ profile: null, target: request.target });
+    onRequestHandled(request.sequence);
+  }, [request, sshDialog, groupProfile, sshOpening, projectId, onRequestHandled]);
+
+  useEffect(() => {
+    if (!group || !groupProfile || groupProfileCurrent || sshOpening) return;
+    setSshDialog(null);
+    setGroup(current => current === group ? { ...group, outcomes: groupProjectCurrent
+      ? [...group.outcomes, "changed"]
+      : [...group.outcomes, ...group.profiles.slice(groupIndex).map(() => "stopped" as const)] } : current);
+  }, [group, groupProfile, groupProfileCurrent, groupProjectCurrent, groupIndex, sshOpening]);
+
+  function finishSshStep(outcome: GroupOutcome) {
+    setSshDialog(null);
+    if (!group || !groupProfile) return;
+    setGroup(current => current?.sequence === group.sequence && current.outcomes.length === groupIndex ? {
+      ...current, outcomes: outcome === "stopped"
+        ? [...current.outcomes, ...current.profiles.slice(groupIndex).map(() => "stopped" as const)]
+        : [...current.outcomes, outcome],
+    } : current);
+  }
 
   function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: number, profile?: SshProfile, route: SshProfile[] = []) {
     const number = nextNumber.current++;
@@ -287,6 +323,12 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       </div>
     </header>
     {opening && <p className="terminal-hint" role="status">터미널을 여는 중…</p>}
+    {group && !groupProfile && <details className="terminal-group-result">
+      <summary>SSH 그룹 접속 결과 · {group.profiles.length}개 중 {group.outcomes.filter(result => result === "opened").length}개 탭 열림</summary>
+      <ul aria-label="그룹 연결 결과">
+        {group.profiles.map((profile, index) => <li key={profile.id}><strong>{profile.name}</strong><span>{groupOutcome[group.outcomes[index]]}</span></li>)}
+      </ul>
+    </details>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {tabs.length === 0 ? <div className="terminal-empty">
       <TerminalSquare size={30} aria-hidden /><strong>열린 터미널이 없습니다</strong>
@@ -345,19 +387,21 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
         if (item) void openTerminal(item.launch, number);
       }}
       onClose={() => setTabDialogOpen(false)} />}
-    {sshDialog?.route && sshDialog.profile ? <SshRouteDialog<TerminalInfo> tool="terminal"
-      target={sshDialog.profile} profiles={sshDialog.profiles ?? sshProfiles} initialHops={sshDialog.route.ids} initialFiles={sshDialog.withFiles}
-      onBusy={setSshOpening} onClose={() => setSshDialog(sshDialog.route?.returnToConnection ? { ...sshDialog, route: undefined } : null)}
+    {connectionDialog?.route && connectionDialog.profile ? <SshRouteDialog<TerminalInfo> key={groupDialogKey} tool="terminal"
+      target={connectionDialog.profile} profiles={connectionDialog.profiles ?? sshProfiles} initialHops={connectionDialog.route.ids} initialFiles={connectionDialog.withFiles}
+      onBusy={setSshOpening} onClose={() => setSshDialog(connectionDialog.route?.returnToConnection ? { ...connectionDialog, route: undefined } : null)}
       onOpened={(terminal, hops, withFiles) => {
-        const profile = sshDialog.profile!;
+        const profile = connectionDialog.profile!;
         addTerminal(terminal, { kind: "routed_ssh", projectId: profile.project_id, profileId: profile.id,
-          revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, sshDialog.reopen, profile, hops);
-        setSshDialog(null);
-      }} /> : sshDialog && <SshDialog profile={sshDialog.profile} target={sshDialog.target} initialAuthentication={sshDialog.authentication} initialFiles={sshDialog.withFiles}
-      onRoute={sshDialog.profile && (sshDialog.profiles ?? sshProfiles).some(item => item.host !== sshDialog.profile?.host || item.port !== sshDialog.profile?.port)
-        ? withFiles => setSshDialog({ ...sshDialog, withFiles, route: { ids: [], returnToConnection: true } }) : undefined}
-      onClose={() => setSshDialog(null)} onOpeningChange={setSshOpening}
-      onOpened={(terminal, launch) => { addTerminal(terminal, launch, sshDialog.reopen, sshDialog.profile ?? undefined); setSshDialog(null); }} />}
+          revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, connectionDialog.reopen, profile, hops);
+        finishSshStep("opened");
+      }} /> : connectionDialog && <SshDialog key={groupDialogKey} profile={connectionDialog.profile} target={connectionDialog.target}
+      initialAuthentication={connectionDialog.authentication} initialFiles={connectionDialog.withFiles}
+      groupStep={group && groupProfile ? { position: groupIndex + 1, total: group.profiles.length, skip: () => finishSshStep("skipped") } : undefined}
+      onRoute={connectionDialog.profile && (connectionDialog.profiles ?? sshProfiles).some(item => item.host !== connectionDialog.profile?.host || item.port !== connectionDialog.profile?.port)
+        ? withFiles => setSshDialog({ ...connectionDialog, withFiles, route: { ids: [], returnToConnection: true } }) : undefined}
+      onClose={() => finishSshStep("stopped")} onOpeningChange={setSshOpening}
+      onOpened={(terminal, launch) => { addTerminal(terminal, launch, connectionDialog.reopen, connectionDialog.profile ?? undefined); finishSshStep("opened"); }} />}
   </section>;
 }
 
@@ -558,11 +602,12 @@ function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirecto
   </div>;
 }
 
-function SshDialog({ profile, target, initialAuthentication = "automatic", initialFiles = true, onRoute, onClose, onOpened, onOpeningChange }: {
+function SshDialog({ profile, target, initialAuthentication = "automatic", initialFiles = true, groupStep, onRoute, onClose, onOpened, onOpeningChange }: {
   profile: SshProfile | null;
   target?: SshEndpoint;
   initialAuthentication?: SshAuthenticationMode;
   initialFiles?: boolean;
+  groupStep?: GroupStep;
   onRoute?: (withFiles: boolean) => void;
   onClose: () => void;
   onOpened: (terminal: TerminalInfo, launch: TerminalLaunch) => void;
@@ -673,6 +718,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   return <dialog ref={dialog} className="dialog ssh-dialog" aria-labelledby="ssh-session-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id="ssh-session-title">SSH 연결</h2><button className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></button></div>
     <form onSubmit={inspect} aria-busy={Boolean(busy)}>
+      {groupStep && <p className="form-note ssh-group-progress" role="status">SSH 그룹 접속 {groupStep.position} / {groupStep.total}</p>}
       {profile && <p className="ssh-profile-context"><strong>{profile.name}</strong> <span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span>
         {onRoute && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => onRoute(withFiles)}>경유 서버 사용</button>}
       </p>}
@@ -729,7 +775,14 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {info?.status === "trusted" && profile?.environment === "PROD" && <label className="field ssh-prod-confirm">운영 환경 확인: PROD 입력<input disabled={Boolean(busy)} value={prodConfirmation} onChange={event => setProdConfirmation(event.target.value)} autoComplete="off" placeholder="PROD" /></label>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {busy && <p className="form-note" role="status">{busy === "file" ? "키 파일을 선택하는 중…" : busy === "diagnose" ? "DNS와 TCP 연결을 확인하는 중…" : busy === "inspect" ? "서버 지문을 조회하는 중…" : busy === "trust" ? "확인한 키를 저장하는 중…" : "SSH 세션을 여는 중…"}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary" disabled={Boolean(busy)} onClick={info ? () => { setInfo(null); setFingerprint(""); setConfirmation(""); setProdConfirmation(""); setFileSecret(""); setError(""); } : onClose}>{info ? "다시 입력" : "취소"}</button>{!info ? <button type="submit" className="primary" disabled={Boolean(busy)}>지문 확인</button> : info.status !== "trusted" ? <button type="button" className={info.status === "replacement" ? "danger" : "primary"} disabled={Boolean(busy) || !fingerprint || (info.status === "replacement" && confirmation !== "교체")} onClick={() => void trust()}>{info.status === "replacement" ? "확인한 키로 교체" : "지문을 확인하고 신뢰"}</button> : <button type="button" className="primary" disabled={Boolean(busy) || password.clearing || !credentialsReady || (profile?.environment === "PROD" && prodConfirmation !== "PROD")} onClick={() => void connect()}>연결</button>}</div>
+      <div className="dialog-actions ssh-connection-actions">
+        {groupStep && <><button type="button" className="secondary" disabled={Boolean(busy)} onClick={onClose}>그룹 접속 중단</button>
+          <button type="button" className="secondary" disabled={Boolean(busy)} onClick={groupStep.skip}>이 연결 건너뛰기</button></>}
+        {(info || !groupStep) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={info ? () => { setInfo(null); setFingerprint(""); setConfirmation(""); setProdConfirmation(""); setFileSecret(""); setError(""); } : onClose}>{info ? "다시 입력" : "취소"}</button>}
+        {!info ? <button type="submit" className="primary" disabled={Boolean(busy)}>지문 확인</button> : info.status !== "trusted" ?
+          <button type="button" className={info.status === "replacement" ? "danger" : "primary"} disabled={Boolean(busy) || !fingerprint || (info.status === "replacement" && confirmation !== "교체")} onClick={() => void trust()}>{info.status === "replacement" ? "확인한 키로 교체" : "지문을 확인하고 신뢰"}</button> :
+          <button type="button" className="primary" disabled={Boolean(busy) || password.clearing || !credentialsReady || (profile?.environment === "PROD" && prodConfirmation !== "PROD")} onClick={() => void connect()}>연결</button>}
+      </div>
     </form>
   </dialog>;
 }

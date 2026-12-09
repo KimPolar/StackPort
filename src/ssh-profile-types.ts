@@ -11,4 +11,5 @@ export type SshProfile = {
   revision: number;
 };
 
-export type SshOpenRequest = ({ profile: SshProfile } | { target: NetworkAddress }) & { sequence: number };
+export type SshOpenRequest = ({ profile: SshProfile } | { target: NetworkAddress } |
+  { group: { projectId: string; profiles: SshProfile[] } }) & { sequence: number };

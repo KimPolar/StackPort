@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
-  KeyRound, ListChecks, Pencil, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
+  KeyRound, ListChecks, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import type { DatabaseObject } from "./SqlSchemaDetails";
 import { DatabaseFolderDialog, databaseFolderPaths, folderEngines, type DatabaseConnectionRef, type DatabaseFolder, type DatabaseFolderState, type FolderAction } from "./DatabaseFolderDialog";
@@ -73,6 +73,7 @@ type ExplorerProps = {
   onAddDatabase: () => void;
   onDatabaseExchange: (request: ProfileExchangeRequest<DatabaseConnectionRef>) => void;
   onSshExport: (profileIds: string[]) => void;
+  onSshGroupOpen: (profileIds: string[]) => void;
   onBackupBatch: (connections: BackupBatchConnection[]) => void;
   localSqlImpact: (profileId: string) => LocalSqlImpact;
   onDeletedConnections: (projectId: string, targets: ConnectionDeleteTarget[]) => void;
@@ -171,7 +172,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
 
 export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
-  onBackupBatch, localSqlImpact, onDeletedConnections }: ExplorerProps) {
+  onSshGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<{ id: string; term: string; page: number } | null>(null);
@@ -580,7 +581,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
                   <span><strong>{hit.name}</strong><small>{hit.schema} · {postgresObjectLabels[hit.kind]}</small></span>
                 </button>
                 {favoriteButton(target, `검색 결과 ${qualified}`, submitted.id)}
-              </div>;
+            </div>;
             })}
             <PostgresPager label="PostgreSQL 객체" page={submitted.page} next={pgSearch.data.has_next}
               change={page => setRemoteSearch({ ...submitted, page })} />
@@ -721,6 +722,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             onClick={() => setSelection({ projectId, keys: new Set([...selected, ...matchingKeys]) })}>
             {filtering ? "검색 결과 선택" : "모두 선택"}
           </button>
+          <button type="button" className="secondary small" disabled={selectedSsh.length < 2}
+            onClick={() => onSshGroupOpen(selectedSsh)}>SSH 그룹 접속</button>
           <button type="button" className="secondary small" disabled={!selectedDb.length || !layout?.folders.length}
             onClick={() => setFolderAction({ kind: "place_many", connections: selectedDb })}>DB 폴더 이동</button>
           <button type="button" className="secondary small" disabled={!selectedDb.length}
@@ -784,19 +787,23 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             <button type="button" className="secondary small" onClick={groups.refresh}>그룹 다시 읽기</button>
           </div>}
           {groups.loading && !visibleGroupCount && <p className="sidebar-empty" role="status">그룹을 불러오는 중…</p>}
-          {groupedEntries.map(({ group, entries, visible }) => <div key={group.id} className="explorer-virtual-group" hidden={!visible}>
-            <ExplorerGroup id={`workspace-group-${group.id}`} name={group.name} Icon={Tags} count={entries.length}
-              unit="항목" filtering={filtering} defaultExpanded={false} showEmpty actions={<>
-                <ExplorerButton Icon={Pencil} label={`${group.name} 그룹 이름 변경`} onClick={() => groups.open({ kind: "rename", group })} />
-                <ExplorerButton Icon={Trash2} label={`${group.name} 그룹 삭제`} onClick={() => groups.open({ kind: "delete", group })} />
-              </>}>
-              {!entries.length && <p className="sidebar-empty">연결이나 객체의 가상 그룹 설정에서 추가하세요.</p>}
-              {entries.map(entry => <ExplorerProfile key={favoriteKey(entry.target)} name={entry.name} environment={entry.environment}
-                detail={entry.detail} label={`${group.name} 그룹의 ${entry.name} 열기`} Icon={entry.Icon} onOpen={entry.open}>
-                <WorkspaceGroupButton target={entry.target} name={`${group.name} 그룹의 ${entry.name}`} />
-              </ExplorerProfile>)}
-            </ExplorerGroup>
-          </div>)}
+          {groupedEntries.map(({ group, entries, visible }) => {
+            const sshIds = group.members.filter(target => target.kind === "ssh").map(target => target.profile_id);
+            return <div key={group.id} className="explorer-virtual-group" hidden={!visible}>
+              <ExplorerGroup id={`workspace-group-${group.id}`} name={group.name} Icon={Tags} count={entries.length}
+                unit="항목" filtering={filtering} defaultExpanded={false} showEmpty actions={<>
+                  {sshIds.length >= 2 && <ExplorerButton Icon={Plug} label={`${group.name} SSH 그룹 접속`} onClick={() => onSshGroupOpen(sshIds)} />}
+                  <ExplorerButton Icon={Pencil} label={`${group.name} 그룹 이름 변경`} onClick={() => groups.open({ kind: "rename", group })} />
+                  <ExplorerButton Icon={Trash2} label={`${group.name} 그룹 삭제`} onClick={() => groups.open({ kind: "delete", group })} />
+                </>}>
+                {!entries.length && <p className="sidebar-empty">연결이나 객체의 가상 그룹 설정에서 추가하세요.</p>}
+                {entries.map(entry => <ExplorerProfile key={favoriteKey(entry.target)} name={entry.name} environment={entry.environment}
+                  detail={entry.detail} label={`${group.name} 그룹의 ${entry.name} 열기`} Icon={entry.Icon} onOpen={entry.open}>
+                  <WorkspaceGroupButton target={entry.target} name={`${group.name} 그룹의 ${entry.name}`} />
+                </ExplorerProfile>)}
+              </ExplorerGroup>
+              </div>;
+            })}
         </ExplorerGroup>}
         <ExplorerGroup id="explorer-databases" name="데이터베이스" label="데이터베이스 연결 목록" Icon={Database} count={databaseItems.length} filtering={filtering}
           disclosure={{ expanded: databasesExpanded, change: setDatabasesExpanded }} showEmpty={folders.length > 0} actions={<>

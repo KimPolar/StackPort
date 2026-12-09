@@ -411,7 +411,9 @@ function App() {
     tunnelCount.current = count;
     setSshTunnelCount(count);
   }, []);
-  const consumeSshRequest = useCallback(() => { setSshOpenRequest(null); }, []);
+  const consumeSshRequest = useCallback((sequence: number) => {
+    setSshOpenRequest(current => current?.sequence === sequence ? null : current);
+  }, []);
   const consumeRdpTarget = useCallback(() => { setRdpTarget(null); }, []);
   const setSftpExitGuard = useCallback((guard: (() => void) | null) => { sftpExitGuard.current = guard; }, []);
   const setGridEditExitGuard = useCallback((guard: GridEditExitGuard | null) => { gridEditExitGuard.current = guard; }, []);
@@ -1541,6 +1543,14 @@ function App() {
     showTool("terminal");
   }
 
+  function openSshGroup(ids: string[]) {
+    const selected = new Set(ids);
+    const profiles = sshProfiles.filter(item => item.project_id === projectId && selected.has(item.id));
+    if (profiles.length < 2) return;
+    setSshOpenRequest({ group: { projectId, profiles }, sequence: ++sshRequestSequence.current });
+    showTool("terminal");
+  }
+
   function runExplorerProjectAction(action: ExplorerProjectAction) {
     if (action === "archived") setArchivedProjectsOpen(true);
     else if (action === "copy") setWorkspaceCopyOpen(true);
@@ -2265,7 +2275,7 @@ function App() {
     workspace: databasePane,
     terminal: loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
-        <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles}
+        <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={setTerminalFiles}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} />
       </React.Suspense>
@@ -2332,7 +2342,7 @@ function App() {
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
-          onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })}
+          onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })} onSshGroupOpen={openSshGroup}
           onBackupBatch={connections => showHistory(undefined, { kind: "selection", projectId, connections })}
           localSqlImpact={id => ({ tabs: sqlTabSets[id]?.tabs.length ?? 0, history: sqlHistory.filter(entry => entry.profileId === id).length })}
           onDeletedConnections={applyDeletedConnections}

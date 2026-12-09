@@ -766,6 +766,12 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
+    if (process.env.STACKPORT_SSH_GROUP_ONLY === '1') {
+      await verifySshGroup(page, command, server, original, identity);
+      assert.deepEqual(errors, []);
+      console.log('Windows SSH group selection, distinct host keys, production approval, terminal and file tabs, skip, and group cancellation passed.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
       await verifyRoutedSftp(page, command, identity);
       assert.deepEqual(errors, []);
@@ -986,6 +992,104 @@ async function main() {
   } finally {
     await browser.close();
     await server.close();
+  }
+}
+
+async function verifySshGroup(page, command, development, developmentKey, identity) {
+  const productionKey = makeHost();
+  const production = await startHost(productionKey, identity);
+  try {
+    const { id: projectId } = await command('create_project', { name: 'SSH 그룹 검증' });
+    const create = (name, server, environment) => command('create_ssh_profile', { projectId, input: {
+      name, host: '127.0.0.1', port: server.port, username: 'stackport', environment,
+    } });
+    const skip = await create('01 건너뛸 서버', development, 'DEV');
+    const dev = await create('02 개발 서버', development, 'DEV');
+    const prod = await create('03 운영 서버', production, 'PROD');
+    await command('write_workspace_group', { projectId, write: { kind: 'create', name: '서비스 점검' } });
+    const [group] = await command('list_workspace_groups', { projectId });
+    for (const item of [skip, dev, prod]) {
+      await command('change_workspace_group_memberships', { projectId, target: { kind: 'ssh', profile_id: item.id },
+        addTo: [group.id], removeFrom: [], sessionId: null });
+    }
+
+    await page.reload();
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+    const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기', exact: true });
+    const action = name => explorer.getByRole('button', { name, exact: true });
+    await action('여러 연결 선택').click();
+    for (const item of [skip, dev, prod]) await explorer.getByRole('checkbox', { name: `SSH ${item.name} 선택`, exact: true }).check();
+    await action('SSH 그룹 접속').click();
+
+    const dialog = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+    const sshButton = name => dialog.getByRole('button', { name, exact: true });
+    const tabList = page.getByRole('tablist', { name: '터미널 목록', exact: true });
+    const credential = dialog.getByLabel('SSH 암호', { exact: true });
+    const linkedFiles = dialog.getByLabel('파일 탐색 함께 열기', { exact: true });
+    const step = index => dialog.getByText(`SSH 그룹 접속 ${index} / 3`, { exact: true }).waitFor();
+    async function trust(fingerprint) {
+      await sshButton('지문 확인').click();
+      await dialog.getByText(fingerprint, { exact: true }).waitFor();
+      await dialog.getByRole('radio').check();
+      await sshButton('지문을 확인하고 신뢰').click();
+      await credential.waitFor();
+    }
+
+    await step(1);
+    await dialog.getByText(skip.name, { exact: true }).waitFor();
+    await sshButton('이 연결 건너뛰기').click();
+    await step(2);
+    await dialog.getByText(dev.name, { exact: true }).waitFor();
+    assert.equal(development.stats.passwords, 0);
+    assert.equal(await linkedFiles.isChecked(), true);
+    await trust(developmentKey.fingerprint);
+    await credential.fill(password);
+    await sshButton('연결').click();
+
+    await step(3);
+    await dialog.getByText(prod.name, { exact: true }).waitFor();
+    assert.equal(await credential.count(), 0);
+    assert.equal(await linkedFiles.isChecked(), true);
+    await sshButton('경유 서버 사용').click();
+    await page.getByRole('dialog', { name: '경유 서버로 SSH 터미널 연결', exact: true })
+      .getByRole('button', { name: '경유 연결 닫기', exact: true }).click();
+    await step(3);
+    await dialog.getByText(prod.name, { exact: true }).waitFor();
+    await trust(productionKey.fingerprint);
+    assert.equal(await credential.inputValue(), '');
+    assert.equal(production.stats.passwords, 0);
+    await credential.fill(password);
+    assert.equal(await sshButton('연결').isDisabled(), true);
+    await dialog.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+    await sshButton('연결').click();
+    await dialog.waitFor({ state: 'detached' });
+    await tabList.getByRole('tab', { name: new RegExp(`127\\.0\\.0\\.1:${development.port}$`) }).waitFor();
+    await tabList.getByRole('tab', { name: new RegExp(`127\\.0\\.0\\.1:${production.port}$`) }).waitFor();
+    const remote = page.getByRole('region', { name: '원격 파일', exact: true });
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.equal(development.stats.subsystem, 1);
+    assert.equal(production.stats.subsystem, 1);
+    const summary = page.getByText('SSH 그룹 접속 결과 · 3개 중 2개 탭 열림', { exact: true });
+    await summary.click();
+    const results = page.getByRole('list', { name: '그룹 연결 결과', exact: true });
+    await results.getByText('건너뜀', { exact: true }).waitFor();
+    assert.equal(await results.getByText('탭 열림', { exact: true }).count(), 2);
+
+    await action('서비스 점검 SSH 그룹 접속').click();
+    await step(1);
+    await sshButton('그룹 접속 중단').click();
+    await dialog.waitFor({ state: 'detached' });
+    await page.getByText('SSH 그룹 접속 결과 · 3개 중 0개 탭 열림', { exact: true }).waitFor();
+    assert.equal(await tabList.getByRole('tab').count(), 2);
+    assert.equal(development.stats.passwords, 1);
+    assert.equal(production.stats.passwords, 1);
+    for (const server of [production, development]) {
+      page.once('dialog', confirmation => confirmation.accept());
+      await page.getByRole('button', { name: new RegExp(`:${server.port} 터미널 닫기$`) }).click();
+    }
+    await tabList.waitFor({ state: 'detached' });
+  } finally {
+    await production.close();
   }
 }
 
