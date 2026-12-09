@@ -7,7 +7,9 @@ export type NetworkDiagnostics = { host: string; port: number; dns: { status: "l
 type RouteDiagnostic = { target: string; timed_out: boolean; exit_code: number | null; elapsed_ms: number; output: string; errors: string; truncated: boolean };
 type Tool = "tcp" | "ping" | "trace" | "web";
 
-export function NetworkDiagnosticResult({ result, ssh = false }: { result: NetworkDiagnostics; ssh?: boolean }) {
+export function NetworkDiagnosticResult({ result, ssh = false, showScope = true }: {
+  result: NetworkDiagnostics; ssh?: boolean; showScope?: boolean;
+}) {
   const dnsLabels = { literal: "IP 주소 · DNS 조회 불필요", resolved: "이름 조회 성공", failed: "이름 조회 실패", timed_out: "이름 조회 시간 초과", busy: "이전 DNS 조회가 아직 진행 중" };
   const tcpLabels = { connected: "TCP 연결 성공", refused: "TCP 연결 거부", unreachable: "네트워크에 도달할 수 없음", timed_out: "TCP 연결 시간 초과 또는 일부 주소 응답 없음", failed: "TCP 연결 실패", not_tested: "TCP 연결 미검사" };
   const attemptLabels = { connected: "연결 성공", refused: "연결 거부", unreachable: "도달할 수 없음", timed_out: "연결 시간 초과", failed: "연결 실패" };
@@ -16,7 +18,7 @@ export function NetworkDiagnosticResult({ result, ssh = false }: { result: Netwo
     <dl><dt>DNS</dt><dd>{dnsLabels[result.dns.status]} · {result.dns.elapsed_ms} ms</dd><dt>TCP</dt><dd>{result.attempts.length > 1 && result.tcp.status !== "connected" ? "TCP 연결 실패 또는 응답 없음" : tcpLabels[result.tcp.status]}{result.tcp.status !== "not_tested" && ` · ${result.tcp.elapsed_ms} ms`}</dd></dl>
     {result.addresses.length > 0 && <p>대상 주소: {result.addresses.join(", ")}{result.connected_address && ` · 연결된 주소: ${result.connected_address}`}</p>}
     {result.attempts.length > 1 && <ul>{result.attempts.map(attempt => <li key={attempt.address}>{attempt.address} · {attemptLabels[attempt.status]} · {attempt.elapsed_ms} ms</li>)}</ul>}
-    <p>{ssh ? "SSH 호스트 키, 인증 및 서버 권한은 검사하지 않았습니다." : "TCP 연결을 검사하며 애플리케이션 데이터를 전송하지 않습니다."}</p>
+    {showScope && <p>{ssh ? "SSH 호스트 키, 인증 및 서버 권한은 검사하지 않았습니다." : "TCP 연결을 검사하며 애플리케이션 데이터를 전송하지 않습니다."}</p>}
   </section>;
 }
 

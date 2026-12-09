@@ -25,7 +25,7 @@ use tokio::{sync::mpsc, time::timeout};
 use zeroize::Zeroizing;
 
 const MAX_KEY_FILE: u64 = 128 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const MAX_SSH_HOPS: usize = 3;
 pub(crate) const FORWARD_LOOPBACK: &str = "127.0.0.1";
 pub(crate) type ForwardedChannel = russh::Channel<client::Msg>;
@@ -324,10 +324,52 @@ async fn connect(
     remote: Option<Arc<RemoteForward>>,
     expected_key: Option<&str>,
 ) -> Result<Endpoint> {
+    let username = ssh::normalize_username(address.username)?;
+    let source = previous.map_or(ConnectionSource::Direct, ConnectionSource::Forwarded);
+    match handshake(manager, address, &credentials, source, capture_unknown, remote, expected_key).await? {
+        Handshake::Verified { mut connection, public_key } => {
+            authenticate(&mut connection, &username, credentials).await?;
+            Ok(Endpoint::Authenticated { connection, public_key })
+        }
+        Handshake::TrustRequired(host) => Ok(Endpoint::TrustRequired(host)),
+    }
+}
+
+enum ConnectionSource<'a> {
+    Direct,
+    Forwarded(&'a SshConnection),
+    OpenSocket(tokio::net::TcpStream),
+}
+
+enum Handshake {
+    Verified { connection: SshConnection, public_key: String },
+    TrustRequired(SshHostInfo),
+}
+
+pub(crate) async fn handshake_pinned_socket(
+    manager: Arc<SshManager>,
+    address: SshAddress<'_>,
+    credentials: &SshCredentials,
+    socket: tokio::net::TcpStream,
+) -> Result<SshRoute> {
+    match handshake(manager, address, credentials, ConnectionSource::OpenSocket(socket), false, None, None).await? {
+        Handshake::Verified { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key }),
+        Handshake::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
+    }
+}
+
+async fn handshake(
+    manager: Arc<SshManager>,
+    address: SshAddress<'_>,
+    credentials: &SshCredentials,
+    source: ConnectionSource<'_>,
+    capture_unknown: bool,
+    remote: Option<Arc<RemoteForward>>,
+    expected_key: Option<&str>,
+) -> Result<Handshake> {
     let host = ssh::normalize_host(address.host)?;
     let port = address.port;
     ssh::validate_port(port)?;
-    let username = ssh::normalize_username(address.username)?;
     let key_host = host.clone();
     let keys = Arc::clone(&manager);
     let pinned = tokio::task::spawn_blocking(move || keys.pinned_public_key(&key_host, port))
@@ -336,7 +378,7 @@ async fn connect(
     if expected_key.is_some_and(|expected| pinned.as_deref() != Some(expected)) {
         return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
     }
-    if let SshCredentials::BoundPassword { public_key, .. } = &credentials {
+    if let SshCredentials::BoundPassword { public_key, .. } = credentials {
         if pinned.as_ref() != Some(public_key) {
             return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
         }
@@ -373,16 +415,18 @@ async fn connect(
     };
     let verifier = HostVerifier { key, remote };
     let config = Arc::new(config);
-    let connection = if let Some(previous) = previous {
-        let channel = previous
-            .channel_open_direct_tcpip(host.as_str(), port.into(), "127.0.0.1", 0)
-            .await
-            .map_err(|_| "이전 경유 서버가 이 주소로의 TCP 연결을 열지 못했습니다.")?;
-        client::connect_stream(config, channel.into_stream(), verifier).await
-    } else {
-        client::connect(config, (host.as_str(), port), verifier).await
+    let connection = match source {
+        ConnectionSource::Direct => client::connect(config, (host.as_str(), port), verifier).await,
+        ConnectionSource::Forwarded(previous) => {
+            let channel = previous
+                .channel_open_direct_tcpip(host.as_str(), port.into(), "127.0.0.1", 0)
+                .await
+                .map_err(|_| "이전 경유 서버가 이 주소로의 TCP 연결을 열지 못했습니다.")?;
+            client::connect_stream(config, channel.into_stream(), verifier).await
+        }
+        ConnectionSource::OpenSocket(socket) => client::connect_stream(config, socket, verifier).await,
     };
-    let mut connection = match connection {
+    let connection = match connection {
         Ok(connection) => connection,
         Err(_) => {
             let offered = capture
@@ -398,17 +442,16 @@ async fn connect(
                 })
                 .await
                 .map_err(|_| "서버 지문을 검토할 수 없습니다.")??;
-                return Ok(Endpoint::TrustRequired(review));
+                return Ok(Handshake::TrustRequired(review));
             }
             return Err("SSH 연결 또는 호스트 키 검증에 실패했습니다. 서버 주소, 접근 권한과 저장된 지문을 확인하세요.".into());
         }
     };
-    authenticate(&mut connection, &username, credentials).await?;
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
-    Ok(Endpoint::Authenticated { connection, public_key })
+    Ok(Handshake::Verified { connection, public_key })
 }
 
-async fn authenticate(
+pub(crate) async fn authenticate(
     connection: &mut SshConnection,
     username: &str,
     credentials: SshCredentials,

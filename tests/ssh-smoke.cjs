@@ -1,4 +1,5 @@
 /* Uses an isolated loopback SSH server and a separately started test app. */
+const assert = require('node:assert/strict');
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const { Server, utils } = require('ssh2');
 const { createHash, generateKeyPairSync } = require('crypto');
@@ -196,6 +197,15 @@ async function main() {
 
   const changedKey = hostKey();
   instance = await startServer(changedKey, instance.port);
+  const rejectedProbe = await page.evaluate(({ port, password }) => window.__TAURI_INTERNALS__.invoke('test_ssh_connection', {
+    target: { kind: 'direct', host: '127.0.0.1', port, username: 'stackport' },
+    authentication: { kind: 'password', password }, access: 'ssh',
+  }), { port: instance.port, password });
+  assert.equal(rejectedProbe.network.tcp.status, 'connected');
+  assert.deepEqual(rejectedProbe.steps.map(({ phase, status, code }) => ({ phase, status, code })), [
+    { phase: 'handshake', status: 'failed', code: 'SSH_HANDSHAKE_FAILED' },
+  ]);
+  assert.equal(instance.stats.authentications, 0);
   await openDialog(page, instance.port);
   await page.getByText(originalKey.fingerprint, { exact: true }).waitFor();
   await page.getByRole('button', { name: '연결', exact: true }).click();
@@ -270,7 +280,19 @@ async function main() {
   await page.getByRole('button', { name: '지문 확인' }).click();
   await page.getByText(changedKey.fingerprint, { exact: true }).waitFor();
   if (!await page.getByRole('button', { name: '연결', exact: true }).isDisabled()) throw new Error('PROD confirmation was not required in the UI.');
+  await page.getByLabel('SSH 인증 방식').selectOption('profile_password');
+  await page.getByLabel('SSH 암호', { exact: true }).fill(password);
+  const testConnection = page.getByRole('button', { name: '연결 테스트', exact: true });
+  assert.equal(await testConnection.isDisabled(), true);
   await page.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+  const shells = instance.stats.sessions;
+  await testConnection.click();
+  const testResult = page.getByRole('region', { name: 'SSH 연결 테스트 결과', exact: true });
+  await testResult.getByText('SSH 연결 테스트를 통과했습니다.', { exact: true }).waitFor();
+  assert.equal(instance.stats.sessions, shells);
+  assert.equal(await testResult.locator('dd[data-status="passed"]').count(), 3);
+  assert.equal((await testResult.innerText()).includes(password), false);
+  await page.getByLabel('SSH 인증 방식').selectOption('automatic');
   await page.getByRole('button', { name: '연결', exact: true }).click();
   await page.getByRole('tab', { name: /SSH 6/ }).waitFor();
   await page.locator('.terminal-remote').getByText(/PROD/).waitFor();

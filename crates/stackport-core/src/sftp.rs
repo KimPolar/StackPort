@@ -383,6 +383,14 @@ pub(crate) async fn prepare_session(
     Ok(PreparedSftp { files, version })
 }
 
+pub(crate) async fn test_start_directory(prepared: &PreparedSftp) -> Result<()> {
+    timeout(BROWSE_TIMEOUT, read_directory(&prepared.files, SftpString::from(".")))
+        .await
+        .map_err(|_| "SFTP 시작 폴더 응답 시간이 초과되었습니다.")?
+        .map(|_| ())
+        .map_err(String::from)
+}
+
 async fn start_session(
     profile: Option<SshProfile>,
     ssh: Arc<SshRoute>,

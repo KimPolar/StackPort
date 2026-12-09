@@ -1019,6 +1019,39 @@ async fn finish_saved_ssh<T>(
     SshConnectionResult { session, credential_warning }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum SshDiagnosticTarget {
+    Direct { host: String, port: u16, username: String },
+    Saved { profile: SshProfile, confirmation: String },
+}
+
+#[tauri::command]
+async fn test_ssh_connection(
+    store: State<'_, Store>,
+    ssh: State<'_, Arc<SshManager>>,
+    network: State<'_, Arc<NetworkManager>>,
+    target: SshDiagnosticTarget,
+    authentication: Option<SshCredentials>,
+    password_choice: Option<SshPasswordChoice>,
+    access: stackport_core::SshDiagnosticAccess,
+) -> Result<stackport_core::SshDiagnostic, String> {
+    let manager = Arc::clone(ssh.inner());
+    let (host, port, username, credentials) = match target {
+        SshDiagnosticTarget::Direct { host, port, username } => {
+            (host, port, username, authentication.ok_or("SSH 인증 정보를 입력하세요.")?)
+        }
+        SshDiagnosticTarget::Saved { profile, confirmation } => {
+            let (destination, _) = prepare_saved_ssh(
+                store.inner().clone(), Arc::clone(&manager), profile, confirmation, authentication, password_choice,
+            ).await?;
+            let profile = destination.profile;
+            (profile.host, profile.port, profile.username, destination.authentication)
+        }
+    };
+    stackport_core::test_ssh_connection(Arc::clone(network.inner()), manager, host, port, username, credentials, access).await
+}
+
 #[tauri::command]
 async fn open_saved_native_ssh_terminal(
     store: State<'_, Store>,
@@ -3696,6 +3729,7 @@ fn main() {
             close_terminal,
             inspect_ssh_host,
             diagnose_ssh_network,
+            test_ssh_connection,
             trust_ssh_host,
             reinspect_ssh_host,
             list_ssh_trust_events,

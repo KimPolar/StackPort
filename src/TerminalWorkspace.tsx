@@ -7,6 +7,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, Pin, Plug, Plus, Search, TerminalSquare, X } from "lucide-react";
 import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
+import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from "./TerminalOutputDialog";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
@@ -613,13 +614,15 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [confirmation, setConfirmation] = useState("");
   const [prodConfirmation, setProdConfirmation] = useState("");
   const [diagnostic, setDiagnostic] = useState<NetworkDiagnostics | null>(null);
-  const [busy, setBusy] = useState<"" | "file" | "diagnose" | "inspect" | "trust" | "open">("");
+  const [connectionTest, setConnectionTest] = useState<SshDiagnostic | null>(null);
+  const [busy, setBusy] = useState<"" | "file" | "diagnose" | "test" | "inspect" | "trust" | "open">("");
   const [error, setError] = useState("");
   const profilePassword = !withFiles && authentication === "profile_password";
   const native = withFiles || profilePassword;
   const passwordMode = profilePassword || fileMethod === "password";
   const password = useSshPassword(profile && native && passwordMode ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
   const credentialsReady = !native || (passwordMode ? password.useSaved || Boolean(fileSecret) : Boolean(identityPaths[0].trim()));
+  const prodReady = profile?.environment !== "PROD" || prodConfirmation === "PROD";
   useEffect(() => { dialog.current?.showModal(); }, []);
 
   function updateIdentity(index: number, path: string) {
@@ -638,7 +641,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
 
   async function diagnose() {
     if (busy) return;
-    setBusy("diagnose"); setDiagnostic(null); setError("");
+    setBusy("diagnose"); setDiagnostic(null); setConnectionTest(null); setError("");
     try { setDiagnostic(await call<NetworkDiagnostics>("diagnose_ssh_network", { host, port: Number(port) })); }
     catch (e) { setError(errorText(e)); }
     finally { setBusy(""); }
@@ -647,7 +650,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   async function inspect(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
-    setBusy("inspect"); setError("");
+    setBusy("inspect"); setConnectionTest(null); setError("");
     try {
       const result = await call<SshHost>("inspect_ssh_host", { host, port: Number(port) });
       setInfo(result); setFingerprint(""); setConfirmation("");
@@ -665,10 +668,25 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
 
   async function reinspect() {
     if (!info || info.status !== "trusted" || busy) return;
-    setBusy("inspect"); setError("");
+    setBusy("inspect"); setConnectionTest(null); setError("");
     try {
       setInfo(await call<SshHost>("reinspect_ssh_host", { host: info.host, port: info.port }));
       setFingerprint(""); setConfirmation("");
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(""); }
+  }
+
+  function nativeCredentials() {
+    return passwordMode ? password.argumentsFor(fileSecret) :
+      { authentication: { kind: "private_key" as const, path: identityPaths[0], passphrase: fileSecret } };
+  }
+
+  async function testConnection() {
+    if (!native || !info || info.status !== "trusted" || busy || password.clearing || !credentialsReady || !prodReady) return;
+    setBusy("test"); setDiagnostic(null); setConnectionTest(null); setError("");
+    try {
+      const endpoint = profile ?? { host: info.host, port: info.port, username };
+      setConnectionTest(await testSshConnection(endpoint, prodConfirmation, withFiles ? "sftp" : "ssh", nativeCredentials()));
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(""); }
   }
@@ -679,9 +697,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
     setBusy("open"); onOpeningChange(true); setError("");
     try {
       const selectedAuthentication = authentication === "key_files" ? { kind: authentication, paths: identityPaths } : { kind: authentication };
-      const credentials = !native ? { authentication: selectedAuthentication }
-        : passwordMode ? password.argumentsFor(fileSecret)
-        : { authentication: { kind: "private_key", path: identityPaths[0], passphrase: fileSecret } };
+      const credentials = native ? nativeCredentials() : { authentication: selectedAuthentication };
       setFileSecret("");
       let terminal: TerminalInfo;
       if (profile) {
@@ -709,7 +725,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
         {onRoute && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => onRoute(withFiles)}>경유 서버 사용</button>}
       </p>}
       <label className="files-check"><input type="checkbox" checked={withFiles} disabled={Boolean(busy)} onChange={event => {
-        setWithFiles(event.target.checked); setFileSecret(""); password.resetChoice(); setError("");
+        setWithFiles(event.target.checked); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
       }} /> 파일 탐색 함께 열기</label>
       <div className="ssh-connection-fields ssh-endpoint">
         <label className="field">호스트 또는 IP<input autoFocus={!profile} required disabled={Boolean(profile) || Boolean(info) || Boolean(busy)} value={host} onChange={event => { setHost(event.target.value); setDiagnostic(null); }} placeholder="예: server.example.com" /></label>
@@ -717,7 +733,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       </div>
       <div className="ssh-connection-fields">
         <label className="field">사용자 이름<input required pattern="[A-Za-z0-9_.][A-Za-z0-9._-]*" disabled={Boolean(profile) || Boolean(info) || Boolean(busy)} value={username} onChange={event => setUsername(event.target.value)} placeholder="SSH 사용자" /></label>
-        {!withFiles && <label className="field">SSH 인증 방식<select autoFocus={Boolean(profile)} disabled={Boolean(busy)} value={authentication} onChange={event => { setAuthentication(event.target.value as SshAuthenticationMode); setFileSecret(""); password.resetChoice(); setError(""); }}>
+        {!withFiles && <label className="field">SSH 인증 방식<select autoFocus={Boolean(profile)} disabled={Boolean(busy)} value={authentication} onChange={event => { setAuthentication(event.target.value as SshAuthenticationMode); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError(""); }}>
           <option value="automatic">자동</option>
           <option value="key_files">지정한 키 파일</option>
           <option value="password">암호</option>
@@ -759,15 +775,18 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
         {profile && passwordMode && <SshPasswordOptions credentials={password} clearPassword={() => setFileSecret("")} />}
       </fieldset>}
       {info?.status === "trusted" && profile?.environment === "PROD" && <label className="field ssh-prod-confirm">운영 환경 확인: PROD 입력<input disabled={Boolean(busy)} value={prodConfirmation} onChange={event => setProdConfirmation(event.target.value)} autoComplete="off" placeholder="PROD" /></label>}
+      {connectionTest && <SshDiagnosticResult result={connectionTest} />}
       {error && <p className="form-error" role="alert">{error}</p>}
-      {busy && <p className="form-note" role="status">{busy === "file" ? "키 파일을 선택하는 중…" : busy === "diagnose" ? "DNS와 TCP 연결을 확인하는 중…" : busy === "inspect" ? "서버 지문을 조회하는 중…" : busy === "trust" ? "확인한 키를 저장하는 중…" : "SSH 세션을 여는 중…"}</p>}
+      {busy && <p className="form-note" role="status">{busy === "file" ? "키 파일을 선택하는 중…" : busy === "diagnose" ? "DNS와 TCP 연결을 확인하는 중…" : busy === "test" ? "연결과 접근 권한을 테스트하는 중…" : busy === "inspect" ? "서버 지문을 조회하는 중…" : busy === "trust" ? "확인한 키를 저장하는 중…" : "SSH 세션을 여는 중…"}</p>}
       <div className="dialog-actions ssh-connection-actions">
         {groupStep && <><button type="button" className="secondary" disabled={Boolean(busy)} onClick={onClose}>그룹 접속 중단</button>
           <button type="button" className="secondary" disabled={Boolean(busy)} onClick={groupStep.skip}>이 연결 건너뛰기</button></>}
-        {(info || !groupStep) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={info ? () => { setInfo(null); setFingerprint(""); setConfirmation(""); setProdConfirmation(""); setFileSecret(""); setError(""); } : onClose}>{info ? "다시 입력" : "취소"}</button>}
+        {(info || !groupStep) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={info ? () => { setInfo(null); setFingerprint(""); setConfirmation(""); setProdConfirmation(""); setFileSecret(""); setConnectionTest(null); setError(""); } : onClose}>{info ? "다시 입력" : "취소"}</button>}
+        {native && info?.status === "trusted" && <button type="button" className="secondary" disabled={Boolean(busy) || password.clearing || !credentialsReady || !prodReady}
+          onClick={() => void testConnection()}>연결 테스트</button>}
         {!info ? <button type="submit" className="primary" disabled={Boolean(busy)}>지문 확인</button> : info.status !== "trusted" ?
           <button type="button" className={info.status === "replacement" ? "danger" : "primary"} disabled={Boolean(busy) || !fingerprint || (info.status === "replacement" && confirmation !== "교체")} onClick={() => void trust()}>{info.status === "replacement" ? "확인한 키로 교체" : "지문을 확인하고 신뢰"}</button> :
-          <button type="button" className="primary" disabled={Boolean(busy) || password.clearing || !credentialsReady || (profile?.environment === "PROD" && prodConfirmation !== "PROD")} onClick={() => void connect()}>연결</button>}
+          <button type="button" className="primary" disabled={Boolean(busy) || password.clearing || !credentialsReady || !prodReady} onClick={() => void connect()}>연결</button>}
       </div>
     </form>
   </dialog>;

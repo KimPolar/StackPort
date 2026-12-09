@@ -4,6 +4,7 @@ import type { SshProfile } from "./ssh-profile-types";
 
 export type SshPasswordStatus = { supported: boolean; stored: boolean; usable: boolean };
 export type SshPasswordChoice = { mode: "saved" | "remember"; fingerprint: string };
+type SshPasswordArguments = { authentication?: { kind: "password"; password: string }; passwordChoice?: SshPasswordChoice };
 
 export function useSshPassword(profile: SshProfile | null, fingerprint: string | undefined) {
   const profileId = profile?.id;
@@ -35,7 +36,7 @@ export function useSshPassword(profile: SshProfile | null, fingerprint: string |
     setRemember(false);
   }
 
-  function argumentsFor(password: string) {
+  function argumentsFor(password: string): SshPasswordArguments {
     if (useSaved && fingerprint) return { passwordChoice: { mode: "saved", fingerprint } };
     return {
       authentication: { kind: "password", password },

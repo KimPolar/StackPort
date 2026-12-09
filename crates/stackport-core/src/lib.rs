@@ -117,6 +117,8 @@ mod sftp;
 mod png_preview;
 mod ssh_transport;
 pub use ssh_transport::{SshCredentials, SshRouteHop, SshRouteResult, MAX_SSH_HOPS};
+mod ssh_diagnostics;
+pub use ssh_diagnostics::{test_ssh_connection, SshDiagnostic, SshDiagnosticAccess};
 mod ssh_tunnel;
 pub use ssh_tunnel::{BackupTunnelRoute, LocalTunnelEndpoint, SavedSshTunnel, SshTunnelInput, SshTunnelKind, SshTunnelManager, SshTunnelStatus};
 pub use sftp::{

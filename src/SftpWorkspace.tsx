@@ -8,6 +8,7 @@ import { FolderCompareDialog } from "./FolderCompareDialog";
 import { FolderSyncProfilesDialog, type SavedSyncProfile } from "./FolderSyncProfilesDialog";
 import { FilePairCompareDialog } from "./FilePairCompareDialog";
 import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison } from "./fileCompare";
+import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { networkAddressText, type QuickSftpTarget } from "./quickConnect";
 import type { SshProfile } from "./ssh-profile-types";
 import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } from "./SftpDeleteDialog";
@@ -18,6 +19,7 @@ import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissio
 import { SftpTransferDialog, type FileSelection, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
+import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 
 type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
@@ -458,6 +460,8 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
   const [keyPath, setKeyPath] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [username, setUsername] = useState(target.username);
+  const [networkTest, setNetworkTest] = useState<NetworkDiagnostics | null>(null);
+  const [connectionTest, setConnectionTest] = useState<SshDiagnostic | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
@@ -465,6 +469,8 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
   const host = target.host.includes(":") ? `[${target.host}]` : target.host;
   const production = profile?.environment === "PROD";
   const password = useSshPassword(method === "password" ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
+  const credentialsReady = method === "password" ? password.useSaved || Boolean(secret) : Boolean(keyPath.trim());
+  const testReady = !password.clearing && credentialsReady && (!production || confirmation === "PROD") && Boolean(username.trim());
 
   async function perform(action: () => Promise<void>) {
     if (pending.current) return;
@@ -479,10 +485,18 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
 
   function inspect() {
     void perform(async () => {
+      setConnectionTest(null);
       const result = await invoke<Host>("inspect_ssh_host", { host: target.host, port: target.port });
       setInfo(result);
       setSelected(result.keys.length === 1 ? result.keys[0].fingerprint : "");
       setCompared(false);
+    });
+  }
+
+  function diagnose() {
+    void perform(async () => {
+      setConnectionTest(null); setNetworkTest(null);
+      setNetworkTest(await invoke<NetworkDiagnostics>("diagnose_ssh_network", { host: target.host, port: target.port }));
     });
   }
 
@@ -493,10 +507,24 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
     });
   }
 
+  function nativeCredentials() {
+    return method === "password" ? password.argumentsFor(secret) :
+      { authentication: { kind: method, path: keyPath, passphrase: secret } };
+  }
+
+  function testConnection() {
+    if (info?.status !== "trusted" || !testReady) return;
+    void perform(async () => {
+      setNetworkTest(null); setConnectionTest(null);
+      setConnectionTest(await testSshConnection(profile ?? { ...target, username: username.trim() },
+        confirmation, "sftp", nativeCredentials()));
+    });
+  }
+
   function open(event: FormEvent) {
     event.preventDefault();
     if (info?.status !== "trusted" || busy || password.clearing) return;
-    const credentials = method === "password" ? password.argumentsFor(secret) : { authentication: { kind: method, path: keyPath, passphrase: secret } };
+    const credentials = nativeCredentials();
     setSecret("");
     void perform(async () => {
       const session = profile ? await invoke<Session>("open_sftp", { profile, confirmation, ...credentials })
@@ -510,6 +538,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
     {!profile && !target.username && <label className="field">사용자 이름<input required maxLength={128} disabled={busy}
       value={username} onChange={event => setUsername(event.target.value)} /></label>}
     {!info && <button type="button" className="secondary small" disabled={busy} onClick={inspect}>SSH 호스트 키 확인</button>}
+    {!info && <button type="button" className="secondary small" disabled={busy} onClick={diagnose}>DNS·TCP 진단</button>}
     {profile && profiles.some(item => item.host !== profile.host || item.port !== profile.port) &&
       <button type="button" className="secondary small" disabled={busy} onClick={() => setRouteDialog(true)}>경유 서버 사용</button>}
     {info && !info.token && <p className="form-note">저장된 SSH 호스트 키 <code>{info.keys[0]?.fingerprint}</code></p>}
@@ -523,7 +552,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
     </fieldset>}
     {info?.status === "trusted" && <fieldset className="files-credentials" disabled={busy || password.clearing}>
       <legend className="sr-only">SFTP 사용자 인증</legend>
-      <label className="field">인증 방식<select value={method} onChange={event => { setMethod(event.target.value as typeof method); setSecret(""); password.resetChoice(); setError(""); }}>
+      <label className="field">인증 방식<select value={method} onChange={event => { setMethod(event.target.value as typeof method); setSecret(""); password.resetChoice(); setConnectionTest(null); setError(""); }}>
         <option value="password">SSH 암호</option><option value="private_key">개인 키 파일</option>
       </select></label>
       {method === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
@@ -538,8 +567,11 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
       </label>}
       {profile && method === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
       {production && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
+      <button type="button" className="secondary small" disabled={!testReady} onClick={testConnection}>연결 테스트</button>
       <button type="submit" className="primary small" disabled={password.clearing}>SFTP 연결</button>
     </fieldset>}
+    {networkTest && <NetworkDiagnosticResult result={networkTest} ssh />}
+    {connectionTest && <SshDiagnosticResult result={connectionTest} />}
     {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </form>{routeDialog && profile && <SshRouteDialog<Session> tool="sftp" target={profile} profiles={profiles} onBusy={onConnecting}

@@ -53,7 +53,7 @@ pub struct NetworkManager {
     dns_workers: Arc<AtomicUsize>,
 }
 
-struct Permit(Arc<AtomicUsize>);
+pub(crate) struct Permit(Arc<AtomicUsize>);
 
 impl Drop for Permit {
     fn drop(&mut self) {
@@ -132,9 +132,18 @@ impl NetworkManager {
     }
 
     pub fn diagnose(&self, host: &str, port: u16) -> Result<NetworkDiagnostics> {
+        let (report, _, _) = self.open_diagnostic_socket(host, port)?;
+        Ok(report)
+    }
+
+    pub(crate) fn open_diagnostic_socket(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<(NetworkDiagnostics, Option<TcpStream>, Permit)> {
         let host = ssh::normalize_host(host)?;
         ssh::validate_port(port)?;
-        let _probe = reserve(&self.active, MAX_PROBES)
+        let probe = reserve(&self.active, MAX_PROBES)
             .ok_or("동시에 실행할 수 있는 연결 진단 수를 초과했습니다. 진행 중인 진단이 끝나면 다시 시도하세요.")?;
         let dns_start = Instant::now();
         let (dns_status, addresses) = if let Ok(ip) = host.parse::<IpAddr>() {
@@ -163,6 +172,7 @@ impl NetworkManager {
         let deadline = tcp_start + TCP_BUDGET;
         let mut tcp_status = "not_tested";
         let mut connected_address = None;
+        let mut socket = None;
         let mut attempts = Vec::new();
         for address in &addresses {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -176,7 +186,7 @@ impl NetworkManager {
             let attempt_start = Instant::now();
             match TcpStream::connect_timeout(address, remaining.min(TCP_ATTEMPT_TIMEOUT)) {
                 Ok(stream) => {
-                    drop(stream);
+                    socket = Some(stream);
                     tcp_status = "connected";
                     connected_address = Some(address.to_string());
                     attempts.push(TcpAttempt {
@@ -208,7 +218,7 @@ impl NetworkManager {
                 }
             }
         }
-        Ok(NetworkDiagnostics {
+        let report = NetworkDiagnostics {
             host,
             port,
             dns,
@@ -222,7 +232,8 @@ impl NetworkManager {
                 .collect(),
             attempts,
             connected_address,
-        })
+        };
+        Ok((report, socket, probe))
     }
 }
 

@@ -811,6 +811,7 @@ async function main() {
       await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifySeparateSftp(page, command, server);
       await verifyQuickSftp(page, server, original, identity);
+      await verifySftpConnectionTest(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
       console.log('Quick SFTP opened a remote folder without a shell. Saved and direct SSH open SFTP automatically, including shared channel refusal, subsystem refusal, and closure during protocol startup. Initial directory recovery, startup stderr, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery passed.');
@@ -1545,6 +1546,55 @@ async function verifyQuickSftp(page, server, host, identity) {
     await page.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
     await verifyHopsClosed(server, direct);
   } finally { await direct.close(); }
+}
+
+async function verifySftpConnectionTest(page, command, profile, server) {
+  const files = page.getByRole('region', { name: '파일 탐색', exact: true });
+  await files.getByRole('button', { name: 'SSH 호스트 키 확인', exact: true }).click();
+  const secret = files.getByLabel('SSH 암호', { exact: true });
+  const testConnection = files.getByRole('button', { name: '연결 테스트', exact: true });
+  const result = files.getByRole('region', { name: 'SFTP 연결 테스트 결과', exact: true });
+  const deniedPassword = 'incorrect-connection-test-password';
+  const shells = server.stats.ptys.length;
+
+  await secret.fill(deniedPassword);
+  assert.equal(await testConnection.isDisabled(), true);
+  const before = server.stats.passwords;
+  await assert.rejects(command('test_ssh_connection', {
+    target: { kind: 'saved', profile, confirmation: '' }, access: 'sftp', authentication: { kind: 'password', password },
+  }), /PROD/);
+  assert.equal(server.stats.passwords, before);
+  await files.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await testConnection.click();
+  await result.getByText('SSH_AUTH_FAILED', { exact: true }).waitFor();
+  assert.equal(await result.getByText('미실행', { exact: true }).count(), 2);
+  assert.equal((await result.innerText()).includes(deniedPassword), false);
+
+  await secret.fill(password);
+  server.stats.rejectSftp = true;
+  try {
+    await testConnection.click();
+    await result.getByText('SFTP_START_FAILED', { exact: true }).waitFor();
+    assert.equal(await result.getByText('미실행', { exact: true }).count(), 1);
+  } finally { server.stats.rejectSftp = false; }
+
+  server.uploads.denyHomeListing = true;
+  try {
+    await testConnection.click();
+    await result.getByText('SFTP_DIRECTORY_FAILED', { exact: true }).waitFor();
+    assert.equal(await result.locator('dd[data-status="passed"]').count(), 3);
+  } finally { server.uploads.denyHomeListing = false; }
+
+  await testConnection.click();
+  await result.getByText('SFTP 연결 테스트를 통과했습니다.', { exact: true }).waitFor();
+  assert.equal(await result.locator('dd[data-status="passed"]').count(), 4);
+  assert.equal((await result.innerText()).includes(password), false);
+  assert.equal(server.stats.ptys.length, shells);
+  assert.equal(await files.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).count(), 0);
+  for (let attempt = 0; server.clients.size && attempt < 50; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(server.clients.size, 0, 'The connection tests must close their temporary SSH transport.');
 }
 
 async function verifyStandaloneAndLinkedSftp(page, server) {
