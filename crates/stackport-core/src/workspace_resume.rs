@@ -1,7 +1,8 @@
-use crate::{db_error, DatabaseFolderEngine, Result, Store, MAX_SSH_HOPS};
+use crate::{db_error, DatabaseFolderEngine, RdpRequest, Result, Store, MAX_SSH_HOPS};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use uuid::Uuid;
 
 pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     slot INTEGER PRIMARY KEY CHECK(slot IN (0, 1)),
@@ -12,11 +13,17 @@ pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     layout TEXT NOT NULL CHECK(length(layout) <= 4096),
     database_selection TEXT,
     terminal_selection TEXT,
-    sftp_selection TEXT
+    sftp_selection TEXT,
+    rdp_selection TEXT
 );";
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    for column in ["database_selection", "terminal_selection", "sftp_selection"] {
+    for column in [
+        "database_selection",
+        "terminal_selection",
+        "sftp_selection",
+        "rdp_selection",
+    ] {
         let installed: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_resume') WHERE name=?1)",
@@ -75,6 +82,14 @@ pub struct WorkspaceResume {
     pub database_selection: Option<ResumeDatabaseSelection>,
     pub terminal_selection: Option<ResumeTerminalSelection>,
     pub sftp_selection: Option<ResumeSftpSelection>,
+    pub rdp_selection: Option<Vec<ResumeRdpClient>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeRdpClient {
+    pub id: Uuid,
+    pub request: RdpRequest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +183,7 @@ struct StoredResume {
     database_selection: Option<String>,
     terminal_selection: Option<String>,
     sftp_selection: Option<String>,
+    rdp_selection: Option<String>,
 }
 
 impl StoredResume {
@@ -194,6 +210,12 @@ impl StoredResume {
             .map(serde_json::from_str)
             .transpose()
             .ok()?;
+        let rdp_selection = self
+            .rdp_selection
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .ok()?;
         Some(WorkspaceResume {
             project_id: self.project_id.clone(),
             profile_id: self.profile_id.clone(),
@@ -202,6 +224,7 @@ impl StoredResume {
             database_selection,
             terminal_selection,
             sftp_selection,
+            rdp_selection,
         })
     }
 }
@@ -233,7 +256,7 @@ fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>
 
 fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
     db.query_row(
-        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection FROM workspace_resume WHERE slot=?1",
+        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection FROM workspace_resume WHERE slot=?1",
         [slot],
         |row| Ok(StoredResume {
             revision: row.get(0)?,
@@ -244,6 +267,7 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
             database_selection: row.get(5)?,
             terminal_selection: row.get(6)?,
             sftp_selection: row.get(7)?,
+            rdp_selection: row.get(8)?,
         }),
     )
     .optional()
@@ -251,6 +275,13 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
 }
 
 fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result<()> {
+    if let Some(clients) = &mut state.rdp_selection {
+        let mut seen = HashSet::new();
+        clients.retain(|client| client.request.profile().is_ok() && seen.insert(client.id));
+        if clients.is_empty() {
+            state.rdp_selection = None;
+        }
+    }
     if let Some(selection) = &mut state.terminal_selection {
         retain_terminal_tabs(db, selection)?;
         if selection.tabs.is_empty() {
@@ -464,18 +495,24 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "파일 연결을 저장할 수 없습니다.".to_owned())?;
+        let rdp_selection = state
+            .rdp_selection
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "원격 데스크톱 연결을 저장할 수 없습니다.".to_owned())?;
         if current.as_ref().and_then(StoredResume::decode).is_some() {
             tx.execute(
-                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection)
-                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection FROM workspace_resume WHERE slot=0",
+                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection)
+                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection FROM workspace_resume WHERE slot=0",
                 [],
             )
             .map_err(db_error)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection, sftp_selection],
+            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection],
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

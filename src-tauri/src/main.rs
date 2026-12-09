@@ -200,9 +200,13 @@ async fn rdp_availability(rdp: State<'_, Arc<RdpManager>>) -> Result<RdpAvailabi
 }
 
 #[tauri::command]
-async fn open_rdp(rdp: State<'_, Arc<RdpManager>>, request: RdpRequest) -> Result<RdpSession, String> {
+async fn open_rdp(
+    rdp: State<'_, Arc<RdpManager>>,
+    request: RdpRequest,
+    resume_id: Option<uuid::Uuid>,
+) -> Result<RdpSession, String> {
     let rdp = Arc::clone(rdp.inner());
-    worker(move || rdp.open(&request)).await
+    worker(move || rdp.open_with_resume(&request, resume_id)).await
 }
 
 #[tauri::command]

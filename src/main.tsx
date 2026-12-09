@@ -93,7 +93,7 @@ import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
   type SplitDirection, type WorkspaceLayout,
 } from "./WorkspaceLayout";
-import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
+import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRdpClient, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
 import {
   applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
   subscribeSystemTheme, systemTheme, type ThemePreference, type WorkspaceDensity,
@@ -209,6 +209,7 @@ function App() {
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
   const [sftpResume, setSftpResume] = useState<ResumeSftpSelection | null>(null);
   const [rdpClientCount, setRdpClientCount] = useState(0);
+  const [rdpResume, setRdpResume] = useState<ResumeRdpClient[]>([]);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
   const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
   const [catalogSources, setCatalogSources] = useState<Record<string, CatalogSource>>({});
@@ -457,6 +458,7 @@ function App() {
     if (busy) networkBusy.current.add(id);
     else networkBusy.current.delete(id);
   }, []);
+  const updateRdpBusy = useCallback((busy: boolean) => setNetworkBusy("rdp", busy), [setNetworkBusy]);
   const setNetworkStatus = useCallback((id: string, status: DatabaseConnectionStatus | null) => {
     setDatabaseConnectionStatuses(current => updateNetworkSlot(current, id, status));
   }, []);
@@ -554,6 +556,7 @@ function App() {
       database_selection: databaseTabs.length ? { active: selectedDatabase, tabs: databaseTabs } : null,
       terminal_selection: terminalResume,
       sftp_selection: sftpResume,
+      rdp_selection: rdpResume.length ? rdpResume : null,
     } : null,
   );
 
@@ -620,6 +623,7 @@ function App() {
           database_selection: initialSelection,
           terminal_selection: saved?.terminal_selection ?? null,
           sftp_selection: saved?.sftp_selection ?? null,
+          rdp_selection: saved?.rdp_selection ?? null,
         });
       } else {
         setError(errorText(projectResult.reason));
@@ -630,6 +634,7 @@ function App() {
         setExplorerOpen(saved.explorer_open);
         setTerminalResume(saved.terminal_selection ?? null);
         setSftpResume(saved.sftp_selection ?? null);
+        setRdpResume(saved.rdp_selection ?? []);
         setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0 });
         setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
         setLayout(restored);
@@ -2537,8 +2542,9 @@ function App() {
       <NetworkWorkspace projectId={projectId} profiles={sshProfiles} visible={toolVisible("network")}
         tunnelViewRequest={tunnelViewRequest} onTunnelCountChange={updateTunnelCount} />
     </div>,
-    rdp: loadedPages.has("rdp") && <div id="workspace-pane-rdp" className="tool-body network-body">
-      <RdpWorkspace desktop={desktop} onCountChange={updateRdpCount} target={rdpTarget} onTargetHandled={consumeRdpTarget} />
+    rdp: startupLoaded && loadedPages.has("rdp") && <div id="workspace-pane-rdp" className="tool-body network-body">
+      <RdpWorkspace desktop={desktop} onCountChange={updateRdpCount} onBusyChange={updateRdpBusy} target={rdpTarget} onTargetHandled={consumeRdpTarget}
+        resume={rdpResume} onResumeChange={setRdpResume} />
     </div>,
     files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}

@@ -13,7 +13,8 @@ use std::{
 use tempfile::TempPath;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RdpRequest {
     host: String,
     port: u16,
@@ -31,15 +32,15 @@ pub struct RdpRequest {
     reconnect: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum RdpDisplay {
     Window { width: u16, height: u16 },
     Fullscreen,
     MultipleMonitors,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RdpKeyboard {
     Local,
@@ -60,6 +61,8 @@ pub struct RdpSession {
     pub process_id: u32,
     pub display: &'static str,
     pub admin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_id: Option<Uuid>,
 }
 
 pub struct RdpManager {
@@ -116,6 +119,14 @@ impl RdpManager {
     }
 
     pub fn open(&self, request: &RdpRequest) -> Result<RdpSession> {
+        self.open_with_resume(request, None)
+    }
+
+    pub fn open_with_resume(
+        &self,
+        request: &RdpRequest,
+        resume_id: Option<Uuid>,
+    ) -> Result<RdpSession> {
         let (address, display, profile_text) = request.profile()?;
         let executable = client_executable()?;
         let mut state = self
@@ -126,6 +137,14 @@ impl RdpManager {
             return Err("StackPort를 종료하는 중입니다.".into());
         }
         reap(&mut state.clients);
+        if resume_id.is_some()
+            && state
+                .clients
+                .iter()
+                .any(|client| client.session.resume_id == resume_id)
+        {
+            return Err("이 복원 항목의 원격 데스크톱 창이 이미 열려 있습니다.".into());
+        }
         let mut profile = tempfile::Builder::new()
             .prefix(".stackport-rdp-")
             .suffix(".rdp")
@@ -165,6 +184,7 @@ impl RdpManager {
             process_id: process.id(),
             display,
             admin: request.admin,
+            resume_id,
         };
         state.clients.push(Client {
             session: session.clone(),
@@ -228,7 +248,7 @@ fn client_executable() -> Result<PathBuf> {
 }
 
 impl RdpRequest {
-    fn profile(&self) -> Result<(String, &'static str, String)> {
+    pub(super) fn profile(&self) -> Result<(String, &'static str, String)> {
         let host = self.host.trim();
         let host = if let Some(value) = host
             .strip_prefix('[')

@@ -1,9 +1,9 @@
 use rusqlite::Connection;
 use stackport_core::{
     DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
-    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeSftpSelection,
-    ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SshProfileInput,
-    Store, WorkspaceResume, WorkspaceResumeWrite,
+    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeRdpClient,
+    ResumeSftpSelection, ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab,
+    ResumeTool, SshProfileInput, Store, WorkspaceResume, WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -17,6 +17,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
         database_selection: None,
         terminal_selection: None,
         sftp_selection: None,
+        rdp_selection: None,
         explorer_open,
         layout: ResumeLayout::Split {
             direction: ResumeDirection::Stack,
@@ -25,6 +26,54 @@ fn state(explorer_open: bool) -> WorkspaceResume {
             second: Box::new(tool(ResumeTool::Terminal)),
         },
     }
+}
+
+#[test]
+fn keeps_valid_rdp_settings_in_order_without_credentials_or_runtime_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let request = |port| {
+        serde_json::json!({
+            "host": "127.0.0.1", "port": port, "username": "operator", "domain": "LAB",
+            "display": { "mode": "window", "width": 1280, "height": 800 }, "color_depth": 24,
+            "admin": false, "clipboard": false, "printers": false, "smart_cards": false, "drives": "",
+            "keyboard": "local", "dynamic_resolution": true, "reconnect": false,
+        })
+    };
+    let first = ResumeRdpClient {
+        id: uuid::Uuid::new_v4(),
+        request: serde_json::from_value(request(3389)).unwrap(),
+    };
+    let second = ResumeRdpClient {
+        id: uuid::Uuid::new_v4(),
+        request: serde_json::from_value(request(3390)).unwrap(),
+    };
+    let invalid = ResumeRdpClient {
+        id: second.id,
+        request: serde_json::from_value(request(0)).unwrap(),
+    };
+    let mut with_password = request(3389);
+    with_password["password"] = "synthetic-unused".into();
+    assert!(serde_json::from_value::<stackport_core::RdpRequest>(with_password).is_err());
+
+    let mut requested = state(true);
+    requested.rdp_selection = Some(vec![first.clone(), invalid, second.clone(), first.clone()]);
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    store.save_workspace_resume(1, requested).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE workspace_resume SET rdp_selection='damaged' WHERE slot=0",
+            [],
+        )
+        .unwrap();
+    let restored = Store::open(&path).unwrap().workspace_resume().unwrap();
+    assert!(restored.recovered);
+    assert_eq!(
+        restored.state.unwrap().rdp_selection,
+        Some(vec![first, second])
+    );
 }
 
 #[test]

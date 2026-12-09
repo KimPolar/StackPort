@@ -385,7 +385,10 @@ textarea:focus { outline-offset: -2px; }
 .rdp-options-body .rdp-fields:last-child .field { margin-bottom: 0; }
 .rdp-options-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; font-size: 12px; color: var(--text-muted); }
 .rdp-options-grid label { display: flex; align-items: start; gap: 6px; }
-.rdp-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.rdp-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.rdp-remember { display: flex; align-items: center; gap: 6px; margin-inline-end: auto; color: var(--text-muted); font-size: 12px; }
+.rdp-session-lists { display: grid; min-width: 0; gap: 12px; }
+.rdp-session-lists > .results-card { min-height: 0; margin: 0; }
 .rdp-clients .panel-heading { height: 44px; }
 .rdp-clients .panel-heading span { color: var(--text-muted); font-size: 11px; }
 .rdp-no-clients { margin: 0; padding: 20px 14px; color: var(--text-muted); font-size: 12px; }
@@ -394,6 +397,7 @@ textarea:focus { outline-offset: -2px; }
 .rdp-clients li div { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; font-size: 12px; }
 .rdp-clients li span { color: var(--text-muted); }
 .rdp-clients li button { flex-shrink: 0; }
+.rdp-clients .rdp-client-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 @container (max-width: 760px) { .rdp-layout { grid-template-columns: minmax(0, 1fr); } }
 .files-workspace { display: flex; flex-direction: column; gap: 12px; }
 .files-workspace > :not(.files-panes) { flex-shrink: 0; }

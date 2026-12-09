@@ -11,11 +11,19 @@ export type ResumeTerminalLaunch = { kind: "local"; shell: "powershell" | "cmd" 
 export type ResumeTerminalTab = { number: number; pinned: boolean; launch: ResumeTerminalLaunch };
 export type ResumeTerminalSelection = { active_number: number | null; tabs: ResumeTerminalTab[] };
 export type ResumeSftpSelection = { project_id: string; profile_id: string; name: string; hop_ids: string[] };
+export type RdpConnectionRequest = {
+  host: string; port: number; username: string; domain: string;
+  display: { mode: "window"; width: number; height: number } | { mode: "fullscreen" | "multiple_monitors" };
+  color_depth: number; admin: boolean; clipboard: boolean; printers: boolean; smart_cards: boolean; drives: string;
+  keyboard: "local" | "remote" | "fullscreen"; dynamic_resolution: boolean; reconnect: boolean;
+};
+export type ResumeRdpClient = { id: string; request: RdpConnectionRequest };
 export type ResumeState = {
   project_id: string | null; profile_id: string | null; explorer_open: boolean; layout: SavedLayout;
   database_selection: ResumeDatabaseSelection | null;
   terminal_selection: ResumeTerminalSelection | null;
   sftp_selection: ResumeSftpSelection | null;
+  rdp_selection: ResumeRdpClient[] | null;
 };
 export type ResumeRecord = { revision: number; state: ResumeState | null; recovered: boolean };
 type ResumeWrite = { status: "saved" | "conflict"; revision: number };

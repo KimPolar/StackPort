@@ -166,7 +166,8 @@ pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEng
 mod workspace_resume;
 pub use workspace_resume::{
     ResumeDatabaseRef, ResumeDatabaseSelection, ResumeDatabaseTab, ResumeDirection, ResumeLayout,
-    ResumeLocalShell, ResumeSftpSelection, ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab, ResumeTool,
+    ResumeLocalShell, ResumeRdpClient, ResumeSftpSelection, ResumeTerminalLaunch, ResumeTerminalSelection,
+    ResumeTerminalTab, ResumeTool,
     WorkspaceResume, WorkspaceResumeRecord, WorkspaceResumeWrite,
 };
 #[cfg(windows)]
@@ -201,7 +202,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 65;
+const SCHEMA_VERSION: i64 = 66;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
