@@ -381,7 +381,7 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
     Ok(())
 }
 
-fn active_project_name(db: &Connection, id: &str) -> Result<Option<String>> {
+pub(super) fn active_project_name(db: &Connection, id: &str) -> Result<Option<String>> {
     db.query_row(
         "SELECT p.name FROM projects p WHERE p.id=?1
          AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id)",

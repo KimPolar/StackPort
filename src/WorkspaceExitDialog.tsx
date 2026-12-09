@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { FileDown, X } from "lucide-react";
 import { sqlTabTitle, type SqlDraft } from "./SqlTabs";
 
-export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels, busy, error, onSave, onClose, onExit }: {
+export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels, busy, error, onSave, onClose, onExit, onKeep }: {
   drafts: SqlDraft[];
   terminals: number;
   rdpClients: number;
@@ -12,6 +12,7 @@ export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels,
   onSave: (draft: SqlDraft) => void;
   onClose: () => void;
   onExit: () => void;
+  onKeep?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -37,6 +38,7 @@ export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels,
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button type="button" autoFocus className="secondary" disabled={busy} onClick={onClose}>계속 작업</button>
+        {drafts.length > 0 && onKeep && <button type="button" className="secondary" disabled={busy} onClick={onKeep}>초안 보관 후 종료</button>}
         <button type="button" className={drafts.length ? "danger" : "primary"} disabled={busy} onClick={onExit}>
           {busy ? "종료 중…" : drafts.length ? "남은 초안 버리고 종료" : "앱 종료"}
         </button>

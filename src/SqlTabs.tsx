@@ -17,6 +17,8 @@ export type SqlDraft = SqlTarget & {
   savedPath: string;
   templateName?: string;
   awaitingFile?: boolean;
+  recoveryTitle?: string;
+  recoverySourceId?: string;
 };
 export type SqlTabSet = { tabs: SqlDraft[]; activeId: string; nextNumber: number };
 export type SqlEditorState = {
@@ -56,8 +58,9 @@ export function addSqlTab(group: SqlTabSet, target: SqlTarget, document = emptyS
   return { tabs: [...group.tabs, draft], activeId: draft.id, nextNumber: number + 1 };
 }
 
-export const sqlTabTitle = (draft: SqlDraft) => draft.savedPath.split(/[/\\]/).at(-1) || draft.templateName || `SQL ${draft.number}`;
-export const isSqlDraftDirty = (draft: SqlDraft) => draft.document.text !== draft.savedText;
+export const sqlTabTitle = (draft: SqlDraft) => draft.savedPath.split(/[/\\]/).at(-1) ||
+  (draft.recoveryTitle ? `복구 · ${draft.recoveryTitle}` : draft.templateName || `SQL ${draft.number}`);
+export const isSqlDraftDirty = (draft: SqlDraft) => Boolean(draft.recoveryTitle) || draft.document.text !== draft.savedText;
 export const sqlTabButtonId = (id: string) => `sql-tab-${id}`;
 export const sqlTabPanelId = (id: string) => `sql-panel-${id}`;
 export const sqlDocumentEditorId = (id: string) => `sql-document-${id}`;

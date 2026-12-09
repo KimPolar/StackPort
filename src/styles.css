@@ -212,6 +212,7 @@ textarea:focus { outline-offset: -2px; }
 .workspace-exit-drafts li div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .workspace-exit-drafts li span { color: var(--text-muted); }
 .workspace-exit-drafts button { flex-shrink: 0; }
+.workspace-exit-drafts .sql-recovery-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: 6px; }
 .results-card { margin-top: 19px; min-height: 280px; }.result-count { color: var(--text-muted); font-weight: 500; font-size: 11px; }
 .result-placeholder { min-height: 226px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px; color: var(--text-muted); font-size: 11px; }.result-placeholder strong { color: var(--text-muted); font-size: 12px; }
 .table-wrap { overflow: auto; max-height: 47vh; }.table-wrap table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }.table-wrap th { position: sticky; top: 0; background: var(--surface-inset); color: var(--text-muted); text-align: left; font-weight: 600; }.table-wrap th, .table-wrap td { border-bottom: 1px solid var(--divider); padding: 10px 14px; max-width: 360px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.table-wrap td { color: var(--text-subtle); }.table-wrap .row-number { width: 50px; color: var(--text-muted); text-align: right; }.table-wrap .null-cell { color: var(--text-muted); font-style: italic; }.result-empty { text-align: center; color: var(--text-muted); padding: 45px; font-size: 12px; }

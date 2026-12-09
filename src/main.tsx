@@ -82,6 +82,8 @@ import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
 import type { TerminalDirectory, TerminalFileTabs } from "./terminalDirectory";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
+import { SqlRecoveryDialog } from "./SqlRecoveryDialog";
+import { useSqlDraftRecovery, type SqlRecoveryDraft } from "./useSqlDraftRecovery";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceGroups } from "./WorkspaceGroups";
@@ -129,7 +131,8 @@ type SqlQueryView = {
   pinId: number | null;
 };
 type ActiveQuery = { kind: QueryTarget["kind"]; token: string | null; cancelRequested: boolean; cancellation: Promise<void> | null };
-type SqlFileAction = { mode: "open"; target: SqlTarget; reopen?: SqlDraft } | { mode: "save"; draft: SqlDraft; closeAfter?: boolean };
+type SqlFileAction = { mode: "open"; target: SqlTarget; reopen?: SqlDraft } | { mode: "save"; draft: SqlDraft; closeAfter?: boolean }
+  | { mode: "save_recovery"; draft: SqlRecoveryDraft };
 type SqlDefinitionRequest = { profileId: string; tabId: string; source: string; result: Promise<SqlDefinitionResult> };
 type SqlDraftSnapshot = { profileId: string; tabId: string; source: string };
 type SqlFormatSelection = SqlDraftSnapshot & SqlReferenceRange;
@@ -335,6 +338,10 @@ function App() {
   const [detailsError, setDetailsError] = useState("");
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [sqlTabSets, setSqlTabSets] = useState<Record<string, SqlTabSet>>({});
+  const sqlRecovery = useSqlDraftRecovery(desktop, sqlTabSets);
+  const { close: closeSqlRecovery, cancelClose: cancelSqlRecoveryClose } = sqlRecovery;
+  const [sqlRecoveryOpen, setSqlRecoveryOpen] = useState(false);
+  const [recoveryTarget, setRecoveryTarget] = useState<{ projectId: string; profileId: string; engine: DatabaseConnectionRef["engine"] } | null>(null);
   const [sqlFileAction, setSqlFileAction] = useState<SqlFileAction | null>(null);
   const [sqlScriptReveal, setSqlScriptReveal] = useState<{ profileId: string; request: number } | null>(null);
   const [sqlScriptError, setSqlScriptError] = useState("");
@@ -544,7 +551,8 @@ function App() {
   const alreadyPinned = !!liveQueryResult && sqlView.pins.some(pin => pin.page === liveQueryResult.page);
   const queryPlan = sqlView.plan;
   const sql = sqlDraft?.document.text ?? "";
-  const fileTarget = sqlFileAction && (sqlFileAction.mode === "save" ? sqlFileAction.draft : sqlFileAction.target);
+  const fileTarget = sqlFileAction && (sqlFileAction.mode === "open" ? sqlFileAction.target : sqlFileAction.mode === "save" ? sqlFileAction.draft
+    : { projectName: sqlFileAction.draft.project_name, profileName: sqlFileAction.draft.profile_name });
   const sqlToRun = sqlSelection ? sql.slice(sqlSelection.start, sqlSelection.end) : sql;
   const selectedDatabase: DatabaseConnectionRef | null = networkProfile ? { engine: folderEngines[networkProfile.engine], id: networkProfile.id }
     : profileId ? { engine: "sqlite", id: profileId } : null;
@@ -750,16 +758,17 @@ function App() {
     return () => window.removeEventListener("beforeunload", warnBeforeClose);
   }, []);
 
-  const finishAppClose = useCallback(() => {
+  const finishAppClose = useCallback((keepDrafts = false) => {
     if (closeApproved.current || closePending.current || localFileBusy.current || networkBusy.current.size) return;
     closePending.current = true;
     setExitClosing(true);
     setExitError("");
-    void flushResume().then(() => {
+    void closeSqlRecovery(keepDrafts).then(flushResume).then(() => {
       closeApproved.current = true;
       return getCurrentWindow().destroy();
     }).catch(e => {
       closeApproved.current = false;
+      cancelSqlRecoveryClose();
       const message = `창을 닫을 수 없습니다. ${errorText(e)}`;
       if (exitPromptOpen.current) setExitError(message);
       else setError(message);
@@ -767,7 +776,7 @@ function App() {
       closePending.current = false;
       setExitClosing(false);
     });
-  }, [flushResume]);
+  }, [flushResume, closeSqlRecovery, cancelSqlRecoveryClose]);
 
   const requestAppClose: () => void = useCallback(() => {
     if (closeApproved.current || closePending.current || localFileBusy.current || networkBusy.current.size || exitPromptOpen.current) return;
@@ -1118,6 +1127,7 @@ function App() {
     if (wasActive && draft.profileId === profileId) resetSqlView();
     sqlFocusRequest.current = activeId ? sqlTabButtonId(activeId) : "new-sql-tab";
     editSqlTabs(draft, previous => ({ ...previous, tabs: previous.tabs.filter(item => item.id !== draft.id), activeId }));
+    if (draft.recoverySourceId) sqlRecovery.remove(draft.recoverySourceId);
     forgetSqlQueryViews(new Set([draft.id]));
     setClosingSqlTab(null);
   }
@@ -1183,7 +1193,9 @@ function App() {
   }
 
   function finishSqlFile(action: SqlFileAction, contents: SqlDocument, path: string) {
-    if (action.mode === "open") {
+    if (action.mode === "save_recovery") {
+      sqlRecovery.remove(action.draft.id);
+    } else if (action.mode === "open") {
       if (action.target.profileId === profileId) resetSqlView();
       const restored = action.reopen;
       if (restored) {
@@ -1201,14 +1213,29 @@ function App() {
     } else if (action.closeAfter) {
       removeSqlTab(action.draft);
     } else {
+      if (action.draft.recoverySourceId) sqlRecovery.remove(action.draft.recoverySourceId);
       editSqlTabs(action.draft, group => ({
         ...group, tabs: group.tabs.map(draft => draft.id === action.draft.id
           ? { ...draft, document: { ...draft.document, encoding: contents.encoding, bom: contents.bom },
-            savedText: contents.text, savedPath: path }
+            savedText: contents.text, savedPath: path, recoveryTitle: undefined, recoverySourceId: undefined }
           : draft),
       }));
     }
     setSqlFileAction(null);
+  }
+
+  async function recoverSqlDraft(draft: SqlRecoveryDraft) {
+    const resolved = await call<{ project_name: string; profile_name: string; engine: DatabaseConnectionRef["engine"] } | null>(
+      "sql_recovery_target", { projectId: draft.project_id, profileId: draft.profile_id });
+    if (!resolved) throw new Error("원래 데이터베이스 연결을 찾을 수 없습니다. 초안을 SQL 파일로 저장하세요.");
+    const target = { projectId: draft.project_id, profileId: draft.profile_id, projectName: resolved.project_name, profileName: resolved.profile_name };
+    editSqlTabs(target, group => {
+      const next = addSqlTab(group, target, draft.document);
+      return { ...next, tabs: next.tabs.map(item => item.id === next.activeId ? { ...item, recoveryTitle: draft.title, recoverySourceId: draft.id } : item) };
+    });
+    setSqlRecoveryOpen(false);
+    setProjectId(target.projectId);
+    setRecoveryTarget({ projectId: target.projectId, profileId: target.profileId, engine: resolved.engine });
   }
 
   function openObject(object: DatabaseObject, revealSchema = false) {
@@ -1533,6 +1560,27 @@ function App() {
     const saved = networkDatabases.get(target.id);
     return saved && folderEngines[saved.engine] === target.engine ? saved : undefined;
   }
+
+  const revealRecoveredSql = useEffectEvent((target: NonNullable<typeof recoveryTarget>) => {
+    if (target.engine === "sqlite") {
+      selectSqliteProfile(target.profileId);
+      setSqlEditorOpen(true);
+      setHistoryOpen(false);
+      requestAnimationFrame(() => sqlEditor.current?.focus({ preventScroll: true }));
+    } else {
+      selectNetworkProfile(networkEngines[target.engine], target.profileId);
+      setSqlScriptReveal({ profileId: target.profileId, request: sqlScriptGeneration.current });
+    }
+    setRecoveryTarget(null);
+  });
+  useEffect(() => {
+    if (!recoveryTarget) return;
+    if (projectId !== recoveryTarget.projectId) { setRecoveryTarget(null); return; }
+    if (databaseProject !== projectId) return;
+    if (recoveryTarget.engine === "sqlite" ? profiles.some(item => item.id === recoveryTarget.profileId) : networkDatabases.has(recoveryTarget.profileId)) {
+      revealRecoveredSql(recoveryTarget);
+    }
+  }, [recoveryTarget, projectId, databaseProject, profiles, networkDatabases]);
 
   function databaseTab(target: DatabaseConnectionRef, pinned = false): DatabaseConnectionTab | undefined {
     const name = target.engine === "sqlite" ? profiles.find(item => item.id === target.id && item.project_id === projectId)?.name
@@ -1979,6 +2027,7 @@ function App() {
     if (desktop) {
       commands.push(
         { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
+        { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
@@ -2615,6 +2664,10 @@ function App() {
         <span>{resumeReadError ? "작업 공간 배치를 읽을 수 없습니다." : resumeNotice?.message}</span>
         {resumeNotice?.retry && <button type="button" className="secondary small" onClick={retryResume}>이 창의 배치 저장</button>}
       </div>}
+      {(sqlRecovery.pending.length > 0 || sqlRecovery.error) && <div className="workspace-resume-notice" role="status">
+        <span>{sqlRecovery.error || `복구할 SQL 초안 ${sqlRecovery.pending.length}개가 있습니다.`}</span>
+        <button type="button" className="secondary small" onClick={() => setSqlRecoveryOpen(true)}>SQL 초안 복구 열기</button>
+      </div>}
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
@@ -2725,17 +2778,22 @@ function App() {
       void reloadProjects(id).catch(error => setError(errorText(error)));
     }} />}
     {workspaceCopyOpen && <WorkspaceCopyDialog displayPath={displayPath} onClose={() => setWorkspaceCopyOpen(false)} />}
+    {sqlRecoveryOpen && <SqlRecoveryDialog pending={sqlRecovery.pending} supported={sqlRecovery.supported} enabled={sqlRecovery.enabled}
+      error={sqlRecovery.error} onEnable={sqlRecovery.setEnabled} onReload={sqlRecovery.reload} onRecover={recoverSqlDraft}
+      onSave={draft => setSqlFileAction({ mode: "save_recovery", draft })} onDiscard={sqlRecovery.remove} onClose={() => setSqlRecoveryOpen(false)} />}
     {exitPrompt && <WorkspaceExitDialog drafts={Object.values(sqlTabSets).flatMap(group => group.tabs).filter(isSqlDraftDirty).map(draft => ({
       ...draft, projectName: projects.find(item => item.id === draft.projectId)?.name ?? draft.projectName,
     }))} terminals={terminalLiveCount} rdpClients={rdpClientCount} sshTunnels={sshTunnelCount}
       busy={exitClosing} error={exitError} onClose={() => setExitPrompt(false)}
-      onSave={draft => setSqlFileAction({ mode: "save", draft })} onExit={finishAppClose} />}
+      onSave={draft => setSqlFileAction({ mode: "save", draft })} onExit={() => finishAppClose()}
+      onKeep={sqlRecovery.enabled ? () => finishAppClose(true) : undefined} />}
     {closingSqlTab && <CloseSqlTabDialog draft={closingSqlTab} onCancel={() => setClosingSqlTab(null)}
       onDiscard={() => removeSqlTab(closingSqlTab)}
       onSave={() => setSqlFileAction({ mode: "save", draft: closingSqlTab, closeAfter: true })} />}
-    {sqlFileAction && fileTarget && <SqlFileDialog mode={sqlFileAction.mode}
-      target={`${fileTarget.projectName} · ${fileTarget.profileName}${sqlFileAction.mode === "save" ? ` · ${sqlTabTitle(sqlFileAction.draft)}` : ""}`}
-      document={sqlFileAction.mode === "save" ? sqlFileAction.draft.document : emptySqlDocument}
+    {sqlFileAction && fileTarget && <SqlFileDialog mode={sqlFileAction.mode === "open" ? "open" : "save"}
+      target={`${fileTarget.projectName} · ${fileTarget.profileName}${sqlFileAction.mode === "save" ? ` · ${sqlTabTitle(sqlFileAction.draft)}`
+        : sqlFileAction.mode === "save_recovery" ? ` · ${sqlFileAction.draft.title}` : ""}`}
+      document={sqlFileAction.mode === "open" ? emptySqlDocument : sqlFileAction.draft.document}
       reopen={sqlFileAction.mode === "open" && sqlFileAction.reopen ? { path: sqlFileAction.reopen.savedPath, encoding: sqlFileAction.reopen.document.encoding } : undefined}
       onClose={() => setSqlFileAction(null)} onBusy={busy => { localFileBusy.current = busy; }}
       onDone={(document, path) => finishSqlFile(sqlFileAction, document, path)} />}

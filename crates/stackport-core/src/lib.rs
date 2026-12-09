@@ -159,6 +159,8 @@ pub use sql_parameter_sets::{SqlParameterPlan, SqlParameterSet, SqlParameterSetS
 pub use sql_statement::sqlite_statement_at;
 mod text_draft;
 pub use text_draft::{save_text_draft, TextLineEnding};
+mod sql_recovery;
+pub use sql_recovery::{SqlRecoveryDraft, SqlRecoveryRecord, SqlRecoveryTarget, SqlRecoveryWrite};
 mod workspace_copy;
 pub use workspace_copy::{WorkspaceCopyPreview, WorkspaceCopyReport};
 mod workspace_favorites;

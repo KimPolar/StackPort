@@ -158,6 +158,27 @@ async fn change_workspace_group_memberships(app: tauri::AppHandle, store: State<
 }
 
 #[tauri::command]
+async fn get_sql_recovery(store: State<'_, Store>) -> Result<stackport_core::SqlRecoveryRecord, String> {
+    let store = store.inner().clone();
+    worker(move || store.sql_recovery()).await
+}
+
+#[tauri::command]
+async fn save_sql_recovery(
+    store: State<'_, Store>, expected_revision: i64, enabled: bool, drafts: Vec<stackport_core::SqlRecoveryDraft>,
+) -> Result<stackport_core::SqlRecoveryWrite, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_sql_recovery(expected_revision, enabled, drafts)).await
+}
+
+#[tauri::command]
+async fn sql_recovery_target(store: State<'_, Store>, project_id: String, profile_id: String)
+    -> Result<Option<stackport_core::SqlRecoveryTarget>, String> {
+    let store = store.inner().clone();
+    worker(move || store.sql_recovery_target(&project_id, &profile_id)).await
+}
+
+#[tauri::command]
 async fn save_workspace_resume(
     store: State<'_, Store>,
     expected_revision: i64,
@@ -3659,6 +3680,9 @@ fn main() {
             write_workspace_group,
             change_workspace_group_memberships,
             save_workspace_resume,
+            get_sql_recovery,
+            save_sql_recovery,
+            sql_recovery_target,
             preview_workspace_copy,
             copy_workspace,
             list_local_ports,
