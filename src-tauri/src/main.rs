@@ -2730,6 +2730,13 @@ async fn postgres_schema_diagram(
 }
 
 #[tauri::command]
+async fn postgres_model_baseline(
+    postgres: State<'_, PostgresManager>, id: String, project_id: String, schema: Option<i64>,
+) -> Result<stackport_core::PostgresModelBaseline, String> {
+    postgres.model_baseline(&id, &project_id, schema).await
+}
+
+#[tauri::command]
 async fn create_postgres_backup(
     postgres: State<'_, PostgresManager>, id: String, request: String,
     target: stackport_core::PostgresBackupTarget, contents: stackport_core::PostgresBackupContents,
@@ -4154,6 +4161,7 @@ fn main() {
             save_postgres_value,
             postgres_structure,
             postgres_schema_diagram,
+            postgres_model_baseline,
             create_postgres_backup,
             cancel_postgres_backup,
             preview_postgres_restore,

@@ -96,9 +96,11 @@
 .model-ddl-dependencies ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
 .model-ddl-dependencies li { margin-block: 4px; }
 .model-ddl-preview .mysql-inspection-expression { max-height: 40dvh; }
+.model-compare-review { min-width: 0; }
 .model-compare-export { margin-top: 12px; border-top: 1px solid var(--divider); }
 .model-compare-export > .form-note { margin: 8px 0; }
 .model-compare-export > .mysql-definition { margin-top: 10px; }
+.model-compare-export .mysql-inspection-expression { max-height: 24dvh; }
 
 .model-definition {
   min-width: 0;

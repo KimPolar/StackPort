@@ -2,7 +2,7 @@ use super::search::{self, PostgresSearchInput, PostgresSearchPage};
 use super::{
     backup::{self, PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget},
     catalog::{self, PostgresStructure, PostgresStructureSection},
-    diagram::{self, PostgresSchemaDiagram},
+    diagram::{self, PostgresModelBaseline, PostgresSchemaDiagram},
     edit::{
         self, grid as grid_update, row as row_edit, PostgresCellChange, PostgresEditField, PostgresEditInput,
         PostgresEditOutcome, PostgresEditPreview, PostgresEditSession, PostgresRowEditPreview,
@@ -1137,6 +1137,31 @@ impl PostgresManager {
         })
         .await
         .map_err(|_| "PostgreSQL 관계도를 읽는 시간이 초과되었습니다.")?
+    }
+
+    pub async fn model_baseline(&self, id: &str, project_id: &str, schema: Option<i64>) -> Result<PostgresModelBaseline> {
+        let session = self.session(id)?;
+        if session.monitor_of.is_some() || session.profile.project_id != project_id {
+            return Err("같은 프로젝트에서 연결된 PostgreSQL 데이터베이스를 선택하세요.".into());
+        }
+        let store = self.store.clone();
+        let profile = session.profile.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            if crate::workspace_resume::active_project_name(&store.connect()?, &profile.project_id)?.is_none()
+                || store.postgres_profile(&profile.id)? != profile
+            {
+                return Err("현재 프로젝트의 PostgreSQL 연결을 다시 여세요.".into());
+            }
+            Ok(())
+        }).await.map_err(|_| "PostgreSQL 연결 설정을 확인할 수 없습니다.")??;
+        timeout(QUERY_TIMEOUT, async {
+            let mut client = session.client.lock().await;
+            let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
+                .start().await.map_err(pg_error)?;
+            let baseline = diagram::load_model_baseline(&tx, schema).await?;
+            tx.commit().await.map_err(pg_error)?;
+            Ok(baseline)
+        }).await.map_err(|_| "PostgreSQL 비교 기준을 읽는 시간이 초과되었습니다.")?
     }
 
     pub async fn create_backup(

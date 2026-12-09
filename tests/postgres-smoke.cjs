@@ -2941,12 +2941,39 @@ async function verifyPostgresModelImport(browser, fixture) {
   const statusIndex = columns.indexOf('status');
   assert.ok(statusIndex >= 0, 'The imported status column is editable.');
   await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'진행'");
+  const generatedIndex = columns.indexOf('normalized');
+  assert.ok(generatedIndex >= 0, 'The generated column appears in the model.');
+  await inspector.locator('fieldset').nth(generatedIndex).locator('textarea').fill("'고정값'");
   await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
   const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
-  await comparison.getByRole('button', { name: '비교', exact: true }).click();
-  await comparison.getByRole('checkbox', { name: 'report.meta_child status 변경 SQL에 포함', exact: true }).check();
+  const compare = comparison.getByRole('button', { name: '비교', exact: true });
+  const statusChange = comparison.getByRole('checkbox', { name: 'report.meta_child status 변경 SQL에 포함', exact: true });
+  await compare.click();
+  await statusChange.waitFor();
+  await comparison.getByLabel('비교 기준', { exact: true }).selectOption('postgres');
+  const baselineConnection = comparison.getByLabel('기준 PostgreSQL 연결', { exact: true });
+  assert.match(await baselineConnection.locator('option:checked').textContent(), /PG 모델 원본 · PROD/);
+  const schemaScope = comparison.getByLabel('기준 스키마', { exact: true });
+  await compare.click();
+  await comparison.getByRole('status').getByText(/조회 가능한 전체 스키마/).waitFor();
+  await schemaScope.selectOption({ label: 'report' });
+  assert.equal(await schemaScope.locator('option').filter({ hasText: /^restricted$/ }).count(), 0);
+  await compare.click();
+  await comparison.getByRole('status').getByText(/ · report$/).waitFor();
+  const changesList = comparison.getByRole('complementary', { name: '차이가 있는 엔터티', exact: true });
+  assert.equal(await changesList.getByRole('button', { name: /^archive\./ }).count(), 0);
+  await changesList.getByRole('button', { name: /^report\.meta_child / }).click();
+  await comparison.getByRole('row', { name: /열 · normalized/ }).waitFor();
+  assert.equal(await comparison.getByRole('checkbox', { name: 'report.meta_child normalized 변경 SQL에 포함', exact: true }).count(), 0);
+  await statusChange.check();
   await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
-  await comparison.getByLabel('변경 SQL 원문', { exact: true }).waitFor();
+  const sqlPreview = comparison.getByLabel('변경 SQL 원문', { exact: true });
+  await sqlPreview.waitFor();
+  const [listFrame, sqlFrame] = await Promise.all([changesList.boundingBox(), sqlPreview.boundingBox()]);
+  assert.ok(listFrame && sqlFrame && sqlFrame.x >= listFrame.x + listFrame.width, 'Model changes and their SQL share the right-hand pane.');
+  if (process.env.STACKPORT_TEST_POSTGRES_MODEL_COMPARE_SCREENSHOT) {
+    await comparison.screenshot({ path: process.env.STACKPORT_TEST_POSTGRES_MODEL_COMPARE_SCREENSHOT });
+  }
   await comparison.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
   const changes = path.join(root, 'postgres-model-alter.sql');
   await dialog.getByLabel('새 SQL 파일 경로').fill(changes);
@@ -2963,6 +2990,15 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(verify, 'model_output');
+  await comparison.getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
+  await page.getByRole('button', { name: 'PostgreSQL 연결 끊기', exact: true }).click();
+  await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '모델', exact: true }).click();
+  await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
+  await comparison.getByLabel('비교 기준', { exact: true }).selectOption('postgres');
+  await comparison.getByText('데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.', { exact: true }).waitFor();
+  assert.equal(await compare.isDisabled(), true);
   assert.deepEqual(errors, []);
 }
 
@@ -2992,7 +3028,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL model round trip and default migration passed (cross-schema and self FKs, exact case, and existing rows retained).');
+      console.log('PostgreSQL model round trip and live comparison passed (permissions, schema scope, generated-column exclusion and default migration).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

@@ -12,7 +12,7 @@ import type { ProfileAction } from "./profileActions";
 import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type PostgresObjectKind, type PostgresRelationLink,
   type PostgresStructureSection } from "./PostgresObjectStructure";
 import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDialog";
-import type { PostgresDiagramTable } from "./PostgresSchemaDiagramDialog";
+import type { PostgresDiagramTable } from "./postgresDiagram";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";

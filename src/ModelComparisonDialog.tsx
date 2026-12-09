@@ -4,36 +4,58 @@ import { Dialog } from "./Dialog";
 import { compareSchemaModels, type ModelDdlChange, type ModelDifference } from "./modelComparison";
 import { prepareModelImport, toImportedModel } from "./modelImport";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
-import { modelEngines, type ModelDocument, type ModelListEntry, type ModelVersion } from "./schemaModel";
+import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
+import { modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
+import type { ModelPostgresConnection } from "./schemaModelNavigation";
 import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
-type Baseline = { tables: DiagramTable[]; restricted_tables: string[] };
+type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[] };
+type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram };
+type PostgresSchema = { id: number; name: string; accessible: boolean };
+type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
+type Source = "model" | "sqlite" | "postgres";
 type Profile = { id: string; name: string; environment: string };
-type Result = ReturnType<typeof compareSchemaModels> & { unresolved: number; longDefaults: number };
+type Result = ReturnType<typeof compareSchemaModels> & { unresolved: number; longDefaults: number; postgresSession?: string; postgresScope?: string };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const pageSize = 100;
 
-export function ModelComparisonDialog({ document, projectId, id, revision, onClose }: {
-  document: ModelDocument; projectId: string; id: string; revision: number; onClose: () => void;
+function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
+  const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : sqliteNameKey);
+  const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
+  return { model: toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine), unresolved: prepared.unresolved, longDefaults: prepared.longDefaults };
+}
+
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, onClose }: {
+  document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[]; onClose: () => void;
 }) {
-  const [source, setSource] = useState<"model" | "sqlite">("model");
+  const [source, setSource] = useState<Source>("model");
   const [models, setModels] = useState<ModelListEntry[]>([]);
   const [model, setModel] = useState(id);
   const [versions, setVersions] = useState<{ model: string; items: ModelVersion[] } | null>(null);
   const [version, setVersion] = useState(revision);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profile, setProfile] = useState("");
+  const [connection, setConnection] = useState("");
+  const [schemas, setSchemas] = useState<{ connection: string; items: PostgresSchema[] } | null>(null);
+  const [scope, setScope] = useState<{ connection: string; schema: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<Result | null>(null);
+  const [comparison, setResult] = useState<Result | null>(null);
   const [selection, setSelection] = useState("");
   const [filter, setFilter] = useState("");
   const [selectedChanges, setSelectedChanges] = useState<Map<string, ModelDdlChange>>(new Map());
   const [sql, setSql] = useState("");
   const pending = useRef(false);
   const field = useId();
+  const postgres = postgresConnections.find(item => item.id === connection) ?? postgresConnections[0];
+  const postgresId = postgres?.id;
+  const postgresSchemas = schemas && schemas.connection === postgresId ? schemas.items : null;
+  const postgresSchema = scope?.connection === postgresId ? scope?.schema ?? null : null;
+  const result = comparison?.postgresSession && comparison.postgresSession !== postgresId ? null : comparison;
+  const canCompare = source === "model" ? !!version && versions?.model === model
+    : source === "sqlite" ? !!profile : !!postgresId && postgresSchemas !== null;
 
   useEffect(() => {
     let live = true;
@@ -59,6 +81,23 @@ export function ModelComparisonDialog({ document, projectId, id, revision, onClo
     return () => { live = false; };
   }, [projectId, model, id, revision]);
 
+  useEffect(() => {
+    if (source !== "postgres" || !postgresId) return;
+    let live = true;
+    async function readSchemas(id: string) {
+      const items: PostgresSchema[] = [];
+      for (let page = 0; live; page++) {
+        const response = await invoke<PostgresSchemaPage>("postgres_schemas", { id, page });
+        if (!live) return;
+        items.push(...response.schemas.filter(schema => schema.accessible));
+        if (!response.has_next) break;
+      }
+      if (live) setSchemas({ connection: id, items });
+    }
+    void readSchemas(postgresId).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [source, postgresId]);
+
   function clear() {
     setResult(null);
     setSelection("");
@@ -80,19 +119,33 @@ export function ModelComparisonDialog({ document, projectId, id, revision, onClo
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (pending.current || (source === "model" ? !version || versions?.model !== model : !profile)) return;
+    if (pending.current || !canCompare) return;
     clear();
     void run(async () => {
       if (source === "model") {
         const baseline = await invoke<ModelDocument>("read_schema_model_version", { projectId, id: model, revision: version });
         setResult({ ...compareSchemaModels(baseline, document, { sameModel: model === id }), unresolved: 0, longDefaults: 0 });
-      } else {
-        const baseline = await invoke<Baseline>("sqlite_model_baseline", { projectId, profileId: profile });
-        const indexed = indexSchemaDiagram(baseline.tables);
-        const prepared = prepareModelImport(baseline.tables, indexed.relationships, new Set(baseline.tables.map(table => table.name)));
-        const schema = toImportedModel(prepared, "SQLite 스키마", "sqlite");
-        setResult({ ...compareSchemaModels(schema, document, { sameModel: false, sqliteRestricted: new Set(baseline.restricted_tables.map(sqliteNameKey)) }),
-          unresolved: prepared.unresolved, longDefaults: prepared.longDefaults });
+      } else if (source === "sqlite") {
+        const baseline = await invoke<SqliteBaseline>("sqlite_model_baseline", { projectId, profileId: profile });
+        const { model, ...warnings } = diagramModel(baseline.tables, "sqlite");
+        const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
+        const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
+        setResult({ ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds } }), ...warnings });
+      } else if (postgresId) {
+        const baseline = await invoke<PostgresBaseline>("postgres_model_baseline", { projectId, id: postgresId, schema: postgresSchema });
+        const tables = postgresDiagramTables(baseline.diagram);
+        const { model, ...warnings } = diagramModel(tables, "postgres");
+        const blockedAdds = new Set<string>();
+        const blockedDefaults = new Map<string, Set<string>>();
+        for (const [index, entity] of model.entities.entries()) {
+          const table = tables[index];
+          if (!table.displayTable.can_add_columns) blockedAdds.add(entity.id);
+          const skippedDefaults = new Set(entity.columns.filter(column => column.default_sql === undefined).map(column => column.name));
+          blockedDefaults.set(entity.id, new Set(table.columns.filter(column => !column.can_change_default
+            || (column.default_sql != null && skippedDefaults.has(column.name))).map(column => column.name)));
+        }
+        setResult({ ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds, blockedDefaults, schema: baseline.schema ?? undefined } }),
+          ...warnings, postgresSession: postgresId, postgresScope: baseline.schema ?? "조회 가능한 전체 스키마" });
       }
     });
   }
@@ -117,10 +170,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, onClo
       <form className="schema-compare-controls" onSubmit={submit}>
         <div className="field"><label htmlFor={field + "-source"}>비교 기준</label>
           <select id={field + "-source"} value={source} disabled={busy} onChange={event => {
-          clear(); setSource(event.target.value as "model" | "sqlite");
+          clear(); setSource(event.target.value as Source);
         }}>
           <option value="model">저장된 모델 버전</option>
           {document.engine !== "postgres" && <option value="sqlite">SQLite 연결</option>}
+          {document.engine !== "sqlite" && <option value="postgres">PostgreSQL 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>
@@ -132,20 +186,38 @@ export function ModelComparisonDialog({ document, projectId, id, revision, onClo
             onChange={event => { clear(); setVersion(Number(event.target.value)); }}>
             {(versions?.model === model ? versions.items : []).map(item => <option key={item.revision} value={item.revision}>v{item.revision} · {item.name}</option>)}
           </select></div>
-        </> : <div className="field"><label htmlFor={field + "-profile"}>기준 SQLite 연결</label>
+        </> : source === "sqlite" ? <div className="field"><label htmlFor={field + "-profile"}>기준 SQLite 연결</label>
           <select id={field + "-profile"} value={profile} disabled={busy || !profiles.length}
           onChange={event => { clear(); setProfile(event.target.value); }}>
           {!profiles.length && <option value="">현재 프로젝트에 SQLite 연결이 없습니다</option>}
           {profiles.map(item => <option key={item.id} value={item.id}>{item.name} · {item.environment}</option>)}
-        </select></div>}
-        <button type="submit" className="primary" disabled={busy || (source === "model" ? !version || versions?.model !== model : !profile)}>비교</button>
+        </select></div> : <>
+          <div className="field"><label htmlFor={field + "-postgres"}>기준 PostgreSQL 연결</label>
+            <select id={field + "-postgres"} value={postgresId ?? ""} disabled={busy || !postgresId} onChange={event => {
+              clear(); setConnection(event.target.value); setScope(null);
+            }}>
+              {!postgresId && <option value="">연결된 PostgreSQL 데이터베이스가 없습니다</option>}
+              {postgresConnections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.environment}</option>)}
+            </select>
+          </div>
+          {postgresId && <div className="field"><label htmlFor={field + "-scope"}>기준 스키마</label>
+            <select id={field + "-scope"} value={postgresSchema ?? ""} disabled={busy || !postgresSchemas} onChange={event => {
+              clear(); setScope({ connection: postgresId, schema: event.target.value ? Number(event.target.value) : null });
+            }}>
+              <option value="">{postgresSchemas ? "조회 가능한 전체 스키마" : "스키마를 불러오는 중…"}</option>
+              {postgresSchemas?.map(schema => <option key={schema.id} value={schema.id}>{schema.name}</option>)}
+            </select>
+          </div>}
+        </>}
+        <button type="submit" className="primary" disabled={busy || !canCompare}>비교</button>
       </form>
+      {source === "postgres" && !postgresId && <p className="form-note">데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {result && <>
         <p className="form-note" role="status">차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
-          {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}</p>
-        {result.unresolved > 0 && <p className="form-note">SQLite 기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
-        {result.longDefaults > 0 && <p className="form-note">SQLite 기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
+          {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}</p>
+        {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
+        {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
         {!!result.differences.length && <div className="schema-compare-grid">
           <aside className="schema-compare-list" aria-label="차이가 있는 엔터티">
             <label className="field">엔터티 검색<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label>
@@ -154,15 +226,17 @@ export function ModelComparisonDialog({ document, projectId, id, revision, onClo
             </button></li>)}</ul>
             {!items.length && <p className="form-note">검색 결과가 없습니다.</p>}
           </aside>
-          {selected && <Difference key={selected.id} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle} />}
-        </div>}
-        {engine && eligible.length > 0 && <div className="model-compare-export">
-          <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.{engine === "postgres" && " 기존 열의 기본값도 변경할 수 있습니다."}</p>
-          <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
-            const changes = eligible.filter(change => selectedChanges.has(changeKey(change)));
-            setSql(await invoke<string>("preview_schema_model_changes", { document, engine, changes }));
-          })}>변경 DDL 미리보기{selectedChanges.size > 0 && ` (${selectedChanges.size}개)`}</button>
-          {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
+          <div className="model-compare-review">
+            {selected && <Difference key={selected.id} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle} />}
+            {engine && eligible.length > 0 && <div className="model-compare-export">
+              <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.{engine === "postgres" && " 기존 열의 기본값도 변경할 수 있습니다."}</p>
+              <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
+                const changes = eligible.filter(change => selectedChanges.has(changeKey(change)));
+                setSql(await invoke<string>("preview_schema_model_changes", { document, engine, changes }));
+              })}>변경 DDL 미리보기{selectedChanges.size > 0 && ` (${selectedChanges.size}개)`}</button>
+              {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
+            </div>}
+          </div>
         </div>}
       </>}
     </div>

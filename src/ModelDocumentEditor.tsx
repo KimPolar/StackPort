@@ -7,13 +7,15 @@ import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
+import type { ModelPostgresConnection } from "./schemaModelNavigation";
 
 export type ModelTarget = { projectId: string; projectName: string; id: string };
 const timestamp = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, onClose, onOpenCopy }: {
+export function ModelDocumentEditor({ target, initial, postgresConnections, setExitGuard, onUpdated, onClose, onOpenCopy }: {
   target: ModelTarget;
   initial: OpenSchemaModel;
+  postgresConnections: ModelPostgresConnection[];
   setExitGuard: (guard: GridEditExitGuard | null) => void;
   onUpdated: () => void;
   onClose: () => void;
@@ -173,7 +175,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
         <button type="button" className="secondary small" disabled={busy || dirty} onClick={() => { setError(""); setConfirmDelete(true); }}>모델 삭제</button>
       </div>
     </section>
-    {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id}
+    {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
       revision={selectedVersion} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>

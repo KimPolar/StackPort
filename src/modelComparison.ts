@@ -4,7 +4,12 @@ import { sqliteNameKey } from "./sqlCompletion";
 export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string };
 type Member = { category: string; name: string; before: string | null; after: string | null; change?: ModelDdlChange };
 export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[] };
-type ComparisonOptions = { sameModel: boolean; sqliteRestricted?: ReadonlySet<string> };
+type LiveBaseline = {
+  schema?: string;
+  blockedAdds: ReadonlySet<string>;
+  blockedDefaults?: ReadonlyMap<string, ReadonlySet<string>>;
+};
+type ComparisonOptions = { sameModel: boolean; live?: LiveBaseline };
 
 function pairs<T extends { id: string }>(before: readonly T[], after: readonly T[], sameModel: boolean, key: (item: T) => string) {
   const previous = new Map(before.map(item => [item.id, item]));
@@ -66,7 +71,7 @@ function relationIndex(document: ModelDocument, physicalOnly: boolean, identity:
   return { bySource, linked };
 }
 
-export function compareSchemaModels(baseline: ModelDocument, current: ModelDocument, { sameModel, sqliteRestricted }: ComparisonOptions) {
+export function compareSchemaModels(baseline: ModelDocument, current: ModelDocument, { sameModel, live }: ComparisonOptions) {
   const engine: ModelEngine | undefined = current.engine ?? baseline.engine;
   if (current.engine && baseline.engine && current.engine !== baseline.engine) {
     throw new Error("같은 DB 엔진의 모델을 선택하세요.");
@@ -74,11 +79,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" ? (name: string) => name : (name: string) => name.toLowerCase();
   const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : "");
   const identity = (entity: ModelEntity) => JSON.stringify([nameKey(schema(entity)), nameKey(entity.name)]);
-  const beforeLinks = relationIndex(baseline, !!sqliteRestricted, identity, nameKey);
-  const afterLinks = relationIndex(current, !!sqliteRestricted, identity, nameKey);
+  const scoped = (document: ModelDocument) => live?.schema === undefined ? document
+    : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
+  const beforeModel = scoped(baseline);
+  const afterModel = scoped(current);
+  const beforeLinks = relationIndex(beforeModel, !!live, identity, nameKey);
+  const afterLinks = relationIndex(afterModel, !!live, identity, nameKey);
+  const allAfterLinks = live?.schema === undefined ? afterLinks : relationIndex(current, true, identity, nameKey);
   const differences: ModelDifference[] = [];
   let unchanged = 0;
-  for (const [before, after] of pairs(baseline.entities, current.entities, sameModel, identity)) {
+  for (const [before, after] of pairs(beforeModel.entities, afterModel.entities, sameModel, identity)) {
     const entity = after ?? before;
     if (!entity) continue;
     const members: Member[] = [];
@@ -87,8 +97,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const afterName = modelEntityLabel(after);
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
     if (renamed) members.push({ category: "엔터티", name: "이름", before: beforeName, after: afterName });
-    const mayAlter = !!before && !!after && !renamed && (!sqliteRestricted || (nameKey(schema(after)) === "main"
-      && !sqliteRestricted.has(nameKey(before.name))));
+    const mayAlter = before && after && !renamed;
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
     for (const [previous, next] of pairs(before?.columns ?? [], after?.columns ?? [], sameModel, column => nameKey(column.name))) {
@@ -100,12 +109,13 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         && beforePk === afterPk && previous.default_sql?.trim() === next.default_sql?.trim()) continue;
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
         before: previous ? describeColumn(previous, beforePk) : null, after: next ? describeColumn(next, afterPk) : null };
-      if (mayAlter && engine && after && next) {
-        if (!previous && !next.required && !next.primary_key && next.default_sql === undefined
+      if (mayAlter && before && engine && after && next) {
+        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && next.default_sql === undefined
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
-          && !afterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
+          && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
         } else if (engine === "postgres" && previous?.name === next.name && previous.data_type === next.data_type
+          && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
           && previous.default_sql?.trim() !== next.default_sql?.trim()) {
           member.change = { operation: "change_default", entity: after.id, column: next.id };
         }
@@ -138,6 +148,6 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     if (before && after && !members.length) unchanged++;
     else differences.push({ id: JSON.stringify([before?.id, after?.id]), name: title, status: !before ? "added" : !after ? "removed" : "changed", members });
   }
-  const kindChange = current.kind !== baseline.kind && !sqliteRestricted ? [modelKinds[baseline.kind], modelKinds[current.kind]] : null;
+  const kindChange = current.kind !== baseline.kind && !live ? [modelKinds[baseline.kind], modelKinds[current.kind]] : null;
   return { differences, unchanged, engine, kindChange };
 }

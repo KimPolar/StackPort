@@ -286,6 +286,11 @@ function App() {
   const postgresActivity = postgresActivities[postgresId] ?? null;
   const [postgresAction, setPostgresAction] = useState<PostgresProfileAction | null>(null);
   const postgresProfile = postgresProfiles.find(item => item.id === postgresId && item.project_id === projectId);
+  const modelPostgresConnections = useMemo(() => postgresProfiles.flatMap(profile => {
+    const connection = postgresConnections[profile.id];
+    if (profile.project_id !== projectId || !connection || profile.revision !== connection.revision) return [];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment }];
+  }), [postgresConnections, postgresProfiles, projectId]);
   const [redisProfiles, setRedisProfiles] = useState<RedisProfile[]>([]);
   const redisId = networkProfile?.engine === "redis" ? networkProfile.id : "";
   const [redisAction, setRedisAction] = useState<RedisProfileAction | null>(null);
@@ -2626,7 +2631,8 @@ function App() {
   const toolPanes: Record<WorkspacePage, React.ReactNode> = {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
-      <ModelWorkspace project={project} request={modelRequest} onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard} />
+      <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} request={modelRequest}
+        onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard} />
     </React.Suspense>,
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>

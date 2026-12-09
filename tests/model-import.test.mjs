@@ -29,11 +29,29 @@ test("compares independently imported models by SQLite names and preserves store
   entry.columns.push({ id: "new-column", name: "notes", data_type: "TEXT", required: false, primary_key: false });
   assert.deepEqual(compareSchemaModels(baseline, independent, { sameModel: false }).differences[0].members[0].change,
     { operation: "add_column", entity: entry.id, column: "new-column" });
-  assert.equal(compareSchemaModels(baseline, independent, { sameModel: false, sqliteRestricted: new Set(["entry"]) }).differences[0].members[0].change, undefined);
+  assert.equal(compareSchemaModels(baseline, independent, { sameModel: false, live: { blockedAdds: new Set([baseline.entities[0].id]) } }).differences[0].members[0].change, undefined);
   const renamed = structuredClone(baseline);
   renamed.entities[0].name = "EntryArchive";
   const [change] = compareSchemaModels(baseline, renamed, { sameModel: true }).differences;
   assert.deepEqual(change.members, [{ category: "엔터티", name: "이름", before: "Entry", after: "EntryArchive" }]);
+});
+
+test("scopes the PostgreSQL comparison and disables DDL for restricted columns and tables", () => {
+  const tables = [
+    { name: "7", source: { schema: "report", name: "Item" }, columns: [column("id", 1), column("generated")], foreign_keys: [] },
+    { name: "11", source: { schema: "archive", name: "Item" }, columns: [column("id", 1)], foreign_keys: [] },
+  ];
+  const preview = prepareModelImport(tables, indexSchemaDiagram(tables, name => name).relationships, new Set(tables.map(table => table.name)));
+  const baseline = toImportedModel(preview, "Fixture", "postgres");
+  const current = structuredClone(baseline);
+  const [report, archive] = current.entities;
+  report.columns[1].default_sql = "'value'";
+  report.columns.push({ id: "notes", name: "notes", data_type: "text", required: false, primary_key: false });
+  archive.columns[0].required = true;
+  const live = { schema: "report", blockedAdds: new Set([report.id]), blockedDefaults: new Map([[report.id, new Set(["generated"])]]) };
+  const result = compareSchemaModels(baseline, current, { sameModel: false, live });
+  assert.deepEqual(result.differences.map(item => item.name), ['report."Item"']);
+  assert.deepEqual(result.differences[0].members.map(member => [member.name, member.change]), [["generated", undefined], ["notes", undefined]]);
 });
 
 test("imports an implicit composite SQLite reference in declared key order", () => {

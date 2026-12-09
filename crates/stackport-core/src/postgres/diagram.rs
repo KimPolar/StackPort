@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::Transaction;
 
 const TABLE_LIMIT: i64 = 150;
+const MODEL_TABLE_LIMIT: i64 = 512;
 const COLUMN_LIMIT: i64 = 16_000;
 const KEY_PAIR_LIMIT: i64 = 4_000;
 
@@ -15,6 +16,12 @@ pub struct PostgresSchemaDiagram {
 }
 
 #[derive(Serialize)]
+pub struct PostgresModelBaseline {
+    schema: Option<String>,
+    diagram: PostgresSchemaDiagram,
+}
+
+#[derive(Serialize)]
 struct Table {
     id: u32,
     schema_id: u32,
@@ -22,6 +29,7 @@ struct Table {
     name: String,
     label: String,
     kind: &'static str,
+    can_add_columns: bool,
     columns: Vec<Column>,
 }
 
@@ -32,6 +40,7 @@ struct Column {
     primary_key_position: i32,
     not_null: bool,
     default_sql: Option<String>,
+    can_change_default: bool,
 }
 
 #[derive(Serialize)]
@@ -46,39 +55,78 @@ struct KeyPair {
     on_update: String,
 }
 
-pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSchemaDiagram> {
+async fn accessible_schema(tx: &Transaction<'_>, schema: i64) -> Result<(u32, String)> {
     let schema = u32::try_from(schema).map_err(|_| "PostgreSQL 스키마 ID가 올바르지 않습니다.")?;
-    if tx
+    let row = tx
         .query_opt(
-            "SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.oid = $1
+            "SELECT n.nspname::text FROM pg_catalog.pg_namespace n WHERE n.oid = $1
          AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
          AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')",
             &[&schema],
         )
         .await
         .map_err(pg_error)?
-        .is_none()
-    {
-        return Err("조회할 수 있는 PostgreSQL 스키마를 찾을 수 없습니다.".into());
-    }
+        .ok_or("조회할 수 있는 PostgreSQL 스키마를 찾을 수 없습니다.")?;
+    Ok((schema, field(&row, 0)?))
+}
 
-    let roots: Vec<u32> = tx
+async fn root_tables(tx: &Transaction<'_>, schema: Option<u32>, limit: i64) -> Result<Vec<u32>> {
+    let roots = tx
         .query(
-            "SELECT c.oid FROM pg_catalog.pg_class c WHERE c.relnamespace = $1
-         AND c.relkind IN ('r','p') AND pg_catalog.has_table_privilege(c.oid, 'SELECT') LIMIT $2",
-            &[&schema, &(TABLE_LIMIT + 1)],
+            "SELECT c.oid FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE ($1::oid IS NULL OR c.relnamespace = $1) AND c.relkind IN ('r','p')
+               AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+               AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+               AND pg_catalog.has_table_privilege(c.oid, 'SELECT') LIMIT $2",
+            &[&schema, &(limit + 1)],
         )
         .await
         .map_err(pg_error)?
         .iter()
         .map(|row| field(row, 0))
-        .collect::<Result<_>>()?;
-    if roots.len() as i64 > TABLE_LIMIT {
-        return Err("스키마의 조회 가능한 테이블이 150개를 넘어 관계도를 열 수 없습니다.".into());
+        .collect::<Result<Vec<_>>>()?;
+    if roots.len() as i64 > limit {
+        return Err(format!(
+            "조회 가능한 PostgreSQL 테이블이 {limit}개를 넘습니다. 스키마 범위를 확인하세요."
+        ));
     }
+    Ok(roots)
+}
 
+pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSchemaDiagram> {
+    let (schema, _) = accessible_schema(tx, schema).await?;
+    let roots = root_tables(tx, Some(schema), TABLE_LIMIT).await?;
+    read_diagram(tx, roots, Some(schema), true).await
+}
+
+pub(super) async fn load_model_baseline(
+    tx: &Transaction<'_>,
+    schema: Option<i64>,
+) -> Result<PostgresModelBaseline> {
+    let (id, schema) = match schema {
+        Some(schema) => {
+            let (id, name) = accessible_schema(tx, schema).await?;
+            (Some(id), Some(name))
+        }
+        None => (None, None),
+    };
+    let roots = root_tables(tx, id, MODEL_TABLE_LIMIT).await?;
+    let diagram = read_diagram(tx, roots, id, false).await?;
+    Ok(PostgresModelBaseline { schema, diagram })
+}
+
+async fn read_diagram(
+    tx: &Transaction<'_>,
+    roots: Vec<u32>,
+    schema: Option<u32>,
+    include_neighbors: bool,
+) -> Result<PostgresSchemaDiagram> {
     let rows = tx
-        .query(FOREIGN_KEYS, &[&roots, &(KEY_PAIR_LIMIT + 1)])
+        .query(
+            FOREIGN_KEYS,
+            &[&roots, &(KEY_PAIR_LIMIT + 1), &include_neighbors],
+        )
         .await
         .map_err(pg_error)?;
     if rows.len() as i64 > KEY_PAIR_LIMIT {
@@ -100,7 +148,7 @@ pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSc
         ids.extend([key.source, key.target]);
         foreign_keys.push(key);
     }
-    if ids.len() as i64 > TABLE_LIMIT {
+    if include_neighbors && ids.len() as i64 > TABLE_LIMIT {
         return Err(
             "다른 스키마의 연결된 테이블을 포함하면 관계도의 테이블이 150개를 넘습니다.".into(),
         );
@@ -129,13 +177,17 @@ pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSc
             primary_key_position: field(row, 3)?,
             not_null: field(row, 4)?,
             default_sql: field(row, 5)?,
+            can_change_default: field(row, 6)?,
         });
     }
 
     let rows = tx
         .query(
             "SELECT c.oid, n.oid, n.nspname::text, c.relname::text,
-                pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text
+                pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text,
+                c.relkind = 'r' AND NOT c.relispartition AND c.reloftype = 0 AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid
+                )
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE c.oid = ANY($1::oid[]) ORDER BY n.oid <> $2, n.nspname, c.relname, c.oid",
             &[&ids, &schema],
@@ -153,6 +205,7 @@ pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSc
                 name: field(row, 3)?,
                 label: field(row, 4)?,
                 kind: kind(field::<String>(row, 5)?.as_str())?,
+                can_add_columns: field(row, 6)?,
                 columns: columns.remove(&id).unwrap_or_default(),
             })
         })
@@ -188,7 +241,8 @@ const FOREIGN_KEYS: &str = "
     JOIN pg_catalog.pg_attribute a ON a.attrelid = src.oid AND a.attnum = cols.source AND NOT a.attisdropped
     JOIN pg_catalog.pg_attribute b ON b.attrelid = dst.oid AND b.attnum = cols.target AND NOT b.attisdropped
     WHERE k.contype = 'f' AND k.conparentid = 0
-      AND (k.conrelid = ANY($1::oid[]) OR k.confrelid = ANY($1::oid[]))
+      AND ((k.conrelid = ANY($1::oid[]) AND k.confrelid = ANY($1::oid[]))
+        OR ($3 AND (k.conrelid = ANY($1::oid[]) OR k.confrelid = ANY($1::oid[]))))
       AND src.relkind IN ('r','p') AND sn.nspname !~ '^pg_' AND sn.nspname <> 'information_schema'
       AND dst.relkind IN ('r','p') AND dn.nspname !~ '^pg_' AND dn.nspname <> 'information_schema'
       AND pg_catalog.has_schema_privilege(sn.oid, 'USAGE') AND pg_catalog.has_schema_privilege(dn.oid, 'USAGE')
@@ -198,7 +252,8 @@ const FOREIGN_KEYS: &str = "
 const COLUMNS: &str = "
     SELECT a.attrelid, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod),
            COALESCE(pg_catalog.array_position(pk.conkey, a.attnum), 0), a.attnotnull,
-           CASE WHEN a.attgenerated = '' THEN pg_catalog.left(pg_catalog.pg_get_expr(d.adbin, d.adrelid), $3) END
+           CASE WHEN a.attgenerated = '' THEN pg_catalog.left(pg_catalog.pg_get_expr(d.adbin, d.adrelid), $3) END,
+           a.attidentity = '' AND a.attgenerated = ''
     FROM pg_catalog.pg_attribute a
     LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = a.attrelid AND pk.contype = 'p'
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum

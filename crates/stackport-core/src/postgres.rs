@@ -24,7 +24,7 @@ pub(crate) use backup::generate_backup_sql;
 pub use backup::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};
 pub use catalog::{PostgresStructure, PostgresStructureSection};
 pub use credentials::PostgresCredentialStatus;
-pub use diagram::PostgresSchemaDiagram;
+pub use diagram::{PostgresModelBaseline, PostgresSchemaDiagram};
 pub use edit::{
     PostgresCellChange, PostgresEditField, PostgresEditInput, PostgresEditOutcome,
     PostgresEditPreview, PostgresEditSession, PostgresRowEditPreview, PostgresRowStamp,
