@@ -1,21 +1,58 @@
-import { X } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import { Ellipsis, Pin, X } from "lucide-react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
+import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 
-export type DatabaseConnectionTab = DatabaseConnectionRef & { name: string };
+export type DatabaseTabRef = DatabaseConnectionRef & { pinned: boolean };
+export type DatabaseConnectionTab = DatabaseTabRef & { name: string };
 const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 const tabId = (id: string) => `database-connection-tab-${id}`;
+const tabLabel = (item: DatabaseConnectionTab) => `${engineLabels[item.engine]} ${item.name}`;
 export const databasePanelId = (id: string) => `database-connection-panel-${id}`;
 
-export function DatabaseConnectionTabs({ tabs, activeId, onOpen, onClose }: {
-  tabs: DatabaseConnectionTab[]; activeId: string; onOpen: (item: DatabaseConnectionRef) => void;
-  onClose: (item: DatabaseConnectionRef) => void;
+export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen, onClose, onReopen, onPin, onMove }: {
+  tabs: DatabaseConnectionTab[];
+  activeId: string;
+  recent: DatabaseConnectionTab[];
+  notice: string;
+  onOpen: (item: DatabaseConnectionRef) => void;
+  onClose: (items: DatabaseConnectionRef[]) => void;
+  onReopen: (item: DatabaseConnectionRef) => void;
+  onPin: (id: string) => void;
+  onMove: (id: string, destination: string) => void;
 }) {
+  const [management, setManagement] = useState<{ id?: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState("");
+  const dragged = useRef<DatabaseConnectionTab | null>(null);
+  const managedIndex = tabs.findIndex(item => item.id === (management?.id ?? activeId));
+  const managed = tabs[managedIndex];
+  const unpinned = tabs.filter(item => !item.pinned);
+
+  function clearDrag() {
+    dragged.current = null;
+    setDropTarget("");
+  }
+
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const item = tabs[index];
     if (event.key === "Delete") {
       event.preventDefault();
-      onClose(tabs[index]);
+      onClose([item]);
+      return;
+    }
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      setManagement({ id: item.id });
+      return;
+    }
+    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const neighbor = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
+      if (neighbor?.pinned === item.pinned) {
+        onMove(item.id, neighbor.id);
+        requestAnimationFrame(() => document.getElementById(tabId(item.id))?.focus());
+      }
       return;
     }
     const next = event.key === "ArrowRight" ? (index + 1) % tabs.length :
@@ -26,20 +63,67 @@ export function DatabaseConnectionTabs({ tabs, activeId, onOpen, onClose }: {
     document.getElementById(tabId(tabs[next].id))?.focus();
   }
 
-  return <div className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭">
-    {tabs.map((item, index) => {
-      const active = item.id === activeId;
-      const label = `${engineLabels[item.engine]} ${item.name}`;
-      return <div role="presentation" className="database-connection-tab" data-active={active} key={item.id}>
-        <button type="button" role="tab" id={tabId(item.id)} aria-label={label} aria-selected={active}
-          aria-controls={databasePanelId(item.id)} tabIndex={active || (!activeId && index === 0) ? 0 : -1}
-          onKeyDown={event => moveFocus(event, index)} onClick={() => onOpen(item)}>
-          <strong>{item.name}</strong><small>{engineLabels[item.engine]}</small>
-        </button>
-        <button type="button" className="icon-button" tabIndex={active ? 0 : -1} aria-label={`${label} 연결 탭 닫기`} onClick={() => onClose(item)}>
-          <X size={13} aria-hidden />
-        </button>
-      </div>;
-    })}
-  </div>;
+  return <>
+    <div className="database-tab-strip">
+      {tabs.length > 0 && <div className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭">
+        {tabs.map((item, index) => {
+          const active = item.id === activeId;
+          const label = tabLabel(item);
+          return <div role="presentation" className="database-connection-tab" data-active={active}
+            data-drop-target={dropTarget === item.id || undefined} key={item.id}>
+            <button type="button" role="tab" id={tabId(item.id)} aria-label={label} aria-selected={active}
+              aria-controls={databasePanelId(item.id)} tabIndex={active || (!activeId && index === 0) ? 0 : -1}
+              aria-description={item.pinned ? "고정한 탭" : undefined}
+              onContextMenu={event => { event.preventDefault(); setManagement({ id: item.id }); }}
+              onKeyDown={event => moveFocus(event, index)} onClick={() => onOpen(item)}
+              draggable onDragStart={event => {
+                dragged.current = item;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("application/x-stackport-database-tab", "move");
+              }} onDragOver={event => {
+                if (!dragged.current || dragged.current.id === item.id || dragged.current.pinned !== item.pinned) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDropTarget(item.id);
+              }} onDragLeave={() => setDropTarget(current => current === item.id ? "" : current)}
+              onDragEnd={clearDrag} onDrop={event => {
+                if (!dragged.current) return;
+                event.preventDefault();
+                onMove(dragged.current.id, item.id);
+                clearDrag();
+              }}>
+              <strong>{item.pinned && <Pin size={11} aria-hidden />}<span>{item.name}</span></strong>
+              <small>{engineLabels[item.engine]}</small>
+            </button>
+            <button type="button" className="icon-button" tabIndex={active ? 0 : -1}
+              aria-label={`${label} 연결 탭 닫기`} onClick={() => onClose([item])}>
+              <X size={13} aria-hidden />
+            </button>
+          </div>;
+        })}
+      </div>}
+      <button type="button" className={tabs.length ? "icon-button" : "secondary small"}
+        aria-label="DB 탭 관리" title="DB 탭 관리" aria-haspopup="dialog" onClick={() => setManagement({})}>
+        <Ellipsis size={17} aria-hidden />{!tabs.length && " DB 탭 관리"}
+      </button>
+    </div>
+    {notice && <p className="form-note" role="status">{notice}</p>}
+    {management && <ConnectionTabDialog title="DB 탭 관리" name={managed && tabLabel(managed)} pinned={managed?.pinned ?? false}
+      canMoveLeft={!!managed && tabs[managedIndex - 1]?.pinned === managed.pinned}
+      canMoveRight={!!managed && tabs[managedIndex + 1]?.pinned === managed.pinned}
+      recent={recent.map(item => ({ id: item.id, name: tabLabel(item) }))} unpinnedCount={unpinned.length}
+      onPin={() => managed && onPin(managed.id)}
+      onMove={offset => { const neighbor = tabs[managedIndex + offset]; if (managed && neighbor) onMove(managed.id, neighbor.id); }}
+      onReopen={id => {
+        const item = recent.find(tab => tab.id === id);
+        if (item) { setManagement(null); onReopen(item); }
+      }}
+      onCloseUnpinned={() => {
+        if (window.confirm(`고정하지 않은 DB 탭 ${unpinned.length}개를 닫고 해당 세션을 종료할까요?`)) {
+          setManagement(null);
+          onClose(unpinned);
+        }
+      }}
+      onClose={() => setManagement(null)} />}
+  </>;
 }

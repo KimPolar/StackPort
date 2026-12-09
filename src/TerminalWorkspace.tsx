@@ -8,7 +8,8 @@ import { ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, Pin, Plug, Plus
 import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from "./TerminalOutputDialog";
-import { TerminalTabDialog } from "./TerminalTabDialog";
+import { ConnectionTabDialog } from "./ConnectionTabDialog";
+import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles } from "./terminalDirectory";
@@ -258,26 +259,11 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   }
 
   function reorderTab(id: string, targetId: string) {
-    setTabs(current => {
-      const source = current.findIndex(tab => tab.id === id);
-      const target = current.findIndex(tab => tab.id === targetId);
-      if (source < 0 || target < 0 || source === target || current[source].pinned !== current[target].pinned) return current;
-      const reordered = [...current];
-      const [tab] = reordered.splice(source, 1);
-      reordered.splice(target, 0, tab);
-      return reordered;
-    });
+    setTabs(current => movePinnedTab(current, id, targetId));
   }
 
   function togglePinned(id: string) {
-    setTabs(current => {
-      const tab = current.find(item => item.id === id);
-      if (!tab) return current;
-      const remaining = current.filter(item => item.id !== id);
-      const firstUnpinned = remaining.findIndex(item => !item.pinned);
-      remaining.splice(firstUnpinned < 0 ? remaining.length : firstUnpinned, 0, { ...tab, pinned: !tab.pinned });
-      return remaining;
-    });
+    setTabs(current => togglePinnedTab(current, id));
   }
 
   function openTabDialog(tab: Tab) {
@@ -375,10 +361,10 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       {tabs.map(tab => <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} visible={visible && tab.id === activeId} onExit={reportExit}
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
-    {tabDialogOpen && <TerminalTabDialog name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
+    {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
       canMoveLeft={Boolean(activeTab && tabs[activeIndex - 1]?.pinned === activeTab.pinned)}
       canMoveRight={Boolean(activeTab && tabs[activeIndex + 1]?.pinned === activeTab.pinned)}
-      recent={recentTabs} opening={opening} unpinnedCount={unpinnedTabs.length} onCloseUnpinned={() => void closeUnpinned()}
+      recent={recentTabs.map(tab => ({ id: tab.number, name: tab.name }))} opening={opening} unpinnedCount={unpinnedTabs.length} onCloseUnpinned={() => void closeUnpinned()}
       onPin={() => { if (activeTab) togglePinned(activeTab.id); }}
       onMove={offset => { if (activeTab) reorderTab(activeTab.id, tabs[activeIndex + offset].id); }}
       onDuplicate={() => { if (activeTab) void openTerminal(activeTab.launch); }}

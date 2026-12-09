@@ -13,7 +13,8 @@ import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
 import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
-import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab } from "./DatabaseConnectionTabs";
+import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
+import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane";
 import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
@@ -254,7 +255,9 @@ function App() {
   }, [finishQueryPresetObject]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [networkProfile, setNetworkProfile] = useState<{ engine: NetworkEngine; id: string } | null>(null);
-  const [databaseGroup, setDatabaseGroup] = useState<DatabaseConnectionRef[] | null>(null);
+  const [databaseGroup, setDatabaseGroup] = useState<DatabaseTabRef[] | null>(null);
+  const [recentDatabaseTabs, setRecentDatabaseTabs] = useState<DatabaseConnectionRef[]>([]);
+  const [databaseTabNotice, setDatabaseTabNotice] = useState("");
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
   const postgresId = networkProfile?.engine === "postgres" ? networkProfile.id : "";
   const postgresConnection = postgresConnections[postgresId] ?? null;
@@ -465,8 +468,9 @@ function App() {
   const activeDatabase: DatabaseConnectionRef | undefined = activeNetwork ? { engine: folderEngines[activeNetwork.engine], id: activeNetwork.profile.id } :
     profile ? { engine: "sqlite", id: profile.id } : undefined;
   const tabTargets = databaseGroup && activeDatabase && !databaseGroup.some(item => item.id === activeDatabase.id)
-    ? [...databaseGroup, activeDatabase] : databaseGroup;
-  const connectionTabs = tabTargets?.flatMap(tab => databaseTab(tab) ?? []) ?? [];
+    ? [...databaseGroup, { ...activeDatabase, pinned: false }] : databaseGroup;
+  const connectionTabs = tabTargets?.flatMap(tab => databaseTab(tab, tab.pinned) ?? []) ?? [];
+  const recentConnectionTabs = recentDatabaseTabs.flatMap(tab => databaseTab(tab) ?? []);
   const networkTabs = (tabTargets ?? (activeDatabase ? [activeDatabase] : [])).flatMap(tab => lookupNetworkDatabase(tab) ?? []);
   useEffect(() => {
     if (!desktop) return;
@@ -643,6 +647,7 @@ function App() {
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
     setMongoProfiles([]); setMongoAction(null); setNetworkProfile(null); setNetworkObjectRequest(null); setDatabaseGroup(null);
+    setRecentDatabaseTabs([]); setDatabaseTabNotice("");
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
@@ -936,7 +941,7 @@ function App() {
   }
 
   function removeSqlConnections(ids: Set<string>) {
-    removeDatabaseGroupMembers(ids);
+    forgetDatabaseTabs(ids);
     if (ids.has(profileId)) {
       resetActiveQuery();
       setParameterRequest(null);
@@ -1445,14 +1450,17 @@ function App() {
     return saved && folderEngines[saved.engine] === target.engine ? saved : undefined;
   }
 
-  function databaseTab(target: DatabaseConnectionRef): DatabaseConnectionTab | undefined {
+  function databaseTab(target: DatabaseConnectionRef, pinned = false): DatabaseConnectionTab | undefined {
     const name = target.engine === "sqlite" ? profiles.find(item => item.id === target.id && item.project_id === projectId)?.name
       : lookupNetworkDatabase(target)?.profile.settings.name;
-    return name === undefined ? undefined : { ...target, name };
+    return name === undefined ? undefined : { ...target, name, pinned };
   }
 
   function addDatabaseGroupMember(target: DatabaseConnectionRef) {
-    setDatabaseGroup(current => current && !current.some(item => item.id === target.id) ? [...current, target] : current);
+    setDatabaseGroup(current => current && !current.some(item => item.id === target.id)
+      ? [...current, { ...target, pinned: false }] : current);
+    setRecentDatabaseTabs(current => current.some(item => item.id === target.id) ? current.filter(item => item.id !== target.id) : current);
+    setDatabaseTabNotice("");
   }
 
   function removeDatabaseGroupMembers(ids: Set<string>) {
@@ -1460,6 +1468,11 @@ function App() {
       const remaining = current?.filter(tab => !ids.has(tab.id));
       return remaining?.length ? remaining : null;
     });
+  }
+
+  function forgetDatabaseTabs(ids: Set<string>) {
+    removeDatabaseGroupMembers(ids);
+    setRecentDatabaseTabs(current => current.filter(tab => !ids.has(tab.id)));
   }
 
   function openDatabaseTab(target: DatabaseConnectionRef) {
@@ -1473,25 +1486,53 @@ function App() {
   function openDatabaseGroup(targets: DatabaseConnectionRef[]) {
     const available = targets.filter(target => databaseTab(target));
     if (available.length < 2) return;
-    setDatabaseGroup(current => Array.from(new Map([...(current ?? []), ...(activeDatabase ? [activeDatabase] : []), ...available]
-      .map(tab => [tab.id, tab])).values()));
+    addDatabaseTabs(available);
     openDatabaseTab(available[0]);
   }
 
-  function closeDatabaseTab(target: DatabaseConnectionRef) {
-    if (networkBusy.current.has(target.id)) return;
+  function addDatabaseTabs(targets: DatabaseConnectionRef[]) {
+    const incoming = [...(activeDatabase ? [activeDatabase] : []), ...targets];
+    setDatabaseGroup(current => {
+      const tabs = new Map((current ?? []).map(tab => [tab.id, tab]));
+      for (const target of incoming) {
+        if (!tabs.has(target.id)) tabs.set(target.id, { ...target, pinned: false });
+      }
+      return Array.from(tabs.values());
+    });
+    setRecentDatabaseTabs(current => current.filter(tab => !incoming.some(target => target.id === tab.id)));
+  }
+
+  function reopenDatabaseTab(target: DatabaseConnectionRef) {
+    if (!databaseTab(target)) return;
+    addDatabaseTabs([target]);
+    openDatabaseTab(target);
+  }
+
+  function closeDatabaseTabs(targets: DatabaseConnectionRef[]) {
+    const ids = new Set(targets.map(tab => tab.id));
+    if (!ids.size) return;
+    if (targets.some(tab => networkBusy.current.has(tab.id) ||
+        (tab.engine === "sqlite" && tab.id === activeDatabase?.id && localFileBusy.current))) {
+      setDatabaseTabNotice("진행 중인 작업이 있습니다. 작업이 끝난 뒤 탭을 닫으세요.");
+      return;
+    }
     function close() {
-      const remaining = connectionTabs.filter(tab => tab.id !== target.id);
-      removeDatabaseGroupMembers(new Set([target.id]));
-      if (activeDatabase?.id !== target.id) return;
-      const index = connectionTabs.findIndex(tab => tab.id === target.id);
-      const next = remaining[index] ?? remaining.at(-1);
+      if (selectedProject.current !== projectId) return;
+      setDatabaseTabNotice("");
+      removeDatabaseGroupMembers(ids);
+      setRecentDatabaseTabs(current => [...targets.map(({ id, engine }) => ({ id, engine })), ...current.filter(tab => !ids.has(tab.id))]);
+      if (!activeDatabase || !ids.has(activeDatabase.id)) return;
+      const index = connectionTabs.findIndex(tab => tab.id === activeDatabase.id);
+      const next = connectionTabs.slice(index + 1).find(tab => !ids.has(tab.id)) ??
+        connectionTabs.slice(0, index).reverse().find(tab => !ids.has(tab.id));
       if (next) openDatabaseTab(next);
       else selectSqliteProfile("");
     }
-    const guard = target.engine === "sqlite" && activeDatabase?.id === target.id ? gridEditExitGuard.current : networkEditGuards.current.get(target.id);
-    if (guard) guard(close);
-    else close();
+    const guardedClose = targets.reduceRight((proceed, target) => {
+      const guard = target.engine === "sqlite" && activeDatabase?.id === target.id ? gridEditExitGuard.current : networkEditGuards.current.get(target.id);
+      return guard ? () => guard(proceed) : proceed;
+    }, close);
+    guardedClose();
   }
 
   const selectPostgresProfile = (id: string) => selectNetworkProfile("postgres", id);
@@ -1572,7 +1613,7 @@ function App() {
       .sort((left, right) => left.settings.name.localeCompare(right.settings.name)));
     if (redisAction.kind === "create" && saved) selectRedisProfile(saved.id);
     if (!saved && previous) {
-      removeDatabaseGroupMembers(new Set([previous]));
+      forgetDatabaseTabs(new Set([previous]));
       if (previous === redisId) setNetworkProfile(null);
     }
     setRedisAction(null);
@@ -1597,7 +1638,7 @@ function App() {
     setMongoProfiles(current => [...current.filter(item => item.id !== previous), ...(saved ? [saved] : [])]);
     if (mongoAction.kind === "create" && saved) selectMongoProfile(saved.id);
     if (!saved && previous) {
-      removeDatabaseGroupMembers(new Set([previous]));
+      forgetDatabaseTabs(new Set([previous]));
       if (previous === mongoId) setNetworkProfile(null);
     }
     setMongoAction(null);
@@ -2053,8 +2094,11 @@ function App() {
       <code>{restoreReport.sha256}</code>
       {restoreReport.audit_warning && <strong className="audit-warning">{restoreReport.audit_warning}</strong>}
     </div>}
-    {!historyOpen && connectionTabs.length > 0 && <DatabaseConnectionTabs tabs={connectionTabs} activeId={activeDatabase?.id ?? ""}
-      onOpen={openDatabaseTab} onClose={closeDatabaseTab} />}
+    {!historyOpen && (connectionTabs.length > 0 || recentConnectionTabs.length > 0) && <DatabaseConnectionTabs tabs={connectionTabs}
+      activeId={activeDatabase?.id ?? ""} recent={recentConnectionTabs} notice={databaseTabNotice}
+      onOpen={openDatabaseTab} onClose={closeDatabaseTabs} onReopen={reopenDatabaseTab}
+      onPin={id => setDatabaseGroup(current => current && togglePinnedTab(current, id))}
+      onMove={(id, destination) => setDatabaseGroup(current => current && movePinnedTab(current, id, destination))} />}
     {networkTabs.map(target => {
       const id = target.profile.id;
       const selected = activeNetwork?.profile.id === id;

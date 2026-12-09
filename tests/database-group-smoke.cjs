@@ -97,6 +97,10 @@ async function verify(page, dev, prod) {
   const button = name => explorer.getByRole('button', named(name));
   const tabs = page.getByRole('tablist', named('데이터베이스 연결 탭'));
   const tab = name => tabs.getByRole('tab', named(name));
+  const tabLabels = () => tabs.getByRole('tab').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+  const manage = page.getByRole('button', named('DB 탭 관리'));
+  const manager = page.getByRole('dialog', named('DB 탭 관리'));
+  const managerButton = name => manager.getByRole('button', named(name));
   const redis = page.getByRole('dialog', named('Redis 연결'));
   await button('여러 연결 선택').click();
   for (const name of ['SQLite 검증 파일', 'Redis 검증 개발', 'Redis 검증 운영']) {
@@ -133,11 +137,34 @@ async function verify(page, dev, prod) {
   assert.equal(await redis.count(), 0);
   assert.equal(dev.admitted(), 1);
 
+  await tab('Redis 검증 운영').press('Shift+F10');
+  await managerButton('탭 고정').click();
+  assert.equal(await managerButton('오른쪽으로 이동').isDisabled(), true);
+  await managerButton('닫기').click();
+  assert.equal(await tab('Redis 검증 운영').getAttribute('aria-description'), '고정한 탭');
+  assert.deepEqual(await tabLabels(), ['Redis 검증 운영', 'SQLite 검증 파일', 'Redis 검증 개발']);
+  assert.equal(await tab('Redis 검증 개발').getAttribute('aria-selected'), 'true');
+  await tab('Redis 검증 개발').press('Alt+ArrowLeft');
+  assert.deepEqual(await tabLabels(), ['Redis 검증 운영', 'Redis 검증 개발', 'SQLite 검증 파일']);
+  await tab('Redis 검증 개발').press('Alt+ArrowLeft');
+  assert.deepEqual(await tabLabels(), ['Redis 검증 운영', 'Redis 검증 개발', 'SQLite 검증 파일']);
+  await tab('SQLite 검증 파일').dragTo(tab('Redis 검증 개발'));
+  assert.deepEqual(await tabLabels(), ['Redis 검증 운영', 'SQLite 검증 파일', 'Redis 검증 개발']);
+  assert.equal(dev.sockets.size, 1);
+  assert.equal(prod.sockets.size, 1);
+
   const devSocket = [...dev.sockets][0];
   await tab('Redis 검증 개발').press('Delete');
   await tab('Redis 검증 개발').waitFor({ state: 'detached' });
   if (!devSocket.closed) await once(devSocket, 'close', { signal: AbortSignal.timeout(8000) });
   assert.equal(prod.sockets.size, 1);
+  await manage.click();
+  await managerButton('Redis 검증 개발 다시 열기').click();
+  await redis.getByText('검증 개발 · DEV', { exact: true }).waitFor();
+  await redis.getByRole('button', named('닫기')).click();
+  assert.equal(dev.admitted(), 1);
+  await tab('Redis 검증 개발').press('Delete');
+  await tab('Redis 검증 개발').waitFor({ state: 'detached' });
   await button('DB 테스트 DB 그룹 접속').click();
   await tab('Redis 검증 개발').waitFor();
   assert.equal(await tabs.getByRole('tab').count(), 3);
@@ -151,6 +178,7 @@ async function verify(page, dev, prod) {
   const prodSocket = [...prod.sockets][0];
   await projects.selectOption(other.id);
   await tabs.waitFor({ state: 'detached' });
+  await manage.waitFor({ state: 'detached' });
   if (!prodSocket.closed) await once(prodSocket, 'close', { signal: AbortSignal.timeout(8000) });
 
   await button('여러 연결 선택').click();
@@ -170,6 +198,22 @@ async function verify(page, dev, prod) {
   await tab('PostgreSQL SQL 작업 1').click();
   assert.equal(await sql.inputValue(), 'SELECT 1');
   assert.equal(await postgres.count(), 0);
+
+  await manage.click();
+  await managerButton('탭 고정').click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await managerButton('고정하지 않은 탭 닫기 (1)').click();
+  await manager.waitFor();
+  page.once('dialog', dialog => dialog.accept());
+  await managerButton('고정하지 않은 탭 닫기 (1)').click();
+  await tab('PostgreSQL SQL 작업 2').waitFor({ state: 'detached' });
+  assert.equal(await sql.inputValue(), 'SELECT 1');
+  await manage.click();
+  await managerButton('PostgreSQL SQL 작업 2 다시 열기').click();
+  await postgres.getByRole('button', named('취소')).click();
+  await page.getByRole('button', named('SQL 편집기')).click();
+  assert.equal(await sql.inputValue(), 'SELECT 2');
+
   assert.deepEqual([...dev.unexpected, ...prod.unexpected, ...errors], []);
 }
 
@@ -181,7 +225,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     await verify(page, dev, prod);
-    console.log('Windows database groups preserved two live Redis connections beside SQLite, with production approval and scoped cleanup.');
+    console.log('Windows database groups passed, including Redis session isolation, tab pinning and order, scoped history, and reopened SQL drafts.');
   } finally {
     await browser.close();
     await Promise.all([dev.close(), prod.close()]);
