@@ -4,6 +4,7 @@ import { FileUp, Plus } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { ModelDocumentEditor, type ModelTarget } from "./ModelDocumentEditor";
 import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
+import { ModelGlossaryDialog } from "./ModelGlossaryDialog";
 import { ModelNamingRulesDialog } from "./ModelNamingDialogs";
 import { modelKinds, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
 import type { ModelPostgresConnection } from "./schemaModelNavigation";
@@ -26,6 +27,7 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
   const [creating, setCreating] = useState<Project | null>(null);
   const [ddlProject, setDdlProject] = useState<Project | null>(null);
   const [rulesProject, setRulesProject] = useState<Project | null>(null);
+  const [glossary, setGlossary] = useState<{ project?: Project } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const guard = useRef<GridEditExitGuard | null>(null);
@@ -89,6 +91,8 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
     <header className="model-heading">
       <div><h1>데이터 모델</h1>{project && <p className="form-note">{project.name}</p>}</div>
       <div className="model-actions">
+        <button type="button" className="secondary small" disabled={busy}
+          onClick={() => setGlossary({ project })}>용어집</button>
         <button type="button" className="secondary small" disabled={busy || !project}
           onClick={() => setRulesProject(project ?? null)}>명명 규칙</button>
         <button type="button" className="secondary small" disabled={busy || !project}
@@ -133,6 +137,7 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
       switchDocument(() => void openModel(target));
     }} />}
     {rulesProject && <ModelNamingRulesDialog projectId={rulesProject.id} projectName={rulesProject.name} onClose={() => setRulesProject(null)} />}
+    {glossary && <ModelGlossaryDialog project={glossary.project} onClose={() => setGlossary(null)} />}
   </section>;
 }
 

@@ -505,6 +505,26 @@ async fn check_model_names(store: State<'_, Store>, project_id: String, document
 }
 
 #[tauri::command]
+async fn list_model_glossary(store: State<'_, Store>, project_id: Option<String>, search: String, page: u32) -> Result<stackport_core::ModelGlossaryPage, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_model_glossary(project_id.as_deref(), &search, page)).await
+}
+
+#[tauri::command]
+async fn save_model_glossary_term(store: State<'_, Store>, project_id: Option<String>, previous: Option<stackport_core::ModelGlossaryVersion>,
+    details: stackport_core::ModelGlossaryInput) -> Result<stackport_core::ModelGlossaryTerm, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_model_glossary_term(project_id.as_deref(), previous, details)).await
+}
+
+#[tauri::command]
+async fn delete_model_glossary_term(store: State<'_, Store>, project_id: Option<String>,
+    version: stackport_core::ModelGlossaryVersion) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.delete_model_glossary_term(project_id.as_deref(), version)).await
+}
+
+#[tauri::command]
 async fn sqlite_model_baseline(store: State<'_, Store>, project_id: String, profile_id: String) -> Result<stackport_core::SqliteModelBaseline, String> {
     let store = store.inner().clone();
     worker(move || store.sqlite_model_baseline(&project_id, &profile_id)).await
@@ -3920,6 +3940,9 @@ fn main() {
             model_naming_rules,
             save_model_naming_rules,
             check_model_names,
+            list_model_glossary,
+            save_model_glossary_term,
+            delete_model_glossary_term,
             sqlite_model_baseline,
             preview_schema_model_changes,
             preview_sqlite_model_sync,

@@ -128,6 +128,27 @@
 .model-name-issues table :is(th, td) { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 .model-name-issues td ul { margin: 0; padding-inline-start: 18px; }
 .model-name-issues tbody th button { max-width: 100%; white-space: normal; text-align: start; }
+.dialog.model-glossary-dialog { width: min(880px, calc(100vw - 32px)); }
+.dialog.model-glossary-editor { width: min(580px, calc(100vw - 32px)); }
+.model-glossary-body { padding: 0 21px 21px; }
+.model-glossary-scope { margin-bottom: 8px; }
+.model-glossary-scope button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--surface-selected); color: var(--text-accent); }
+.model-glossary-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-bottom: 12px; }
+.model-glossary-tools .field { flex: 1 1 235px; margin: 0; }
+.model-glossary-tools > button { min-height: 38px; }
+.model-glossary-search { position: relative; display: block; }
+.model-glossary-search svg { position: absolute; inset-inline-start: 10px; top: 12px; pointer-events: none; }
+.model-glossary-search input { padding-inline-start: 33px; }
+.model-glossary-empty { margin: 0; padding: 16px 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-inset); }
+.model-glossary-table { max-height: 43dvh; border: 1px solid var(--divider); border-radius: 6px; }
+.model-glossary-table :is(th, td) { vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.model-glossary-table tbody th button { max-width: 100%; white-space: normal; text-align: start; }
+.model-glossary-table tbody th small { display: block; margin-top: 3px; color: var(--text-muted); }
+.model-glossary-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.model-glossary-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.model-glossary-fields .field { min-width: 0; margin: 0; }
+.model-glossary-wide { grid-column: 1 / -1; }
+.model-glossary-delete { margin-inline-end: auto; }
 .model-compare-review { min-width: 0; }
 .model-compare-export { margin-top: 12px; border-top: 1px solid var(--divider); }
 .model-compare-export > .form-note { margin: 8px 0; }

@@ -421,6 +421,75 @@ async function verifyModelNaming(command, projectId) {
   });
 }
 
+async function verifyModelGlossary(command, projectId) {
+  await command('create_schema_model', { projectId, document: {
+    format: 2, kind: 'logical', name: '용어 검사 모델', relationships: [],
+    entities: [{ id: randomUUID(), name: 'tbl_prospect', columns: ['oldClient_id', 'legacyCustomer_id'].map(name =>
+      ({ id: randomUUID(), name, data_type: 'TEXT', required: false, primary_key: false })) }],
+  } });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    const open = page.getByRole('button', { name: '용어집', exact: true });
+    const glossary = page.getByRole('dialog', { name: '모델 용어집', exact: true });
+    const editButton = glossary.getByRole('button', { name: '고객 코드 용어 편집', exact: true });
+    const add = async (standard, prohibited, definition) => {
+      await glossary.getByRole('button', { name: '용어 추가', exact: true }).click();
+      const edit = page.getByRole('dialog', { name: '용어 추가', exact: true });
+      await edit.getByLabel('용어', { exact: true }).fill('고객 코드');
+      await edit.getByLabel('도메인', { exact: true }).fill('고객 관리');
+      await edit.getByLabel('표준명', { exact: true }).fill(standard);
+      await edit.getByLabel('자료형', { exact: true }).fill('VARCHAR(24)');
+      await edit.getByLabel('정의', { exact: true }).fill(definition);
+      await edit.getByLabel('금지어 목록', { exact: true }).fill(prohibited);
+      await edit.getByRole('button', { name: '용어 저장', exact: true }).click();
+      await edit.waitFor({ state: 'hidden' });
+    };
+    await open.click();
+    await glossary.getByRole('button', { name: '작업 공간 공통', exact: true }).click();
+    await add('customer_id', 'old_client', '고객의 공통 식별자');
+    await editButton.waitFor();
+    await glossary.getByRole('button', { name: '프로젝트', exact: true }).click();
+    await add('account_id', 'legacy_customer', '프로젝트에서 사용하는 고객 구분 코드');
+    const search = glossary.getByRole('searchbox', { name: '용어 검색', exact: true });
+    await search.fill('legacy_customer');
+    await editButton.waitFor();
+    if (process.env.STACKPORT_TEST_MODEL_GLOSSARY_SCREENSHOT) {
+      await glossary.screenshot({ path: process.env.STACKPORT_TEST_MODEL_GLOSSARY_SCREENSHOT });
+    }
+    await editButton.click();
+    const update = page.getByRole('dialog', { name: '용어 편집', exact: true });
+    await update.getByLabel('표준명', { exact: true }).fill('project_customer_id');
+    await update.getByRole('button', { name: '용어 저장', exact: true }).click();
+    await update.waitFor({ state: 'hidden' });
+    const found = (await invoke('list_model_glossary', { projectId, search: 'project_customer_id', page: 0 })).terms;
+    assert.equal(found[0].standard_name, 'project_customer_id');
+    assert.equal(found[0].revision, 2);
+    await glossary.getByRole('button', { name: '닫기', exact: true }).click();
+
+    await library(page).getByRole('button', { name: /^용어 검사 모델 / }).click();
+    const check = editor(page).getByRole('button', { name: '이름 검사', exact: true });
+    const report = page.getByRole('dialog', { name: '모델 이름 검사', exact: true });
+    await check.click();
+    await report.getByText(/표준명은 ‘project_customer_id’입니다/).waitFor();
+    assert.equal(await report.getByText(/금지어 ‘old_client’/).count(), 0);
+    await report.getByRole('button', { name: '닫기', exact: true }).click();
+    await open.click();
+    await editButton.click();
+    await update.getByRole('button', { name: '용어 삭제', exact: true }).click();
+    const confirm = page.getByRole('alertdialog', { name: '용어 삭제', exact: true });
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    await confirm.waitFor({ state: 'hidden' });
+    assert.equal((await invoke('list_model_glossary', { projectId, search: '', page: 0 })).terms.length, 1);
+    await update.getByRole('button', { name: '용어 삭제', exact: true }).click();
+    await confirm.getByRole('button', { name: '삭제', exact: true }).click();
+    await glossary.getByRole('status').getByText('용어를 삭제했습니다.', { exact: true }).waitFor();
+    await glossary.getByRole('button', { name: '닫기', exact: true }).click();
+    await check.click();
+    await report.getByText(/표준명은 ‘customer_id’입니다/).waitFor();
+    assert.equal(await report.getByText(/금지어 ‘legacy_customer’/).count(), 0);
+  });
+}
+
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const primary = browser.contexts()[0].pages()[0];
@@ -492,8 +561,9 @@ async function main() {
     await verifyModelMerge(command, projectId);
     await verifyModelConversion(command, projectId);
     await verifyModelNaming(command, projectId);
+    await verifyModelGlossary(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (naming rules, named keys, draft merge, conflict review, conversion, DDL export, backup and SQLite application).');
+    console.log('Windows schema models passed (glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
   } finally {
     await browser.close();
   }

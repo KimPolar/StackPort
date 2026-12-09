@@ -383,8 +383,12 @@ impl Store {
         engine: ModelEngine,
     ) -> Result<Vec<ModelNameIssue>> {
         model.encode(true)?;
-        let policy = self.model_naming_rules(project)?;
-        let rules = policy.rules;
+        let mut db = self.connect()?;
+        let snapshot = db.transaction().map_err(db_error)?;
+        active(&snapshot, project)?;
+        let rules = read(&snapshot, project)?.rules;
+        let glossary = crate::model_glossary::GlossaryNames::read(&snapshot, project)?;
+        snapshot.commit().map_err(db_error)?;
         let engine = model.engine.unwrap_or(engine);
         let schema_rule = NameRule::default();
         let mut issues = Vec::new();
@@ -394,7 +398,10 @@ impl Store {
             .map(|entity| (entity.id, entity))
             .collect();
         let mut inspect = |entity: Uuid, table: &str, target, rule, name| {
-            let messages = name_messages(rule, name, target, engine, rules.check_keywords);
+            let mut messages = name_messages(rule, name, target, engine, rules.check_keywords);
+            if let Some(name) = name {
+                messages.extend(glossary.warnings(name).into_iter().map(str::to_owned));
+            }
             if !messages.is_empty() {
                 issues.push(ModelNameIssue {
                     entity,
