@@ -10,10 +10,12 @@ export type ResumeTerminalLaunch = { kind: "local"; shell: "powershell" | "cmd" 
   | { kind: "ssh"; project_id: string; profile_id: string; name: string; hop_ids: string[]; with_files: boolean };
 export type ResumeTerminalTab = { number: number; pinned: boolean; launch: ResumeTerminalLaunch };
 export type ResumeTerminalSelection = { active_number: number | null; tabs: ResumeTerminalTab[] };
+export type ResumeSftpSelection = { project_id: string; profile_id: string; name: string; hop_ids: string[] };
 export type ResumeState = {
   project_id: string | null; profile_id: string | null; explorer_open: boolean; layout: SavedLayout;
   database_selection: ResumeDatabaseSelection | null;
   terminal_selection: ResumeTerminalSelection | null;
+  sftp_selection: ResumeSftpSelection | null;
 };
 export type ResumeRecord = { revision: number; state: ResumeState | null; recovered: boolean };
 type ResumeWrite = { status: "saved" | "conflict"; revision: number };

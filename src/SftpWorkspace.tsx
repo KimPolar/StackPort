@@ -10,7 +10,7 @@ import { FilePairCompareDialog } from "./FilePairCompareDialog";
 import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison } from "./fileCompare";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { networkAddressText, type QuickSftpTarget } from "./quickConnect";
-import type { SshProfile } from "./ssh-profile-types";
+import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
 import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } from "./SftpDeleteDialog";
 import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDestinationDialog";
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
@@ -21,14 +21,16 @@ import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
+import type { ResumeSftpSelection } from "./WorkspaceResume";
 
 type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
-type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean; fromQuickConnect?: boolean; refresh?: number };
+type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
 type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
+type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair; result: Promise<FolderComparison> }
   | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
 type FileSort = { key: "name" | "size" | "modified"; direction: "ascending" | "descending" };
@@ -40,7 +42,7 @@ const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName,
-  quickTarget, onQuickTargetHandled }: {
+  quickTarget, onQuickTargetHandled, resume, onResumeChange, resumeProjectName }: {
   projectName: string;
   profiles: SshProfile[];
   onExitGuard: (guard: (() => void) | null) => void;
@@ -51,6 +53,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   terminalProjectName: string;
   quickTarget: SftpOpenRequest | null;
   onQuickTargetHandled: () => void;
+  resume: ResumeSftpSelection | null;
+  onResumeChange: (selection: ResumeSftpSelection | null) => void;
+  resumeProjectName: string;
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [activePane, setActivePane] = useState<"local" | "remote">("local");
@@ -62,6 +67,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [attachingIds, setAttachingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pausedTerminals, setPausedTerminals] = useState<ReadonlyMap<string, PausedTerminal>>(() => new Map());
   const [separate, setSeparate] = useState<SeparateConnection | null>(null);
+  const [resumeDialog, setResumeDialog] = useState<ResumeConnection | null>(null);
   const [closing, setClosing] = useState(false);
   const [localFolder, setLocalFolder] = useState<DirectoryLocation | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
@@ -83,19 +89,20 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const ownedSessions = useRef(new Set<string>());
   const pendingAttachments = useRef(new Set<string>());
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
   const linked = linkedTerminal ? linkedConnections.get(linkedTerminal) : undefined;
   const pausedReason = linkedTerminal ? pausedTerminals.get(linkedTerminal) : undefined;
   const attaching = linkedTerminal !== null && attachingIds.has(linkedTerminal);
-  const remote = standalone?.fromQuickConnect ? standalone : linked ?? standalone;
+  const preferStandalone = standalone?.preferStandalone || (activeTerminalId !== null && standalone?.resumePriorityTerminal === activeTerminalId);
+  const remote = preferStandalone ? standalone : linked ?? standalone;
   const remoteDirectory = remote?.directory;
   const remoteProfile = remote?.profile;
   const remoteTarget = remoteProfile ? `${remoteProfile.name} · ${remoteProfile.environment}` : remote?.endpoint ?? "";
   const remoteDetails = remoteProfile ? `${remoteTarget} · ${remote?.endpoint}` : remoteTarget;
-  const remoteTerminalPath = !remote?.fromQuickConnect && terminalDirectory?.kind === "ssh" && (remote?.terminalId
+  const remoteTerminalPath = !preferStandalone && terminalDirectory?.kind === "ssh" && (remote?.terminalId
     ? terminalDirectory.terminalId === remote.terminalId
     : remoteProfile && terminalDirectory.profileId === remoteProfile.id && terminalDirectory.revision === remoteProfile.revision)
     ? terminalDirectory.path : null;
@@ -104,8 +111,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     currentTerminals.current = liveTerminalIds;
     if (!followFrozen) setLastFollowedTerminal(activeTerminalId);
   }, [activeTerminalId, followFrozen, liveTerminalIds]);
+  useLayoutEffect(() => {
+    setStandalone(current => current?.resumePriorityTerminal && current.resumePriorityTerminal !== activeTerminalId
+      ? { ...current, resumePriorityTerminal: undefined } : current);
+  }, [activeTerminalId]);
 
-  const closeLinkedSession = useCallback(async (id: string) => {
+  const closeOwnedSession = useCallback(async (id: string) => {
     await invoke("close_sftp", { id });
     ownedSessions.current.delete(id);
   }, []);
@@ -115,14 +126,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     const sessions = ownedSessions.current;
     return () => {
       mounted.current = false;
-      for (const id of sessions) void closeLinkedSession(id).catch(() => {});
+      for (const id of sessions) void closeOwnedSession(id).catch(() => {});
     };
-  }, [closeLinkedSession]);
+  }, [closeOwnedSession]);
 
   useEffect(() => {
     const keep = (id: string) => liveTerminalIds.has(id) || (followFrozen && id === linkedTerminal);
     const ended = [...linkedConnections].filter(([terminalId]) => !keep(terminalId));
-    for (const [, session] of ended) void closeLinkedSession(session.id).catch(() => {});
+    for (const [, session] of ended) void closeOwnedSession(session.id).catch(() => {});
     if (ended.length) setLinkedConnections(current => {
       const next = new Map(current);
       for (const [id, session] of ended) {
@@ -131,7 +142,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       return next;
     });
     setPausedTerminals(current => [...current.keys()].every(keep) ? current : new Map([...current].filter(([id]) => keep(id))));
-  }, [liveTerminalIds, linkedConnections, followFrozen, linkedTerminal, closeLinkedSession]);
+  }, [liveTerminalIds, linkedConnections, followFrozen, linkedTerminal, closeOwnedSession]);
 
   useEffect(() => {
     if (followFrozen || !terminalFiles || linked || pausedReason !== undefined) return;
@@ -144,7 +155,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       try {
         const session = await invoke<Session>("open_terminal_sftp", { terminalId });
         if (!mounted.current || !currentTerminals.current.has(terminalId)) {
-          await closeLinkedSession(session.id).catch(() => {});
+          await closeOwnedSession(session.id).catch(() => {});
           return;
         }
         ownedSessions.current.add(session.id);
@@ -160,7 +171,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
     }
     void attach(terminalFiles);
-  }, [terminalFiles, terminalProjectName, pausedReason, linked, followFrozen, closeLinkedSession]);
+  }, [terminalFiles, terminalProjectName, pausedReason, linked, followFrozen, closeOwnedSession]);
 
   const remoteId = remote?.id;
   useLayoutEffect(() => {
@@ -175,7 +186,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   async function separateOpened(session: Session, connection: SeparateConnection) {
     const { terminal, projectName } = connection;
     if (!mounted.current || !currentTerminals.current.has(terminal.terminalId)) {
-      await closeLinkedSession(session.id);
+      await closeOwnedSession(session.id);
       if (mounted.current) setSeparate(null);
       return;
     }
@@ -186,7 +197,38 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setSeparate(null);
   }
 
-  async function quickOpened(request: SftpOpenRequest, session: Session, route: string[], username: string) {
+  function standaloneOpened(connection: Omit<FileConnection, "route">, hops: SshProfile[]) {
+    const { profile } = connection;
+    ownedSessions.current.add(connection.id);
+    setStandalone({ ...connection, route: hops.map(hop => hop.name) });
+    onResumeChange(profile ? { project_id: profile.project_id, profile_id: profile.id, name: profile.name, hop_ids: hops.map(hop => hop.id) } : null);
+    setActivePane("remote");
+  }
+
+  async function prepareResume() {
+    if (!resume || connecting || closing || quickTarget || resumeDialog) return;
+    setConnecting(true);
+    setError("");
+    try {
+      if (!resumeProjectName) throw new Error("파일 연결의 프로젝트를 찾을 수 없습니다.");
+      const current = await invoke<SshProfile[]>("list_ssh_profiles", { projectId: resume.project_id });
+      const profile = resolveSshRoute(current, resume.profile_id, resume.hop_ids);
+      setResumeDialog({ profile, profiles: current, hopIds: resume.hop_ids, projectName: resumeProjectName });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  function resumeOpened(session: Session, hops: SshProfile[], request: ResumeConnection) {
+    const { profile, projectName } = request;
+    standaloneOpened({ ...session, profile, projectName, resumePriorityTerminal: activeTerminalId ?? undefined,
+      endpoint: `${profile.username}@${networkAddressText(profile)}` }, hops);
+    setResumeDialog(null);
+  }
+
+  async function quickOpened(request: SftpOpenRequest, session: Session, route: SshProfile[], username: string) {
     const { address, profile } = request;
     let directory = session.directory;
     let directoryError = session.initial_directory_error;
@@ -200,14 +242,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     }
     if (standalone) {
       try {
-        await invoke("close_sftp", { id: standalone.id });
+        await closeOwnedSession(standalone.id);
       } catch (cause) {
         await invoke("close_sftp", { id: session.id }).catch(() => {});
         throw cause;
       }
     }
-    setStandalone({ ...session, directory, initial_directory_error: directoryError, profile,
-      endpoint: `${username}@${networkAddressText(address)}`, route, projectName, fromQuickConnect: true });
+    standaloneOpened({ ...session, directory, initial_directory_error: directoryError, profile,
+      endpoint: `${username}@${networkAddressText(address)}`, projectName, preferStandalone: true }, route);
     onQuickTargetHandled();
   }
 
@@ -238,7 +280,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setError("");
     try {
       if (remote.terminalId) {
-        await closeLinkedSession(remote.id);
+        await closeOwnedSession(remote.id);
         const terminalId = remote.terminalId;
         pauseTerminal(terminalId, remote.separate ? pausedTerminals.get(terminalId) : undefined);
         setLinkedConnections(current => {
@@ -247,8 +289,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           return next;
         });
       } else {
-        await invoke("close_sftp", { id: remote.id });
+        await closeOwnedSession(remote.id);
         setStandalone(null);
+        onResumeChange(null);
       }
       setTransfer(null);
       setComparison(null);
@@ -396,7 +439,21 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       {pausedReason.retrySeparately && <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName })}>별도 SFTP 연결</button>}
     </div>}
-    {!remote && !attaching && <div className="results-card files-setup">
+    {resume && !standalone && <section className="results-card files-setup files-resume" aria-label="복원된 SFTP 연결">
+      <div className="files-connection"><strong>{resume.name}</strong>
+        {resumeProjectName && <span>{resumeProjectName}</span>}
+        <span>파일 전용 · 연결 전</span>
+      </div>
+      <div className="files-header-actions">
+        <button type="button" className="primary small" aria-haspopup="dialog" disabled={connecting || Boolean(quickTarget)}
+          onClick={() => void prepareResume()}>SFTP 다시 연결</button>
+        <button type="button" className="secondary small" disabled={connecting || Boolean(quickTarget)} onClick={() => {
+          setError("");
+          onResumeChange(null);
+        }}>복원 항목 닫기</button>
+      </div>
+    </section>}
+    {!remote && !attaching && !resume && <div className="results-card files-setup">
       <label className="field">{projectName ? `${projectName}의 SSH 연결` : "SSH 연결"}
         <select aria-label="SSH 연결 선택" value={selected?.id ?? ""} disabled={!profiles.length || connecting} onChange={event => setSelectedId(event.target.value)}>
           {!profiles.length && <option value="">저장된 SSH 연결 없음</option>}
@@ -404,11 +461,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         </select>
       </label>
       {selected && <SftpConnect key={`${selected.id}:${selected.revision}`} target={selected} profiles={profiles} onConnecting={setConnecting}
-        onOpened={(session, route = []) => {
-          const host = selected.host.includes(":") ? `[${selected.host}]` : selected.host;
-          setStandalone({ ...session, profile: selected, endpoint: `${selected.username}@${host}:${selected.port}`, projectName, route });
-          setActivePane("remote");
-        }} />}
+        onOpened={(session, route) => standaloneOpened({ ...session, profile: selected,
+          endpoint: `${selected.username}@${networkAddressText(selected)}`, projectName }, route)} />}
     </div>}
     {(error || (!linked && pausedReason?.message)) && <p className="error-banner" role="alert">{error || pausedReason?.message}</p>}
     {finished && <div className="success-banner files-download-result" role="status">
@@ -455,7 +509,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       })}
       {!remote && <section className="results-card files-pane" id="remote-files" data-active={activePane === "remote"} aria-label="원격 파일">
           <div className="panel-heading"><div><Server size={15} aria-hidden /><strong>원격 파일</strong></div></div>
-          <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
+          <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : resume || profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
         </section>}
     </div>
     {separate && (separate.terminal.route.length > 0 && separate.terminal.profile
@@ -467,7 +521,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         <SftpConnect target={separate.terminal.profile ?? separate.terminal.target} profiles={[]} onConnecting={setConnecting}
           onOpened={session => separateOpened(session, separate)} />
       </Dialog>)}
-    {quickTarget && <Dialog title="SFTP 빠른 연결" className="sftp-quick-dialog" busy={connecting || quickConnecting || closing}
+    {resumeDialog && (resumeDialog.hopIds.length
+      ? <SshRouteDialog<Session> tool="sftp" target={resumeDialog.profile} profiles={resumeDialog.profiles} initialHops={resumeDialog.hopIds} fixedHops
+        onBusy={setConnecting} onClose={() => setResumeDialog(null)} onOpened={(session, hops) => resumeOpened(session, hops, resumeDialog)} />
+      : <Dialog title="SFTP 다시 연결" busy={connecting} onClose={() => setResumeDialog(null)}>
+        <SftpConnect target={resumeDialog.profile} profiles={[]} onConnecting={setConnecting}
+          onOpened={(session, hops) => resumeOpened(session, hops, resumeDialog)} />
+      </Dialog>)}
+    {quickTarget && !resumeDialog && <Dialog title="SFTP 빠른 연결" className="sftp-quick-dialog" busy={connecting || quickConnecting || closing}
       onClose={onQuickTargetHandled}>
       {quickTarget.address.path && <p className="form-note">원격 폴더 <code>{quickTarget.address.path}</code></p>}
       {standalone && <p className="form-note">연결에 성공하면 기존 파일 전용 연결을 닫습니다.</p>}
@@ -502,7 +563,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
 
 function SftpConnect({ target, profiles, onConnecting, onOpened }: {
   target: SshProfile | SshEndpoint; profiles: SshProfile[]; onConnecting: (busy: boolean) => void;
-  onOpened: (session: Session, route: string[], username: string) => void | Promise<void>;
+  onOpened: (session: Session, route: SshProfile[], username: string) => void | Promise<void>;
 }) {
   const [routeDialog, setRouteDialog] = useState(false);
   const [info, setInfo] = useState<Host | null>(null);
@@ -628,7 +689,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
     {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </form>{routeDialog && profile && <SshRouteDialog<Session> tool="sftp" target={profile} profiles={profiles} onBusy={onConnecting}
-    onClose={() => setRouteDialog(false)} onOpened={(session, hops) => onOpened(session, hops.map(hop => hop.name), profile.username)} />}</>;
+    onClose={() => setRouteDialog(false)} onOpened={(session, hops) => onOpened(session, hops, profile.username)} />}</>;
 }
 
 function directoryLocation({ path, location }: Directory): DirectoryLocation {

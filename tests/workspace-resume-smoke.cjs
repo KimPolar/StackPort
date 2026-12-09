@@ -137,7 +137,8 @@ async function readLayout(page, invoke) {
   await remoteTab.waitFor();
   await page.getByRole('button', { name: 'Redis 연결', exact: true }).waitFor();
   const record = await invoke('get_workspace_resume');
-  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id', 'terminal_selection']);
+  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id', 'sftp_selection', 'terminal_selection']);
+  assert.equal(record.state.sftp_selection, null);
   const { active, tabs: savedTabs } = record.state.database_selection;
   assert.deepEqual(active, { engine: 'redis', id: savedTabs[0].id });
   assert.deepEqual(savedTabs.map(tab => [tab.engine, tab.pinned]), [['redis', true], ['sqlite', false]]);

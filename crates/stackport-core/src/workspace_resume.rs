@@ -11,11 +11,12 @@ pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     explorer_open INTEGER NOT NULL CHECK(explorer_open IN (0, 1)),
     layout TEXT NOT NULL CHECK(length(layout) <= 4096),
     database_selection TEXT,
-    terminal_selection TEXT
+    terminal_selection TEXT,
+    sftp_selection TEXT
 );";
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    for column in ["database_selection", "terminal_selection"] {
+    for column in ["database_selection", "terminal_selection", "sftp_selection"] {
         let installed: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_resume') WHERE name=?1)",
@@ -73,6 +74,16 @@ pub struct WorkspaceResume {
     pub layout: ResumeLayout,
     pub database_selection: Option<ResumeDatabaseSelection>,
     pub terminal_selection: Option<ResumeTerminalSelection>,
+    pub sftp_selection: Option<ResumeSftpSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeSftpSelection {
+    pub project_id: String,
+    pub profile_id: String,
+    pub name: String,
+    pub hop_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +167,7 @@ struct StoredResume {
     layout: String,
     database_selection: Option<String>,
     terminal_selection: Option<String>,
+    sftp_selection: Option<String>,
 }
 
 impl StoredResume {
@@ -176,6 +188,12 @@ impl StoredResume {
             .map(serde_json::from_str)
             .transpose()
             .ok()?;
+        let sftp_selection = self
+            .sftp_selection
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .ok()?;
         Some(WorkspaceResume {
             project_id: self.project_id.clone(),
             profile_id: self.profile_id.clone(),
@@ -183,6 +201,7 @@ impl StoredResume {
             layout,
             database_selection,
             terminal_selection,
+            sftp_selection,
         })
     }
 }
@@ -214,7 +233,7 @@ fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>
 
 fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
     db.query_row(
-        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection FROM workspace_resume WHERE slot=?1",
+        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection FROM workspace_resume WHERE slot=?1",
         [slot],
         |row| Ok(StoredResume {
             revision: row.get(0)?,
@@ -224,6 +243,7 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
             layout: row.get(4)?,
             database_selection: row.get(5)?,
             terminal_selection: row.get(6)?,
+            sftp_selection: row.get(7)?,
         }),
     )
     .optional()
@@ -235,6 +255,17 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
         retain_terminal_tabs(db, selection)?;
         if selection.tabs.is_empty() {
             state.terminal_selection = None;
+        }
+    }
+    if let Some(selection) = &mut state.sftp_selection {
+        match saved_ssh_name(
+            db,
+            &selection.project_id,
+            &selection.profile_id,
+            &selection.hop_ids,
+        )? {
+            Some(name) => selection.name = name,
+            None => state.sftp_selection = None,
         }
     }
     if let Some(project) = &state.project_id {
@@ -288,14 +319,8 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
 }
 
 fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection) -> Result<()> {
-    let mut profile_name = db
-        .prepare_cached(
-            "SELECT s.name FROM ssh_profiles s WHERE s.id=?1 AND s.project_id=?2
-         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=s.project_id)",
-        )
-        .map_err(db_error)?;
     let mut numbers = HashSet::new();
-    'tabs: for mut tab in std::mem::take(&mut selection.tabs) {
+    for mut tab in std::mem::take(&mut selection.tabs) {
         if tab.number == 0 || numbers.contains(&tab.number) {
             continue;
         }
@@ -307,26 +332,7 @@ fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection
             ..
         } = &mut tab.launch
         {
-            if hop_ids.len() > MAX_SSH_HOPS {
-                continue;
-            }
-            let mut ids = HashSet::from([profile_id.as_str()]);
-            for id in hop_ids.iter() {
-                if !ids.insert(id.as_str())
-                    || !profile_name
-                        .exists(params![id, project_id.as_str()])
-                        .map_err(db_error)?
-                {
-                    continue 'tabs;
-                }
-            }
-            let Some(current_name) = profile_name
-                .query_row(params![profile_id.as_str(), project_id.as_str()], |row| {
-                    row.get(0)
-                })
-                .optional()
-                .map_err(db_error)?
-            else {
+            let Some(current_name) = saved_ssh_name(db, project_id, profile_id, hop_ids)? else {
                 continue;
             };
             *name = current_name;
@@ -341,6 +347,44 @@ fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection
         selection.active_number = selection.tabs.last().map(|tab| tab.number);
     }
     Ok(())
+}
+
+fn saved_ssh_name(
+    db: &Connection,
+    project: &str,
+    target: &str,
+    hops: &[String],
+) -> Result<Option<String>> {
+    if hops.len() > MAX_SSH_HOPS {
+        return Ok(None);
+    }
+    let mut statement = db
+        .prepare_cached(
+            "SELECT s.name, s.host, s.port FROM ssh_profiles s WHERE s.id=?1 AND s.project_id=?2
+         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=s.project_id)",
+        )
+        .map_err(db_error)?;
+    let mut profile = |id: &str| -> Result<Option<(String, String, u16)>> {
+        statement
+            .query_row(params![id, project], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
+            .map_err(db_error)
+    };
+    let Some((name, host, port)) = profile(target)? else {
+        return Ok(None);
+    };
+    let mut endpoints = HashSet::from([(host, port)]);
+    for hop in hops {
+        let Some((_, host, port)) = profile(hop)? else {
+            return Ok(None);
+        };
+        if !endpoints.insert((host, port)) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(name))
 }
 
 fn contains_profile(
@@ -414,18 +458,24 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "터미널 탭을 저장할 수 없습니다.".to_owned())?;
+        let sftp_selection = state
+            .sftp_selection
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "파일 연결을 저장할 수 없습니다.".to_owned())?;
         if current.as_ref().and_then(StoredResume::decode).is_some() {
             tx.execute(
-                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection)
-                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection FROM workspace_resume WHERE slot=0",
+                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection)
+                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection FROM workspace_resume WHERE slot=0",
                 [],
             )
             .map_err(db_error)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection],
+            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection, sftp_selection],
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

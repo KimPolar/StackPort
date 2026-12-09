@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, Pin, Plug, Plus, Search, TerminalSquare, X } from "lucide-react";
-import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
+import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from "./TerminalOutputDialog";
@@ -231,13 +231,8 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, initial
         const ids = launch.kind === "ssh" ? launch.hop_ids : launch.kind === "routed_ssh" ? launch.hops.map(hop => hop.id) : [];
         const profiles = await call<SshProfile[]>("list_ssh_profiles", { projectId: project });
         if (generation !== sshRequestGeneration.current) return;
-        const profile = profiles.find(item => item.id === profileId);
-        if (!profile) throw "저장된 SSH 연결을 찾을 수 없습니다.";
+        const profile = resolveSshRoute(profiles, profileId, ids);
         if (ids.length) {
-          const endpoints = [profile, ...ids.map(id => profiles.find(item => item.id === id))];
-          if (endpoints.some(item => !item) || new Set(endpoints.map(item => `${item?.host}:${item?.port}`)).size !== endpoints.length) {
-            throw "이전 경유 연결을 사용할 수 없습니다. 저장된 연결에서 경유 서버를 다시 선택하세요.";
-          }
           setSshDialog({ profile, profiles, route: { ids, returnToConnection: false }, withFiles, reopen: reopened });
         } else {
           setSshDialog({ profile, profiles, authentication: launch.kind === "saved_ssh" ? launch.authentication : undefined, withFiles, reopen: reopened });

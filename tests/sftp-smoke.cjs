@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { requestClose, withSecondDesktopInstance } = require('./desktop-instance.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
@@ -502,6 +503,7 @@ async function verifyRoutedSftp(page, command, identity) {
   const second = await startJump(secondHost, 'fixture-second', { host: destinationHost, port: target.port });
   const first = await startJump(firstHost, 'fixture-first', { host: secondName, port: second.port });
   const withVault = process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS === '1';
+  const resumeFiles = process.env.STACKPORT_SFTP_RESUME_ONLY === '1';
   const credentialProfiles = [];
   try {
     const project = await command('create_project', { name: '경유 연결 검증' });
@@ -511,8 +513,9 @@ async function verifyRoutedSftp(page, command, identity) {
     const profile = await create('경유 대상', destinationHost, target.port, 'DEV');
     const firstProfile = await create('첫 경유 서버', '127.0.0.1', first.port, 'DEV');
     const secondProfile = await create('둘째 경유 서버', secondName, second.port, 'PROD');
-    const resumeProfile = process.env.STACKPORT_SSH_RESUME_ONLY === '1'
+    const resumeProfile = resumeFiles || process.env.STACKPORT_SSH_RESUME_ONLY === '1'
       ? await create('직접 복원 서버', '127.0.0.1', target.port, 'PROD') : null;
+    const alternate = resumeFiles ? await command('create_project', { name: '다른 파일 프로젝트' }) : null;
     if (withVault) credentialProfiles.push(firstProfile, secondProfile, profile);
     const review = item => command('ssh_credential_review', { profileId: item.id, revision: item.revision });
     const authentication = { kind: 'password', password };
@@ -568,6 +571,10 @@ async function verifyRoutedSftp(page, command, identity) {
     await dialog.waitFor({ state: 'detached' });
     await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
     await page.getByText('경유 첫 경유 서버 → 둘째 경유 서버', { exact: true }).waitFor();
+    if (resumeFiles) {
+      await verifySftpResume(page, command, project, alternate, profile, resumeProfile, firstProfile, secondProfile, first, second, target);
+      return;
+    }
     if (withVault) {
       const fingerprints = [firstHost.fingerprint, secondHost.fingerprint, finalHost.fingerprint];
       for (const [index, item] of credentialProfiles.entries()) {
@@ -606,6 +613,109 @@ async function verifyHopsClosed(first, second) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(first.clients.size + second.clients.size, 0, 'All SSH hop connections closed');
+}
+
+async function verifySftpResume(page, command, project, alternate, profile, direct, firstProfile, secondProfile, first, second, target) {
+  const remote = current => current.getByRole('region', { name: '원격 파일', exact: true });
+  const pending = current => current.getByRole('region', { name: '복원된 SFTP 연결', exact: true });
+  const reopen = current => pending(current).getByRole('button', { name: 'SFTP 다시 연결', exact: true });
+  const counts = () => [first.stats.attempts, second.stats.attempts, target.stats.passwords, target.stats.subsystem];
+  const connect = current => current.getByRole('button', { name: 'SFTP 연결', exact: true });
+  const selection = (item, hop_ids) => ({ project_id: item.project_id, profile_id: item.id, name: item.name, hop_ids });
+  async function waitForSaved(invoke, expected, projectId) {
+    let state;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      state = (await invoke('get_workspace_resume')).state;
+      if (isDeepStrictEqual(state?.sftp_selection, expected) && (!projectId || state.project_id === projectId)) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(state?.sftp_selection, expected);
+    if (projectId) assert.equal(state?.project_id, projectId);
+  }
+  async function closeApp(current, pid) {
+    const closed = current.waitForEvent('close');
+    requestClose(pid);
+    await closed;
+  }
+  async function fillDirect(current) {
+    const secret = current.getByLabel('SSH 암호', { exact: true });
+    assert.equal(await secret.inputValue(), '');
+    const prod = current.getByLabel('운영 환경 확인', { exact: true });
+    assert.equal(await prod.inputValue(), '');
+    await secret.fill(password);
+    await prod.fill('PROD');
+    await connect(current).click();
+  }
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(alternate.id);
+  await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
+  await waitForSaved(command, selection(profile, [firstProfile.id, secondProfile.id]), alternate.id);
+  await closeApp(page, process.env.STACKPORT_TEST_WINDOW_PID);
+  await verifyHopsClosed(first, second);
+
+  const routedBefore = counts();
+  await withSecondDesktopInstance(root, async (invoke, restored, pid) => {
+    const projects = restored.getByLabel('프로젝트', { exact: true });
+    await projects.locator('option:checked').filter({ hasText: alternate.name }).waitFor({ state: 'attached' });
+    assert.equal(await projects.inputValue(), alternate.id);
+    await restored.getByRole('button', { name: '파일 탐색', exact: true }).click();
+    await pending(restored).getByText(project.name, { exact: true }).waitFor();
+    await pending(restored).getByText(profile.name, { exact: true }).waitFor();
+    await reopen(restored).click();
+    const route = restored.getByRole('dialog', { name: 'SSH 경유로 SFTP 연결', exact: true });
+    await route.getByRole('group', { name: '경유 1', exact: true }).getByText(new RegExp(firstProfile.name)).waitFor();
+    await route.getByRole('group', { name: '경유 2', exact: true }).getByText(new RegExp(secondProfile.name)).waitFor();
+    assert.deepEqual(counts(), routedBefore);
+    for (const [stage, value] of [['경유 1', 'fixture-first'], ['경유 2', 'fixture-second'], [`대상 · ${profile.name}`, password]]) {
+      const secret = route.getByRole('group', { name: stage, exact: true }).getByLabel('SSH 암호', { exact: true });
+      assert.equal(await secret.inputValue(), '');
+      await secret.fill(value);
+    }
+    assert.equal(await route.getByLabel('운영 환경 확인').inputValue(), '');
+    await route.getByLabel('운영 환경 확인').fill('PROD');
+    await connect(route).click();
+    await remote(restored).getByText('대시보드.txt', { exact: true }).waitFor();
+    await restored.getByText('경유 첫 경유 서버 → 둘째 경유 서버', { exact: true }).waitFor();
+    await restored.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
+    await waitForSaved(invoke, null);
+
+    await projects.selectOption(project.id);
+    await restored.getByRole('combobox', { name: 'SSH 연결 선택' }).selectOption(direct.id);
+    await restored.getByRole('button', { name: 'SSH 호스트 키 확인', exact: true }).click();
+    await restored.getByLabel('별도로 받은 지문과 일치합니다').check();
+    await restored.getByRole('button', { name: '확인한 키 신뢰', exact: true }).click();
+    await fillDirect(restored);
+    await remote(restored).getByText('대시보드.txt', { exact: true }).waitFor();
+    await waitForSaved(invoke, selection(direct, []));
+    await closeApp(restored, pid);
+  });
+
+  const directBefore = counts();
+  await withSecondDesktopInstance(root, async (invoke, restored) => {
+    await pending(restored).getByText(direct.name, { exact: true }).waitFor();
+    await reopen(restored).click();
+    const dialog = restored.getByRole('dialog', { name: 'SFTP 다시 연결', exact: true });
+    await dialog.waitFor();
+    assert.deepEqual(counts(), directBefore);
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await reopen(restored).click();
+    await dialog.getByRole('button', { name: 'SSH 호스트 키 확인', exact: true }).click();
+    await fillDirect(dialog);
+    await remote(restored).getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.deepEqual(counts(), [directBefore[0], directBefore[1], directBefore[2] + 1, directBefore[3] + 1]);
+    await restored.getByRole('button', { name: `SSH ${direct.name} 연결`, exact: true }).click();
+    const ssh = restored.getByRole('dialog', { name: 'SSH 연결', exact: true });
+    await ssh.getByRole('button', { name: '지문 확인', exact: true }).click();
+    await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+    await ssh.getByRole('button', { name: '연결', exact: true }).click();
+    const shared = restored.getByText('SSH 터미널과 공유', { exact: true });
+    await shared.waitFor();
+    restored.once('dialog', confirmation => confirmation.accept());
+    await restored.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
+    await shared.waitFor({ state: 'detached' });
+    await restored.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
+    await waitForSaved(invoke, null);
+  });
 }
 
 async function verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity, resumeProfile) {
@@ -867,6 +977,13 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
+    if (process.env.STACKPORT_SFTP_RESUME_ONLY === '1') {
+      assert.notEqual(process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS, '1');
+      await verifyRoutedSftp(page, command, identity);
+      assert.deepEqual(errors, []);
+      console.log('Windows file-only SFTP restart passed (other project, direct and routed credentials, and cleared disconnect).');
+      return;
+    }
     if (process.env.STACKPORT_SSH_RESUME_ONLY === '1') {
       assert.notEqual(process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS, '1');
       await verifyRoutedSftp(page, command, identity);

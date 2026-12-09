@@ -21,7 +21,7 @@ async function withSecondDesktopInstance(root, run) {
   const url = 'http://127.0.0.1:' + port;
   const child = spawn(executable, [], { cwd: root, windowsHide: true, stdio: 'ignore', env: {
     ...process.env,
-    WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'second-webview'),
+    WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'second-webview-' + port),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --disable-background-networking',
   } });
   let browser;
@@ -40,7 +40,7 @@ async function withSecondDesktopInstance(root, run) {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
-    return await run(command, page);
+    return await run(command, page, child.pid);
   } finally {
     try { await browser?.close(); }
     finally {

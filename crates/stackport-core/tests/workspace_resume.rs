@@ -1,9 +1,9 @@
 use rusqlite::Connection;
 use stackport_core::{
     DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
-    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeTerminalLaunch,
-    ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SshProfileInput, Store,
-    WorkspaceResume, WorkspaceResumeWrite,
+    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeSftpSelection,
+    ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SshProfileInput,
+    Store, WorkspaceResume, WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -16,6 +16,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
         profile_id: None,
         database_selection: None,
         terminal_selection: None,
+        sftp_selection: None,
         explorer_open,
         layout: ResumeLayout::Split {
             direction: ResumeDirection::Stack,
@@ -27,7 +28,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
 }
 
 #[test]
-fn restores_terminal_tabs_across_projects_and_drops_stale_routes() {
+fn restores_terminal_and_file_connections_across_projects_and_drops_stale_routes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite");
     let store = Store::open(&path).unwrap();
@@ -79,6 +80,13 @@ fn restores_terminal_tabs_across_projects_and_drops_stale_routes() {
             local.clone(),
         ],
     });
+    let mut file_connection = ResumeSftpSelection {
+        project_id: other.id.clone(),
+        profile_id: target.id.clone(),
+        name: "Old title".into(),
+        hop_ids: vec![hop.id.clone()],
+    };
+    requested.sftp_selection = Some(file_connection.clone());
     store.save_workspace_resume(0, requested.clone()).unwrap();
     store.save_workspace_resume(1, requested).unwrap();
     Connection::open(&path)
@@ -94,22 +102,43 @@ fn restores_terminal_tabs_across_projects_and_drops_stale_routes() {
     let ResumeTerminalLaunch::Ssh { name, .. } = &mut route.launch else {
         unreachable!()
     };
-    *name = target.name;
+    *name = target.name.clone();
+    file_connection.name = target.name;
+    let restored = record.state.unwrap();
+    assert_eq!(restored.sftp_selection, Some(file_connection.clone()));
     assert_eq!(
-        record.state.unwrap().terminal_selection,
+        restored.terminal_selection,
         Some(ResumeTerminalSelection {
             active_number: Some(2),
             tabs: vec![route, local.clone()],
         })
     );
-    store.archive_project(&other.id).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE ssh_profiles SET port=22 WHERE id=?1", [&hop.id])
+        .unwrap();
+    assert!(store
+        .workspace_resume()
+        .unwrap()
+        .state
+        .unwrap()
+        .sftp_selection
+        .is_none());
+    db.execute("UPDATE ssh_profiles SET port=23 WHERE id=?1", [&hop.id])
+        .unwrap();
     assert_eq!(
         store
             .workspace_resume()
             .unwrap()
             .state
             .unwrap()
-            .terminal_selection,
+            .sftp_selection,
+        Some(file_connection)
+    );
+    store.archive_project(&other.id).unwrap();
+    let archived = store.workspace_resume().unwrap().state.unwrap();
+    assert!(archived.sftp_selection.is_none());
+    assert_eq!(
+        archived.terminal_selection,
         Some(ResumeTerminalSelection {
             active_number: Some(1),
             tabs: vec![local]

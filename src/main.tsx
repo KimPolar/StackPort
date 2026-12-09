@@ -93,7 +93,7 @@ import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
   type SplitDirection, type WorkspaceLayout,
 } from "./WorkspaceLayout";
-import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord, type ResumeTerminalSelection } from "./WorkspaceResume";
+import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
 import {
   applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
   subscribeSystemTheme, systemTheme, type ThemePreference, type WorkspaceDensity,
@@ -207,6 +207,7 @@ function App() {
   const [recentCommands, setRecentCommands] = useState<string[]>([]);
   const [{ tabs: terminalTabCount, live: terminalLiveCount }, setTerminalCounts] = useState({ tabs: 0, live: 0 });
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
+  const [sftpResume, setSftpResume] = useState<ResumeSftpSelection | null>(null);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
   const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
@@ -552,6 +553,7 @@ function App() {
       layout: saveLayout(layout),
       database_selection: databaseTabs.length ? { active: selectedDatabase, tabs: databaseTabs } : null,
       terminal_selection: terminalResume,
+      sftp_selection: sftpResume,
     } : null,
   );
 
@@ -617,6 +619,7 @@ function App() {
           layout: saved?.layout ?? toolPane("workspace"),
           database_selection: initialSelection,
           terminal_selection: saved?.terminal_selection ?? null,
+          sftp_selection: saved?.sftp_selection ?? null,
         });
       } else {
         setError(errorText(projectResult.reason));
@@ -626,6 +629,7 @@ function App() {
         const restored = restoreLayout(saved.layout, () => ++nextSplit.current);
         setExplorerOpen(saved.explorer_open);
         setTerminalResume(saved.terminal_selection ?? null);
+        setSftpResume(saved.sftp_selection ?? null);
         setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0 });
         setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
         setLayout(restored);
@@ -2536,10 +2540,11 @@ function App() {
     rdp: loadedPages.has("rdp") && <div id="workspace-pane-rdp" className="tool-body network-body">
       <RdpWorkspace desktop={desktop} onCountChange={updateRdpCount} target={rdpTarget} onTargetHandled={consumeRdpTarget} />
     </div>,
-    files: loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
+    files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
         quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget}
+        resume={sftpResume} onResumeChange={setSftpResume} resumeProjectName={projects.find(item => item.id === sftpResume?.project_id)?.name ?? ""}
         terminalProjectName={projects.find(item => item.id === terminalFiles?.profile?.project_id)?.name ?? ""} />
     </div>,
   };
