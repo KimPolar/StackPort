@@ -469,6 +469,11 @@ async function verifyBackupFavorites(page, command, define) {
   await weekly.press('Enter');
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
+  const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
+  assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision}`);
+  const recordedAt = preview.locator('time');
+  assert.equal(await recordedAt.getAttribute('datetime'), new Date(template.recorded_at * 1000).toISOString());
+  assert.equal(await recordedAt.isVisible(), true);
   if (process.env.STACKPORT_TEST_SCREENSHOT) {
     await library.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
   }

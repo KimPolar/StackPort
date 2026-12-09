@@ -163,6 +163,12 @@
   color: var(--text-muted);
 }
 
+.backup-template-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
 .backup-template-preview-heading .backup-template-review-state {
   display: inline-flex;
   align-items: center;
@@ -171,8 +177,8 @@
 }
 
 .backup-template-preview .field {
-  flex: 0 1 200px;
-  min-width: min(150px, 100%);
+  flex: 0 1 148px;
+  min-width: min(148px, 100%);
   margin: 0;
 }
 

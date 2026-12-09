@@ -148,15 +148,20 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
             <div className="backup-template-preview-heading">
               <div>
                 <h3>{preview.definition.name}</h3>
-                <p>백업 계획 {preview.definition.items.length}개</p>
+                <p className="backup-template-summary">
+                  <span>백업 계획 {preview.definition.items.length}개</span>
+                  <time id="batch-template-recorded-at" dateTime={new Date(preview.recorded_at * 1000).toISOString()}>
+                    {formatBackupTime(preview.recorded_at)} 저장
+                  </time>
+                </p>
                 {!preview.reviewed && <p className="backup-template-review-state">
                   <CircleAlert size={13} aria-hidden /> 검토 대기
                 </p>}
               </div>
-              <label className="field">버전 이력<select value={preview.revision} disabled={busy}
+              <label className="field">버전 이력<select value={preview.revision} disabled={busy} aria-describedby="batch-template-recorded-at"
                 onChange={event => { const revision = Number(event.target.value); void act(() => read(preview.id, revision)); }}>
                 {versions.map(version => <option key={version.revision} value={version.revision}>
-                  v{version.revision} · {formatBackupTime(version.recorded_at)}
+                  v{version.revision}
                   {version.name !== preview.definition.name ? ` · ${version.name}` : ""}
                   {version.reviewed ? "" : " · 검토 대기"}
                 </option>)}
