@@ -102,18 +102,26 @@ pub(super) fn append(
     Ok(())
 }
 
-fn connection_column(db: &Connection, project_id: &str, profile_id: &str) -> Result<&'static str> {
-    let engine: String = db
+pub(crate) fn sql_profile_identity(
+    db: &Connection,
+    project_id: &str,
+    profile_id: &str,
+) -> Result<Option<(String, String)>> {
+    db
         .query_row(
-            "SELECT 'sqlite' FROM profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
-         SELECT 'postgres' FROM postgres_profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
-         SELECT 'mysql' FROM mysql_profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
-         SELECT engine FROM native_db_profiles WHERE project_id = ?1 AND id = ?2",
+            "SELECT 'sqlite', name FROM profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
+         SELECT 'postgres', name FROM postgres_profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
+         SELECT 'mysql', json_extract(settings_json, '$.name') FROM mysql_profiles WHERE project_id = ?1 AND id = ?2 UNION ALL
+         SELECT engine, json_extract(settings_json, '$.name') FROM native_db_profiles WHERE project_id = ?1 AND id = ?2",
             params![project_id, profile_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(db_error)?
+        .map_err(db_error)
+}
+
+fn connection_column(db: &Connection, project_id: &str, profile_id: &str) -> Result<&'static str> {
+    let (engine, _) = sql_profile_identity(db, project_id, profile_id)?
         .ok_or("이 프로젝트에서 SQL 연결을 찾을 수 없습니다.")?;
     match engine.as_str() {
         "sqlite" => Ok("sqlite_id"),

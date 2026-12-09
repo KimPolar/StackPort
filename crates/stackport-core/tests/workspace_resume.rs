@@ -2,8 +2,9 @@ use rusqlite::Connection;
 use stackport_core::{
     DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
     ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeRdpClient,
-    ResumeSftpSelection, ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab,
-    ResumeTool, SshProfileInput, Store, WorkspaceResume, WorkspaceResumeWrite,
+    ResumeSftpSelection, ResumeSqlTab, ResumeSqlTabSet, ResumeTerminalLaunch,
+    ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SqlFileEncoding, SshProfileInput,
+    Store, WorkspaceResume, WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -18,6 +19,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
         terminal_selection: None,
         sftp_selection: None,
         rdp_selection: None,
+        sql_tabs: None,
         explorer_open,
         layout: ResumeLayout::Split {
             direction: ResumeDirection::Stack,
@@ -26,6 +28,94 @@ fn state(explorer_open: bool) -> WorkspaceResume {
             second: Box::new(tool(ResumeTool::Terminal)),
         },
     }
+}
+
+#[test]
+fn remembers_sql_file_order_and_encoding_without_reading_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Current project").unwrap();
+    let selected = store.create_project("Selected project").unwrap();
+    let db_path = directory.path().join("fixture.sqlite");
+    Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("CREATE TABLE sample (id INTEGER)")
+        .unwrap();
+    let profile = store
+        .create_sqlite_profile(
+            &project.id,
+            "Current connection",
+            db_path.to_str().unwrap(),
+            "DEV",
+        )
+        .unwrap();
+    let file = |number, path: &str, encoding| ResumeSqlTab {
+        number,
+        path: path.into(),
+        encoding,
+    };
+    let first = file(
+        4,
+        directory.path().join("unread.sql").to_str().unwrap(),
+        SqlFileEncoding::Utf16Le,
+    );
+    let second = file(
+        7,
+        directory.path().join("moved.sql").to_str().unwrap(),
+        SqlFileEncoding::EucKr,
+    );
+    let sql = ResumeSqlTabSet {
+        project_id: project.id.clone(),
+        profile_id: profile.id,
+        project_name: "Old project".into(),
+        profile_name: "Old connection".into(),
+        active_number: Some(7),
+        tabs: vec![
+            first.clone(),
+            file(5, "relative.sql", SqlFileEncoding::Utf8),
+            first.clone(),
+            second.clone(),
+        ],
+    };
+    let mut requested = state(false);
+    requested.project_id = Some(selected.id.clone());
+    requested.sql_tabs = Some(vec![
+        ResumeSqlTabSet {
+            project_id: selected.id,
+            ..sql.clone()
+        },
+        sql.clone(),
+    ]);
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    store.save_workspace_resume(1, requested).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE workspace_resume SET sql_tabs='damaged' WHERE slot=0",
+            [],
+        )
+        .unwrap();
+
+    let record = Store::open(&path).unwrap().workspace_resume().unwrap();
+    assert!(record.recovered);
+    assert_eq!(
+        record.state.unwrap().sql_tabs,
+        Some(vec![ResumeSqlTabSet {
+            project_name: project.name,
+            profile_name: profile.name,
+            tabs: vec![first, second],
+            ..sql
+        }])
+    );
+    store.archive_project(&project.id).unwrap();
+    assert!(store
+        .workspace_resume()
+        .unwrap()
+        .state
+        .unwrap()
+        .sql_tabs
+        .is_none());
 }
 
 #[test]

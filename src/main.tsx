@@ -42,7 +42,8 @@ import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { sqlTemplateDialects, type SqlTemplateDialect, type SqlTemplateSummary } from "./sqlTemplateMetadata";
 import { useNativeRead } from "./usePostgresRead";
 import {
-  addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty, SqlTabStrip,
+  addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty,
+  restoreSqlTabSets, saveSqlTabSets, SqlFileResumePane, SqlTabStrip,
   sqlDocumentEditorId, sqlTabButtonId, sqlTabId, sqlTabPanelId, sqlTabTitle,
   type SqlDocument, type SqlDraft, type SqlEditorState, type SqlTabSet, type SqlTarget,
 } from "./SqlTabs";
@@ -128,7 +129,7 @@ type SqlQueryView = {
   pinId: number | null;
 };
 type ActiveQuery = { kind: QueryTarget["kind"]; token: string | null; cancelRequested: boolean; cancellation: Promise<void> | null };
-type SqlFileAction = { mode: "open"; target: SqlTarget } | { mode: "save"; draft: SqlDraft; closeAfter?: boolean };
+type SqlFileAction = { mode: "open"; target: SqlTarget; reopen?: SqlDraft } | { mode: "save"; draft: SqlDraft; closeAfter?: boolean };
 type SqlDefinitionRequest = { profileId: string; tabId: string; source: string; result: Promise<SqlDefinitionResult> };
 type SqlDraftSnapshot = { profileId: string; tabId: string; source: string };
 type SqlFormatSelection = SqlDraftSnapshot & SqlReferenceRange;
@@ -557,6 +558,7 @@ function App() {
       terminal_selection: terminalResume,
       sftp_selection: sftpResume,
       rdp_selection: rdpResume.length ? rdpResume : null,
+      sql_tabs: saveSqlTabSets(sqlTabSets),
     } : null,
   );
 
@@ -624,6 +626,7 @@ function App() {
           terminal_selection: saved?.terminal_selection ?? null,
           sftp_selection: saved?.sftp_selection ?? null,
           rdp_selection: saved?.rdp_selection ?? null,
+          sql_tabs: saved?.sql_tabs ?? null,
         });
       } else {
         setError(errorText(projectResult.reason));
@@ -635,6 +638,7 @@ function App() {
         setTerminalResume(saved.terminal_selection ?? null);
         setSftpResume(saved.sftp_selection ?? null);
         setRdpResume(saved.rdp_selection ?? []);
+        setSqlTabSets(restoreSqlTabSets(saved.sql_tabs ?? null));
         setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0 });
         setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
         setLayout(restored);
@@ -940,7 +944,8 @@ function App() {
         ...group, tabs: group.tabs.map(draft => draft.id === id ? { ...draft, document: { ...draft.document, text } } : draft),
       })),
       openFile: () => setSqlFileAction({ mode: "open", target }),
-      saveFile: draft => setSqlFileAction({ mode: "save", draft: { ...draft, ...target } }),
+      reopenFile: draft => reopenSqlFile(draft, target),
+      saveFile: draft => { if (!draft.awaitingFile) setSqlFileAction({ mode: "save", draft: { ...draft, ...target } }); },
       openTemplates: editor => showSqlTemplates(editor, target, language),
       openHistory: () => setSqlHistoryProfile(target.profileId),
       startHistory: (scope, sql) => startSqlHistory(target.profileId, language, scope, sql),
@@ -1125,7 +1130,11 @@ function App() {
   function openSqlFileDialog(mode: "open" | "save") {
     if (!sqlTarget) return;
     if (mode === "open") setSqlFileAction({ mode, target: sqlTarget });
-    else if (sqlDraft) setSqlFileAction({ mode, draft: { ...sqlDraft, ...sqlTarget } });
+    else if (sqlDraft && !sqlDraft.awaitingFile) setSqlFileAction({ mode, draft: { ...sqlDraft, ...sqlTarget } });
+  }
+
+  function reopenSqlFile(draft: SqlDraft, target: SqlTarget) {
+    setSqlFileAction({ mode: "open", target, reopen: draft });
   }
 
   function openSqlTemplates(initialTemplateId?: string) {
@@ -1176,8 +1185,19 @@ function App() {
   function finishSqlFile(action: SqlFileAction, contents: SqlDocument, path: string) {
     if (action.mode === "open") {
       if (action.target.profileId === profileId) resetSqlView();
-      requestNewSqlTabFocus(action.target);
-      editSqlTabs(action.target, group => addSqlTab(group, action.target, contents, { path }));
+      const restored = action.reopen;
+      if (restored) {
+        sqlFocusRequest.current = action.target.profileId === profileId ? "sql-editor" : sqlDocumentEditorId(restored.id);
+        editSqlTabs(action.target, group => ({
+          ...group,
+          tabs: group.tabs.map(draft => draft.id === restored.id && draft.awaitingFile
+            ? { ...draft, ...action.target, document: contents, savedText: contents.text, savedPath: path, awaitingFile: false }
+            : draft),
+        }));
+      } else {
+        requestNewSqlTabFocus(action.target);
+        editSqlTabs(action.target, group => addSqlTab(group, action.target, contents, { path }));
+      }
     } else if (action.closeAfter) {
       removeSqlTab(action.draft);
     } else {
@@ -2205,8 +2225,8 @@ function App() {
       <button type="button" className="secondary small" onClick={() => openSqlFileDialog("open")}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
       {profile && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={querying}
         onClick={() => setSQLiteFileRun(profile)}>SQL 파일 실행</button>}
-      <button type="button" className="secondary small" disabled={!sqlDraft} onClick={() => openSqlFileDialog("save")}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
-      {sqlDraft && <SqlScriptFavoriteButton draft={sqlDraft} />}
+      <button type="button" className="secondary small" disabled={!sqlDraft || sqlDraft.awaitingFile} onClick={() => openSqlFileDialog("save")}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
+      {sqlDraft && !sqlDraft.awaitingFile && <SqlScriptFavoriteButton draft={sqlDraft} />}
       <button type="button" className="secondary small" onClick={() => openSqlTemplates()}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
       <button type="button" className="secondary small" onClick={openSqlHistory}><History size={14} aria-hidden /> 최근 SQL</button>
       <button type="button" className="secondary small" onClick={openSqlBuilder}><Table2 size={14} aria-hidden /> 쿼리 빌더</button>
@@ -2214,7 +2234,7 @@ function App() {
       {sqlDraft && <button type="button" className="secondary small" title="F2" disabled={!sql.trim()} onClick={openSqlAliasRename}>별칭 변경</button>}
       {sqlDraft && <button type="button" className="secondary small" title="Ctrl+Alt+F" disabled={!sql.trim()} onClick={openSqlFormat}>SQL 서식</button>}
     </div>
-    {sqlDraft && <span className="sql-file-state" role="status" title={sqlDraft.savedPath || undefined}>
+    {sqlDraft && !sqlDraft.awaitingFile && <span className="sql-file-state" role="status" title={sqlDraft.savedPath || undefined}>
       {isSqlDraftDirty(sqlDraft) ? "저장하지 않은 변경" : sqlDraft.savedPath ? "파일과 동일" : "Ctrl + Enter 실행"}
     </span>}
   </>;
@@ -2311,7 +2331,10 @@ function App() {
           <SqlTabStrip group={sqlTabs} onSelect={selectSqlTab} onNew={newSqlTab} onClose={requestCloseSqlTab} />
           {sqlTabs.tabs.map(draft => <div key={draft.id} role="tabpanel" id={sqlTabPanelId(draft.id)}
             aria-labelledby={sqlTabButtonId(draft.id)} hidden={draft.id !== sqlTabs.activeId}>
-            {draft.id === sqlTabs.activeId && <>
+            {draft.id === sqlTabs.activeId && (draft.awaitingFile ? <>
+              <SqlFileResumePane draft={draft} onReopen={() => reopenSqlFile(draft, sqlTarget ?? draft)} />
+              <div className="editor-footer">{sqlEditorFooter}</div>
+            </> : <>
               <label className="sr-only" htmlFor="sql-editor">SQL 쿼리</label>
               <CodeTextarea id="sql-editor" editorRef={sqlEditor} spellCheck={false} value={sql} language="sqlite" complete={completeSql}
                 inspect={inspectSql} inspectContext={`${profileId}:${draft.id}`}
@@ -2350,9 +2373,9 @@ function App() {
                     openSqlFileDialog("save");
                   }
                 }} placeholder={'SELECT *\nFROM 테이블_이름;'} />
-            </>}
+            </>)}
           </div>)}
-          {sqlDraft && <SqlDiagnostics profileId={profile.id} sql={sql} enabled={sqlEditorOpen && toolVisible("workspace")} editorRef={sqlEditor} />}
+          {sqlDraft && !sqlDraft.awaitingFile && <SqlDiagnostics profileId={profile.id} sql={sql} enabled={sqlEditorOpen && toolVisible("workspace")} editorRef={sqlEditor} />}
           {!sqlDraft && <>
             <p className="sql-tabs-empty">열린 SQL 탭이 없습니다.</p>
             <div className="editor-footer">{sqlEditorFooter}</div>
@@ -2713,6 +2736,7 @@ function App() {
     {sqlFileAction && fileTarget && <SqlFileDialog mode={sqlFileAction.mode}
       target={`${fileTarget.projectName} · ${fileTarget.profileName}${sqlFileAction.mode === "save" ? ` · ${sqlTabTitle(sqlFileAction.draft)}` : ""}`}
       document={sqlFileAction.mode === "save" ? sqlFileAction.draft.document : emptySqlDocument}
+      reopen={sqlFileAction.mode === "open" && sqlFileAction.reopen ? { path: sqlFileAction.reopen.savedPath, encoding: sqlFileAction.reopen.document.encoding } : undefined}
       onClose={() => setSqlFileAction(null)} onBusy={busy => { localFileBusy.current = busy; }}
       onDone={(document, path) => finishSqlFile(sqlFileAction, document, path)} />}
     {sqliteFileRun && <SqlFileExecutionDialog target={{ engine: "sqlite", profile: sqliteFileRun }}

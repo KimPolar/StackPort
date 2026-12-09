@@ -6,7 +6,7 @@ use stackport_core::{
 };
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 66;
+const CURRENT_WORKSPACE_VERSION: i64 = 67;
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {
@@ -479,7 +479,7 @@ fn version_five_migration_preserves_workspace_resume_and_creates_sftp_profiles()
     let project = store.create_project("existing").unwrap();
     store.save_workspace_resume(0, WorkspaceResume {
         project_id: Some(project.id.clone()), profile_id: None, explorer_open: true,
-        database_selection: None, terminal_selection: None, sftp_selection: None, rdp_selection: None,
+        database_selection: None, terminal_selection: None, sftp_selection: None, rdp_selection: None, sql_tabs: None,
         layout: ResumeLayout::Tool { tool: ResumeTool::Files },
     }).unwrap();
     let db = Connection::open(&path).unwrap();
@@ -507,14 +507,15 @@ fn version_sixty_two_migration_preserves_the_previous_workspace_layout() {
     let project = store.create_project("Migration").unwrap();
     let state = WorkspaceResume {
         project_id: Some(project.id), profile_id: None, explorer_open: false,
-        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None, terminal_selection: None, sftp_selection: None, rdp_selection: None,
+        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None, terminal_selection: None, sftp_selection: None, rdp_selection: None, sql_tabs: None,
     };
     store.save_workspace_resume(0, state.clone()).unwrap();
     Connection::open(&path).unwrap().execute_batch(
         "ALTER TABLE workspace_resume DROP COLUMN database_selection;
          ALTER TABLE workspace_resume DROP COLUMN terminal_selection;
          ALTER TABLE workspace_resume DROP COLUMN sftp_selection;
-         ALTER TABLE workspace_resume DROP COLUMN rdp_selection; PRAGMA user_version=62;",
+         ALTER TABLE workspace_resume DROP COLUMN rdp_selection;
+         ALTER TABLE workspace_resume DROP COLUMN sql_tabs; PRAGMA user_version=62;",
     ).unwrap();
 
     let migrated = Store::open(&path).unwrap().workspace_resume().unwrap();
@@ -535,7 +536,7 @@ fn version_sixty_four_migration_retains_saved_terminal_tabs() {
     let store = Store::open(&path).unwrap();
     let state = WorkspaceResume {
         project_id: None, profile_id: None, explorer_open: true,
-        layout: ResumeLayout::Tool { tool: ResumeTool::Terminal }, database_selection: None, sftp_selection: None, rdp_selection: None,
+        layout: ResumeLayout::Tool { tool: ResumeTool::Terminal }, database_selection: None, sftp_selection: None, rdp_selection: None, sql_tabs: None,
         terminal_selection: Some(ResumeTerminalSelection { active_number: Some(1), tabs: vec![ResumeTerminalTab {
             number: 1, pinned: true, launch: ResumeTerminalLaunch::Local { shell: ResumeLocalShell::Cmd },
         }] }),
@@ -543,7 +544,8 @@ fn version_sixty_four_migration_retains_saved_terminal_tabs() {
     store.save_workspace_resume(0, state.clone()).unwrap();
     Connection::open(&path).unwrap().execute_batch(
         "ALTER TABLE workspace_resume DROP COLUMN sftp_selection;
-         ALTER TABLE workspace_resume DROP COLUMN rdp_selection; PRAGMA user_version=64;",
+         ALTER TABLE workspace_resume DROP COLUMN rdp_selection;
+         ALTER TABLE workspace_resume DROP COLUMN sql_tabs; PRAGMA user_version=64;",
     ).unwrap();
     assert_eq!(Store::open(&path).unwrap().workspace_resume().unwrap().state, Some(state));
 }
@@ -559,12 +561,13 @@ fn version_sixty_five_migration_retains_saved_sftp_connections() {
     }).unwrap();
     let state = WorkspaceResume {
         project_id: Some(project.id.clone()), profile_id: None, explorer_open: true,
-        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None, terminal_selection: None, rdp_selection: None,
+        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None, terminal_selection: None, rdp_selection: None, sql_tabs: None,
         sftp_selection: Some(ResumeSftpSelection { project_id: project.id, profile_id: profile.id, name: profile.name, hop_ids: vec![] }),
     };
     store.save_workspace_resume(0, state.clone()).unwrap();
     Connection::open(&path).unwrap().execute_batch(
-        "ALTER TABLE workspace_resume DROP COLUMN rdp_selection; PRAGMA user_version=65;",
+        "ALTER TABLE workspace_resume DROP COLUMN rdp_selection;
+         ALTER TABLE workspace_resume DROP COLUMN sql_tabs; PRAGMA user_version=65;",
     ).unwrap();
     assert_eq!(Store::open(&path).unwrap().workspace_resume().unwrap().state, Some(state));
 }

@@ -36,7 +36,7 @@ PARTIAL = {
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
-    "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP 연결의 수동 설정 검토와 다시 열기",
+    "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-019": "SQLite·PostgreSQL 탭·앱 닫기 시 탭별 초안 확인 및 개별 파일 저장, SFTP 편집기·앱 닫기 시 확인과 로컬 초안 보관",
@@ -136,7 +136,7 @@ PARTIAL = {
     "SP-DT-021": "SQLite 행 전체 지문과 PostgreSQL 행 버전을 이용한 동시 수정 감지, MySQL 계열 조회 가능 열 지문과 구조 재확인",
     "SP-DT-022": "SQLite·PostgreSQL 다중 셀·행 수정의 트랜잭션·전체 롤백·저장 값 검증, 여러 행 붙여넣기 롤백 및 PostgreSQL 커밋 결과 미확정 표시, MySQL 계열 한 행 다중 셀 트랜잭션과 커밋 결과 미확정 표시",
     "SP-DT-024": "SQLite·PostgreSQL 제약·형식·충돌 실패 시 롤백과 오류 표시, MySQL 계열 제약·길이·경고·충돌 실패 시 롤백",
-    "SP-SQ-001": "7개 관계형 엔진의 연결별 다중 SQL 탭, 방언별 구문 강조, 줄 번호·커서 위치, 찾기·바꾸기, 파일 열기, 메모리 초안과 닫기 확인",
+    "SP-SQ-001": "7개 관계형 엔진의 연결별 다중 SQL 탭, 방언별 구문 강조, 줄 번호·커서 위치, 찾기·바꾸기, 파일 열기, 재시작 후 파일 탭의 순서·선택·인코딩 복원, 메모리 초안과 닫기 확인",
     "SP-SQ-002": "현재 SQLite 연결의 main 스키마, 테이블·뷰·열·기본 함수와 키워드, 쿼리 별칭 및 CTE 이름 후보, Ctrl+Space·점 입력과 되돌리기",
     "SP-SQ-003": "SQLite 준비 단계의 문법·객체·타입·읽기 전용 진단과 문서 범위 이동, PostgreSQL 실행 전 서버 파싱 오류의 문서 위치 이동",
     "SP-SQ-004": "현재 SQLite 연결의 main 테이블·뷰·열 정보를 호버와 F12로 표시, 생성 SQL과 같은 쿼리 범위의 확인된 참조 위치로 이동",
@@ -208,7 +208,7 @@ PARTIAL = {
     "SP-NS-015": "단독 서버의 RDB·AOF 상태와 경로 조회, 세션별 허용·권한·승인으로 RDB 스냅샷과 AOF 재작성 요청과 완료 확인, 로컬 RDB 및 단일·다중 AOF 검사",
     "SP-NS-017": "접속 때 Redis 호환 주·부 버전과 Cluster 여부 확인, JSON.GET·JSON.SET 확인과 권한으로 명령 정보를 읽을 수 없는 상태 처리, 서버 지원 여부에 따른 JSON 필터·편집 UI",
     "SP-NS-018": "Redis 개별 키 또는 선택한 최대 50개 키의 미리보기와 동시 변경 차단, MongoDB 단일 문서·인덱스·일반 컬렉션 삭제 검토, 인덱스 영향 또는 전체 문서·인덱스·의존 뷰 표시, 컬렉션 UUID와 검토 정보 재확인, DELETE·DROP 및 PROD 승인",
-    "SP-ST-006": "프로젝트·연결 정의·즐겨찾기·열린 DB 연결 탭·작업 공간 배치 저장, 이전 배치 스냅샷 복원, 메타데이터 이관 전 검증 백업",
+    "SP-ST-006": "프로젝트·연결 정의·즐겨찾기·열린 DB 연결 탭과 SQL 파일 탭·작업 공간 배치 저장, 이전 배치 스냅샷 복원, 메타데이터 이관 전 검증 백업",
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
     "SP-ST-011": "Windows 휴대형·표준·지정 데이터 경로 및 새 폴더로 검증 복사",
     "SP-ST-001": "화면 설정의 라이트·다크·시스템 테마와 기본·컴팩트 밀도, 재시작 뒤 선택 유지",
@@ -344,7 +344,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-UI-001", "SP-UI-002", "SP-CN-001", "SP-CN-003", "SP-CN-023"}:
                 evidence = "crates/stackport-core/tests/ssh_profiles.rs; crates/stackport-core/tests/workspace.rs; tests/ssh-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-UI-012":
-                evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; tests/sftp-smoke.cjs; tests/rdp-smoke.cjs; src/WorkspaceResume.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/RdpWorkspace.tsx; src/main.tsx"
+                evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; tests/sftp-smoke.cjs; tests/rdp-smoke.cjs; src/WorkspaceResume.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/RdpWorkspace.tsx; src/SqlTabs.tsx; src/main.tsx"
             elif requirement_id in {"SP-ST-006", "SP-ST-017"}:
                 evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; src/WorkspaceResume.ts; src/main.tsx"
             elif requirement_id == "SP-UI-013":

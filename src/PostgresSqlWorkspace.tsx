@@ -8,7 +8,7 @@ import { PostgresParameterDialog, type PostgresBindings, type PostgresParameter 
 import { PostgresQueryPlan, type PostgresPlan } from "./PostgresQueryPlan";
 import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport";
 import { PostgresScriptResults, type PostgresScriptOutcome } from "./PostgresScriptResults";
-import { sqlDocumentEditorId, sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
+import { sqlDocumentEditorId, sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlFileResumePane, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import type { QueryActivity } from "./WorkspaceStatus";
 import { needsSqlReview, SqlRiskSummary, type SqlExecutionReview } from "./SqlRiskReview";
@@ -82,7 +82,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   const reviewPending = useRef(false);
   const currentSession = useRef(session);
   currentSession.current = session;
-  const { tabs, select, add, close, edit, openFile, saveFile, openHistory, startHistory } = editor;
+  const { tabs, select, add, close, edit, openFile, reopenFile, saveFile, openHistory, startHistory } = editor;
   const draft = tabs.tabs.find(item => item.id === tabs.activeId);
   const tabPreview = previews.find(item => item.tab === tabs.activeId);
   const availableViews = resultViews.filter(view => tabPreview?.[view]);
@@ -224,8 +224,8 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
 
   const fileActions = <div className="sql-file-actions">
     <button type="button" className="secondary small" onClick={openFile}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
-    <button type="button" className="secondary small" disabled={!draft} onClick={() => draft && saveFile(draft)}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
-    {draft && <SqlScriptFavoriteButton draft={draft} />}
+    <button type="button" className="secondary small" disabled={!draft || draft.awaitingFile} onClick={() => draft && saveFile(draft)}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
+    {draft && !draft.awaitingFile && <SqlScriptFavoriteButton draft={draft} />}
     <button type="button" className="secondary small" onClick={() => editor.openTemplates(input.current)}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
     <button type="button" className="secondary small" onClick={openHistory}><History size={14} aria-hidden /> 최근 SQL</button>
   </div>;
@@ -265,7 +265,10 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
         closeDisabledFor={running?.tab} busy={reviewing} />
       {tabs.tabs.map(item => <div key={item.id} role="tabpanel" id={sqlTabPanelId(item.id)}
         aria-labelledby={sqlTabButtonId(item.id)} hidden={item.id !== tabs.activeId}>
-        {item.id === draft?.id && <>
+        {item.id === draft?.id && (draft.awaitingFile ? <>
+          <SqlFileResumePane draft={draft} onReopen={() => reopenFile(draft)} />
+          <div className="editor-footer">{fileActions}</div>
+        </> : <>
           <label className="sr-only" htmlFor={editorId}>PostgreSQL SQL 쿼리</label>
           <CodeTextarea id={editorId} editorRef={input} language="postgres" value={source} spellCheck={false} footer={fileActions}
             placeholder={'SELECT *\nFROM 스키마.테이블;'}
@@ -276,7 +279,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
               if (event.key === "Enter") { event.preventDefault(); execute(event.shiftKey, undefined, event.currentTarget); }
               else if (event.key.toLowerCase() === "s") { event.preventDefault(); saveFile(draft); }
             }} />
-        </>}
+        </>)}
       </div>)}
       {!draft && <><p className="sql-tabs-empty">열린 SQL 탭이 없습니다.</p><div className="editor-footer">{fileActions}</div></>}
     </section>

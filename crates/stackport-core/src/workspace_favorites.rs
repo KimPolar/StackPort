@@ -8,6 +8,7 @@ pub(crate) mod groups;
 pub use tasks::TaskFavoriteDetails;
 mod sql_scripts;
 pub use sql_scripts::{OpenedSqlScript, SqlScriptFavoriteDetails};
+pub(crate) use sql_scripts::sql_profile_identity;
 pub(crate) use sql_scripts::SCHEMA as SQL_SCRIPTS_SCHEMA;
 pub(crate) use tasks::SCHEMA as TASK_SCHEMA;
 

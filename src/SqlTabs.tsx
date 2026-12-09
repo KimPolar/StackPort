@@ -5,6 +5,7 @@ import type { EditorLanguage } from "./editorSyntax";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import { fileEncodings, type FileEncoding } from "./structuredFilePreview";
 import type { StartSqlHistory } from "./sqlHistory";
+import type { ResumeSqlTabSet } from "./WorkspaceResume";
 
 export type SqlDocument = { text: string; line_ending: "lf" | "crlf"; bom: boolean; encoding: FileEncoding };
 export type SqlTarget = { profileId: string; projectId: string; projectName: string; profileName: string };
@@ -15,6 +16,7 @@ export type SqlDraft = SqlTarget & {
   savedText: string;
   savedPath: string;
   templateName?: string;
+  awaitingFile?: boolean;
 };
 export type SqlTabSet = { tabs: SqlDraft[]; activeId: string; nextNumber: number };
 export type SqlEditorState = {
@@ -25,6 +27,7 @@ export type SqlEditorState = {
   close: (draft: SqlDraft) => void;
   edit: (id: string, text: string) => void;
   openFile: () => void;
+  reopenFile: (draft: SqlDraft) => void;
   saveFile: (draft: SqlDraft) => void;
   openTemplates: (editor: HTMLTextAreaElement | null) => void;
   openHistory: () => void;
@@ -58,6 +61,44 @@ export const isSqlDraftDirty = (draft: SqlDraft) => draft.document.text !== draf
 export const sqlTabButtonId = (id: string) => `sql-tab-${id}`;
 export const sqlTabPanelId = (id: string) => `sql-panel-${id}`;
 export const sqlDocumentEditorId = (id: string) => `sql-document-${id}`;
+
+export function saveSqlTabSets(groups: Record<string, SqlTabSet>): ResumeSqlTabSet[] | null {
+  const saved = Object.values(groups).flatMap(group => {
+    const files = group.tabs.filter(tab => tab.savedPath);
+    const first = files[0];
+    if (!first) return [];
+    return [{
+      project_id: first.projectId, profile_id: first.profileId, project_name: first.projectName, profile_name: first.profileName,
+      active_number: files.find(tab => tab.id === group.activeId)?.number ?? files.at(-1)?.number ?? first.number,
+      tabs: files.map(({ number, savedPath: path, document: { encoding } }) => ({ number, path, encoding })),
+    }];
+  });
+  return saved.length ? saved : null;
+}
+
+export function restoreSqlTabSets(saved: ResumeSqlTabSet[] | null): Record<string, SqlTabSet> {
+  return Object.fromEntries((saved ?? []).map(group => {
+    const target = { projectId: group.project_id, profileId: group.profile_id, projectName: group.project_name, profileName: group.profile_name };
+    const tabs = group.tabs.map(({ number, path, encoding }) => ({
+      ...target, id: sqlTabId(target.profileId, number), number, document: { ...emptySqlDocument, encoding },
+      savedText: "", savedPath: path, awaitingFile: true,
+    }));
+    return [target.profileId, {
+      tabs, activeId: (tabs.find(tab => tab.number === group.active_number) ?? tabs.at(-1))?.id ?? "",
+      nextNumber: tabs.reduce((next, tab) => Math.max(next, tab.number + 1), 1),
+    }];
+  }));
+}
+
+export function SqlFileResumePane({ draft, onReopen }: { draft: SqlDraft; onReopen: () => void }) {
+  return <div className="sql-file-resume">
+    <strong>{sqlTabTitle(draft)}</strong>
+    <span>{draft.savedPath}</span>
+    <button type="button" className="primary small" aria-haspopup="dialog" onClick={onReopen}>
+      <FolderOpen size={14} aria-hidden /> 파일 다시 열기
+    </button>
+  </div>;
+}
 
 export function useSqlScriptReveal(request: number | undefined, editorId: string, reveal: () => void) {
   const revealEditor = useEffectEvent(reveal);
@@ -101,13 +142,13 @@ export function SqlTabStrip({ group, onSelect, onNew, onClose, closeDisabledFor,
         const selected = draft.id === group.activeId;
         const dirty = isSqlDraftDirty(draft);
         const title = sqlTabTitle(draft);
-        const format = draft.savedPath && [fileEncodings[draft.document.encoding], draft.document.line_ending.toUpperCase(),
+        const format = draft.savedPath && !draft.awaitingFile && [fileEncodings[draft.document.encoding], draft.document.line_ending.toUpperCase(),
           draft.document.bom && "BOM"].filter(Boolean).join(" · ");
         return <div className="sql-tab" data-active={selected} key={draft.id}>
           <button type="button" role="tab" id={sqlTabButtonId(draft.id)} aria-label={title}
             aria-controls={sqlTabPanelId(draft.id)} aria-selected={selected} tabIndex={selected ? 0 : -1}
             disabled={busy && !selected}
-            aria-description={[dirty && "저장하지 않은 변경", format, draft.savedPath].filter(Boolean).join(" · ") || undefined}
+            aria-description={[dirty && "저장하지 않은 변경", draft.awaitingFile && "파일을 다시 열 수 있음", format, draft.savedPath].filter(Boolean).join(" · ") || undefined}
             title={format ? [draft.savedPath, format].join("\n") : title} onClick={() => onSelect(draft.id)} onKeyDown={event => onKeyDown(event, index)}>
             <FileCode2 size={14} aria-hidden /><span>{title}</span>{dirty && <span className="sql-tab-dirty" aria-hidden />}
           </button>
@@ -125,7 +166,7 @@ export function useSqlTabBusy({ tabId, reportBusy }: SqlTabEditor, busy: boolean
   useLayoutEffect(() => { reportBusy(tabId, busy); }, [tabId, reportBusy, busy]);
 }
 
-export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, openFile, saveFile, openTemplates, openHistory, startHistory }, render }: {
+export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, openFile, reopenFile, saveFile, openTemplates, openHistory, startHistory }, render }: {
   editor: SqlEditorState;
   render: (tab: SqlTabEditor) => ReactNode;
 }) {
@@ -145,9 +186,9 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
     <SqlTabStrip group={tabs} onSelect={select} onNew={() => add()} onClose={close} busy={busy} />
     <div className="sql-file-actions">
       <button type="button" className="secondary small" disabled={busy} onClick={openFile}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
-      <button type="button" className="secondary small" title="Ctrl+S" disabled={busy || !draft}
+      <button type="button" className="secondary small" title="Ctrl+S" disabled={busy || !draft || draft.awaitingFile}
         onClick={() => draft && saveFile(draft)}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
-      {draft && <SqlScriptFavoriteButton draft={draft} />}
+      {draft && !draft.awaitingFile && <SqlScriptFavoriteButton draft={draft} />}
       <button type="button" className="secondary small" disabled={busy} onClick={() => {
         const input = draft && document.getElementById(sqlDocumentEditorId(draft.id));
         openTemplates(input instanceof HTMLTextAreaElement ? input : null);
@@ -157,7 +198,8 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
     {!draft && <p className="sql-tabs-empty">새 SQL 탭을 만들거나 파일을 여세요.</p>}
     {tabs.tabs.map(item => <div key={item.id} role="tabpanel" id={sqlTabPanelId(item.id)}
       aria-labelledby={sqlTabButtonId(item.id)} hidden={item.id !== tabs.activeId}>
-      {render({ tabId: item.id, text: item.document.text, onTextChange: text => edit(item.id, text), reportBusy, startHistory })}
+      {item.awaitingFile ? <SqlFileResumePane draft={item} onReopen={() => reopenFile(item)} />
+        : render({ tabId: item.id, text: item.document.text, onTextChange: text => edit(item.id, text), reportBusy, startHistory })}
     </div>)}
   </div>;
 }

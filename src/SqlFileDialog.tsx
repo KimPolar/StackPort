@@ -8,19 +8,20 @@ type SqlFileOptions = {
   target: string;
   onClose: () => void;
   onBusy?: (busy: boolean) => void;
+  reopen?: { path: string; encoding: FileEncoding };
 } & (
   | { mode: "open" | "save"; document: SqlDocument; onDone: (document: SqlDocument, path: string) => void }
   | { mode: "save_definition"; definition: string; onDone: (path: string) => void }
 );
 
 export function SqlFileDialog(options: SqlFileOptions) {
-  const { mode, target, onClose, onBusy } = options;
+  const { mode, target, onClose, onBusy, reopen } = options;
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(reopen?.path ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [encoding, setEncoding] = useState<FileEncoding | "auto">(mode === "save" ? options.document.encoding : "auto");
+  const [encoding, setEncoding] = useState<FileEncoding | "auto">(mode === "save" ? options.document.encoding : reopen?.encoding ?? "auto");
   const [bom, setBom] = useState(mode === "save" && options.document.bom);
   const id = useId();
   const noteId = id + "-note";
@@ -109,7 +110,7 @@ export function SqlFileDialog(options: SqlFileOptions) {
       <div className="dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className="primary" disabled={busy || !path.trim()}>
-          {busy ? "처리 중…" : save ? "새 파일에 저장" : "새 탭에서 열기"}
+          {busy ? "처리 중…" : save ? "새 파일에 저장" : reopen ? "이 탭에서 열기" : "새 탭에서 열기"}
         </button>
       </div>
     </form>

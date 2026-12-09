@@ -1,4 +1,7 @@
-use crate::{db_error, DatabaseFolderEngine, RdpRequest, Result, Store, MAX_SSH_HOPS};
+use crate::{
+    db_error, sql_file::sql_document_path, workspace_favorites::sql_profile_identity,
+    DatabaseFolderEngine, RdpRequest, Result, SqlFileEncoding, Store, MAX_SSH_HOPS,
+};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -14,7 +17,8 @@ pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     database_selection TEXT,
     terminal_selection TEXT,
     sftp_selection TEXT,
-    rdp_selection TEXT
+    rdp_selection TEXT,
+    sql_tabs TEXT
 );";
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
@@ -23,6 +27,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         "terminal_selection",
         "sftp_selection",
         "rdp_selection",
+        "sql_tabs",
     ] {
         let installed: bool = db
             .query_row(
@@ -83,6 +88,26 @@ pub struct WorkspaceResume {
     pub terminal_selection: Option<ResumeTerminalSelection>,
     pub sftp_selection: Option<ResumeSftpSelection>,
     pub rdp_selection: Option<Vec<ResumeRdpClient>>,
+    pub sql_tabs: Option<Vec<ResumeSqlTabSet>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeSqlTabSet {
+    pub project_id: String,
+    pub profile_id: String,
+    pub project_name: String,
+    pub profile_name: String,
+    pub active_number: Option<u32>,
+    pub tabs: Vec<ResumeSqlTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeSqlTab {
+    pub number: u32,
+    pub path: String,
+    pub encoding: SqlFileEncoding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +209,7 @@ struct StoredResume {
     terminal_selection: Option<String>,
     sftp_selection: Option<String>,
     rdp_selection: Option<String>,
+    sql_tabs: Option<String>,
 }
 
 impl StoredResume {
@@ -216,6 +242,12 @@ impl StoredResume {
             .map(serde_json::from_str)
             .transpose()
             .ok()?;
+        let sql_tabs = self
+            .sql_tabs
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .ok()?;
         Some(WorkspaceResume {
             project_id: self.project_id.clone(),
             profile_id: self.profile_id.clone(),
@@ -225,6 +257,7 @@ impl StoredResume {
             terminal_selection,
             sftp_selection,
             rdp_selection,
+            sql_tabs,
         })
     }
 }
@@ -256,7 +289,7 @@ fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>
 
 fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
     db.query_row(
-        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection FROM workspace_resume WHERE slot=?1",
+        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection, sql_tabs FROM workspace_resume WHERE slot=?1",
         [slot],
         |row| Ok(StoredResume {
             revision: row.get(0)?,
@@ -268,6 +301,7 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
             terminal_selection: row.get(6)?,
             sftp_selection: row.get(7)?,
             rdp_selection: row.get(8)?,
+            sql_tabs: row.get(9)?,
         }),
     )
     .optional()
@@ -275,6 +309,12 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
 }
 
 fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result<()> {
+    if let Some(groups) = &mut state.sql_tabs {
+        retain_sql_tabs(db, groups)?;
+        if groups.is_empty() {
+            state.sql_tabs = None;
+        }
+    }
     if let Some(clients) = &mut state.rdp_selection {
         let mut seen = HashSet::new();
         clients.retain(|client| client.request.profile().is_ok() && seen.insert(client.id));
@@ -300,15 +340,7 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
         }
     }
     if let Some(project) = &state.project_id {
-        let active: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?1
-                 AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))",
-                [project],
-                |row| row.get(0),
-            )
-            .map_err(db_error)?;
-        if !active {
+        if active_project_name(db, project)?.is_none() {
             state.project_id = None;
         }
     }
@@ -345,6 +377,54 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
         if selection.active.is_none() {
             state.database_selection = None;
         }
+    }
+    Ok(())
+}
+
+fn active_project_name(db: &Connection, id: &str) -> Result<Option<String>> {
+    db.query_row(
+        "SELECT p.name FROM projects p WHERE p.id=?1
+         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id)",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_error)
+}
+
+fn retain_sql_tabs(db: &Connection, groups: &mut Vec<ResumeSqlTabSet>) -> Result<()> {
+    let mut profiles = HashSet::new();
+    for mut group in std::mem::take(groups) {
+        let Some(project_name) = active_project_name(db, &group.project_id)? else {
+            continue;
+        };
+        let Some((engine, profile_name)) =
+            sql_profile_identity(db, &group.project_id, &group.profile_id)?
+        else {
+            continue;
+        };
+        if !matches!(
+            engine.as_str(),
+            "sqlite" | "postgres" | "mysql" | "sql_server" | "oracle" | "snowflake"
+        ) {
+            continue;
+        }
+        let mut numbers = HashSet::new();
+        group.tabs.retain(|tab| {
+            tab.number > 0 && sql_document_path(&tab.path).is_ok() && numbers.insert(tab.number)
+        });
+        if group.tabs.is_empty() || !profiles.insert(group.profile_id.clone()) {
+            continue;
+        }
+        if group
+            .active_number
+            .is_none_or(|number| !numbers.contains(&number))
+        {
+            group.active_number = group.tabs.last().map(|tab| tab.number);
+        }
+        group.project_name = project_name;
+        group.profile_name = profile_name;
+        groups.push(group);
     }
     Ok(())
 }
@@ -501,18 +581,24 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "원격 데스크톱 연결을 저장할 수 없습니다.".to_owned())?;
+        let sql_tabs = state
+            .sql_tabs
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "SQL 탭을 저장할 수 없습니다.".to_owned())?;
         if current.as_ref().and_then(StoredResume::decode).is_some() {
             tx.execute(
-                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection)
-                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection FROM workspace_resume WHERE slot=0",
+                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection, sql_tabs)
+                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection, sql_tabs FROM workspace_resume WHERE slot=0",
                 [],
             )
             .map_err(db_error)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection],
+            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection, sql_tabs)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection, sftp_selection, rdp_selection, sql_tabs],
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

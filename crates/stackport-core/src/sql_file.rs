@@ -108,10 +108,7 @@ pub fn open_sql_file(source: &str) -> Result<SqlDocument> {
     open_sql_file_with_encoding(source, None)
 }
 
-pub fn open_sql_file_with_encoding(
-    source: &str,
-    choice: Option<SqlFileEncoding>,
-) -> Result<SqlDocument> {
+pub(crate) fn sql_document_path(source: &str) -> Result<&Path> {
     let path = Path::new(source.trim());
     if !path.is_absolute()
         || !path
@@ -125,6 +122,14 @@ pub fn open_sql_file_with_encoding(
     {
         return Err(".sql 파일의 절대 경로를 입력하세요.".into());
     }
+    Ok(path)
+}
+
+pub fn open_sql_file_with_encoding(
+    source: &str,
+    choice: Option<SqlFileEncoding>,
+) -> Result<SqlDocument> {
+    let path = sql_document_path(source)?;
     if !path.is_file() {
         return Err("SQL 파일을 열 수 없습니다.".into());
     }

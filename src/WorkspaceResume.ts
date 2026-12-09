@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type SplitDirection, type ToolPane, type WorkspaceLayout } from "./WorkspaceLayout";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import type { DatabaseTabRef } from "./DatabaseConnectionTabs";
+import type { FileEncoding } from "./structuredFilePreview";
 
 type SavedLayout = ToolPane | { kind: "split"; direction: SplitDirection; size: number; first: SavedLayout; second: SavedLayout };
 export type ResumeDatabaseSelection = { active: DatabaseConnectionRef | null; tabs: DatabaseTabRef[] };
@@ -18,12 +19,17 @@ export type RdpConnectionRequest = {
   keyboard: "local" | "remote" | "fullscreen"; dynamic_resolution: boolean; reconnect: boolean;
 };
 export type ResumeRdpClient = { id: string; request: RdpConnectionRequest };
+export type ResumeSqlTabSet = {
+  project_id: string; profile_id: string; project_name: string; profile_name: string; active_number: number | null;
+  tabs: { number: number; path: string; encoding: FileEncoding }[];
+};
 export type ResumeState = {
   project_id: string | null; profile_id: string | null; explorer_open: boolean; layout: SavedLayout;
   database_selection: ResumeDatabaseSelection | null;
   terminal_selection: ResumeTerminalSelection | null;
   sftp_selection: ResumeSftpSelection | null;
   rdp_selection: ResumeRdpClient[] | null;
+  sql_tabs: ResumeSqlTabSet[] | null;
 };
 export type ResumeRecord = { revision: number; state: ResumeState | null; recovered: boolean };
 type ResumeWrite = { status: "saved" | "conflict"; revision: number };

@@ -10,9 +10,24 @@ const secondProjectName = 'A 재시작 기본 프로젝트';
 const profileName = '복구 SQLite';
 const remoteProfileName = '복구 Redis';
 const secondProfileName = '다른 프로젝트 SQLite';
+const postgresProfileName = '다른 프로젝트 PostgreSQL';
 const draft = "SELECT 'SYNTHETIC_RESUME_PRIVATE_DRAFT'";
 const discardedDraft = "SELECT 'SYNTHETIC_DISCARDED_DRAFT'";
-const savedFile = () => path.join(path.dirname(process.env.STACKPORT_TEST_DATABASE), '복원할 SQL.sql');
+const secondaryText = "SELECT 'café'";
+const postgresText = 'SELECT 42 AS answer';
+const testFile = name => path.join(path.dirname(process.env.STACKPORT_TEST_DATABASE), name);
+const savedFile = () => testFile('복원할 SQL.sql');
+const secondaryFile = () => testFile('보조 SQL.sql');
+const postgresFile = () => testFile('PostgreSQL 작업.sql');
+
+async function openSqlFile(page, file, encoding = 'auto') {
+  await page.getByRole('button', { name: 'SQL 파일 열기', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'SQL 파일 열기', exact: true });
+  await dialog.getByLabel('SQL 파일 경로', { exact: true }).fill(file);
+  await dialog.getByRole('combobox', { name: '파일 인코딩', exact: true }).selectOption(encoding);
+  await dialog.getByRole('button', { name: '새 탭에서 열기', exact: true }).click();
+  await dialog.waitFor({ state: 'detached' });
+}
 
 async function waitForSavedLayout(invoke, verify) {
   const deadline = Date.now() + 5000;
@@ -42,11 +57,19 @@ async function writeLayout(page, invoke) {
   await invoke('create_sqlite_profile', {
     projectId: secondProject.id, name: secondProfileName, path: process.env.STACKPORT_TEST_DATABASE, environment: 'DEV',
   });
+  await invoke('create_postgres_profile', { projectId: secondProject.id, input: {
+    name: postgresProfileName, host: '127.0.0.1', port: 1, database: 'fixture', username: 'operator', environment: 'DEV', ca_path: null,
+  } });
   await page.reload();
   const projectSelect = page.getByLabel('프로젝트', { exact: true });
   await projectSelect.selectOption(secondProject.id);
   await page.getByRole('button', { name: `${secondProfileName} DEV`, exact: true }).click();
   await editor.fill(discardedDraft);
+  await page.getByRole('button', { name: `PostgreSQL ${postgresProfileName} 열기`, exact: true }).click();
+  await page.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+  fs.writeFileSync(postgresFile(), postgresText);
+  await openSqlFile(page, postgresFile());
+  assert.equal(await page.getByRole('textbox', { name: 'PostgreSQL SQL 쿼리', exact: true }).inputValue(), postgresText);
   await projectSelect.selectOption(project.id);
   await page.getByRole('button', { name: `${profileName} DEV`, exact: true }).click();
   const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기' });
@@ -61,6 +84,9 @@ async function writeLayout(page, invoke) {
   await editor.fill(draft);
   await page.getByRole('button', { name: '새 SQL 탭', exact: true }).click();
   await editor.fill(discardedDraft + ' -- same connection');
+  fs.writeFileSync(secondaryFile(), Buffer.from(secondaryText, 'latin1'));
+  await openSqlFile(page, secondaryFile(), 'windows-1252');
+  assert.equal(await editor.inputValue(), secondaryText);
   await page.getByRole('tab', { name: 'SQL 1', exact: true }).click();
   await page.getByRole('button', { name: '화면 분할', exact: true }).click();
   await page.getByText('배치 설정', { exact: true }).click();
@@ -137,7 +163,7 @@ async function readLayout(page, invoke) {
   await remoteTab.waitFor();
   await page.getByRole('button', { name: 'Redis 연결', exact: true }).waitFor();
   const record = await invoke('get_workspace_resume');
-  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id', 'rdp_selection', 'sftp_selection', 'terminal_selection']);
+  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id', 'rdp_selection', 'sftp_selection', 'sql_tabs', 'terminal_selection']);
   assert.equal(record.state.rdp_selection, null);
   assert.equal(record.state.sftp_selection, null);
   const { active, tabs: savedTabs } = record.state.database_selection;
@@ -160,10 +186,23 @@ async function readLayout(page, invoke) {
   assert.equal(record.state.explorer_open, false);
   assert.equal(JSON.stringify(record).includes(draft), false);
   assert.equal(JSON.stringify(record).includes(discardedDraft), false);
+  assert.equal(JSON.stringify(record).includes(postgresText), false);
+  const sqliteFiles = record.state.sql_tabs.find(group => group.profile_name === profileName);
+  assert.equal(sqliteFiles.active_number, 1);
+  assert.deepEqual(sqliteFiles.tabs, [
+    { number: 1, path: savedFile(), encoding: 'utf-8' },
+    { number: 3, path: secondaryFile(), encoding: 'windows-1252' },
+  ]);
+  const sqlDocuments = page.getByRole('tablist', { name: 'SQL 문서', exact: true });
+  const firstSqlTab = sqlDocuments.getByRole('tab', { name: path.basename(savedFile()), exact: true });
+  await firstSqlTab.waitFor();
+  assert.equal(await firstSqlTab.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(await sqlDocuments.getByRole('tab').evaluateAll(items => items.map(tab => tab.getAttribute('aria-label'))),
+    [path.basename(savedFile()), path.basename(secondaryFile())]);
   const rootSeparator = page.getByRole('separator', { name: '데이터베이스 · 터미널 창 크기', exact: true });
   assert.equal(await rootSeparator.getAttribute('aria-valuenow'), '60');
   assert.equal(await page.locator('#workspace-panes > .workspace-pane-slot:visible').count(), 4);
-  assert.equal(await editor.inputValue(), '');
+  assert.equal(await editor.count(), 0);
   assert.deepEqual(record.state.terminal_selection, { active_number: 1, tabs: [{ number: 1, pinned: false, launch: { kind: 'local', shell: 'cmd' } }] });
   const terminal = page.getByRole('tabpanel', { name: 'CMD 1', exact: true });
   const reopen = terminal.getByRole('button', { name: 'CMD 다시 열기', exact: true });
@@ -186,16 +225,47 @@ async function readLayout(page, invoke) {
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
   await ssh.getByText('PROD', { exact: true }).waitFor();
   await ssh.getByRole('button', { name: '취소', exact: true }).click();
-  await page.getByRole('button', { name: 'SQL 파일 열기', exact: true }).click();
   const fileDialog = page.getByRole('dialog', { name: 'SQL 파일 열기', exact: true });
-  await fileDialog.getByLabel('SQL 파일 경로', { exact: true }).fill(savedFile());
-  await fileDialog.getByRole('button', { name: '새 탭에서 열기', exact: true }).click();
+  const reopenFile = page.getByRole('button', { name: '파일 다시 열기', exact: true });
+  const filePath = fileDialog.getByLabel('SQL 파일 경로', { exact: true });
+  const reopenInTab = fileDialog.getByRole('button', { name: '이 탭에서 열기', exact: true });
+  const newerText = draft + '\n-- 파일에서 바뀐 내용';
+  fs.writeFileSync(savedFile(), newerText);
+  await reopenFile.click();
+  assert.equal(await filePath.inputValue(), savedFile());
+  await reopenInTab.click();
   await fileDialog.waitFor({ state: 'detached' });
-  assert.equal(await editor.inputValue(), draft);
+  assert.equal(await editor.inputValue(), newerText);
+  assert.equal(await sqlDocuments.getByRole('tab').count(), 2);
+
+  const moved = testFile('옮긴 SQL.sql');
+  fs.renameSync(secondaryFile(), moved);
+  await sqlDocuments.getByRole('tab', { name: path.basename(secondaryFile()), exact: true }).click();
+  await reopenFile.click();
+  assert.equal(await fileDialog.getByRole('combobox', { name: '파일 인코딩', exact: true }).inputValue(), 'windows-1252');
+  await reopenInTab.click();
+  await fileDialog.getByRole('alert').getByText('SQL 파일을 열 수 없습니다.', { exact: true }).waitFor();
+  await filePath.fill(moved);
+  await reopenInTab.click();
+  await fileDialog.waitFor({ state: 'detached' });
+  assert.equal(await editor.inputValue(), secondaryText);
+  assert.equal(await sqlDocuments.getByRole('tab').count(), 2);
+  await sqlDocuments.getByRole('tab', { name: path.basename(moved), exact: true, selected: true }).waitFor();
+
   await project.selectOption({ label: secondProjectName });
   await page.getByRole('button', { name: `${secondProfileName} DEV`, exact: true }).click();
   await explorer.getByRole('button', { name: '프로젝트 즐겨찾기 복구 SSH 정의 열기', exact: true }).waitFor({ state: 'detached' });
   assert.equal(await editor.inputValue(), '');
+  await page.getByRole('button', { name: `PostgreSQL ${postgresProfileName} 열기`, exact: true }).click();
+  await page.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+  const postgresEditor = page.getByRole('textbox', { name: 'PostgreSQL SQL 쿼리', exact: true });
+  await sqlDocuments.getByRole('tab', { name: path.basename(postgresFile()), exact: true, selected: true }).waitFor();
+  assert.equal(await postgresEditor.count(), 0);
+  await reopenFile.click();
+  await reopenInTab.click();
+  await fileDialog.waitFor({ state: 'detached' });
+  assert.equal(await postgresEditor.inputValue(), postgresText);
+  assert.equal(await page.getByRole('button', { name: '쿼리 실행', exact: true }).isDisabled(), true);
 }
 
 async function main() {
