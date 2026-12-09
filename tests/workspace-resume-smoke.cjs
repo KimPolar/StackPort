@@ -150,7 +150,7 @@ async function readLayout(page, invoke) {
   assert.deepEqual(await tabs.getByRole('tab').evaluateAll(items => items.map(tab => tab.getAttribute('aria-label'))),
     [`Redis ${remoteProfileName}`, `SQLite ${profileName}`]);
   assert.equal(await remoteTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await remoteTab.getAttribute('aria-description'), '고정한 탭');
+  assert.equal(await remoteTab.getAttribute('aria-description'), '고정한 탭 · 연결 전');
   const login = page.getByRole('dialog', { name: 'Redis 연결', exact: true });
   assert.equal(await login.count(), 0);
   await remoteTab.click();

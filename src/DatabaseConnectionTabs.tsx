@@ -5,8 +5,13 @@ import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 
 export type DatabaseTabRef = DatabaseConnectionRef & { pinned: boolean };
-export type DatabaseConnectionTab = DatabaseTabRef & { name: string };
+export type DatabaseConnectionStatus = "connecting" | "connected" | "error";
+export type ReportDatabaseConnection = (status: DatabaseConnectionStatus | null) => void;
+export type DatabaseConnectionTab = DatabaseTabRef & { name: string; status?: DatabaseConnectionStatus };
 const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
+const statusLabels: Record<DatabaseConnectionStatus, string> = {
+  connecting: "연결 중", connected: "연결됨", error: "연결 오류",
+};
 const tabId = (id: string) => `database-connection-tab-${id}`;
 const tabLabel = (item: DatabaseConnectionTab) => `${engineLabels[item.engine]} ${item.name}`;
 export const databasePanelId = (id: string) => `database-connection-panel-${id}`;
@@ -80,11 +85,13 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
         {tabs.map((item, index) => {
           const active = item.id === activeId;
           const label = tabLabel(item);
+          const status = item.engine === "sqlite" ? "" : item.status ? statusLabels[item.status] : "연결 전";
+          const description = [item.pinned && "고정한 탭", status].filter(Boolean).join(" · ");
           return <div role="presentation" className="database-connection-tab" data-active={active}
             data-drop-target={dropTarget === item.id || undefined} key={item.id}>
             <button type="button" role="tab" id={tabId(item.id)} aria-label={label} aria-selected={active}
               aria-controls={databasePanelId(item.id)} tabIndex={active || (!activeId && index === 0) ? 0 : -1}
-              aria-description={item.pinned ? "고정한 탭" : undefined}
+              aria-description={description || undefined}
               onContextMenu={event => { event.preventDefault(); setManagement({ id: item.id }); }}
               onKeyDown={event => moveFocus(event, index)} onClick={() => onOpen(item)}
               draggable onDragStart={event => {
@@ -104,7 +111,7 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
                 clearDrag();
               }}>
               <strong>{item.pinned && <Pin size={11} aria-hidden />}<span>{item.name}</span></strong>
-              <small>{engineLabels[item.engine]}</small>
+              <small>{engineLabels[item.engine]}{status && <> · <span data-connection-status={item.status ?? "idle"}>{status}</span></>}</small>
             </button>
             <button type="button" className="icon-button" tabIndex={active ? 0 : -1}
               aria-label={`${label} 연결 탭 닫기`} onClick={() => onClose([item])}>

@@ -12,7 +12,7 @@ const named = name => ({ name, exact: true });
 const bulk = text => `$${Buffer.byteLength(text)}\r\n${text}\r\n`;
 
 // Only the commands issued by a read-only fixture connection are implemented here.
-async function redisFixture(key) {
+async function redisFixture(key, firstInfoGate) {
   const sockets = new Set();
   const unexpected = [];
   let accepted = 0;
@@ -42,7 +42,14 @@ async function redisFixture(key) {
         }
         buffer = buffer.slice(offset);
         switch (args[0]) {
-          case 'INFO': socket.write(bulk(args[1] === 'cluster' ? 'cluster_enabled:0\r\n' : 'redis_version:7.2.0\r\n')); break;
+          case 'INFO': {
+            const reply = bulk(args[1] === 'cluster' ? 'cluster_enabled:0\r\n' : 'redis_version:7.2.0\r\n');
+            if (firstInfoGate) {
+              void firstInfoGate.then(() => { if (!socket.destroyed) socket.write(reply); });
+              firstInfoGate = null;
+            } else socket.write(reply);
+            break;
+          }
           case 'COMMAND': socket.write('*2\r\n$-1\r\n$-1\r\n'); break;
           case 'SCAN': socket.write(`*2\r\n${bulk('0')}*1\r\n${bulk(key)}`); break;
           case 'DBSIZE': socket.write(':1\r\n'); break;
@@ -63,7 +70,7 @@ async function redisFixture(key) {
   };
 }
 
-async function verify(page, dev, prod) {
+async function verify(page, dev, prod, releaseDevLogin) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   const invoke = (command, args) => page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
@@ -101,6 +108,7 @@ async function verify(page, dev, prod) {
   const button = name => explorer.getByRole('button', named(name));
   const tabs = page.getByRole('tablist', named('데이터베이스 연결 탭'));
   const tab = name => tabs.getByRole('tab', named(name));
+  const tabStatus = (name, status) => page.locator(`[role="tab"][aria-label="${name}"] [data-connection-status="${status}"]`);
   const tabLabels = () => tabs.getByRole('tab').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
   const manage = page.getByRole('button', named('DB 탭 관리'));
   const manager = page.getByRole('dialog', named('DB 탭 관리'));
@@ -113,13 +121,18 @@ async function verify(page, dev, prod) {
   await sqliteEditor.fill('SELECT value FROM group_fixture');
   await button('Redis 검증 개발 열기').click();
   await tab('Redis 검증 개발').waitFor();
+  await tabStatus('Redis 검증 개발', 'idle').waitFor();
   assert.equal(await redis.count(), 0);
   assert.equal(dev.admitted(), 0);
   await page.getByRole('button', named('Redis 연결')).click();
   await redis.getByRole('button', named('연결')).click();
+  await tabStatus('Redis 검증 개발', 'connecting').waitFor();
+  releaseDevLogin();
   await page.getByRole('button', named('fixture-development')).waitFor();
   await button('Redis 검증 운영 열기').click();
   await tab('Redis 검증 운영').waitFor();
+  await tabStatus('Redis 검증 운영', 'idle').waitFor();
+  await tabStatus('Redis 검증 개발', 'connected').waitFor();
   assert.equal(await redis.count(), 0);
   assert.equal(prod.admitted(), 0);
   await tab('SQLite 검증 파일').click();
@@ -197,7 +210,7 @@ async function verify(page, dev, prod) {
   await managerButton('탭 고정').click();
   assert.equal(await managerButton('오른쪽으로 이동').isDisabled(), true);
   await managerButton('닫기').click();
-  assert.equal(await tab('Redis 검증 운영').getAttribute('aria-description'), '고정한 탭');
+  assert.equal(await tab('Redis 검증 운영').getAttribute('aria-description'), '고정한 탭 · 연결됨');
   assert.deepEqual(await tabLabels(), ['Redis 검증 운영', 'SQLite 검증 파일', 'Redis 검증 개발']);
   assert.equal(await tab('Redis 검증 개발').getAttribute('aria-selected'), 'true');
   await tab('Redis 검증 개발').press('Alt+ArrowLeft');
@@ -243,7 +256,7 @@ async function verify(page, dev, prod) {
   const renamedTab = tab('Redis 이름 변경 운영');
   await renamedTab.waitFor();
   assert.equal(await renamedTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await renamedTab.getAttribute('aria-description'), '고정한 탭');
+  assert.equal(await renamedTab.getAttribute('aria-description'), '고정한 탭 · 연결 전');
   if (!previousSocket.closed) await once(previousSocket, 'close', { signal: AbortSignal.timeout(8000) });
   assert.equal(await redis.count(), 0);
   assert.equal(prod.admitted(), 1);
@@ -254,6 +267,14 @@ async function verify(page, dev, prod) {
   await connect.click();
   await page.getByRole('button', named('fixture-production')).waitFor();
   assert.equal(prod.admitted(), 2);
+  [...prod.sockets][0].destroy();
+  await page.getByRole('region', named('Redis 키 탐색')).getByRole('button', named('검색')).click();
+  await tabStatus('Redis 이름 변경 운영', 'error').waitFor();
+  await page.getByRole('button', named('Redis 연결')).click();
+  await redis.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await connect.click();
+  await tabStatus('Redis 이름 변경 운영', 'connected').waitFor();
+  assert.equal(prod.admitted(), 3);
   const prodSocket = [...prod.sockets][0];
   await projects.selectOption(other.id);
   await tabs.waitFor({ state: 'detached' });
@@ -297,15 +318,17 @@ async function verify(page, dev, prod) {
 }
 
 async function main() {
-  const dev = await redisFixture('fixture-development');
+  const devLogin = Promise.withResolvers();
+  const dev = await redisFixture('fixture-development', devLogin.promise);
   const prod = await redisFixture('fixture-production');
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   try {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
-    await verify(page, dev, prod);
-    console.log('Windows individual and grouped database tabs passed, including session isolation, pinned tab rename and explicit reconnect, scoped history, and reopened SQL drafts.');
+    await verify(page, dev, prod, devLogin.resolve);
+    console.log('Windows database tabs passed, including individual and grouped opens, connection status, recovery, isolation, and reopened SQL drafts.');
   } finally {
+    devLogin.resolve();
     await browser.close();
     await Promise.all([dev.close(), prod.close()]);
   }

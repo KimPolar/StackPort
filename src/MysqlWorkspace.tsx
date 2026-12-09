@@ -5,6 +5,7 @@ import { BackupPlanDialog } from "./BackupPlanDialog";
 import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource } from "./catalogPalette";
 import { Dialog } from "./Dialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
+import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { DatabasePreviewGrid, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -46,10 +47,11 @@ type Sample = {
   edit?: { rows: (MysqlRowStamp | null)[]; keys: string[]; columns: string[] };
 };
 
-export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource,
+export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource, onStatusChange,
   favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
   initialLogin?: boolean;
+  onStatusChange: ReportDatabaseConnection;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
   favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
@@ -136,8 +138,9 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const loseConnection = useCallback((id: string, message: string) => {
     if (active.current !== id) return;
     active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setError(message);
+    onStatusChange("error");
     void invoke("close_mysql", { id }).catch(() => {});
-  }, []);
+  }, [onStatusChange]);
 
   useEffect(() => {
     if (!session?.tunnel) return;
@@ -206,6 +209,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     event.preventDefault();
     if (connecting.current || routeUnavailable || credentials.clearing) return;
     connecting.current = true; setBusy(true); setError("");
+    onStatusChange("connecting");
     try {
       const next = await invoke<Session>("open_mysql", {
         ...credentials.take(), profileId: profile.id, revision: profile.revision, confirmation, tunnelId: route?.id ?? null, gridEdit,
@@ -214,9 +218,11 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       active.current = next.id; chooseDatabase(next.database); setSchemaSearch(""); setSchemaPage(0);
       preferredRoute.current = next.tunnel;
       setSession(next); setLogin(false); setExportReport(null); setEditReport(null);
+      onStatusChange("connected");
     } catch (cause) {
       if (mounted.current) {
         setError(String(cause));
+        onStatusChange("error");
         if (route) setRouteRevision(value => value + 1);
       }
     }
@@ -228,6 +234,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     if (!id) return;
     active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); chooseDatabase(null); setError("");
     setMode("objects");
+    onStatusChange(null);
     try { await invoke("close_mysql", { id }); }
     catch (cause) { if (mounted.current) setError(String(cause)); }
   }

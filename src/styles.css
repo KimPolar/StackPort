@@ -645,7 +645,10 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .database-connection-tab [role="tab"] strong { display: flex; align-items: center; gap: 5px; font-size: 12px; }
 .database-connection-tab [role="tab"] strong span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .database-connection-tab [role="tab"] strong svg { flex: none; color: var(--text-accent); }
-.database-connection-tab small { color: var(--text-muted); font-size: 10px; }
+.database-connection-tab small { color: var(--text-muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.database-connection-tab [data-connection-status="connecting"] { color: var(--text-accent); }
+.database-connection-tab [data-connection-status="connected"] { color: var(--success-text); }
+.database-connection-tab [data-connection-status="error"] { color: var(--danger-text); }
 .database-connection-tab .icon-button { flex: 0 0 26px; width: 26px; height: 26px; margin-inline-end: 3px; }
 .ssh-group-progress { margin: 0 0 8px; }
 .ssh-connection-actions { flex-wrap: wrap; }

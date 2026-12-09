@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Archive, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
+import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
   type RelationalCatalogObject as ServerObject, type RelationalEngine } from "./catalogPalette";
 import { Dialog } from "./Dialog";
@@ -42,13 +43,14 @@ type Favorites = { favoriteRequest: NetworkObjectFavorite | null; onFavoriteHand
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites };
 
 export function RelationalWorkspace({ profile, editor, initialLogin = false, engine, prefix, database, passwordless = false, passwordLimit = 128, transportNote, tokenLabel, onBackupPlan, onFileBusy,
-  catalogObjectRequest, publishCatalogSource, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: Adapter & Favorites & {
+  catalogObjectRequest, publishCatalogSource, onStatusChange, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: Adapter & Favorites & {
   profile: Profile; editor: SqlEditorState; database: string; passwordless?: boolean; passwordLimit?: number; transportNote?: string; tokenLabel?: string;
   initialLogin?: boolean;
   onBackupPlan?: () => void;
   onFileBusy?: (busy: boolean) => void;
   catalogObjectRequest: CatalogObjectRequest | null;
   publishCatalogSource: PublishCatalogSource;
+  onStatusChange: ReportDatabaseConnection;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [login, setLogin] = useState(false);
@@ -101,6 +103,7 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
     event.preventDefault();
     if (pending.current || credentials.clearing) return;
     pending.current = true; setBusy(true); setError("");
+    onStatusChange("connecting");
     try {
       const input = credentials.take();
       const authentication = usesToken
@@ -112,7 +115,10 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
       });
       if (!mounted.current) { await invoke("close_" + prefix, { id: next.id }); return; }
       active.current = next.id; setSession(next); closeLogin();
-    } catch (cause) { if (mounted.current) setError(String(cause)); }
+      onStatusChange("connected");
+    } catch (cause) {
+      if (mounted.current) { setError(String(cause)); onStatusChange("error"); }
+    }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
 
@@ -120,6 +126,7 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
     const id = active.current;
     if (!id) return;
     active.current = null; setSession(null); setBackupTool(null); setError("");
+    onStatusChange(null);
     void invoke("close_" + prefix, { id }).catch(cause => { if (mounted.current) setError(String(cause)); });
   }
 

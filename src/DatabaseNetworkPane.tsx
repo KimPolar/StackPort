@@ -15,6 +15,7 @@ import type { SqlEditorState } from "./SqlTabs";
 import type { GridEditExitGuard } from "./Dialog";
 import type { FavoriteScope, NetworkObjectFavorite, PostgresFavorite, WorkspaceFavorites } from "./workspaceFavorites";
 import type { QueryActivity } from "./WorkspaceStatus";
+import type { DatabaseConnectionStatus, ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 
 export type NetworkDatabase =
   | { engine: "postgres"; profile: PostgresProfile }
@@ -27,7 +28,7 @@ export type NetworkDatabase =
 
 export function DatabaseNetworkPane({ target, editor, visible, initialLogin, catalogObjectRequest, objectRequest, postgresObjectRequest,
   onObjectHandled, onPostgresObjectHandled, favorites, favoriteScope, displayPath, onOpenTunnels, onSqlServerBackup, onOracleBackup,
-  setBusy, setCatalog, setPostgres, setActivity, setEditGuard }: {
+  setBusy, setStatus, setCatalog, setPostgres, setActivity, setEditGuard }: {
   target: NetworkDatabase; editor: SqlEditorState; visible: boolean; initialLogin: boolean;
   catalogObjectRequest: CatalogObjectRequest | null; objectRequest: NetworkObjectFavorite | null; postgresObjectRequest: PostgresFavorite | null;
   onObjectHandled: (target: NetworkObjectFavorite, opened?: boolean) => void;
@@ -35,23 +36,25 @@ export function DatabaseNetworkPane({ target, editor, visible, initialLogin, cat
   favorites: WorkspaceFavorites; favoriteScope: FavoriteScope; displayPath: (path: string) => string;
   onOpenTunnels: () => void; onSqlServerBackup: (profile: SqlServerProfile) => void; onOracleBackup: (profile: OracleProfile) => void;
   setBusy: (id: string, busy: boolean) => void; setCatalog: (id: string, update: Parameters<PublishCatalogSource>[0]) => void;
+  setStatus: (id: string, status: DatabaseConnectionStatus | null) => void;
   setPostgres: (id: string, connection: PostgresConnection | null) => void;
   setActivity: (id: string, activity: QueryActivity) => void; setEditGuard: (id: string, guard: GridEditExitGuard | null) => void;
 }) {
   const id = target.profile.id;
   const onBusy = useCallback((busy: boolean) => setBusy(id, busy), [id, setBusy]);
+  const onStatusChange = useCallback<ReportDatabaseConnection>(status => setStatus(id, status), [id, setStatus]);
   const publishCatalogSource = useCallback<PublishCatalogSource>(update => setCatalog(id, update), [id, setCatalog]);
   const onConnectionChange = useCallback((connection: PostgresConnection | null) => setPostgres(id, connection), [id, setPostgres]);
   const onQueryActivity = useCallback((activity: QueryActivity) => setActivity(id, activity), [id, setActivity]);
   const onEditExitGuard = useCallback((guard: GridEditExitGuard | null) => setEditGuard(id, guard), [id, setEditGuard]);
-  useEffect(() => () => { onBusy(false); onEditExitGuard(null); }, [onBusy, onEditExitGuard]);
+  useEffect(() => () => { onBusy(false); onEditExitGuard(null); onStatusChange(null); }, [onBusy, onEditExitGuard, onStatusChange]);
   const request = visible && objectRequest?.profile_id === id ? objectRequest : null;
-  const catalog = { catalogObjectRequest: visible ? catalogObjectRequest : null, publishCatalogSource, initialLogin };
+  const catalog = { catalogObjectRequest: visible ? catalogObjectRequest : null, publishCatalogSource, initialLogin, onStatusChange };
   const favoritesProps = { favorites, favoriteScope, onFavoriteHandled: onObjectHandled };
 
   switch (target.engine) {
     case "postgres": return <PostgresWorkspace profile={target.profile} editor={editor} visible={visible} initialLogin={initialLogin}
-      onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity}
+      onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity} onStatusChange={onStatusChange}
       onFileBusy={onBusy} onEditExitGuard={onEditExitGuard} favorites={favorites} favoriteScope={favoriteScope}
       objectRequest={visible && postgresObjectRequest?.profile_id === id ? postgresObjectRequest : null} onObjectHandled={onPostgresObjectHandled} />;
     case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}

@@ -15,6 +15,7 @@ import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDi
 import type { PostgresDiagramTable } from "./PostgresSchemaDiagramDialog";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
+import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { PostgresValueDialog, type PostgresValueFormat, type PostgresValueRow, type PostgresValueTarget } from "./PostgresValueDialog";
 import { gridGeometry, postgresPinLimit, postgresProjection, useGridLayout } from "./GridColumnLayout";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
@@ -77,13 +78,14 @@ function filterBindings(query: TableQueryClauses, types: number[]): PostgresBind
   return { types, values: values.map(value => ({ kind: "text", value })) };
 }
 
-export function PostgresWorkspace({ profile, editor, visible, initialLogin = false, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onQueryActivity,
+export function PostgresWorkspace({ profile, editor, visible, initialLogin = false, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onQueryActivity, onStatusChange,
   objectRequest, onObjectHandled, favorites, favoriteScope }: {
   profile: PostgresProfile; editor: SqlEditorState; onFileBusy: (busy: boolean) => void;
   visible: boolean; initialLogin?: boolean;
   onEditExitGuard: (guard: GridEditExitGuard | null) => void;
   onOpenTunnels: () => void;
   onConnectionChange: (connection: PostgresConnection | null) => void;
+  onStatusChange: ReportDatabaseConnection;
   onQueryActivity: (activity: QueryActivity) => void;
   objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite, opened?: boolean) => void;
   favorites: WorkspaceFavorites; favoriteScope: FavoriteScope;
@@ -105,13 +107,20 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
   const [sqlFileFor, setSqlFileFor] = useState<string | null>(null);
   const [restoreReport, setRestoreReport] = useState<PostgresRestoreReport | null>(null);
   const active = useRef<string | null>(null);
+  const mounted = useRef(false);
   const connectButton = useRef<HTMLButtonElement>(null);
   const { name, host, port, database, environment } = profile.settings;
   const online = session !== null && !loss;
   const activeId = online ? session.id : null;
   useInitialDatabaseLogin(initialLogin, online, () => setDialog(true));
 
-  useEffect(() => () => { if (active.current) void invoke("close_postgres", { id: active.current }).catch(() => {}); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (active.current) void invoke("close_postgres", { id: active.current }).catch(() => {});
+    };
+  }, []);
   useEffect(() => {
     onConnectionChange(activeId ? { id: activeId, profileId: profile.id, revision: profile.revision } : null);
     return () => onConnectionChange(null);
@@ -134,12 +143,13 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
         : reason === "tunneled_connection_closed" ? `SSH 터널 ‘${tunnel}’을 통한 PostgreSQL 연결이 끊겼습니다.`
         : "PostgreSQL 연결이 닫혔습니다.";
       setLoss(message);
+      onStatusChange("error");
       void invoke("close_postgres", { id }).catch(() => {});
     }, reason => {
       if (live && active.current === id) setError(String(reason));
     });
     return () => { live = false; };
-  }, [session, loss]);
+  }, [session, loss, onStatusChange]);
 
   async function disconnect() {
     if (!active.current || closing) return;
@@ -148,7 +158,7 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
     setClosing(true); setError("");
     try {
       await invoke("close_postgres", { id });
-      setSession(null);
+      if (mounted.current) { setSession(null); onStatusChange(null); }
     } catch (reason) {
       active.current = id;
       setError(String(reason));
@@ -226,6 +236,7 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
               void invoke("close_postgres", { id: session.id }).catch(() => {});
             }
             setLoss("PostgreSQL 커밋 결과를 확인할 수 없습니다. 다시 연결해 현재 행을 확인하세요.");
+            onStatusChange("error");
           }}
           onOpenSql={source => {
             editor.add(source + ";");
@@ -252,19 +263,21 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
       onClose={() => setRestoreFor(null)} onRestored={report => { setRestoreFor(null); setRestoreReport(report); }} />}
     {sqlFileFor && <SqlFileExecutionDialog target={{ engine: "postgres", id: sqlFileFor, profile, server: endpoint(host, port) }} onBusy={onFileBusy}
       unavailable={activeId === sqlFileFor ? "" : loss || "PostgreSQL에 다시 연결한 뒤 SQL 파일을 실행하세요."} onClose={() => setSqlFileFor(null)} />}
-    {dialog && <ConnectDialog profile={profile} preferredRoute={preferredRoute} onOpenTunnels={onOpenTunnels} onClose={() => {
+    {dialog && <ConnectDialog profile={profile} preferredRoute={preferredRoute} onOpenTunnels={onOpenTunnels} onStatusChange={onStatusChange} onClose={() => {
       setDialog(false);
       if (objectRequest) onObjectHandled(objectRequest);
     }} onOpened={connected => {
       active.current = connected.id; setSession(connected); setDialog(false); setError(""); setLoss("");
+      onStatusChange("connected");
       setPreferredRoute(connected.tunnel_id && connected.tunnel ? { id: connected.tunnel_id, name: connected.tunnel } : null);
     }} />}
   </section>;
 }
 
-function ConnectDialog({ profile, preferredRoute, onClose, onOpened, onOpenTunnels }: {
+function ConnectDialog({ profile, preferredRoute, onClose, onOpened, onOpenTunnels, onStatusChange }: {
   profile: PostgresProfile; preferredRoute: RouteChoice | null; onClose: () => void;
   onOpened: (session: Session) => void; onOpenTunnels: () => void;
+  onStatusChange: ReportDatabaseConnection;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -287,6 +300,7 @@ function ConnectDialog({ profile, preferredRoute, onClose, onOpened, onOpenTunne
     event.preventDefault();
     if (pending.current || unavailable || credentials.clearing) return;
     pending.current = true; setBusy(true); setError("");
+    onStatusChange("connecting");
     try {
       const session = await invoke<Session>("open_postgres", { profile, ...credentials.take(), confirmation, tunnelId: route?.id ?? null, gridEdit });
       if (live.current) onOpened(session);
@@ -294,6 +308,7 @@ function ConnectDialog({ profile, preferredRoute, onClose, onOpened, onOpenTunne
     } catch (reason) {
       if (live.current) {
         setError(String(reason));
+        onStatusChange("error");
         if (route) setRouteRevision(value => value + 1);
       }
     }

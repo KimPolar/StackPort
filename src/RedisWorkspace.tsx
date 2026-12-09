@@ -14,6 +14,7 @@ import { RedisBackupFileDialog } from "./RedisBackupFileDialog";
 import { RedisRdbDownloadDialog } from "./RedisRdbDownloadDialog";
 import { RedisPubSubDialog } from "./RedisPubSubDialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
+import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { RedisConsoleDialog, type RedisConsoleEntry } from "./RedisConsoleDialog";
 import { useNativeRead } from "./usePostgresRead";
 import "./redisWorkspace.css";
@@ -36,10 +37,11 @@ function hasJsonFilter(support: JsonSupport | undefined) {
   return support === "read_write" || support === "read_only";
 }
 
-export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource, initialLogin = false }: {
+export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequest, publishCatalogSource, onStatusChange, initialLogin = false }: {
   profile: RedisProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
   initialLogin?: boolean;
+  onStatusChange: ReportDatabaseConnection;
 }) {
   const settings = profile.settings;
   const [session, setSession] = useState<Session | null>(null);
@@ -102,10 +104,11 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
     if (id) {
       active.current = null; setSession(null); setEditor(null); setEditReport(null); setMonitorOpen(false); setPubsubOpen(false);
       setConsoleOpen(false); setPersistenceOpen(false); setConsoleHistory([]); setError(message);
+      onStatusChange("error");
       void invoke("close_redis", { id }).catch(() => {});
     }
     return true;
-  }, []);
+  }, [onStatusChange]);
   useEffect(() => {
     handleFailure(page.error);
     handleFailure(detail.error);
@@ -126,6 +129,7 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
     event.preventDefault();
     if (connecting.current || credentials.clearing) return;
     connecting.current = true; setPending(true); setError("");
+    onStatusChange("connecting");
     try {
       const opened = await invoke<Session>("open_redis", { profileId: profile.id, revision: profile.revision,
         ...credentials.take(), confirmation, allowEdits, allowPublish, allowPersistence });
@@ -136,7 +140,10 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
         setFilter(current => current.kind === "json" ? { ...current, kind: null } : current);
       }
       setSession(opened); setConnectOpen(false); resetKeys();
-    } catch (reason) { if (mounted.current) setError(String(reason)); }
+      onStatusChange("connected");
+    } catch (reason) {
+      if (mounted.current) { setError(String(reason)); onStatusChange("error"); }
+    }
     finally { connecting.current = false; if (mounted.current) setPending(false); }
   }
 
@@ -146,6 +153,7 @@ export function RedisWorkspace({ profile, onBusy, displayPath, catalogObjectRequ
     active.current = null;
     setSession(null); setSelected(null); setEditor(null); setEditReport(null); setMonitorOpen(false); setPubsubOpen(false);
     setConsoleOpen(false); setPersistenceOpen(false); setConsoleHistory([]); setError("");
+    onStatusChange(null);
     try { await invoke("close_redis", { id }); }
     catch (reason) { if (mounted.current) setError(String(reason)); }
   }

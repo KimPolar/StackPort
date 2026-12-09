@@ -16,7 +16,7 @@ import type { ConnectionName } from "./ConnectionRenameDialog";
 import type { ConnectionProfileTarget } from "./connectionTarget";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { DatabaseProfileTest } from "./DatabaseProfileTest";
-import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
+import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionStatus, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane";
 import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
@@ -210,6 +210,7 @@ function App() {
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
   const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
   const [catalogSources, setCatalogSources] = useState<Record<string, CatalogSource>>({});
+  const [databaseConnectionStatuses, setDatabaseConnectionStatuses] = useState<Record<string, DatabaseConnectionStatus>>({});
   const [catalogObjectRequest, setCatalogObjectRequest] = useState<CatalogObjectRequest | null>(null);
   const [postgresActivities, setPostgresActivities] = useState<Record<string, Exclude<QueryActivity, null>>>({});
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -445,6 +446,9 @@ function App() {
   const setNetworkBusy = useCallback((id: string, busy: boolean) => {
     if (busy) networkBusy.current.add(id);
     else networkBusy.current.delete(id);
+  }, []);
+  const setNetworkStatus = useCallback((id: string, status: DatabaseConnectionStatus | null) => {
+    setDatabaseConnectionStatuses(current => updateNetworkSlot(current, id, status));
   }, []);
   const setNetworkEditGuard = useCallback((id: string, guard: GridEditExitGuard | null) => {
     if (guard) networkEditGuards.current.set(id, guard);
@@ -1491,7 +1495,7 @@ function App() {
   function databaseTab(target: DatabaseConnectionRef, pinned = false): DatabaseConnectionTab | undefined {
     const name = target.engine === "sqlite" ? profiles.find(item => item.id === target.id && item.project_id === projectId)?.name
       : lookupNetworkDatabase(target)?.profile.settings.name;
-    return name === undefined ? undefined : { ...target, name, pinned };
+    return name === undefined ? undefined : { ...target, name, pinned, status: databaseConnectionStatuses[target.id] };
   }
 
   function clearDatabaseLoginRequests(ids: Set<string>) {
@@ -2219,7 +2223,7 @@ function App() {
           displayPath={displayPath} onOpenTunnels={openTunnels} onSqlServerBackup={setSqlServerBackupPlan} onOracleBackup={setOracleBackupPlan}
           catalogObjectRequest={catalogObjectRequest} objectRequest={networkObjectRequest} postgresObjectRequest={postgresObjectRequest}
           onObjectHandled={finishNetworkObject} onPostgresObjectHandled={finishPostgresObject} favorites={favorites} favoriteScope={favoriteScope}
-          setBusy={setNetworkBusy} setCatalog={setNetworkCatalog} setPostgres={setNetworkPostgres} setActivity={setNetworkActivity} setEditGuard={setNetworkEditGuard} />
+          setBusy={setNetworkBusy} setStatus={setNetworkStatus} setCatalog={setNetworkCatalog} setPostgres={setNetworkPostgres} setActivity={setNetworkActivity} setEditGuard={setNetworkEditGuard} />
       </div>;
     })}
     {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>

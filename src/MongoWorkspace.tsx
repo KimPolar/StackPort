@@ -5,6 +5,7 @@ import { Dialog } from "./Dialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
+import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { mongoCollectionLabel, useCatalogSource, type CatalogObjectRequest, type CatalogSource,
   type MongoCatalogCollection as Collection, type PublishCatalogSource } from "./catalogPalette";
 import { MongoSchemaAnalysis } from "./MongoSchemaAnalysis";
@@ -31,10 +32,11 @@ type Index = { name: string; keys: string; unique: boolean; ttl_seconds: number 
 const defaultQuery: MongoDocumentQuery = { filter: "", projection: "", sort_field: "_id", descending: false, page: 0 };
 const displayNumber = new Intl.NumberFormat("ko-KR");
 
-export function MongoWorkspace({ profile, onBusy, initialLogin = false, displayPath, catalogObjectRequest, publishCatalogSource,
+export function MongoWorkspace({ profile, onBusy, initialLogin = false, displayPath, catalogObjectRequest, publishCatalogSource, onStatusChange,
   favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   profile: MongoProfile; onBusy: (busy: boolean) => void; displayPath: (value: string) => string;
   initialLogin?: boolean;
+  onStatusChange: ReportDatabaseConnection;
   catalogObjectRequest: CatalogObjectRequest | null; publishCatalogSource: PublishCatalogSource;
   favoriteRequest: NetworkObjectFavorite | null; onFavoriteHandled: (target: NetworkObjectFavorite) => void;
   favoriteScope: FavoriteScope; favorites: WorkspaceFavorites;
@@ -80,13 +82,17 @@ export function MongoWorkspace({ profile, onBusy, initialLogin = false, displayP
     event.preventDefault();
     if (pending.current || credentials.clearing) return;
     pending.current = true; setBusy(true); setError("");
+    onStatusChange("connecting");
     try {
       const next = await invoke<Session>("open_mongo", {
         profileId: profile.id, revision: profile.revision, ...credentials.take(), confirmation, allowEdits, allowIndexes, allowNamespaces,
       });
       if (!mounted.current) { await invoke("close_mongo", { id: next.id }); return; }
       active.current = next.id; setSession(next); setLogin(false);
-    } catch (cause) { if (mounted.current) setError(String(cause)); }
+      onStatusChange("connected");
+    } catch (cause) {
+      if (mounted.current) { setError(String(cause)); onStatusChange("error"); }
+    }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
 
@@ -94,6 +100,7 @@ export function MongoWorkspace({ profile, onBusy, initialLogin = false, displayP
     const id = active.current;
     if (!id) return;
     active.current = null; setSession(null); setError("");
+    onStatusChange(null);
     void invoke("close_mongo", { id }).catch(cause => { if (mounted.current) setError(String(cause)); });
   }
 
