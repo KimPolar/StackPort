@@ -55,6 +55,17 @@ function describeColumn(column: ModelColumn, key: number | undefined) {
     key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`].filter(Boolean).join(" · ");
 }
 
+function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: boolean) {
+  const previous = before.default_sql?.trim();
+  const next = after.default_sql?.trim();
+  if (previous === next) return true;
+  if (!postgresLive || before.data_type !== "text" || after.data_type !== "text" || !previous || !next) return false;
+  // PostgreSQL's catalog renders a plain text literal with an explicit cast.
+  const plainText = /^('(?:''|[^'\\])*')(?:\s*::\s*text)?$/i;
+  const literal = plainText.exec(previous)?.[1];
+  return literal !== undefined && literal === plainText.exec(next)?.[1];
+}
+
 function relationIndex(document: ModelDocument, physicalOnly: boolean, identity: (entity: ModelEntity) => string, nameKey: (name: string) => string, sameModel: boolean) {
   const entities = new Map(document.entities.map(entity => [entity.id, { entity, columns: new Map(entity.columns.map(column => [column.id, column.name])) }]));
   const bySource = new Map<string, { id: string; key: string; label: string; description: string }[]>();
@@ -132,8 +143,8 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       if (!column) continue;
       const beforePk = previous && beforePrimary.get(previous.id);
       const afterPk = next && afterPrimary.get(next.id);
-      if (previous && next && previous.name === next.name && previous.data_type === next.data_type && previous.required === next.required
-        && previous.default_sql?.trim() === next.default_sql?.trim()) continue;
+      const defaultsMatch = previous && next && sameDefault(previous, next, engine === "postgres" && !!live);
+      if (previous && next && previous.name === next.name && previous.data_type === next.data_type && previous.required === next.required && defaultsMatch) continue;
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
         before: previous ? describeColumn(previous, beforePk) : null, after: next ? describeColumn(next, afterPk) : null };
       if (before && after && (previous || !live) && !(previous && omittedDefaults?.has(previous.name))) {
@@ -146,7 +157,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
           member.change = { operation: "add_column", entity: after.id, column: next.id };
         } else if (engine === "postgres" && previous?.name === next.name && previous.data_type === next.data_type
           && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
-          && previous.default_sql?.trim() !== next.default_sql?.trim()) {
+          && !defaultsMatch) {
           member.change = { operation: "change_default", entity: after.id, column: next.id };
         }
       }

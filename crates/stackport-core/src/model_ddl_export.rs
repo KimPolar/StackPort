@@ -41,6 +41,12 @@ pub(crate) struct ModelDdlStep {
     pub(crate) table: String,
     pub(crate) column: String,
     pub(crate) sql: String,
+    pub(crate) operation: ModelDdlOperation,
+}
+
+pub(crate) enum ModelDdlOperation {
+    AddColumn,
+    ChangeDefault { present: bool },
 }
 
 struct Table<'a> {
@@ -297,7 +303,7 @@ pub(crate) fn model_ddl_steps(
         let column = columns
             .get(&column_id)
             .ok_or("변경할 열을 찾을 수 없습니다.")?;
-        let sql = if add {
+        let (sql, operation) = if add {
             if column.required
                 || column.primary_key
                 || column.default_sql.is_some()
@@ -306,7 +312,10 @@ pub(crate) fn model_ddl_steps(
                 return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
             }
             let definition = column_sql(column, name, engine, dialect, true)?;
-            format!("ALTER TABLE {name} ADD COLUMN {definition};")
+            (
+                format!("ALTER TABLE {name} ADD COLUMN {definition};"),
+                ModelDdlOperation::AddColumn,
+            )
         } else {
             if engine != ModelEngine::Postgres {
                 return Err("기본값 변경 SQL은 PostgreSQL에서 사용할 수 있습니다.".into());
@@ -317,14 +326,19 @@ pub(crate) fn model_ddl_steps(
                     quoted(&column.name)
                 ));
             }
-            let update = if let Some(value) = &column.default_sql {
-                format!("SET DEFAULT {}", default_sql(dialect, column, name, value)?)
+            let (update, present) = if let Some(value) = &column.default_sql {
+                let expression = default_sql(dialect, column, name, value)?;
+                let present = !expression.eq_ignore_ascii_case("(NULL)");
+                (format!("SET DEFAULT {expression}"), present)
             } else {
-                "DROP DEFAULT".into()
+                ("DROP DEFAULT".into(), false)
             };
-            format!(
-                "ALTER TABLE {name} ALTER COLUMN {} {update};",
-                quoted(&column.name)
+            (
+                format!(
+                    "ALTER TABLE {name} ALTER COLUMN {} {update};",
+                    quoted(&column.name)
+                ),
+                ModelDdlOperation::ChangeDefault { present },
             )
         };
         statements.push(ModelDdlStep {
@@ -332,6 +346,7 @@ pub(crate) fn model_ddl_steps(
             table: entity.name.clone(),
             column: column.name.clone(),
             sql,
+            operation,
         });
     }
     Ok(statements)

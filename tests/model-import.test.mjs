@@ -96,6 +96,22 @@ test("scopes the PostgreSQL comparison and disables DDL for restricted columns a
   assert.deepEqual(result.differences[0].members.map(member => [member.name, member.change]), [["generated", undefined], ["notes", undefined]]);
 });
 
+test("ignores PostgreSQL's implicit text cast when comparing a live default", () => {
+  const tables = [{
+    name: "7", source: { schema: "report", name: "item" }, foreign_keys: [],
+    columns: [{ ...column("status", 0, false, "'ready''s'::text"), declared_type: "text" }],
+  }];
+  const preview = prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["7"]));
+  const baseline = toImportedModel(preview, "Fixture", "postgres");
+  const draft = structuredClone(baseline);
+  const [field] = draft.entities[0].columns;
+  const options = { sameModel: false, live: { blockedAdds: new Set() } };
+  field.default_sql = "'ready''s'";
+  assert.equal(compareSchemaModels(baseline, draft, options).differences.length, 0);
+  field.default_sql = "'ready''s'::varchar(1)";
+  assert.equal(compareSchemaModels(baseline, draft, options).differences[0].members[0].change.operation, "change_default");
+});
+
 test("imports an implicit composite SQLite reference in declared key order", () => {
   const parent = { name: "Parent", columns: [column("version", 2, true), column("code", 1, true, "'New'")], foreign_keys: [] };
   const child = { name: "Child", columns: [column("code"), column("p_version", 0, true)], foreign_keys: [

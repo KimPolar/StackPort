@@ -20,8 +20,10 @@ export function Dialog({ title, children, onClose, busy, interceptEscape = false
     ref.current?.showModal();
     initialFocus?.current?.focus();
   }, [initialFocus]);
-  return <dialog ref={ref} className={`dialog ${className}`} role={role} aria-labelledby={titleId} aria-describedby={describedBy} onClose={onClose}
+  return <dialog ref={ref} className={`dialog ${className}`} role={role} aria-labelledby={titleId} aria-describedby={describedBy}
+    onClose={event => { if (event.target === event.currentTarget) onClose(); }}
     onCancel={event => {
+      if (event.target !== event.currentTarget) return;
       if (busy || interceptEscape) event.preventDefault();
       if (!busy && interceptEscape) onClose();
     }}>

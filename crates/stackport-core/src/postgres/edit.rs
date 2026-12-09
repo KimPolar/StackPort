@@ -777,7 +777,7 @@ pub(super) async fn apply(
     }
 }
 
-async fn commit(tx: Transaction<'_>) -> Result<bool> {
+pub(super) async fn commit(tx: Transaction<'_>) -> Result<bool> {
     match timeout(DEADLINE, tx.commit()).await {
         Ok(Ok(())) => Ok(true),
         Ok(Err(error))

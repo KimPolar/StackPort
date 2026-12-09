@@ -10,6 +10,7 @@ use super::{
     },
     export::EXPORT_TIMEOUT,
     grid_layout::PostgresGridLayout,
+    model_sync::{self, PostgresModelSyncPreview, PostgresModelSyncReport},
     monitor::{self, PostgresActivityInput, PostgresActivitySnapshot},
     parameters::Value,
     restore::{self, PostgresRestorePreview, PostgresRestoreReport},
@@ -26,7 +27,7 @@ use crate::{
     insert_audit, quote_identifier,
     ssh_tunnel::DatabaseTunnel,
     table_query::bounded_filter_text,
-    AuditRecord, LocalTunnelEndpoint, Result, SshTunnelManager, Store, TableQueryClauses,
+    AuditRecord, LocalTunnelEndpoint, ModelDdlChange, ModelDefinition, Result, SshTunnelManager, Store, TableQueryClauses,
 };
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
@@ -206,6 +207,7 @@ struct Session {
     script_notices: sql::script::Notices,
     archive_job: Mutex<Option<(Uuid, Arc<AtomicBool>)>>,
     restore_plan: Mutex<Option<restore::Plan>>,
+    model_sync: Mutex<model_sync::State>,
     grid_edit: bool,
     edit: AsyncMutex<Option<edit::Plan>>,
     grid_update: AsyncMutex<Option<grid_update::Plan>>,
@@ -546,6 +548,7 @@ impl PostgresManager {
             script_notices,
             archive_job: Mutex::default(),
             restore_plan: Mutex::default(),
+            model_sync: Mutex::default(),
             grid_edit,
             edit: AsyncMutex::default(),
             grid_update: AsyncMutex::default(),
@@ -1144,8 +1147,21 @@ impl PostgresManager {
         if session.monitor_of.is_some() || session.profile.project_id != project_id {
             return Err("같은 프로젝트에서 연결된 PostgreSQL 데이터베이스를 선택하세요.".into());
         }
+        self.validate_model_profile(&session.profile).await?;
+        timeout(QUERY_TIMEOUT, async {
+            let mut client = session.client.lock().await;
+            let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
+                .start().await.map_err(pg_error)?;
+            let mut baseline = diagram::load_model_baseline(&tx, schema).await?;
+            tx.commit().await.map_err(pg_error)?;
+            session.model_sync.lock().map_err(|_| "PostgreSQL 모델 비교 기준을 보관할 수 없습니다.")?.record_baseline(&mut baseline);
+            Ok(baseline)
+        }).await.map_err(|_| "PostgreSQL 비교 기준을 읽는 시간이 초과되었습니다.")?
+    }
+
+    async fn validate_model_profile(&self, profile: &PostgresProfile) -> Result<()> {
         let store = self.store.clone();
-        let profile = session.profile.clone();
+        let profile = profile.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             if crate::workspace_resume::active_project_name(&store.connect()?, &profile.project_id)?.is_none()
                 || store.postgres_profile(&profile.id)? != profile
@@ -1153,15 +1169,68 @@ impl PostgresManager {
                 return Err("현재 프로젝트의 PostgreSQL 연결을 다시 여세요.".into());
             }
             Ok(())
-        }).await.map_err(|_| "PostgreSQL 연결 설정을 확인할 수 없습니다.")??;
+        }).await.map_err(|_| "PostgreSQL 연결 설정을 확인할 수 없습니다.")?
+    }
+
+    pub async fn preview_model_sync(
+        &self, id: &str, baseline: &str, document: &ModelDefinition, changes: &[ModelDdlChange],
+    ) -> Result<PostgresModelSyncPreview> {
+        let session = self.session(id)?;
+        self.validate_model_profile(&session.profile).await?;
+        let plan = session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 준비할 수 없습니다.")?
+            .prepare(baseline, document, changes)?;
         timeout(QUERY_TIMEOUT, async {
             let mut client = session.client.lock().await;
             let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
                 .start().await.map_err(pg_error)?;
-            let baseline = diagram::load_model_baseline(&tx, schema).await?;
+            plan.recheck(&tx).await?;
             tx.commit().await.map_err(pg_error)?;
-            Ok(baseline)
-        }).await.map_err(|_| "PostgreSQL 비교 기준을 읽는 시간이 초과되었습니다.")?
+            session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 저장할 수 없습니다.")?
+                .review(baseline, plan, session.profile.settings.environment == "PROD")
+        }).await.map_err(|_| "PostgreSQL 모델 변경을 검토하는 시간이 초과되었습니다.")?
+    }
+
+    pub fn cancel_model_sync(&self, id: &str, token: &str) -> Result<()> {
+        if let Ok(session) = self.session(id) {
+            session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 취소할 수 없습니다.")?.discard(token);
+        }
+        Ok(())
+    }
+
+    pub async fn apply_model_sync(&self, id: &str, token: &str, confirmed: bool, production: &str) -> Result<PostgresModelSyncReport> {
+        let session = self.session(id)?;
+        if !confirmed { return Err("검토한 PostgreSQL 모델 변경을 확인하세요.".into()); }
+        if session.profile.settings.environment == "PROD" && production != "PROD" {
+            return Err("운영 PostgreSQL 변경을 확인하려면 PROD를 입력하세요.".into());
+        }
+        self.validate_model_profile(&session.profile).await?;
+        let plan = session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 열 수 없습니다.")?.take_review(token)?;
+        self.audit_model_sync(&session.profile, token, "started", None).await?;
+        let result = match timeout(QUERY_TIMEOUT, session.client.lock()).await {
+            Ok(mut client) => plan.apply(&mut client).await,
+            Err(_) => Err("PostgreSQL 연결을 기다리는 시간이 초과되었습니다.".into()),
+        };
+        match result {
+            Ok(Some(mut report)) => {
+                report.audit_warning = self.audit_model_sync(&session.profile, token, "succeeded", Some(report.columns as i64)).await.is_err();
+                Ok(report)
+            }
+            Ok(None) => Err("PostgreSQL 커밋 결과를 확인할 수 없습니다. 다시 비교한 뒤 적용 여부를 확인하세요.".into()),
+            Err(error) => {
+                let _ = self.audit_model_sync(&session.profile, token, "failed", None).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn audit_model_sync(&self, profile: &PostgresProfile, token: &str, outcome: &'static str, affected_count: Option<i64>) -> Result<()> {
+        let store = self.store.clone();
+        let profile = profile.clone();
+        let correlation = token.to_owned();
+        tokio::task::spawn_blocking(move || insert_audit(&store.connect()?, AuditRecord {
+            correlation_id: &correlation, operation: "postgres.model.sync", project_id: Some(&profile.project_id),
+            profile_id: Some(&profile.id), environment: Some(&profile.settings.environment), object_name: None, outcome, affected_count,
+        })).await.map_err(|_| "PostgreSQL 모델 변경 작업 기록을 확인할 수 없습니다.")?
     }
 
     pub async fn create_backup(

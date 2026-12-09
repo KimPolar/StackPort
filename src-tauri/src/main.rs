@@ -2749,6 +2749,25 @@ async fn postgres_model_baseline(
 }
 
 #[tauri::command]
+async fn preview_postgres_model_sync(postgres: State<'_, PostgresManager>, id: String, baseline: String,
+    document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>,
+) -> Result<stackport_core::PostgresModelSyncPreview, String> {
+    postgres.preview_model_sync(&id, &baseline, &document, &changes).await
+}
+
+#[tauri::command]
+async fn apply_postgres_model_sync(postgres: State<'_, PostgresManager>, id: String, token: String, confirmed: bool,
+    production: String,
+) -> Result<stackport_core::PostgresModelSyncReport, String> {
+    postgres.apply_model_sync(&id, &token, confirmed, &production).await
+}
+
+#[tauri::command]
+fn cancel_postgres_model_sync(postgres: State<'_, PostgresManager>, id: String, token: String) -> Result<(), String> {
+    postgres.cancel_model_sync(&id, &token)
+}
+
+#[tauri::command]
 async fn create_postgres_backup(
     postgres: State<'_, PostgresManager>, id: String, request: String,
     target: stackport_core::PostgresBackupTarget, contents: stackport_core::PostgresBackupContents,
@@ -4176,6 +4195,9 @@ fn main() {
             postgres_structure,
             postgres_schema_diagram,
             postgres_model_baseline,
+            preview_postgres_model_sync,
+            apply_postgres_model_sync,
+            cancel_postgres_model_sync,
             create_postgres_backup,
             cancel_postgres_backup,
             preview_postgres_restore,

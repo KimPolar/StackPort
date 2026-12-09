@@ -2966,6 +2966,8 @@ async function verifyPostgresModelImport(browser, fixture) {
   await comparison.getByRole('row', { name: /열 · normalized/ }).waitFor();
   assert.equal(await comparison.getByRole('checkbox', { name: 'report.meta_child normalized 변경 SQL에 포함', exact: true }).count(), 0);
   await statusChange.check();
+  const previewApply = comparison.getByRole('button', { name: 'PostgreSQL 적용 검토', exact: true });
+  assert.equal(await previewApply.count(), 0, 'A connection with SELECT permission alone can export DDL.');
   await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
   const sqlPreview = comparison.getByLabel('변경 SQL 원문', { exact: true });
   await sqlPreview.waitFor();
@@ -3001,6 +3003,83 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.equal(mergedTable.columns.find(column => column.name === 'status').default_sql,
     originalTable.columns.find(column => column.name === 'status').default_sql);
   assert.equal(mergedTable.columns.find(column => column.name === 'normalized').default_sql, "'고정값'");
+
+  const updateFixture = sql => {
+    fs.writeFileSync(verify, sql);
+    fixture.runScript(verify);
+  };
+  updateFixture(`
+    ALTER TABLE report.meta_child OWNER TO fixture_reader;
+    INSERT INTO report.meta_child DEFAULT VALUES;
+  `);
+  await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'적용'");
+  await inspector.getByRole('button', { name: '속성 추가', exact: true }).click();
+  await inspector.getByLabel('속성 이름', { exact: true }).last().fill('model_note');
+  await inspector.getByLabel('자료형', { exact: true }).last().fill('text');
+  await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
+  await comparison.getByLabel('비교 기준', { exact: true }).selectOption('postgres');
+  await schemaScope.selectOption({ label: 'report' });
+  const newColumn = comparison.getByRole('checkbox', { name: 'report.meta_child model_note 변경 SQL에 포함', exact: true });
+  const reviewApply = page.getByRole('dialog', { name: 'PostgreSQL 모델 변경 적용', exact: true });
+  const apply = reviewApply.getByRole('button', { name: '선택한 변경 적용', exact: true });
+  const reviewSelected = async () => {
+    await compare.click();
+    await changesList.getByRole('button', { name: /^report\.meta_child / }).click();
+    await statusChange.check();
+    await newColumn.check();
+    await previewApply.click();
+    await reviewApply.waitFor();
+    const sql = await reviewApply.getByLabel('적용할 SQL', { exact: true }).textContent();
+    assert.match(sql, /LOCK TABLE ONLY "report"\."meta_child" IN ACCESS EXCLUSIVE MODE NOWAIT/);
+    assert.match(sql, /SET DEFAULT \('적용'\)/);
+    assert.match(sql, /ADD COLUMN "model_note"/);
+    assert.equal(await apply.isDisabled(), true);
+    await reviewApply.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
+    assert.equal(await apply.isDisabled(), true);
+    await reviewApply.getByLabel('운영 환경 확인').fill('PROD');
+  };
+  await reviewSelected();
+  updateFixture('ALTER TABLE report.meta_child ADD COLUMN other_note text;');
+  await apply.click();
+  await reviewApply.getByRole('alert').filter({ hasText: /대상 구조나 권한이 변경되었습니다/ }).waitFor();
+  assert.equal(await apply.isDisabled(), true);
+  updateFixture(`
+    DO $$ BEGIN
+      IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'report.meta_child'::regclass AND attname = 'model_note') THEN
+        RAISE EXCEPTION 'A stale review changed the table';
+      END IF;
+    END $$;
+  `);
+  await reviewApply.getByRole('button', { name: '비교로 돌아가기', exact: true }).click();
+  await reviewSelected();
+  await reviewApply.getByRole('button', { name: '사전 백업', exact: true }).click();
+  const backup = page.getByRole('dialog', { name: 'PostgreSQL 백업', exact: true });
+  await backup.getByLabel('새 백업 파일 경로').waitFor();
+  assert.match(await backup.locator('.confirm-copy').textContent(), /report$/);
+  await page.keyboard.press('Escape');
+  await backup.waitFor({ state: 'hidden' });
+  if (process.env.STACKPORT_TEST_POSTGRES_APPLY_SCREENSHOT) {
+    await reviewApply.screenshot({ path: process.env.STACKPORT_TEST_POSTGRES_APPLY_SCREENSHOT });
+  }
+  await apply.click();
+  await comparison.getByRole('status').getByText('테이블 1개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+  await comparison.getByRole('status').getByText(/ · report$/).waitFor();
+  assert.equal(await statusChange.count(), 0);
+  assert.equal(await newColumn.count(), 0);
+  updateFixture(`
+    INSERT INTO report.meta_child (model_note, other_note) VALUES ('새 값', '외부 변경 보존');
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT FROM report.meta_child WHERE status = '대기' AND model_note IS NULL)
+        OR NOT EXISTS (SELECT FROM report.meta_child WHERE status = '적용'
+          AND model_note = '새 값' AND other_note = '외부 변경 보존') THEN
+        RAISE EXCEPTION 'Reviewed model changes did not preserve existing data and change the default';
+      END IF;
+    END $$;
+  `);
+  const applies = (await command('list_audit_events', { before: null })).events.filter(event => event.operation === 'postgres.model.sync');
+  assert.ok(applies.some(event => event.outcome === 'failed'));
+  assert.ok(applies.some(event => event.outcome === 'succeeded'));
+  await comparison.getByRole('button', { name: '닫기', exact: true }).click();
   await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
   await page.getByRole('button', { name: 'PostgreSQL 연결 끊기', exact: true }).click();
   await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor({ state: 'hidden' });
@@ -3038,7 +3117,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL live model comparison and merge passed (permissions, schema scope, selected default changes and draft merge).');
+      console.log('PostgreSQL live model comparison, draft merge and reviewed apply passed, including a stale review and preserved rows.');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

@@ -5,7 +5,7 @@ import type { ForeignKeyInfo } from "./SqlSchemaDetails";
 export type PostgresDiagramTable = Pick<PostgresSearchHit, "id" | "schema_id" | "schema" | "name" | "kind">;
 type Column = DiagramTable["columns"][number] & { can_change_default: boolean };
 export type PostgresDiagram = {
-  tables: (PostgresDiagramTable & { columns: Column[]; label: string; can_add_columns: boolean })[];
+  tables: (PostgresDiagramTable & { columns: Column[]; label: string; can_add_columns: boolean; can_apply_model: boolean })[];
   foreign_keys: (Omit<ForeignKeyInfo, "target_table"> & { source: number; target: number })[];
 };
 

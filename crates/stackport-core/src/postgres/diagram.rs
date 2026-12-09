@@ -11,36 +11,40 @@ const KEY_PAIR_LIMIT: i64 = 4_000;
 
 #[derive(Serialize)]
 pub struct PostgresSchemaDiagram {
-    tables: Vec<Table>,
+    pub(super) tables: Vec<Table>,
     foreign_keys: Vec<KeyPair>,
 }
 
 #[derive(Serialize)]
 pub struct PostgresModelBaseline {
     schema: Option<String>,
-    diagram: PostgresSchemaDiagram,
+    pub(super) diagram: PostgresSchemaDiagram,
+    pub(super) review_token: String,
 }
 
-#[derive(Serialize)]
-struct Table {
-    id: u32,
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(super) struct Table {
+    pub(super) id: u32,
     schema_id: u32,
-    schema: String,
-    name: String,
-    label: String,
+    pub(super) schema: String,
+    pub(super) name: String,
+    pub(super) label: String,
     kind: &'static str,
-    can_add_columns: bool,
-    columns: Vec<Column>,
+    pub(super) can_add_columns: bool,
+    pub(super) can_apply_model: bool,
+    pub(super) columns: Vec<Column>,
 }
 
-#[derive(Serialize)]
-struct Column {
-    name: String,
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(super) struct Column {
+    pub(super) name: String,
     declared_type: String,
-    primary_key_position: i32,
-    not_null: bool,
-    default_sql: Option<String>,
-    can_change_default: bool,
+    pub(super) primary_key_position: i32,
+    pub(super) not_null: bool,
+    pub(super) default_sql: Option<String>,
+    pub(super) can_change_default: bool,
+    #[serde(skip_serializing)]
+    pub(super) default_oid: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -113,10 +117,14 @@ pub(super) async fn load_model_baseline(
     };
     let roots = root_tables(tx, id, MODEL_TABLE_LIMIT).await?;
     let diagram = read_diagram(tx, roots, id, false).await?;
-    Ok(PostgresModelBaseline { schema, diagram })
+    Ok(PostgresModelBaseline {
+        schema,
+        diagram,
+        review_token: String::new(),
+    })
 }
 
-async fn read_diagram(
+pub(super) async fn read_diagram(
     tx: &Transaction<'_>,
     roots: Vec<u32>,
     schema: Option<u32>,
@@ -178,6 +186,7 @@ async fn read_diagram(
             not_null: field(row, 4)?,
             default_sql: field(row, 5)?,
             can_change_default: field(row, 6)?,
+            default_oid: field(row, 7)?,
         });
     }
 
@@ -187,9 +196,10 @@ async fn read_diagram(
                 pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text,
                 c.relkind = 'r' AND NOT c.relispartition AND c.reloftype = 0 AND NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid
-                )
+                ), pg_catalog.pg_has_role(c.relowner, 'USAGE')
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         WHERE c.oid = ANY($1::oid[]) ORDER BY n.oid <> $2, n.nspname, c.relname, c.oid",
+         WHERE c.oid = ANY($1::oid[]) AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+           AND pg_catalog.has_table_privilege(c.oid, 'SELECT') ORDER BY n.oid <> $2, n.nspname, c.relname, c.oid",
             &[&ids, &schema],
         )
         .await
@@ -206,6 +216,7 @@ async fn read_diagram(
                 label: field(row, 4)?,
                 kind: kind(field::<String>(row, 5)?.as_str())?,
                 can_add_columns: field(row, 6)?,
+                can_apply_model: field(row, 7)?,
                 columns: columns.remove(&id).unwrap_or_default(),
             })
         })
@@ -253,7 +264,7 @@ const COLUMNS: &str = "
     SELECT a.attrelid, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod),
            COALESCE(pg_catalog.array_position(pk.conkey, a.attnum), 0), a.attnotnull,
            CASE WHEN a.attgenerated = '' THEN pg_catalog.left(pg_catalog.pg_get_expr(d.adbin, d.adrelid), $3) END,
-           a.attidentity = '' AND a.attgenerated = ''
+           a.attidentity = '' AND a.attgenerated = '', d.oid
     FROM pg_catalog.pg_attribute a
     LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = a.attrelid AND pk.contype = 'p'
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum

@@ -6,6 +6,7 @@ mod edit;
 mod export;
 mod grid_layout;
 mod monitor;
+mod model_sync;
 mod parameters;
 mod plan;
 pub(crate) mod profiles;
@@ -25,6 +26,7 @@ pub use backup::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTar
 pub use catalog::{PostgresStructure, PostgresStructureSection};
 pub use credentials::PostgresCredentialStatus;
 pub use diagram::{PostgresModelBaseline, PostgresSchemaDiagram};
+pub use model_sync::{PostgresModelSyncPreview, PostgresModelSyncReport};
 pub use edit::{
     PostgresCellChange, PostgresEditField, PostgresEditInput, PostgresEditOutcome,
     PostgresEditPreview, PostgresEditSession, PostgresRowEditPreview, PostgresRowStamp,

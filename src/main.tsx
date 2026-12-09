@@ -289,7 +289,7 @@ function App() {
   const modelPostgresConnections = useMemo(() => postgresProfiles.flatMap(profile => {
     const connection = postgresConnections[profile.id];
     if (profile.project_id !== projectId || !connection || profile.revision !== connection.revision) return [];
-    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment }];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment, profile }];
   }), [postgresConnections, postgresProfiles, projectId]);
   const [redisProfiles, setRedisProfiles] = useState<RedisProfile[]>([]);
   const redisId = networkProfile?.engine === "redis" ? networkProfile.id : "";

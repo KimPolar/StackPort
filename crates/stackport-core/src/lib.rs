@@ -53,6 +53,7 @@ pub use mongo::{MongoDocumentChange, MongoEditDraft, MongoEditReport, MongoEditR
 pub use mongo::{edit_mongo_document_draft, MongoDraftChange, MongoDraftStructure};
 pub use postgres::{PostgresAuthentication, PostgresCatalogObject, PostgresCredentialStatus, PostgresExportOptions, PostgresManager, PostgresObjectPage, PostgresPage, PostgresPassword, PostgresProfile, PostgresProfileInput, PostgresSchemaPage, PostgresScriptInput, PostgresScriptOutcome, PostgresSessionInfo, PostgresSqlBindings, PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome, PostgresSqlScope, PostgresStructure, PostgresStructureSection};
 pub use postgres::{PostgresModelBaseline, PostgresSchemaDiagram};
+pub use postgres::{PostgresModelSyncPreview, PostgresModelSyncReport};
 pub use backup_sql::{BackupSqlInput, BackupSqlJobs, BackupSqlProgress, BackupSqlReport};
 pub use backup_sql::{BackupSqlInput as PostgresArchiveSqlInput, BackupSqlJobs as PostgresArchiveSqlJobs,
     BackupSqlProgress as PostgresArchiveSqlProgress, BackupSqlReport as PostgresArchiveSqlReport};
