@@ -26,7 +26,10 @@ export function Dialog({ title, children, onClose, busy, interceptEscape = false
       if (!busy && interceptEscape) onClose();
     }}>
     <div className="dialog-heading"><h2 id={titleId}>{title}</h2>
-      <button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={onClose}><X size={18} aria-hidden /></button>
+      <button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => {
+        if (interceptEscape) onClose();
+        else ref.current?.close();
+      }}><X size={18} aria-hidden /></button>
     </div>
     {children}
   </dialog>;

@@ -141,7 +141,10 @@ async function main() {
     if (process.env.STACKPORT_TEST_ROOT) {
       await page.screenshot({ path: path.join(process.env.STACKPORT_TEST_ROOT, 'dark-terminal.png') });
     }
-    await closeSettings(page, dialog);
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await dialog.waitFor({ state: 'detached' });
+    const settingsButton = page.getByRole('button', { name: '화면 설정', exact: true });
+    assert.equal(await settingsButton.evaluate(button => document.activeElement === button), true);
     await expectTerminalColors(page, 'dark');
     await output.waitFor();
     assert.equal(await cmd.getAttribute('aria-selected'), 'true');
