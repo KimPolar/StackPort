@@ -205,7 +205,7 @@ fn version_twelve_favorites_keep_their_scope_and_identity() {
     legacy_presets::restore_legacy_preset_schema(&db, false);
     legacy_favorites::restore_legacy_favorite_schema(&db, false);
     db.execute_batch(
-        "DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles;
+        "DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles;
          ALTER TABLE sql_templates DROP COLUMN dialect;
          PRAGMA user_version=12;",
     )
@@ -492,7 +492,7 @@ fn version_eleven_keeps_query_presets_and_gets_a_verified_backup() {
     drop(store);
     let db = Connection::open(&metadata).unwrap();
     legacy_presets::restore_legacy_preset_schema(&db, false);
-    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_favorites; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=11;")
+    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_favorites; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=11;")
         .unwrap();
     drop(db);
 

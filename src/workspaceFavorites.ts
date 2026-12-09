@@ -4,6 +4,7 @@ import type { BackupPlanEngine } from "./backupPlanTarget";
 import type { FolderEngine } from "./DatabaseFolderDialog";
 import type { RelationalEngine } from "./catalogPalette";
 import type { QueryPresetShortcut } from "./tableQueryShortcuts";
+import type { FileEncoding } from "./structuredFilePreview";
 
 export type FavoriteScope = "personal" | "project";
 export const favoriteScopeNames: Record<FavoriteScope, string> = { personal: "개인", project: "프로젝트" };
@@ -12,17 +13,22 @@ export type NetworkObjectFavorite = { profile_id: string; schema_name: string; o
   ({ kind: "mysql_object" | "mongodb_object" } | { kind: "native_relational_object"; engine: RelationalEngine });
 export type TaskFavoriteTarget = { kind: "backup_plan"; profile_id: string } | { kind: "backup_batch_template"; template_id: string };
 export type TaskFavoriteDetails = { name: string; engine: BackupPlanEngine | null; revision?: number };
+export type SqlScriptFavorite = { kind: "sql_script"; script_id: string };
+export type SqlScriptFavoriteDetails = { name: string; profile_id: string; profile_name: string;
+  engine: "sqlite" | "postgres" | "mysql" | RelationalEngine };
 export type FavoriteTarget = { kind: FolderEngine | "ssh"; profile_id: string }
   | { kind: "sqlite_object"; profile_id: string; object_name: string } | PostgresFavorite | NetworkObjectFavorite
   | { kind: "database_folder"; folder_id: string } | { kind: "sql_template"; template_id: string }
-  | { kind: "query_preset"; preset_id: string } | TaskFavoriteTarget;
-type Favorite = { scope: FavoriteScope; target: FavoriteTarget; detail?: TaskFavoriteDetails; query_preset?: QueryPresetShortcut };
+  | { kind: "query_preset"; preset_id: string } | SqlScriptFavorite | TaskFavoriteTarget;
+type Favorite = { scope: FavoriteScope; target: FavoriteTarget; detail?: TaskFavoriteDetails; query_preset?: QueryPresetShortcut;
+  sql_script?: SqlScriptFavoriteDetails };
 type Snapshot = { projectId: string; items: Favorite[] };
 
 export function favoriteKey(target: FavoriteTarget) {
   if (target.kind === "database_folder") return JSON.stringify([target.kind, target.folder_id]);
   if ("template_id" in target) return JSON.stringify([target.kind, target.template_id]);
   if (target.kind === "query_preset") return JSON.stringify([target.kind, target.preset_id]);
+  if (target.kind === "sql_script") return JSON.stringify([target.kind, target.script_id]);
   return JSON.stringify([target.kind, target.profile_id, "schema_name" in target ? target.schema_name : "",
     "object_name" in target ? target.object_name : ""]);
 }
@@ -62,14 +68,13 @@ export function useWorkspaceFavorites(projectId: string, desktop: boolean, onTem
     return () => { generation.current++; window.removeEventListener("focus", refresh); };
   }, [refresh]);
 
-  async function change(scope: FavoriteScope, target: FavoriteTarget, present: boolean, sessionId?: string) {
+  async function mutate(operation: () => Promise<void>) {
     if (pending.current || !desktop || !projectId || snapshot?.projectId !== projectId) return;
     pending.current = true;
     setBusy(true);
     setError(null);
     try {
-      await invoke("set_workspace_favorite", { projectId, scope, target, present, sessionId });
-      if (target.kind === "sql_template" && scope === "project") onTemplateChanged();
+      await operation();
       await refresh();
     } catch (reason) {
       if (active.current === projectId) setError({ projectId, message: String(reason) });
@@ -79,11 +84,22 @@ export function useWorkspaceFavorites(projectId: string, desktop: boolean, onTem
     }
   }
 
+  function change(scope: FavoriteScope, target: FavoriteTarget, present: boolean, sessionId?: string) {
+    return mutate(async () => {
+      await invoke("set_workspace_favorite", { projectId, scope, target, present, sessionId });
+      if (target.kind === "sql_template" && scope === "project") onTemplateChanged();
+    });
+  }
+
+  function pinSqlScript(scope: FavoriteScope, profileId: string, path: string, encoding: FileEncoding) {
+    return mutate(() => invoke("pin_sql_script", { projectId, profileId, path, encoding, scope }));
+  }
+
   return {
     items: snapshot?.projectId === projectId ? snapshot.items : [],
     ready: snapshot?.projectId === projectId,
     error: error?.projectId === projectId ? error.message : "",
-    busy, refresh, change,
+    busy, refresh, change, pinSqlScript,
   };
 }
 

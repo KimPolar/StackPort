@@ -45,6 +45,7 @@ type ExplorerProps = {
   onOpenNetworkObject: (target: NetworkObjectFavorite) => void;
   onOpenTaskFavorite: (target: TaskFavoriteTarget, scope: FavoriteScope) => void;
   onOpenQueryPreset: (id: string) => void;
+  onOpenSqlScript: (id: string, scope: FavoriteScope) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
   sqlTemplates: { items: SqlTemplateSummary[]; open: (id: string) => void };
   onRevealExplorer: () => void;
@@ -155,7 +156,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, commandPalette, sqlTemplates, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -267,7 +268,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       Icon, open: () => section.open(id) };
   }
 
-  function favoriteEntry({ target, scope, detail, query_preset }: WorkspaceFavorites["items"][number]) {
+  function favoriteEntry({ target, scope, detail, query_preset, sql_script }: WorkspaceFavorites["items"][number]) {
+    if (target.kind === "sql_script") {
+      return sql_script && { name: sql_script.name, detail: `SQL 파일 · ${sql_script.profile_name}`,
+        environment: undefined, Icon: FileCode2, open: () => onOpenSqlScript(target.script_id, scope) };
+    }
     if (target.kind === "query_preset") {
       return query_preset && { name: query_preset.name, detail: `저장된 조회 조건 · ${queryPresetDescription(query_preset)}`,
         environment: undefined, Icon: FileCode2, open: () => onOpenQueryPreset(target.preset_id) };

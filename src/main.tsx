@@ -29,6 +29,7 @@ import { RowChangeDialog, RowChangeFields, type RowChangeRequest, type RowChange
 import { SqlParameterFields, type SqlParameter, type SqlParameterValue } from "./SqlParameterFields";
 import { SqliteQueryPlan, type QueryPlan } from "./SqliteQueryPlan";
 import { SqlFileDialog } from "./SqlFileDialog";
+import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { sqlTemplateDialects, type SqlTemplateDialect, type SqlTemplateSummary } from "./sqlTemplateMetadata";
 import { useNativeRead } from "./usePostgresRead";
@@ -79,7 +80,7 @@ import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./Works
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
-  type PostgresFavorite, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
+  type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
 import { queryPresetDescription, QueryPresetRequestContext, type QueryPresetShortcut } from "./tableQueryShortcuts";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
@@ -300,6 +301,9 @@ function App() {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [sqlTabSets, setSqlTabSets] = useState<Record<string, SqlTabSet>>({});
   const [sqlFileAction, setSqlFileAction] = useState<SqlFileAction | null>(null);
+  const [sqlScriptReveal, setSqlScriptReveal] = useState<{ profileId: string; request: number } | null>(null);
+  const [sqlScriptError, setSqlScriptError] = useState("");
+  const sqlScriptGeneration = useRef(0);
   const [sqliteFileRun, setSQLiteFileRun] = useState<Profile | null>(null);
   const sqlFocusRequest = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -582,6 +586,7 @@ function App() {
     objectGeneration.current++;
     favoriteTaskRequest.current++;
     clearQueryPresetRequest(); setQueryPresetError("");
+    clearSqlScriptRequest(); setSqlScriptError("");
     setFavoritePlan(null); setFavoriteTaskError(null);
     setAuditPosition(current => current.batchTemplate ? { request: current.request + 1 } : current);
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
@@ -827,6 +832,7 @@ function App() {
   function sqlEditorState(target: SqlTarget, language: SqlHistoryLanguage): SqlEditorState {
     return {
       tabs: sqlTabSets[target.profileId] ?? initialSqlTabs(target),
+      revealRequest: sqlScriptReveal?.profileId === target.profileId ? sqlScriptReveal.request : undefined,
       select: id => editSqlTabs(target, group => ({ ...group, activeId: id })),
       add: (text = "", templateName) => {
         requestNewSqlTabFocus(target);
@@ -1338,8 +1344,14 @@ function App() {
     setQueryPresetRequest(null);
   }
 
+  function clearSqlScriptRequest() {
+    sqlScriptGeneration.current++;
+    setSqlScriptReveal(null);
+  }
+
   function selectSqliteProfile(id: string) {
     clearQueryPresetRequest();
+    clearSqlScriptRequest();
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
@@ -1350,6 +1362,7 @@ function App() {
 
   function selectNetworkProfile(engine: NetworkEngine, id: string) {
     clearQueryPresetRequest();
+    clearSqlScriptRequest();
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
@@ -1593,6 +1606,32 @@ function App() {
       if (!current()) return;
       setFavoriteTaskError({ projectId, message: errorText(cause) });
       void refreshFavorites();
+    }
+  }
+
+  async function openSqlScript(scriptId: string, scope: FavoriteScope) {
+    if (!project) return;
+    const request = ++sqlScriptGeneration.current;
+    const current = () => selectedProject.current === projectId && sqlScriptGeneration.current === request;
+    setSqlScriptError("");
+    try {
+      const opened = await call<{ detail: SqlScriptFavoriteDetails; path: string; document: SqlDocument }>(
+        "open_sql_script_favorite", { projectId, scriptId, scope });
+      if (!current()) return;
+      const { engine, profile_id: profileId, profile_name: profileName } = opened.detail;
+      const target = { profileId, profileName, projectId, projectName: project.name };
+      if (engine === "sqlite") {
+        selectSqliteProfile(profileId);
+        setSqlEditorOpen(true);
+        resetSqlView();
+        sqlFocusRequest.current = "sql-editor";
+      } else {
+        selectNetworkProfile(engine === "sql_server" ? "sqlServer" : engine, profileId);
+        setSqlScriptReveal({ profileId, request });
+      }
+      editSqlTabs(target, group => addSqlTab(group, target, opened.document, { path: opened.path }));
+    } catch (cause) {
+      if (current()) setSqlScriptError(errorText(cause));
     }
   }
 
@@ -1862,6 +1901,7 @@ function App() {
       {profile && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={querying}
         onClick={() => setSQLiteFileRun(profile)}>SQL 파일 실행</button>}
       <button type="button" className="secondary small" disabled={!sqlDraft} onClick={() => openSqlFileDialog("save")}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
+      {sqlDraft && <SqlScriptFavoriteButton draft={sqlDraft} />}
       <button type="button" className="secondary small" onClick={() => openSqlTemplates()}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
       <button type="button" className="secondary small" onClick={openSqlHistory}><History size={14} aria-hidden /> 최근 SQL</button>
       <button type="button" className="secondary small" onClick={openSqlBuilder}><Table2 size={14} aria-hidden /> 쿼리 빌더</button>
@@ -2264,7 +2304,7 @@ function App() {
       <div className="body-layout">
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
-          onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset}
+          onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
@@ -2423,6 +2463,9 @@ function App() {
     {favoritePlan?.projectId === projectId && <BackupPlanDialog key={favoritePlan.profile.id} {...favoritePlan}
       favoriteProjectId={projectId} displayPath={displayPath} onClose={() => setFavoritePlan(null)}
       onFileBusy={busy => { localFileBusy.current = busy; }} onOpenTunnels={openTunnels} />}
+    {sqlScriptError && <Dialog title="SQL 파일 즐겨찾기" busy={false} onClose={() => setSqlScriptError("")}>
+      <p className="dialog-error form-error" role="alert">{sqlScriptError}</p>
+    </Dialog>}
     {queryPresetError && <Dialog title="저장된 조회 조건" busy={false} onClose={() => setQueryPresetError("")}>
       <p className="dialog-error form-error" role="alert">{queryPresetError}</p>
     </Dialog>}

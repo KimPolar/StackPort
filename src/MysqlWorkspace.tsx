@@ -18,7 +18,7 @@ import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { networkAddressText } from "./quickConnect";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
-import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
+import { OfflineSqlWorkspace, sqlDocumentEditorId, SqlWorkspaceTabs, useSqlScriptReveal, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls } from "./TableQueryControls";
 import { useNativeRead } from "./usePostgresRead";
 import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
@@ -92,6 +92,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
   const connecting = useRef(false);
   const production = settings.environment === "PROD";
   const sqlOpen = mode === "sql";
+  useSqlScriptReveal(editor.revealRequest, sqlDocumentEditorId(editor.tabs.activeId), () => setMode("sql"));
   const monitorOpen = mode === "monitor";
   const nativeToolsUnavailable = session?.tunnel ? "백업과 복원은 직접 연결에서 사용할 수 있습니다." : undefined;
   const source = useMemo<CatalogSource | null>(() => session && database ? {
@@ -268,7 +269,8 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       <div className="header-actions">
         <button type="button" className="secondary" onClick={() => setBackupPlanOpen(true)}><Archive size={15} aria-hidden /> 백업 계획</button>
         <span className="readonly"><ShieldCheck size={14} aria-hidden /> {session?.grid_edit ? "그리드 편집 허용" : "읽기 전용"}</span>
-        {session ? <><button type="button" className="secondary" aria-pressed={sqlOpen} onClick={() => setMode(sqlOpen ? "objects" : "sql")}><Code2 size={15} aria-hidden /> SQL 편집기</button>
+        <button type="button" className="secondary" aria-pressed={sqlOpen} onClick={() => setMode(sqlOpen ? "objects" : "sql")}><Code2 size={15} aria-hidden /> SQL 편집기</button>
+        {session ? <>
           <button type="button" className="secondary" aria-pressed={monitorOpen} onClick={() => setMode(monitorOpen ? "objects" : "monitor")}><Activity size={15} aria-hidden /> 서버 모니터</button>
           <button type="button" className="secondary" disabled={Boolean(nativeToolsUnavailable)} title={nativeToolsUnavailable}
             onClick={() => setRestoring(true)}><ArchiveRestore size={15} aria-hidden /> DB 복원</button>
@@ -288,6 +290,7 @@ export function MysqlWorkspace({ profile, editor, onOpenTunnels, displayPath, on
       <button type="button" className="secondary small" onClick={() => setEditReport(null)}>확인</button>
     </div>}
     {exportReport && <ResultFileReport report={exportReport} onDismiss={() => setExportReport(null)} />}
+    {!session && sqlOpen && <OfflineSqlWorkspace editor={editor} language="mysql" />}
     {session && <div hidden={monitorOpen}><div className="mysql-layout">
       <div className="mysql-catalog">
         <section className="results-card" aria-label="MySQL 데이터베이스 목록">

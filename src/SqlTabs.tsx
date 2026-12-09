@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FileCode2, FileDown, FolderOpen, History, Plus, X } from "lucide-react";
+import { CodeTextarea } from "./CodeTextarea";
+import type { EditorLanguage } from "./editorSyntax";
+import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import { fileEncodings, type FileEncoding } from "./structuredFilePreview";
 import type { StartSqlHistory } from "./sqlHistory";
 
@@ -16,6 +19,7 @@ export type SqlDraft = SqlTarget & {
 export type SqlTabSet = { tabs: SqlDraft[]; activeId: string; nextNumber: number };
 export type SqlEditorState = {
   tabs: SqlTabSet;
+  revealRequest?: number;
   select: (id: string) => void;
   add: (text?: string, templateName?: string) => void;
   close: (draft: SqlDraft) => void;
@@ -54,6 +58,16 @@ export const isSqlDraftDirty = (draft: SqlDraft) => draft.document.text !== draf
 export const sqlTabButtonId = (id: string) => `sql-tab-${id}`;
 export const sqlTabPanelId = (id: string) => `sql-panel-${id}`;
 export const sqlDocumentEditorId = (id: string) => `sql-document-${id}`;
+
+export function useSqlScriptReveal(request: number | undefined, editorId: string, reveal: () => void) {
+  const revealEditor = useEffectEvent(reveal);
+  useEffect(() => {
+    if (request === undefined) return;
+    revealEditor();
+    const frame = requestAnimationFrame(() => document.getElementById(editorId)?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [request, editorId]);
+}
 
 export function SqlTabStrip({ group, onSelect, onNew, onClose, closeDisabledFor, busy = false }: {
   group: SqlTabSet;
@@ -133,6 +147,7 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
       <button type="button" className="secondary small" disabled={busy} onClick={openFile}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
       <button type="button" className="secondary small" title="Ctrl+S" disabled={busy || !draft}
         onClick={() => draft && saveFile(draft)}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
+      {draft && <SqlScriptFavoriteButton draft={draft} />}
       <button type="button" className="secondary small" disabled={busy} onClick={() => {
         const input = draft && document.getElementById(sqlDocumentEditorId(draft.id));
         openTemplates(input instanceof HTMLTextAreaElement ? input : null);
@@ -145,6 +160,20 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
       {render({ tabId: item.id, text: item.document.text, onTextChange: text => edit(item.id, text), reportBusy, startHistory })}
     </div>)}
   </div>;
+}
+
+export function OfflineSqlWorkspace({ editor, language }: { editor: SqlEditorState; language: EditorLanguage }) {
+  return <section className="results-card offline-sql-workspace" aria-label="오프라인 SQL 편집기">
+    <p className="form-note">SQL을 실행하려면 데이터베이스에 연결하세요.</p>
+    <SqlWorkspaceTabs editor={editor} render={tab => <OfflineSqlEditor tab={tab} language={language} />} />
+  </section>;
+}
+
+function OfflineSqlEditor({ tab, language }: { tab: SqlTabEditor; language: EditorLanguage }) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  return <CodeTextarea editorRef={input} id={sqlDocumentEditorId(tab.tabId)} value={tab.text} language={language}
+    aria-label="SQL 쿼리" spellCheck={false} maxLength={sqlTabTextLimit} footer={null}
+    onChange={event => tab.onTextChange(event.target.value)} />;
 }
 
 export function CloseSqlTabDialog({ draft, onCancel, onDiscard, onSave }: {

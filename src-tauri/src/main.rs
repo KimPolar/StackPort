@@ -3204,6 +3204,25 @@ async fn read_sql_document(source: String, encoding: Option<SqlFileEncoding>) ->
 }
 
 #[tauri::command]
+async fn pin_sql_script(store: State<'_, Store>, project_id: String, profile_id: String, path: String,
+    encoding: SqlFileEncoding, scope: FavoriteScope) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.pin_sql_script(&project_id, &profile_id, &path, encoding, scope)).await
+}
+
+#[tauri::command]
+async fn sql_script_favorite_id(store: State<'_, Store>, project_id: String, profile_id: String, path: String) -> Result<Option<String>, String> {
+    let store = store.inner().clone();
+    worker(move || store.sql_script_favorite_id(&project_id, &profile_id, &path)).await
+}
+
+#[tauri::command]
+async fn open_sql_script_favorite(store: State<'_, Store>, project_id: String, script_id: String, scope: FavoriteScope) -> Result<stackport_core::OpenedSqlScript, String> {
+    let store = store.inner().clone();
+    worker(move || store.open_sql_script_favorite(&project_id, &script_id, scope)).await
+}
+
+#[tauri::command]
 async fn write_sql_document(destination: String, document: SqlDocument) -> Result<usize, String> {
     worker(move || save_sql_file(&destination, &document)).await
 }
@@ -3962,6 +3981,9 @@ fn main() {
             choose_local_text_draft_path,
             choose_sql_document_path,
             read_sql_document,
+            pin_sql_script,
+            sql_script_favorite_id,
+            open_sql_script_favorite,
             write_sql_document,
             write_sql_definition,
             list_sql_templates,

@@ -279,6 +279,7 @@ fn saved_conditions_round_trip_by_object_and_reject_stale_replacement() {
              SELECT id, sqlite_id, postgres_id, target_key, schema_name, object_name, name, clauses, revision
              FROM test_v16_presets;
          DROP TABLE test_v16_presets;
+         DROP TABLE workspace_sql_scripts;
          DROP TABLE native_db_profiles;
          DROP TABLE sql_parameter_sets;
          ALTER TABLE sql_templates DROP COLUMN dialect;

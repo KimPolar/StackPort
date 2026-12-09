@@ -92,6 +92,7 @@ pub(super) fn append(
                 target,
                 detail: Some(detail),
                 query_preset: None,
+                sql_script: None,
             });
         }
     }

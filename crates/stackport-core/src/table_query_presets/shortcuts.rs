@@ -133,6 +133,7 @@ pub(crate) fn append_favorites(
             },
             detail: None,
             query_preset: Some(shortcut),
+            sql_script: None,
         });
     }
     Ok(())

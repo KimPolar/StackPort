@@ -17,7 +17,7 @@ import { SqlServerBackupDialog } from "./SqlServerBackupDialog";
 import { SqlServerRestoreDialog } from "./SqlServerRestoreDialog";
 import { SqlServerSqlWorkspace } from "./SqlServerSqlWorkspace";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
-import { SqlWorkspaceTabs, type SqlEditorState } from "./SqlTabs";
+import { OfflineSqlWorkspace, sqlDocumentEditorId, SqlWorkspaceTabs, useSqlScriptReveal, type SqlEditorState } from "./SqlTabs";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
 import { networkAddressText } from "./quickConnect";
 import { useNativeRead } from "./usePostgresRead";
@@ -64,6 +64,8 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
   const usesToken = prefix === "snowflake";
   const production = settings.environment === "PROD";
   const endpoint = settings.port === undefined ? settings.host : networkAddressText({ host: settings.host, port: settings.port });
+  const [offlineSql, setOfflineSql] = useState(false);
+  useSqlScriptReveal(session ? undefined : editor.revealRequest, sqlDocumentEditorId(editor.tabs.activeId), () => setOfflineSql(true));
   const source = useMemo<CatalogSource | null>(() => session && ({ id: session.id, engine: prefix, profileId: profile.id, revision: profile.revision }),
     [session, prefix, profile.id, profile.revision]);
   useCatalogSource(source, publishCatalogSource);
@@ -127,6 +129,7 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
       </div>
       <div className="header-actions">
         <span className="readonly"><ShieldCheck size={14} aria-hidden /> 계정 권한 적용</span>
+        {!session && <button type="button" className="secondary" aria-pressed={offlineSql} onClick={() => setOfflineSql(value => !value)}>SQL 편집기</button>}
         {onBackupPlan && <button type="button" className="secondary" aria-haspopup="dialog" onClick={onBackupPlan}>백업 계획</button>}
         {session ? <>
           {prefix === "sql_server" && <>
@@ -141,8 +144,9 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
     </header>
     {error && !login && <p className="error-banner" role="alert">{error}</p>}
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
+    {!session && offlineSql && <OfflineSqlWorkspace editor={editor} language={prefix === "sql_server" ? "tsql" : prefix} />}
     {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix}
-      endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} favoriteRequest={favoriteRequest}
+      endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} favoriteRequest={favoriteRequest} initialSqlVisible={offlineSql}
       onFavoriteHandled={onFavoriteHandled} favoriteScope={favoriteScope} favorites={favorites} />}
     {session && prefix === "sql_server" && backupTool === "backup" && <SqlServerBackupDialog id={session.id}
       server={`${settings.name} · ${endpoint}`} database={session.database} environment={settings.environment}
@@ -175,9 +179,13 @@ export function RelationalWorkspace({ profile, editor, engine, prefix, database,
 function RelationalViews(props: {
   session: Session; profile: Profile; editor: SqlEditorState; endpoint: string; onFileBusy?: (busy: boolean) => void;
   catalogObject: ServerObject | null;
+  initialSqlVisible: boolean;
 } & Adapter & Favorites) {
-  const [sqlVisible, setSqlVisible] = useState(false);
-  const [sqlOpened, setSqlOpened] = useState(false);
+  const [sqlVisible, setSqlVisible] = useState(props.initialSqlVisible);
+  const [sqlOpened, setSqlOpened] = useState(props.initialSqlVisible);
+  useSqlScriptReveal(props.editor.revealRequest, sqlDocumentEditorId(props.editor.tabs.activeId), () => {
+    setSqlOpened(true); setSqlVisible(true);
+  });
   const [fileRun, setFileRun] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(current => current + 1);

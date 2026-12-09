@@ -5,6 +5,9 @@ use std::path::Path;
 
 mod tasks;
 pub use tasks::TaskFavoriteDetails;
+mod sql_scripts;
+pub use sql_scripts::{OpenedSqlScript, SqlScriptFavoriteDetails};
+pub(crate) use sql_scripts::SCHEMA as SQL_SCRIPTS_SCHEMA;
 pub(crate) use tasks::SCHEMA as TASK_SCHEMA;
 
 const TABLE: &str = "CREATE TABLE workspace_favorites (
@@ -201,6 +204,9 @@ pub enum FavoriteTarget {
     QueryPreset {
         preset_id: String,
     },
+    SqlScript {
+        script_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -211,6 +217,8 @@ pub struct WorkspaceFavorite {
     pub detail: Option<TaskFavoriteDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query_preset: Option<crate::QueryPresetShortcut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql_script: Option<SqlScriptFavoriteDetails>,
 }
 
 #[derive(Clone, Copy)]
@@ -282,6 +290,7 @@ impl FavoriteTarget {
                 ("backup_batch_template", template_id, "", "")
             }
             Self::QueryPreset { preset_id } => ("query_preset", preset_id, "", ""),
+            Self::SqlScript { script_id } => ("sql_script", script_id, "", ""),
         }
     }
 
@@ -302,7 +311,8 @@ impl FavoriteTarget {
             Self::SqlTemplate { .. }
             | Self::BackupPlan { .. }
             | Self::BackupBatchTemplate { .. }
-            | Self::QueryPreset { .. } => return None,
+            | Self::QueryPreset { .. }
+            | Self::SqlScript { .. } => return None,
         })
     }
 
@@ -456,11 +466,13 @@ impl Store {
                     target,
                     detail: None,
                     query_preset: None,
+                    sql_script: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         tasks::append(&tx, project_id, &mut favorites)?;
         crate::table_query_presets::shortcuts::append_favorites(&tx, project_id, &mut favorites)?;
+        sql_scripts::append(&tx, project_id, &mut favorites)?;
         Ok(favorites)
     }
 
@@ -473,6 +485,9 @@ impl Store {
     ) -> Result<()> {
         if let FavoriteTarget::QueryPreset { preset_id } = target {
             return self.set_query_preset_favorite(project_id, preset_id, scope, present);
+        }
+        if let FavoriteTarget::SqlScript { script_id } = target {
+            return self.set_sql_script_scope(project_id, script_id, scope, present);
         }
         if matches!(
             target,

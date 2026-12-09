@@ -9,6 +9,7 @@ import { PostgresQueryPlan, type PostgresPlan } from "./PostgresQueryPlan";
 import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport";
 import { PostgresScriptResults, type PostgresScriptOutcome } from "./PostgresScriptResults";
 import { sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
+import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import type { QueryActivity } from "./WorkspaceStatus";
 import { needsSqlReview, SqlRiskSummary, type SqlExecutionReview } from "./SqlRiskReview";
 import { sqlHistorySource, sqlHistoryStatus, sumHistoryCounts, type SqlHistoryOutcome, type SqlSourceRange } from "./sqlHistory";
@@ -224,6 +225,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   const fileActions = <div className="sql-file-actions">
     <button type="button" className="secondary small" onClick={openFile}><FolderOpen size={14} aria-hidden /> SQL 파일 열기</button>
     <button type="button" className="secondary small" disabled={!draft} onClick={() => draft && saveFile(draft)}><FileDown size={14} aria-hidden /> SQL 파일로 저장</button>
+    {draft && <SqlScriptFavoriteButton draft={draft} />}
     <button type="button" className="secondary small" onClick={() => editor.openTemplates(input.current)}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
     <button type="button" className="secondary small" onClick={openHistory}><History size={14} aria-hidden /> 최근 SQL</button>
   </div>;

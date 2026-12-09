@@ -88,6 +88,7 @@ pub use table_query::{TableQuery, TableQueryClauses};
 mod table_query_presets;
 pub use table_query_presets::{TableQueryPreset, TableQueryPresetWrite, TableQueryTarget};
 pub use table_query_presets::shortcuts::QueryPresetShortcut;
+pub use workspace_favorites::{OpenedSqlScript, SqlScriptFavoriteDetails};
 mod schema_diagram;
 pub use schema_diagram::{DiagramColumn, DiagramTable};
 mod schema_compare;
@@ -187,7 +188,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 60;
+const SCHEMA_VERSION: i64 = 61;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -494,6 +495,7 @@ impl Store {
                 backup_schedule::migrate(&tx)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;
                 database_folders::migrate(&tx)?;
                 workspace_favorites::migrate(&tx)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -564,6 +566,7 @@ impl Store {
                 backup_schedule::migrate(&tx)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;
                 database_folders::migrate(&tx)?;
                 if current < 57 {
                     workspace_favorites::migrate(&tx)?;

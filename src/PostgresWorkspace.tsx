@@ -26,7 +26,7 @@ import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValueP
 import { PostgresPager as Pager } from "./PostgresPager";
 import type { PostgresBindings } from "./PostgresParameterDialog";
 import { PostgresSqlWorkspace, PostgresValue, type PostgresCell } from "./PostgresSqlWorkspace";
-import type { SqlEditorState } from "./SqlTabs";
+import { useSqlScriptReveal, type SqlEditorState } from "./SqlTabs";
 import { PostgresResultExport, type PostgresExportTarget } from "./PostgresResultExport";
 import type { ExportReport } from "./ResultExportDialog";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
@@ -89,6 +89,7 @@ export function PostgresWorkspace({ profile, editor, visible, onFileBusy, onEdit
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [view, setView] = useState<"catalog" | "sql" | "monitor">("catalog");
+  useSqlScriptReveal(editor.revealRequest, "postgres-sql-editor", () => setView("sql"));
   const [dialog, setDialog] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState("");
