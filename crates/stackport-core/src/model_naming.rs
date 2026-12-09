@@ -217,6 +217,12 @@ pub struct ModelNameIssue {
     pub messages: Vec<String>,
 }
 
+impl ModelNameIssue {
+    pub(crate) fn is_column(&self) -> bool {
+        matches!(self.target, NameTarget::Column)
+    }
+}
+
 fn case_matches(value: &str, style: NameCase) -> bool {
     match style {
         NameCase::Any => true,
@@ -374,6 +380,26 @@ impl Store {
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         Ok(revision)
+    }
+
+    pub fn propose_model_column_names(&self, project: &str, names: Vec<String>) -> Result<Vec<String>> {
+        if names.len() > 65_536 || names.iter().any(|name| name.chars().count() > 256) {
+            return Err("명명 규칙을 적용할 열 이름과 범위를 확인하세요.".into());
+        }
+        let rule = self.model_naming_rules(project)?.rules.column;
+        Ok(names.into_iter().map(|name| {
+            if name.trim().is_empty() {
+                return name;
+            }
+            let name = match rule.letter_case {
+                NameCase::Any => name,
+                NameCase::Lower => name.to_lowercase(),
+                NameCase::Upper => name.to_uppercase(),
+            };
+            let prefix = if name.starts_with(&rule.prefix) { "" } else { &rule.prefix };
+            let suffix = if name.ends_with(&rule.suffix) { "" } else { &rule.suffix };
+            format!("{prefix}{name}{suffix}")
+        }).collect())
     }
 
     pub fn check_model_names(

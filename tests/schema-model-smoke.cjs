@@ -181,7 +181,7 @@ async function verifySqliteImport(command, projectId, oldId) {
     } finally { beforeApply.close(); afterApply.close(); }
     await comparison.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
-    await inspector(page).locator('fieldset').filter({ has: page.locator('input[value="code"]') }).locator('textarea').fill("'Other'");
+    await inspector(page).locator('fieldset').filter({ has: page.locator('input[value="code"]') }).getByLabel('기본값 표현식').fill("'Other'");
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
     await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
     await profile.selectOption(source.id);
@@ -421,6 +421,76 @@ async function verifyModelNaming(command, projectId) {
   });
 }
 
+async function verifyModelBulkEdit(command, projectId) {
+  const column = (name, primary_key) => ({ id: randomUUID(), name, data_type: 'integer', required: primary_key, primary_key });
+  const orders = { id: randomUUID(), name: 'orders', columns: [column('Order', true), column('tracking_id', false)] };
+  const lines = { id: randomUUID(), name: 'lines', columns: [column('Order', false)] };
+  const relationship = { id: randomUUID(), source: lines.id, target: orders.id, cardinality: 'many_to_one', identifying: false, optional: true,
+    fields: [{ source: lines.columns[0].id, target: orders.columns[0].id }] };
+  const original = { format: 1, kind: 'physical', engine: 'postgres', name: '열 일괄 편집 검증',
+    entities: [orders, lines], relationships: [relationship] };
+  const id = await command('create_schema_model', { projectId, document: original });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^열 일괄 편집 검증 / }).click();
+    await editor(page).getByRole('button', { name: '열 일괄 편집', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '열 일괄 편집', exact: true });
+    const field = dialog.getByLabel('orders.Order 열 이름', { exact: true });
+    const openPreview = dialog.getByRole('button', { name: '변경 미리보기', exact: true });
+    await field.fill('tracking_id');
+    await openPreview.click();
+    await dialog.getByRole('alert').getByText(/중복된 속성/).waitFor();
+    await field.fill('Order');
+    await dialog.getByRole('checkbox', { name: 'orders.Order 선택', exact: true }).check();
+    await dialog.getByLabel('테이블', { exact: true }).selectOption(lines.id);
+    await dialog.getByRole('checkbox', { name: 'lines.Order 선택', exact: true }).check();
+    const apply = dialog.getByRole('button', { name: '선택에 적용', exact: true });
+    await apply.click();
+    await dialog.getByText('열 2개에 명명 규칙을 적용했습니다.', { exact: true }).waitFor();
+    await dialog.getByLabel('선택한 열에 적용', { exact: true }).selectOption('type');
+    await dialog.getByLabel('일괄 자료형', { exact: true }).fill('bigint');
+    await apply.click();
+    await dialog.getByLabel('선택한 열에 적용', { exact: true }).selectOption('comment');
+    const comment = "연결 기준 '주문'\\경로\n두 번째 줄";
+    await dialog.getByLabel('일괄 주석', { exact: true }).fill(comment);
+    await apply.click();
+    await dialog.getByLabel('테이블', { exact: true }).selectOption('');
+    await dialog.getByLabel('lines.Order 필수', { exact: true }).check();
+    if (process.env.STACKPORT_TEST_MODEL_BULK_SCREENSHOT) {
+      await dialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_BULK_SCREENSHOT });
+    }
+    await openPreview.click();
+    const review = page.getByRole('dialog', { name: '일괄 편집 검토', exact: true });
+    await review.getByText('연결된 관계 1개의 자료형과 필수 조건을 확인하세요.', { exact: true }).waitFor();
+    assert.equal(await review.getByRole('cell', { name: 'bigint', exact: true }).count(), 2);
+    assert.equal((await invoke('open_schema_model', { projectId, id })).draft, null);
+    await review.getByRole('button', { name: '편집으로 돌아가기', exact: true }).click();
+    assert.equal(await field.inputValue(), 'Order_id');
+    await openPreview.click();
+    await review.getByRole('button', { name: '초안에 반영', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const opened = await invoke('open_schema_model', { projectId, id });
+    assert.deepEqual(opened.document, original);
+    assert.equal(opened.revision, 1);
+    const next = opened.draft.document;
+    assert.deepEqual(next.relationships, [relationship]);
+    for (const [index, entity] of next.entities.entries()) {
+      assert.equal(entity.columns[0].id, original.entities[index].columns[0].id);
+      assert.equal(entity.columns[0].name, 'Order_id');
+      assert.equal(entity.columns[0].data_type, 'bigint');
+      assert.equal(entity.columns[0].comment, comment);
+    }
+    assert.equal(next.entities[1].columns[0].required, true);
+    assert.deepEqual(next.entities[0].columns[1], orders.columns[1]);
+    await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await editor(page).getByRole('status').getByText('버전 2 저장 완료', { exact: true }).waitFor();
+    const saved = await invoke('open_schema_model', { projectId, id });
+    assert.deepEqual(saved.document, next);
+    const ddl = await invoke('preview_schema_model_ddl', { document: saved.document, engine: 'postgres' });
+    assert.match(ddl.sql, /COMMENT ON COLUMN "public"\."orders"\."Order_id" IS E'연결 기준 ''주문''\\\\경로\n두 번째 줄';/);
+  });
+}
+
 async function verifyModelGlossary(command, projectId) {
   await command('create_schema_model', { projectId, document: {
     format: 2, kind: 'logical', name: '용어 검사 모델', relationships: [],
@@ -561,9 +631,10 @@ async function main() {
     await verifyModelMerge(command, projectId);
     await verifyModelConversion(command, projectId);
     await verifyModelNaming(command, projectId);
+    await verifyModelBulkEdit(command, projectId);
     await verifyModelGlossary(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
+    console.log('Windows schema models passed (bulk edits, glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
   } finally {
     await browser.close();
   }

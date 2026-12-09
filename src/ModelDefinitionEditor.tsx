@@ -29,7 +29,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   function updateEntity(next: ModelEntity, removeColumn?: string) {
     const primary_key_name = next.columns.some(column => column.primary_key) ? next.primary_key_name : undefined;
     onChange({
-      ...document, format: primary_key_name || next.columns.some(column => column.default_sql !== undefined) ? 2 : document.format,
+      ...document, format: primary_key_name || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined) ? 2 : document.format,
       entities: document.entities.map(item => item.id === next.id ? { ...next, primary_key_name } : item),
       relationships: removeColumn ? document.relationships.map(relation => ({
         ...relation,
@@ -149,6 +149,10 @@ function EntityEditor({ entity, physical, qualified, onChange, onDelete }: {
         <textarea className="edit-value" rows={2} spellCheck={false} maxLength={4096} value={column.default_sql ?? ""}
           onChange={event => updateColumn({ ...column, default_sql: event.target.value || undefined })} />
       </label>}
+      <label className="field model-column-comment">열 주석
+        <textarea className="edit-value" rows={2} maxLength={4096} value={column.comment ?? ""}
+          onChange={event => updateColumn({ ...column, comment: event.target.value || undefined })} />
+      </label>
       <div className="model-column-flags">
         <label className="files-check"><input type="checkbox" checked={column.primary_key} onChange={event => {
           const primary_key = event.target.checked;

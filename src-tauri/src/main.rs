@@ -505,6 +505,19 @@ async fn check_model_names(store: State<'_, Store>, project_id: String, document
 }
 
 #[tauri::command]
+async fn propose_model_column_names(store: State<'_, Store>, project_id: String, names: Vec<String>) -> Result<Vec<String>, String> {
+    let store = store.inner().clone();
+    worker(move || store.propose_model_column_names(&project_id, names)).await
+}
+
+#[tauri::command]
+async fn preview_model_bulk_edit(store: State<'_, Store>, project_id: String, document: stackport_core::ModelDefinition,
+    edits: Vec<stackport_core::ModelBulkColumnEdit>) -> Result<stackport_core::ModelBulkPreview, String> {
+    let store = store.inner().clone();
+    worker(move || store.preview_model_bulk_edit(&project_id, document, edits)).await
+}
+
+#[tauri::command]
 async fn list_model_glossary(store: State<'_, Store>, project_id: Option<String>, search: String, page: u32) -> Result<stackport_core::ModelGlossaryPage, String> {
     let store = store.inner().clone();
     worker(move || store.list_model_glossary(project_id.as_deref(), &search, page)).await
@@ -3940,6 +3953,8 @@ fn main() {
             model_naming_rules,
             save_model_naming_rules,
             check_model_names,
+            propose_model_column_names,
+            preview_model_bulk_edit,
             list_model_glossary,
             save_model_glossary_term,
             delete_model_glossary_term,

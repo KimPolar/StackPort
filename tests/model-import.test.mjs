@@ -58,6 +58,23 @@ test("merges related entities from another document and remaps references withou
   assert.equal(current.relationships.length, 0);
 });
 
+test("compares stored comments and keeps model comments when merging a live column", () => {
+  const tables = [{ name: "Entry", columns: [column("notes")], foreign_keys: [] }];
+  const baseline = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Entry"])), "Fixture", "sqlite");
+  const current = structuredClone(baseline);
+  const [notes] = current.entities[0].columns;
+  notes.comment = "For the next review";
+  const stored = compareSchemaModels(baseline, current, { sameModel: true });
+  assert.match(stored.differences[0].members[0].after, /For the next review/);
+  const live = { sameModel: false, live: { blockedAdds: new Set() } };
+  assert.equal(compareSchemaModels(baseline, current, live).differences.length, 0);
+  notes.required = true;
+  const result = compareSchemaModels(baseline, current, live);
+  const merged = mergeSchemaModel(current, baseline, result.matches, [result.differences[0].members[0].merge]);
+  assert.equal(merged.document.entities[0].columns[0].required, false);
+  assert.equal(merged.document.entities[0].columns[0].comment, "For the next review");
+});
+
 test("keeps key membership atomic and requires the removal of relationships that use deleted fields", () => {
   const tables = [{ name: "Parent", columns: [column("id", 1), column("scope")], foreign_keys: [] },
     { name: "Child", columns: [column("parent_ref")], foreign_keys: [foreignKey(0, 0, "Parent", "parent_ref", "id")] }];

@@ -74,7 +74,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
     }
     const donor = sourceEntity(change.baselineEntity).columns.find(column => column.id === change.baseline);
     if (!donor) throw new Error("기준의 열을 찾을 수 없습니다. 다시 비교하세요.");
-    const column: ModelColumn = { ...donor, id: prior?.id ?? crypto.randomUUID(),
+    const column: ModelColumn = { ...donor, ...(change.keepComment && { comment: prior?.comment }), id: prior?.id ?? crypto.randomUUID(),
       primary_key: prior?.primary_key ?? false, primary_key_position: prior?.primary_key_position };
     if (prior) entity.columns[index] = column;
     else entity.columns.push(column);

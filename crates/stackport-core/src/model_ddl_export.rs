@@ -328,6 +328,7 @@ pub(crate) fn model_ddl_steps(
             if column.required
                 || column.primary_key
                 || column.default_sql.is_some()
+                || column.comment.is_some()
                 || relationship_fields.contains(&(entity_id, column_id))
             {
                 return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
@@ -536,6 +537,23 @@ pub fn preview_schema_model_ddl(
         )
     }));
     statements.extend(alter);
+    for (entity, table) in document.entities.iter().zip(&tables) {
+        for column in &entity.columns {
+            let Some(comment) = &column.comment else { continue };
+            let name = format!("{}.{}", table.name, quoted(&column.name));
+            match engine {
+                ModelEngine::Postgres => {
+                    let literal = comment.replace('\\', "\\\\").replace('\'', "''");
+                    statements.push(format!("COMMENT ON COLUMN {name} IS E'{literal}';"));
+                }
+                ModelEngine::Sqlite => {
+                    let text = comment.replace("\r\n", "\n").replace('\r', "\n");
+                    let lines = text.split('\n').map(|line| format!("-- {line}")).collect::<Vec<_>>();
+                    statements.push(format!("-- {name}\n{}", lines.join("\n")));
+                }
+            }
+        }
+    }
     let sql = transaction_sql(engine, statements)?;
     Ok(ModelDdlPreview {
         sql,

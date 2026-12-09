@@ -10,7 +10,7 @@ export type ModelEngine = keyof typeof modelEngines;
 export type ModelReferenceAction = typeof modelReferenceActions[number];
 export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
-  primary_key_position?: number; default_sql?: string;
+  primary_key_position?: number; default_sql?: string; comment?: string;
 };
 export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string };
 export type ModelRelation = {

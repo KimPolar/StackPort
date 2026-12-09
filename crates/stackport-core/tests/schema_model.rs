@@ -1,5 +1,5 @@
 use serde_json::json;
-use stackport_core::{ModelDefinition, Store};
+use stackport_core::{preview_schema_model_ddl, ModelDefinition, ModelEngine, Store};
 
 fn document(name: &str) -> ModelDefinition {
     serde_json::from_value(json!({
@@ -14,6 +14,39 @@ fn document(name: &str) -> ModelDefinition {
         "relationships": []
     }))
     .unwrap()
+}
+
+#[test]
+fn bulk_review_validates_identity_types_and_comment_removal() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Design").unwrap().id;
+    let model = || {
+        let mut model = document("Orders");
+        model.engine = Some(ModelEngine::Sqlite);
+        model.entities[0].columns[0].comment = Some("Original".into());
+        model
+    };
+    let edit = |data_type: &str, comment: Option<&str>| {
+        serde_json::from_value(json!({
+            "entity": "10000000-0000-4000-8000-000000000001",
+            "column": "20000000-0000-4000-8000-000000000001",
+            "name": "order_id", "data_type": data_type, "required": true, "comment": comment
+        })).unwrap()
+    };
+    assert!(store.preview_model_bulk_edit(&project, model(), vec![edit("INTEGER, x TEXT", None)]).is_err());
+    assert!(store.preview_model_bulk_edit(&project, model(), vec![edit("INT", None), edit("INT", None)]).is_err());
+    let cleared = store.preview_model_bulk_edit(&project, model(), vec![edit("INTEGER", Some("\n "))]).unwrap();
+    assert!(serde_json::to_value(cleared).unwrap()["document"]["entities"][0]["columns"][0].get("comment").is_none());
+
+    let mut annotated = model();
+    annotated.entities[0].columns[0].comment = Some("Title\r\nSELECT 3;\rLast line".into());
+    let ddl = serde_json::to_value(preview_schema_model_ddl(&annotated, ModelEngine::Sqlite).unwrap()).unwrap();
+    let sql = ddl["sql"].as_str().unwrap();
+    assert!(sql.contains("-- Title\n-- SELECT 3;\n-- Last line"));
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(sql).unwrap();
+    db.execute("INSERT INTO orders (order_id) VALUES (1)", []).unwrap();
 }
 
 #[test]

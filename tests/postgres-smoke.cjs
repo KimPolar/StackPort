@@ -2943,7 +2943,8 @@ async function verifyPostgresModelImport(browser, fixture) {
       entities: [{ id: randomUUID(), name: 'converted_invoice', columns: [
         { id: randomUUID(), name: 'id', data_type: 'integer', required: false, primary_key: true },
         { id: randomUUID(), name: 'amount', data_type: 'decimal(10,2)', required: true, primary_key: false, default_sql: '-1.25' },
-        { id: randomUUID(), name: 'description', data_type: 'varchar(24)', required: true, primary_key: false, default_sql: "'송장'" },
+        { id: randomUUID(), name: 'description', data_type: 'varchar(24)', required: true, primary_key: false, default_sql: "'송장'",
+          comment: "송장 '설명'\\경로\n두 번째 줄" },
       ] }],
     },
   });
@@ -2957,8 +2958,11 @@ async function verifyPostgresModelImport(browser, fixture) {
         OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'converted_invoice'
           AND column_name = 'amount' AND numeric_precision = 10 AND numeric_scale = 2)
         OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'converted_invoice'
-          AND column_name = 'description' AND character_maximum_length = 24) THEN
-        RAISE EXCEPTION 'Converted physical model did not preserve types and defaults';
+          AND column_name = 'description' AND character_maximum_length = 24)
+        OR pg_catalog.col_description('public.converted_invoice'::regclass, 3)
+          IS DISTINCT FROM $comment$송장 '설명'\\경로
+두 번째 줄$comment$ THEN
+        RAISE EXCEPTION 'Converted physical model did not preserve types, defaults and comments';
       END IF;
     END $$;
   `);
@@ -2969,10 +2973,10 @@ async function verifyPostgresModelImport(browser, fixture) {
   const columns = await inspector.getByLabel('속성 이름', { exact: true }).evaluateAll(inputs => inputs.map(input => input.value));
   const statusIndex = columns.indexOf('status');
   assert.ok(statusIndex >= 0, 'The imported status column is editable.');
-  await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'진행'");
+  await inspector.locator('fieldset').nth(statusIndex).getByLabel('기본값 표현식').fill("'진행'");
   const generatedIndex = columns.indexOf('normalized');
   assert.ok(generatedIndex >= 0, 'The generated column appears in the model.');
-  await inspector.locator('fieldset').nth(generatedIndex).locator('textarea').fill("'고정값'");
+  await inspector.locator('fieldset').nth(generatedIndex).getByLabel('기본값 표현식').fill("'고정값'");
   await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
   const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
   const compare = comparison.getByRole('button', { name: '비교', exact: true });
@@ -3042,7 +3046,7 @@ async function verifyPostgresModelImport(browser, fixture) {
     INSERT INTO report.meta_child DEFAULT VALUES;
   `);
   updateFixture("ALTER TABLE report.meta_child ALTER COLUMN status SET DEFAULT 'DB 변경';");
-  await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'적용'");
+  await inspector.locator('fieldset').nth(statusIndex).getByLabel('기본값 표현식').fill("'적용'");
   await inspector.getByRole('button', { name: '속성 추가', exact: true }).click();
   await inspector.getByLabel('속성 이름', { exact: true }).last().fill('model_note');
   await inspector.getByLabel('자료형', { exact: true }).last().fill('text');

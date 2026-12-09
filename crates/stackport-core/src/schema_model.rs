@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 const MAX_SIZE: usize = 8 * 1024 * 1024;
 pub(crate) const DEFAULT_SQL_LIMIT: usize = 4096;
+pub(crate) const COLUMN_COMMENT_LIMIT: usize = 4096;
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS schema_models (
     id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -56,6 +57,8 @@ pub struct ModelColumn {
     pub primary_key_position: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -246,6 +249,11 @@ impl ModelDefinition {
                     sql.chars().count() > DEFAULT_SQL_LIMIT || sql.contains('\0')
                 }) {
                     return Err("기본값 표현식은 4,096자 이하여야 합니다.".into());
+                }
+                if column.comment.as_ref().is_some_and(|comment| {
+                    comment.chars().count() > COLUMN_COMMENT_LIMIT || comment.contains('\0')
+                }) {
+                    return Err("열 주석은 널 문자 없이 4,096자까지 입력하세요.".into());
                 }
             }
             entities.insert(entity.id, columns);

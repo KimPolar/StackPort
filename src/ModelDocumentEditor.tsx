@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelBulkEditDialog } from "./ModelBulkEditDialog";
 import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
@@ -41,6 +42,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showComparison, setShowComparison] = useState(false);
   const [showConversion, setShowConversion] = useState(false);
   const [showNameCheck, setShowNameCheck] = useState(false);
+  const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [selection, setSelection] = useState("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
@@ -144,7 +146,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     else void run(() => writeDraft(null, null), onClose);
   }
 
-  async function applyMergedDraft(next: ModelDocument) {
+  async function persistReviewedDraft(next: ModelDocument) {
     if (running.current) throw new Error("진행 중인 모델 작업이 끝난 뒤 다시 시도하세요.");
     running.current = true;
     try {
@@ -154,9 +156,19 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       draftEpoch.current += 1;
       setDocument(next);
       setCheckpointError("");
-      setNotice("선택한 항목을 모델 초안에 병합했습니다.");
-      setShowComparison(false);
     } finally { running.current = false; }
+  }
+
+  async function applyMergedDraft(next: ModelDocument) {
+    await persistReviewedDraft(next);
+    setNotice("선택한 항목을 모델 초안에 병합했습니다.");
+    setShowComparison(false);
+  }
+
+  async function applyBulkDraft(next: ModelDocument) {
+    await persistReviewedDraft(next);
+    setNotice("열 일괄 편집을 모델 초안에 반영했습니다.");
+    setShowBulkEdit(false);
   }
 
   async function saveConversion(converted: ModelDocument) {
@@ -192,6 +204,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
           onClick={() => setShowConversion(true)}>모델 변환</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length}
           onClick={() => setShowNameCheck(true)}>이름 검사</button>
+        <button type="button" className="secondary small" disabled={busy || !document.entities.some(entity => entity.columns.length)}
+          onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
@@ -227,6 +241,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}
     {showNameCheck && <ModelNameCheckDialog document={document} projectId={projectId} onClose={() => setShowNameCheck(false)}
       onInspect={entity => { setSelection(entity); setShowNameCheck(false); }} />}
+    {showBulkEdit && <ModelBulkEditDialog document={document} projectId={projectId} onApply={applyBulkDraft} onClose={() => setShowBulkEdit(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">
         <p className="confirm-copy"><strong>{document.name || base.document.name}</strong>의 미저장 변경을 어떻게 처리할지 선택하세요.</p>

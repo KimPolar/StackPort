@@ -6,7 +6,7 @@ export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
-  | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string }
+  | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string; keepComment?: boolean }
   | { kind: "relation"; baseline?: string; current?: string; physicalOnly?: boolean; keepKeyName?: boolean }
   | { kind: "model_kind" };
 export type ChangeOrigin = { kind: "database" | "model" | "conflict" | "uncertain"; common: string | null };
@@ -58,7 +58,7 @@ export function primaryPositions(columns: ModelColumn[]) {
 
 function describeColumn(column: ModelColumn, key: number | undefined) {
   return [column.data_type || "자료형 미지정", column.required ? "필수" : "NULL 허용",
-    key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`].filter(Boolean).join(" · ");
+    key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`, column.comment && `주석 ${column.comment}`].filter(Boolean).join(" · ");
 }
 
 function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: boolean) {
@@ -118,7 +118,8 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : "");
   const identity = (entity: ModelEntity) => JSON.stringify([nameKey(schema(entity)), nameKey(entity.name)]);
   const columnEqual = (a: ModelColumn, b: ModelColumn) =>
-    a.name === b.name && a.data_type === b.data_type && a.required === b.required && sameDefault(a, b, engine === "postgres" && !!live);
+    a.name === b.name && a.data_type === b.data_type && a.required === b.required
+    && (live || a.comment === b.comment) && sameDefault(a, b, engine === "postgres" && !!live);
   const scoped = (document: ModelDocument) => live?.schema === undefined ? document
     : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
   const beforeModel = scoped(baseline);
@@ -190,10 +191,11 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
         before: previous ? describeColumn(previous, beforePk) : null, after: next ? describeColumn(next, afterPk) : null, ...(origin && { origin }) };
       if (before && after && (previous || !live) && !(previous && omittedDefaults?.has(previous.name))) {
-        member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id };
+        member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
+          ...(live && { keepComment: true }) };
       }
       if (mayAlter && before && engine && after && next) {
-        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && next.default_sql === undefined
+        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && next.default_sql === undefined && next.comment === undefined
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
