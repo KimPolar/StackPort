@@ -43,6 +43,12 @@ async function main() {
       console.log('Windows backup favorites passed (plan and batch opening, scope, stale revisions, cascade and no execution).');
       return;
     }
+    if (process.env.STACKPORT_BACKUP_SELECTION_ONLY === '1') {
+      await verifyBackupSelection(page, command, define);
+      assert.deepEqual(errors, []);
+      console.log('Windows selected connections prepared and ran only their reviewed backup plans.');
+      return;
+    }
     const first = await define('운영 백업', 'PROD', 1);
     const second = await define('개발 백업', 'DEV');
     await page.getByRole('button', { name: '작업 기록', exact: true }).click();
@@ -325,6 +331,64 @@ async function main() {
     for (const source of sources) source.close();
     await browser.close();
   }
+}
+
+async function verifyBackupSelection(page, command, define) {
+  const production = await define('선택 운영', 'PROD');
+  const development = await define('선택 개발', 'DEV', 0, production.project);
+  const unselected = await define('선택 밖 계획', 'DEV', 0, production.project);
+  const other = await define('다른 프로젝트 계획', 'DEV');
+  const missingFile = path.join(root, 'without-plan.sqlite');
+  const db = new DatabaseSync(missingFile);
+  db.exec('CREATE TABLE fixture(value TEXT)');
+  db.close();
+  await command('create_sqlite_profile', {
+    projectId: production.project.id, name: '계획 미등록', path: missingFile, environment: 'DEV',
+  });
+
+  await page.reload();
+  const project = page.getByLabel('프로젝트', { exact: true });
+  await project.selectOption(production.project.id);
+  const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기', exact: true });
+  await explorer.getByRole('button', { name: '여러 연결 선택', exact: true }).click();
+  for (const name of ['선택 운영', '선택 개발', '계획 미등록']) {
+    await explorer.getByRole('checkbox', { name: `SQLite ${name} 선택`, exact: true }).check();
+  }
+  await explorer.getByRole('button', { name: 'DB 백업 배치', exact: true }).click();
+  const form = page.getByRole('form', { name: '새 백업 배치', exact: true });
+  const plans = form.getByRole('group', { name: '백업 계획 선택', exact: true });
+  await plans.getByRole('checkbox', { name: /^선택 운영/, checked: true }).waitFor();
+  await plans.getByRole('checkbox', { name: /^선택 개발/, checked: true }).waitFor();
+  assert.equal(await plans.getByRole('checkbox').count(), 2);
+  await form.getByText('저장된 백업 계획이 없는 연결 1개', { exact: true }).waitFor();
+  await form.getByText('계획 미등록', { exact: true }).waitFor();
+  assert.equal((await command('list_backup_batches', { before: null })).entries.length, 0);
+
+  await form.getByLabel('배치 이름', { exact: true }).fill('탐색기 백업 배치');
+  const run = form.getByRole('button', { name: '배치 실행', exact: true });
+  assert.equal(await run.isDisabled(), true);
+  await form.getByRole('button', { name: '실행 미리보기', exact: true }).click();
+  const preview = form.getByRole('region', { name: '배치 실행 미리보기', exact: true });
+  await preview.getByText('선택 운영', { exact: true }).waitFor();
+  await preview.getByText('선택 개발', { exact: true }).waitFor();
+  assert.equal(await preview.getByRole('listitem').count(), 2);
+  assert.equal((await command('list_backup_batches', { before: null })).entries.length, 0);
+  for (const { folder } of [production, development, unselected, other]) assert.deepEqual(fs.readdirSync(folder), []);
+
+  await form.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await run.click();
+  const result = page.getByRole('region', { name: '배치 항목 결과', exact: true });
+  await result.locator(':scope > header').getByText('성공', { exact: true }).waitFor();
+  const { entries } = await command('list_backup_batches', { before: null });
+  assert.equal(entries.length, 1);
+  const batch = await command('backup_batch_status', { id: entries[0].id });
+  assert.deepEqual(batch.items.map(item => item.profile_id).sort(), [production.profile.id, development.profile.id].sort());
+  for (const { folder } of [production, development]) assert.equal(fs.readdirSync(folder).length, 1);
+  for (const { folder } of [unselected, other]) assert.deepEqual(fs.readdirSync(folder), []);
+
+  await project.selectOption(other.project.id);
+  await form.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('region', { name: '백업 배치', exact: true }).count(), 0);
 }
 
 async function verifyBackupFavorites(page, command, define) {

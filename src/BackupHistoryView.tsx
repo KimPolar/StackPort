@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
-import { BackupBatchView } from "./BackupBatchView";
-import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
+import { BackupBatchView, type BackupBatchStart } from "./BackupBatchView";
 import {
   BackupPlanDialog, backupRunStatus, backupRunTrigger, formatBackupSize, formatBackupTime, type BackupRun,
 } from "./BackupPlanDialog";
@@ -21,10 +20,10 @@ export type BackupHistoryViewProps = {
   displayPath: (path: string) => string;
   onFileBusy: (busy: boolean) => void;
   onOpenTunnels: (projectId: string) => void;
-  initialBatchTemplate?: BackupBatchTemplateLocation;
+  batchStart?: BackupBatchStart;
 };
 
-export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, initialBatchTemplate }: BackupHistoryViewProps) {
+export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batchStart }: BackupHistoryViewProps) {
   const [project, setProject] = useState("");
   const [status, setStatus] = useState("");
   const [trigger, setTrigger] = useState("");
@@ -37,8 +36,8 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, init
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const [target, setTarget] = useState<BackupPlanTarget | null>(null);
-  const [batchView, setBatchView] = useState<{ template?: BackupBatchTemplateLocation } | null>(() => initialBatchTemplate ? { template: initialBatchTemplate } : null);
-  const showBatch = batchView !== null;
+  const [showBatch, setShowBatch] = useState(Boolean(batchStart));
+  const [start, setStart] = useState(batchStart);
   const [archiveSql, setArchiveSql] = useState<{ run?: { id: string; path: string; engine: BackupSqlEngine } } | null>(null);
   const cursor = cursors[cursors.length - 1];
 
@@ -92,7 +91,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, init
     }
   }
 
-  if (batchView) return <BackupBatchView initialTemplate={batchView.template} onBack={() => setBatchView(null)} onFileBusy={onFileBusy} />;
+  if (showBatch) return <BackupBatchView start={start} onBack={() => { setStart(undefined); setShowBatch(false); }} onFileBusy={onFileBusy} />;
 
   return <section aria-label="백업 실행 기록">
     <div className="backup-history-filters">
@@ -111,7 +110,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, init
       </select></label>
       <button type="button" className="secondary" disabled={loading}
         onClick={() => { setCursors([null]); setRefresh(value => value + 1); }}><RefreshCw size={14} aria-hidden /> 새로고침</button>
-      <button type="button" className="secondary" onClick={() => setBatchView({})}>백업 배치</button>
+      <button type="button" className="secondary" onClick={() => setShowBatch(true)}>백업 배치</button>
       <button type="button" className="secondary" onClick={() => setArchiveSql({})}>백업 SQL 변환</button>
     </div>
     {(error || openError) && <p className="form-error" role="alert">{openError || error}</p>}

@@ -7,11 +7,18 @@ import { displayFilePath } from "./fileBrowse";
 import { BackupWebhookDialog } from "./BackupWebhookDialog";
 import { BackupEmailDialog } from "./BackupEmailDialog";
 import { BackupBatchPreviewPanel, type BackupBatchPreview } from "./BackupBatchPreview";
+import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import { backupPlanEngineLabels } from "./backupPlanTarget";
 
 type Plan = {
-  profile_id: string; revision: number; project_name: string; profile_name: string;
+  profile_id: string; revision: number; project_id: string; project_name: string; profile_name: string;
   engine: string; environment: string; requires_review: boolean; requires_desktop_tunnel: boolean;
 };
+export type BackupBatchConnection = DatabaseConnectionRef & { name: string };
+type BackupBatchSelection = { projectId: string; connections: BackupBatchConnection[] };
+export type BackupBatchStart =
+  | { kind: "template"; location: BackupBatchTemplateLocation }
+  | ({ kind: "selection" } & BackupBatchSelection);
 type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
@@ -38,8 +45,10 @@ const batchStatus = { running: "실행 중", succeeded: "성공", partial_succes
 const itemStatus = { ...backupRunStatus, pending: "대기", rejected: "시작 실패" };
 const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delivered: "전송 완료", failed: "전송 실패", unknown: "수신 확인 필요", skipped: "전송 건너뜀" };
 const limit = 32;
+const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 
-export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBack: () => void; onFileBusy: (busy: boolean) => void; initialTemplate?: BackupBatchTemplateLocation }) {
+export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => void; onFileBusy: (busy: boolean) => void; start?: BackupBatchStart }) {
+  const [source, setSource] = useState<BackupBatchSelection | undefined>(start?.kind === "selection" ? start : undefined);
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [dependencies, setDependencies] = useState<Record<string, Record<string, RequiredOutcome>>>({});
@@ -52,13 +61,13 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
   const [maxParallelism, setMaxParallelism] = useState(1);
   const [retryFailedSteps, setRetryFailedSteps] = useState(false);
   const [confirmation, setConfirmation] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(Boolean(source));
   const [reviewResume, setReviewResume] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
-  const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(initialTemplate ?? false);
+  const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(start?.kind === "template" ? start.location : false);
   const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
@@ -71,6 +80,10 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
   const [refresh, setRefresh] = useState(0);
   const before = cursors.at(-1) ?? null;
   const reviewed = selection.flatMap(id => plans?.find(plan => plan.profile_id === id) ?? []);
+  const scopedPlans = source ? plans : null;
+  const missingConnections = scopedPlans && source ? source.connections.filter(connection =>
+    !scopedPlans.some(plan => plan.profile_id === connection.id && plan.engine === engineLabels[connection.engine])) : [];
+  const readyCount = scopedPlans?.filter(plan => !plan.requires_review).length;
   const production = reviewed.some(plan => plan.environment === "PROD");
   const needsTemplateReview = template?.reviewed === false || unavailablePlans.length > 0;
   const missingDependency = reviewed.some(plan => Object.keys(dependencies[plan.profile_id] ?? {}).some(id => !selection.includes(id)));
@@ -95,6 +108,21 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
   const resumedId = detail?.resumed_batch_id;
   const canResume = detail && detail.status !== "running" && !resumedId && resumable.length > 0;
   const resumeProduction = resumable.some(item => item.environment === "PROD");
+
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    void invoke<Plan[]>("list_batch_backup_plans").then(all => {
+      if (!live) return;
+      const byConnection = new Map(all.filter(plan => plan.project_id === source.projectId)
+        .map(plan => [`${plan.engine}:${plan.profile_id}`, plan]));
+      const matches = source.connections.flatMap(connection => byConnection.get(`${engineLabels[connection.engine]}:${connection.id}`) ?? []);
+      const ready = matches.filter(plan => !plan.requires_review);
+      setPlans(matches);
+      if (ready.length <= limit) setSelection(ready.map(plan => plan.profile_id));
+    }).catch(cause => { if (live) setFormError(String(cause)); });
+    return () => { live = false; };
+  }, [source]);
 
   useEffect(() => {
     let active = true;
@@ -132,6 +160,7 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
   }, [selectedId, refresh, detailPending]);
 
   async function prepare(loaded: BackupBatchTemplate | null = null) {
+    setSource(undefined);
     setReviewResume(false);
     setCreating(true);
     setFormError("");
@@ -286,7 +315,7 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
       {unavailablePlans.length > 0 && <p className="form-note">계획이 바뀌거나 찾을 수 없는 항목을 다시 선택하세요. {unavailablePlans.join(", ")}</p>}
       {template?.reviewed === false && <p className="form-note">계획을 확인한 뒤 새 버전으로 저장하면 실행할 수 있습니다.</p>}
       {formNotice && <p className="form-note" role="status">{formNotice}</p>}
-      <label className="field">배치 이름<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
+      <label className="field">배치 이름<input required maxLength={80} autoFocus={Boolean(source)} value={name} onChange={event => setName(event.target.value)} /></label>
       <label className="field">배치 동시 실행 한도
         <select value={maxParallelism} disabled={submitting} onChange={event => setMaxParallelism(Number(event.target.value))}>
           <option value={1}>1개 (순차 실행)</option><option value={2}>최대 2개</option>
@@ -305,6 +334,14 @@ export function BackupBatchView({ onBack, onFileBusy, initialTemplate }: { onBac
       {variableDraft.error && <p className="form-error" role="alert">{variableDraft.error}</p>}
       <fieldset disabled={submitting}>
         <legend>백업 계획 선택</legend>
+        {source && <p className="form-note">탐색기에서 선택한 데이터베이스 연결 {source.connections.length}개</p>}
+        {missingConnections.length > 0 && <details className="backup-history-detail" open>
+          <summary>저장된 백업 계획이 없는 연결 {missingConnections.length}개</summary>
+          <ul className="audit-list">{missingConnections.map(connection =>
+            <li key={`${connection.engine}:${connection.id}`}>{connection.name}</li>)}</ul>
+        </details>}
+        {readyCount !== undefined && readyCount < 2 && <p className="form-note">백업 배치에는 실행 가능한 계획이 2개 이상 필요합니다.</p>}
+        {readyCount !== undefined && readyCount > limit && <p className="form-note">이번 배치에서 실행할 백업 계획을 최대 {limit}개 선택하세요.</p>}
         {selection.length > 1 && <p className="form-note">선행 계획의 결과가 지정한 조건을 모두 충족하면 실행합니다.</p>}
         {missingDependency && <p className="form-error" role="alert">빠진 선행 계획을 다시 선택하거나, 해당 계획의 선행 조건을 해제하세요.</p>}
         {invalidPrefix && <p className="form-error" role="alert">접두어 설정을 확인하세요. 직접 입력은 영문·숫자·하이픈·밑줄 1~40자, 변수 이름은 영문 대문자로 시작해야 합니다. 선행 실행 ID에는 성공 후 조건이 필요합니다.</p>}

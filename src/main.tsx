@@ -20,7 +20,7 @@ import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from 
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
 import { SqliteRestoreDialog, restoreCounts, type RestoreReport } from "./SqliteRestoreDialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
-import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
+import type { BackupBatchStart } from "./BackupBatchView";
 import { loadBackupPlanTarget, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupHistoryView, type BackupHistoryViewProps } from "./BackupHistoryView";
 import { SqliteEditDialog, sqliteEditValue, type EditKey, type SqliteEditRequest, type SqliteEditResult } from "./SqliteEditDialog";
@@ -370,7 +370,7 @@ function App() {
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchTemplate?: BackupBatchTemplateLocation }>({ request: 0 });
+  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
   const [rowChange, setRowChange] = useState<Extract<RowChangeRequest, { engine: "sqlite" }> | null>(null);
@@ -590,7 +590,7 @@ function App() {
     clearQueryPresetRequest(); setQueryPresetError("");
     clearSqlScriptRequest(); setSqlScriptError("");
     setFavoritePlan(null); setFavoriteTaskError(null);
-    setAuditPosition(current => current.batchTemplate ? { request: current.request + 1 } : current);
+    setAuditPosition(current => current.batchStart ? { request: current.request + 1 } : current);
     setProfiles([]); setSshProfiles([]); setPostgresProfiles([]); setPostgresAction(null); setPostgresObjectRequest(null);
     setRedisProfiles([]); setRedisAction(null);
     setMysqlProfiles([]); setMysqlAction(null); setDatabasePicker(false); setDatabaseExchange(null);
@@ -1585,9 +1585,9 @@ function App() {
     }
   }
 
-  function showHistory(location?: AuditLocation, batchTemplate?: BackupBatchTemplateLocation) {
+  function showHistory(location?: AuditLocation, batchStart?: BackupBatchStart) {
     showTool("workspace");
-    setAuditPosition(current => ({ location, batchTemplate, request: current.request + 1 }));
+    setAuditPosition(current => ({ location, batchStart, request: current.request + 1 }));
     setHistoryOpen(true);
   }
 
@@ -1599,7 +1599,7 @@ function App() {
       const detail = await call<TaskFavoriteDetails>("resolve_workspace_task_favorite", { projectId, scope, target });
       if (!current()) return;
       if (target.kind === "backup_batch_template" && detail.revision !== undefined) {
-        showHistory(undefined, { id: target.template_id, revision: detail.revision });
+        showHistory(undefined, { kind: "template", location: { id: target.template_id, revision: detail.revision } });
       } else if (target.kind === "backup_plan" && detail.engine) {
         const plan = await loadBackupPlanTarget(projectId, target.profile_id, detail.engine);
         if (current()) setFavoritePlan(plan);
@@ -1969,7 +1969,7 @@ function App() {
     {historyOpen ? <AuditPanel key={auditPosition.request} location={auditPosition.location} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
-      initialBatchTemplate: auditPosition.batchTemplate,
+      batchStart: auditPosition.batchStart,
     }} /> : !desktop ? <EmptyState title="데스크톱 앱에서 시작하세요" text="브라우저에서 로컬 파일에 직접 연결할 수 없습니다. 브라우저용 게이트웨이는 아직 제공되지 않습니다." /> :
     !project ? <EmptyState title="첫 프로젝트를 만드세요" text="데이터베이스와 SSH 연결을 프로젝트별로 관리할 수 있습니다." action="프로젝트 만들기" onAction={() => openModal("project")} /> :
     !sqliteWorkspace ? null :
@@ -2315,6 +2315,7 @@ function App() {
           onRevealExplorer={() => { setFocusMode(false); setExplorerOpen(true); }}
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
           onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })}
+          onBackupBatch={connections => showHistory(undefined, { kind: "selection", projectId, connections })}
           sqlite={{ profiles, loadedId: profileId, active: sqliteWorkspace, objects, selected: sqliteWorkspace ? selectedObject?.name : undefined,
             loading, displayPath, open: selectSqliteProfile, openObject, openPinnedObject, refresh: refreshObjects, duplicate: duplicateSqliteProfile,
             restore: () => { setRestoreOpen(true); showTool("workspace"); } }}
@@ -2612,8 +2613,8 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
 }
 
 function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps }) {
-  const [view, setView] = useState<"audit" | "backup">(backup.initialBatchTemplate ? "backup" : "audit");
-  const [initialBatchTemplate, setInitialBatchTemplate] = useState(backup.initialBatchTemplate);
+  const [view, setView] = useState<"audit" | "backup">(backup.batchStart ? "backup" : "audit");
+  const [batchStart, setBatchStart] = useState(backup.batchStart);
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2646,10 +2647,10 @@ function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; on
       {view === "audit" && <button className="secondary" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /> 새로고침</button>}
     </div>
     <div className="audit-view-picker" role="group" aria-label="작업 기록 유형">
-      <button type="button" className="secondary small" aria-pressed={view === "audit"} onClick={() => { setInitialBatchTemplate(undefined); setView("audit"); }}>감사 기록</button>
+      <button type="button" className="secondary small" aria-pressed={view === "audit"} onClick={() => { setBatchStart(undefined); setView("audit"); }}>감사 기록</button>
       <button type="button" className="secondary small" aria-pressed={view === "backup"} onClick={() => setView("backup")}>백업 실행</button>
     </div>
-    {view === "backup" ? <BackupHistoryView {...backup} initialBatchTemplate={initialBatchTemplate} /> : <>
+    {view === "backup" ? <BackupHistoryView {...backup} batchStart={batchStart} /> : <>
     <p className="audit-note">SQL, 행 데이터, 암호와 파일 경로는 기록하지 않습니다. 실행자는 로컬 사용자로만 표시되며 개인 계정 식별과 변조 방지는 아직 제공되지 않습니다.</p>
     {error && <div className="error-banner" role="alert">기록을 불러오지 못했습니다: {error}</div>}
     {!loading && page && selectedId && !page.events.some(event => event.id === selectedId) &&

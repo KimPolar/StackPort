@@ -27,6 +27,7 @@ import { queryPresetDescription } from "./tableQueryShortcuts";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import { useWorkspaceGroups, WorkspaceGroupButton, type GroupTarget } from "./WorkspaceGroups";
+import type { BackupBatchConnection } from "./BackupBatchView";
 import "./workspaceExplorer.css";
 
 type Project = { id: string; name: string };
@@ -71,6 +72,7 @@ type ExplorerProps = {
   onAddDatabase: () => void;
   onDatabaseExchange: (request: ProfileExchangeRequest<DatabaseConnectionRef>) => void;
   onSshExport: (profileIds: string[]) => void;
+  onBackupBatch: (connections: BackupBatchConnection[]) => void;
 };
 
 const projectActions = [
@@ -165,7 +167,8 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
 }
 
 export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
-  sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport }: ExplorerProps) {
+  sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
+  onBackupBatch }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<{ id: string; term: string; page: number } | null>(null);
@@ -720,6 +723,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           </button>
           <button type="button" className="secondary small" disabled={!selectedSsh.length}
             onClick={() => onSshExport(selectedSsh)}>SSH 내보내기</button>
+          <button type="button" className="secondary small" disabled={!selectedDb.length}
+            onClick={() => onBackupBatch(selectedDb.map(({ engine, id, name }) => ({ engine, id, name })))}>DB 백업 배치</button>
         </div>
       </div>}
     </div>
