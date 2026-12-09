@@ -86,10 +86,7 @@ async function writeLayout(page, invoke) {
   await page.getByRole('button', { name: '이 창의 배치 저장', exact: true }).click();
   await waitForSavedLayout(invoke, layout => layout?.size === 55);
 
-  await explorer.getByRole('button', { name: '여러 연결 선택', exact: true }).click();
-  await explorer.getByRole('checkbox', { name: `SQLite ${profileName} 선택`, exact: true }).check();
-  await explorer.getByRole('checkbox', { name: `Redis ${remoteProfileName} 선택`, exact: true }).check();
-  await explorer.getByRole('button', { name: 'DB 그룹 접속', exact: true }).click();
+  await explorer.getByRole('button', { name: `Redis ${remoteProfileName} 열기`, exact: true }).click();
   const remoteTab = page.getByRole('tab', { name: `Redis ${remoteProfileName}`, exact: true });
   await remoteTab.press('Shift+F10');
   const tabManager = page.getByRole('dialog', { name: 'DB 탭 관리', exact: true });

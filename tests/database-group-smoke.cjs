@@ -74,6 +74,10 @@ async function verify(page, dev, prod) {
   db.exec('CREATE TABLE group_fixture (value INTEGER); INSERT INTO group_fixture VALUES (29)');
   db.close();
   const sqlite = await invoke('create_sqlite_profile', { projectId, name: '검증 파일', path: file, environment: 'DEV' });
+  const wideTabNames = ['첫 번째', '두 번째'].map(prefix => `${prefix} 화면에 들어오도록 가로 스크롤을 확인하는 SQLite 연결 탭`);
+  for (const name of wideTabNames) {
+    await invoke('create_sqlite_profile', { projectId, name, path: file, environment: 'DEV' });
+  }
   const create = (name, port, environment) => invoke('create_redis_profile', { projectId, input: {
     name, host: '127.0.0.1', port, database: 0, username: '', environment, tls: false, ca_path: null,
   } });
@@ -102,6 +106,48 @@ async function verify(page, dev, prod) {
   const manager = page.getByRole('dialog', named('DB 탭 관리'));
   const managerButton = name => manager.getByRole('button', named(name));
   const redis = page.getByRole('dialog', named('Redis 연결'));
+
+  await button('검증 파일 DEV').click();
+  await tab('SQLite 검증 파일').waitFor();
+  const sqliteEditor = page.getByRole('textbox', named('SQL 쿼리'));
+  await sqliteEditor.fill('SELECT value FROM group_fixture');
+  await button('Redis 검증 개발 열기').click();
+  await tab('Redis 검증 개발').waitFor();
+  assert.equal(await redis.count(), 0);
+  assert.equal(dev.admitted(), 0);
+  await page.getByRole('button', named('Redis 연결')).click();
+  await redis.getByRole('button', named('연결')).click();
+  await page.getByRole('button', named('fixture-development')).waitFor();
+  await button('Redis 검증 운영 열기').click();
+  await tab('Redis 검증 운영').waitFor();
+  assert.equal(await redis.count(), 0);
+  assert.equal(prod.admitted(), 0);
+  await tab('SQLite 검증 파일').click();
+  assert.equal(await sqliteEditor.inputValue(), 'SELECT value FROM group_fixture');
+  assert.deepEqual(await tabLabels(), ['SQLite 검증 파일', 'Redis 검증 개발', 'Redis 검증 운영']);
+  assert.equal(dev.sockets.size, 1);
+  const viewport = await page.context().newCDPSession(page);
+  try {
+    await viewport.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 720, deviceScaleFactor: 1, mobile: false });
+    for (const name of wideTabNames) await button(`${name} DEV`).click();
+    const wideTab = tab(`SQLite ${wideTabNames[1]}`);
+    await wideTab.waitFor();
+    assert.equal(await tabs.evaluate(list => list.scrollWidth > list.clientWidth), true);
+    const [list, active] = await Promise.all([tabs.boundingBox(), wideTab.boundingBox()]);
+    assert.ok(list && active && active.x >= list.x - 1 && active.x + active.width <= list.x + list.width + 1,
+      'Opening from the explorer brings the selected DB tab into view.');
+  } finally {
+    await viewport.send('Emulation.clearDeviceMetricsOverride');
+    await viewport.detach();
+  }
+  await button('검증 파일 DEV').click();
+  for (const name of wideTabNames) {
+    await tab(`SQLite ${name}`).press('Delete');
+    await tab(`SQLite ${name}`).waitFor({ state: 'detached' });
+  }
+  await tab('Redis 검증 운영').press('Delete');
+  await tab('Redis 검증 운영').waitFor({ state: 'detached' });
+
   await button('여러 연결 선택').click();
   for (const name of ['SQLite 검증 파일', 'Redis 검증 개발', 'Redis 검증 운영']) {
     await explorer.getByRole('checkbox', named(`${name} 선택`)).check();
@@ -111,14 +157,12 @@ async function verify(page, dev, prod) {
   assert.equal(await tabs.getByRole('tab').count(), 3);
   assert.equal(await tab('SQLite 검증 파일').getAttribute('aria-selected'), 'true');
   await explorer.getByRole('button', named('group_fixture')).waitFor();
-  assert.equal(dev.admitted(), 0);
+  assert.equal(dev.admitted(), 1);
   assert.equal(prod.admitted(), 0);
 
   await tab('SQLite 검증 파일').press('ArrowRight');
   assert.equal(await tab('Redis 검증 개발').evaluate(element => element === document.activeElement), true);
   await page.keyboard.press('Enter');
-  await redis.getByText('검증 개발 · DEV', { exact: true }).waitFor();
-  await redis.getByRole('button', named('연결')).click();
   await page.getByRole('button', named('fixture-development')).waitFor();
   assert.equal(dev.sockets.size, 1);
 
@@ -260,7 +304,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     await verify(page, dev, prod);
-    console.log('Windows database groups passed, including session isolation, pinned tab rename and explicit reconnect, scoped history, and reopened SQL drafts.');
+    console.log('Windows individual and grouped database tabs passed, including session isolation, pinned tab rename and explicit reconnect, scoped history, and reopened SQL drafts.');
   } finally {
     await browser.close();
     await Promise.all([dev.close(), prod.close()]);

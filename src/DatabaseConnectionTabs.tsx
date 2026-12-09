@@ -1,5 +1,5 @@
 import { Ellipsis, Pin, X } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
@@ -25,9 +25,20 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
   const [management, setManagement] = useState<{ id?: string } | null>(null);
   const [dropTarget, setDropTarget] = useState("");
   const dragged = useRef<DatabaseConnectionTab | null>(null);
+  const tabList = useRef<HTMLDivElement>(null);
   const managedIndex = tabs.findIndex(item => item.id === (management?.id ?? activeId));
   const managed = tabs[managedIndex];
   const unpinned = tabs.filter(item => !item.pinned);
+
+  useLayoutEffect(() => {
+    const list = tabList.current;
+    const row = document.getElementById(tabId(activeId))?.parentElement;
+    if (!list || !row) return;
+    const bounds = list.getBoundingClientRect();
+    const tab = row.getBoundingClientRect();
+    if (tab.left < bounds.left) list.scrollLeft += tab.left - bounds.left;
+    else if (tab.right > bounds.right) list.scrollLeft += tab.right - bounds.right;
+  }, [activeId]);
 
   function clearDrag() {
     dragged.current = null;
@@ -65,7 +76,7 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
 
   return <>
     <div className="database-tab-strip">
-      {tabs.length > 0 && <div className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭">
+      {tabs.length > 0 && <div ref={tabList} className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭">
         {tabs.map((item, index) => {
           const active = item.id === activeId;
           const label = tabLabel(item);
