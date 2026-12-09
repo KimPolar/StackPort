@@ -10,6 +10,8 @@ export type TerminalFiles = { terminalId: string; endpoint: string } & (
   | { profile?: never; target: SshEndpoint; route: [] }
 );
 
+export type TerminalFileTabs = { active: TerminalFiles | null; liveIds: ReadonlySet<string> };
+
 // undefined means the sequence is unrelated. A null path clears the current directory.
 export function terminalDirectoryFromOsc(data: string, localAuthority: string | null): string | null | undefined {
   if (data.length > 16_384) return;

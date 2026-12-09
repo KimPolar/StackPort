@@ -78,7 +78,7 @@ import { MysqlProfileDialog, type MysqlProfile, type MysqlProfileAction } from "
 import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
 import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
-import type { TerminalDirectory, TerminalFiles } from "./terminalDirectory";
+import type { TerminalDirectory, TerminalFileTabs } from "./terminalDirectory";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
@@ -313,7 +313,12 @@ function App() {
   const [sshExchange, setSshExchange] = useState<ProfileExchangeRequest<string> | null>(null);
   const [sshOpenRequest, setSshOpenRequest] = useState<SshOpenRequest | null>(null);
   const [terminalDirectory, setTerminalDirectory] = useState<TerminalDirectory | null>(null);
-  const [terminalFiles, setTerminalFiles] = useState<TerminalFiles | null>(null);
+  const [terminalFileTabs, setTerminalFileTabs] = useState<TerminalFileTabs>(() => ({ active: null, liveIds: new Set() }));
+  const terminalFiles = terminalFileTabs.active;
+  const updateTerminalFileTabs = useCallback((next: TerminalFileTabs) => {
+    setTerminalFileTabs(current => current.active === next.active && current.liveIds.size === next.liveIds.size &&
+      [...current.liveIds].every(id => next.liveIds.has(id)) ? current : next);
+  }, []);
   const [profileId, setProfileId] = useState("");
   const [catalog, setCatalog] = useState<{ profileId: string; objects: DatabaseObject[]; failed?: boolean } | null>(null);
   const [favoriteObject, setFavoriteObject] = useState<{ projectId: string; profileId: string; name: string } | null>(null);
@@ -2511,7 +2516,7 @@ function App() {
     terminal: loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
-          onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={setTerminalFiles}
+          onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} />
       </React.Suspense>
     </div>,
@@ -2524,7 +2529,7 @@ function App() {
     </div>,
     files: loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
-        onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles}
+        onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
         quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget}
         terminalProjectName={projects.find(item => item.id === terminalFiles?.profile?.project_id)?.name ?? ""} />
     </div>,

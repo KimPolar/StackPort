@@ -814,7 +814,7 @@ async function main() {
       await verifySftpConnectionTest(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Quick SFTP opened a remote folder without a shell. Saved and direct SSH open SFTP automatically, including shared channel refusal, subsystem refusal, and closure during protocol startup. Initial directory recovery, startup stderr, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery passed.');
+      console.log('Quick SFTP, linked SSH connections, per-tab file sessions and history, standalone restoration, fallback transports, and manual recovery passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1453,6 +1453,7 @@ async function verifySeparateSftp(page, command, server) {
 async function verifyDirectLinkedSftp(page, server) {
   const passwordsBefore = server.stats.passwords;
   const subsystemsBefore = server.stats.subsystem;
+  const existingClients = new Set(server.clients);
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
@@ -1483,29 +1484,60 @@ async function verifyDirectLinkedSftp(page, server) {
   await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
+  await remote.getByLabel('원격 파일 이름으로 찾기').fill('보고서');
+
+  const firstClients = new Set(server.clients);
+  server.stats.sharedSftpFailure = 'reject';
+  let second;
+  try { second = await openDirect(); }
+  finally { server.stats.sharedSftpFailure = ''; }
+  const secondClients = [...server.clients].filter(client => !firstClients.has(client));
+  assert.equal(secondClients.length, 2);
+  await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
+  assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport');
+  assert.equal(await remote.getByLabel('원격 파일 이름으로 찾기').inputValue(), '');
+
+  await page.getByRole('tab', { name: first, exact: true }).click();
+  await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
+  assert.equal(await remote.getByLabel('원격 파일 이름으로 찾기').inputValue(), '보고서');
+  assert.equal(await remote.getByRole('checkbox', { name: '터미널 경로 따라가기' }).isChecked(), true);
+  await remote.getByRole('button', { name: '원격 파일 뒤로' }).click();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  await remote.getByRole('button', { name: '원격 파일 앞으로' }).click();
+  await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  assert.equal(server.stats.passwords - passwordsBefore, 3);
+  assert.equal(server.stats.subsystem - subsystemsBefore, 3);
 
   const disconnect = workspace.getByRole('button', { name: 'SFTP 연결 끊기' });
   const retry = workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기' });
   await disconnect.click();
   await retry.waitFor();
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-  const second = await openDirect();
-  await disconnect.click();
-  await retry.waitFor();
+  await page.getByRole('tab', { name: second, exact: true }).click();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
   await page.getByRole('tab', { name: first, exact: true }).click();
   await retry.waitFor();
   assert.equal(await disconnect.count(), 0, 'The first SSH tab should remain disconnected.');
   await retry.click();
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
-  assert.equal(server.stats.passwords - passwordsBefore, 2);
-  assert.equal(server.stats.subsystem - subsystemsBefore, 3);
+  assert.equal(server.stats.passwords - passwordsBefore, 3);
+  assert.equal(server.stats.subsystem - subsystemsBefore, 4);
 
   page.once('dialog', confirmation => confirmation.accept());
-  await page.getByRole('button', { name: `${first} 터미널 닫기`, exact: true }).click();
-  await retry.waitFor();
-  page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: `${second} 터미널 닫기`, exact: true }).click();
-  await retry.waitFor({ state: 'detached' });
+  for (const client of secondClients) {
+    if (server.clients.has(client)) await once(client, 'close', { signal: AbortSignal.timeout(8000) });
+  }
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('tab', { name: first, exact: true }).getAttribute('aria-selected'), 'true');
+  const firstClient = [...server.clients].find(client => !existingClients.has(client));
+  assert.ok(firstClient);
+  page.once('dialog', confirmation => confirmation.accept());
+  await page.getByRole('button', { name: `${first} 터미널 닫기`, exact: true }).click();
+  if (server.clients.has(firstClient)) await once(firstClient, 'close', { signal: AbortSignal.timeout(8000) });
+  await disconnect.waitFor({ state: 'detached' });
 }
 
 async function verifyQuickSftp(page, server, host, identity) {

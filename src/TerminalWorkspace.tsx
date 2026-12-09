@@ -13,7 +13,7 @@ import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles } from "./terminalDirectory";
+import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs } from "./terminalDirectory";
 import type { ColorScheme } from "./appearance";
 import "@xterm/xterm/css/xterm.css";
 
@@ -79,7 +79,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   projectId: string;
   onRequestHandled: (sequence: number) => void;
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
-  onFilesChange: (files: TerminalFiles | null) => void;
+  onFilesChange: (files: TerminalFileTabs) => void;
   filesVisible: boolean;
   onShowFiles: () => void;
 }) {
@@ -115,7 +115,9 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}` : "single";
 
   useEffect(() => { onCountChange(tabs.length + (opening ? 1 : 0) + (sshOpening ? 1 : 0)); }, [tabs.length, opening, sshOpening, onCountChange]);
-  useEffect(() => { onFilesChange(activeFiles ?? null); }, [activeFiles, onFilesChange]);
+  useEffect(() => {
+    onFilesChange({ active: activeFiles ?? null, liveIds: new Set(tabs.flatMap(tab => tab.files && !tab.exit ? [tab.id] : [])) });
+  }, [activeFiles, tabs, onFilesChange]);
   useEffect(() => {
     if (activeDirectory && activeLaunch?.kind === "local") {
       onDirectoryChange({ kind: "local", path: activeDirectory });
