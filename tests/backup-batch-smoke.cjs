@@ -438,7 +438,7 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true });
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = library.getByText('JSON 파일을 가져오거나 백업 배치에서 템플릿을 저장하세요.', { exact: true });
+  const emptyCopy = library.getByText('백업 배치를 템플릿으로 저장하면 여기에 표시됩니다.', { exact: true });
   const [frame, title, emptyTitle, importAction, closeAction, copy] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), empty.boundingBox(),
     importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(),
@@ -476,6 +476,8 @@ async function verifyBackupFavorites(page, command, define) {
   const plans = preview.getByRole('list', { name: '백업 계획 2개', exact: true });
   const tools = preview.getByRole('group', { name: '선택한 템플릿 작업', exact: true });
   await plans.waitFor();
+  assert.equal(await plans.getByText('PROD', { exact: true }).isVisible(), true);
+  assert.equal(await plans.getByText('DEV', { exact: true }).isVisible(), true);
   const [planList, toolGroup] = await Promise.all([plans.boundingBox(), tools.boundingBox()]);
   assert.ok(planList && toolGroup && planList.y + planList.height <= toolGroup.y,
     'The selected version shows its backup plans before utility actions.');
@@ -498,9 +500,12 @@ async function verifyBackupFavorites(page, command, define) {
       'The narrow template library stacks panes and keeps the footer action visible.');
     assert.equal(await catalog.evaluate(list => getComputedStyle(list).overflowY), 'visible',
       'The narrow catalog scrolls with the preview.');
-    const selectedRow = await weekly.boundingBox();
-    assert.ok(selectedRow && selectedRow.y + selectedRow.height <= list.y + list.height,
-      'The selected template row fits inside the narrow catalog.');
+    const [selectedRow, otherRow] = await Promise.all([
+      weekly.boundingBox(), catalog.getByRole('button', { name: /^개발 백업 배치 / }).boundingBox(),
+    ]);
+    assert.ok(selectedRow && otherRow && selectedRow.y === otherRow.y &&
+      selectedRow.x >= otherRow.x + otherRow.width && selectedRow.y + selectedRow.height <= list.y + list.height,
+      'The narrow catalog puts template choices on one row to leave room for the preview.');
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');

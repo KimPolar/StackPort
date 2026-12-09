@@ -118,7 +118,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
         <span className="backup-template-empty-icon"><Archive size={18} aria-hidden /></span>
         <div>
           <h3>저장된 템플릿이 없습니다</h3>
-          <p>JSON 파일을 가져오거나 백업 배치에서 템플릿을 저장하세요.</p>
+          <p>백업 배치를 템플릿으로 저장하면 여기에 표시됩니다.</p>
         </div>
       </div>}
       {hasTemplates && <div className="backup-template-browser">
@@ -168,8 +168,11 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
                 const prefixLabel = prefixSource ? `선행 실행 ID (${preview.definition.items.find(plan => plan.profile_id === prefixSource)?.profile_name ?? prefixSource})`
                   : prefix?.source === "literal" ? prefix.value : prefix?.source === "variable" ? `일반 변수 ${prefix.name}` : "";
                 return <li key={item.profile_id}>
-                  <strong>{item.profile_name}</strong>
-                  <p>{item.project_name} · {item.engine} · {item.environment} · 계획 버전 {item.revision}</p>
+                  <div className="backup-template-item-heading">
+                    <strong>{item.profile_name}</strong>
+                    <span className={`environment ${item.environment.toLowerCase()}`}>{item.environment}</span>
+                  </div>
+                  <p>{item.project_name} · {item.engine} · 계획 버전 {item.revision}</p>
                   {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
                     preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
                   {item.on_failure_of?.length ? <p>실패 시 실행 · {item.on_failure_of.map(id =>
