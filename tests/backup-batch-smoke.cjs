@@ -371,7 +371,19 @@ async function verifyBackupFavorites(page, command, define) {
   const closeLibrary = library.getByRole('button', { name: '닫기', exact: true });
   const applyTemplate = library.getByRole('button', { name: '배치에 불러오기', exact: true });
   await openLibrary.click();
-  await library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true }).waitFor();
+  const empty = library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true });
+  await empty.waitFor();
+  const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
+  const [frame, title, emptyTitle, importAction, closeAction] = await Promise.all([
+    library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), empty.boundingBox(),
+    importTemplate.boundingBox(), closeLibrary.boundingBox(),
+  ]);
+  assert.ok(frame && title && emptyTitle && importAction && closeAction && title.x >= frame.x + 16 &&
+    importAction.y >= emptyTitle.y + emptyTitle.height && closeAction.y > importAction.y &&
+    closeAction.y + closeAction.height <= frame.y + frame.height - 8,
+  'The empty template library keeps an inset title, a visible import action, and an inset close action.');
+  assert.equal(await importTemplate.isEnabled(), true);
+  assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
   await closeLibrary.focus();
   await page.keyboard.press('Escape');

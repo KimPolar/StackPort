@@ -18,9 +18,10 @@
 
 .dialog-heading.backup-template-heading {
   flex: none;
-  gap: 10px;
+  min-height: 58px;
+  gap: 8px 16px;
   flex-wrap: wrap;
-  padding: 14px 20px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--divider);
 }
 
@@ -42,20 +43,33 @@
 
 .backup-template-empty {
   margin: 0;
-  padding: 28px 20px;
+  padding: 22px 20px;
   overflow: auto;
   text-align: center;
   color: var(--text-muted);
 }
 
+.backup-template-empty-icon {
+  display: inline-grid;
+  width: 42px;
+  height: 42px;
+  margin-bottom: 12px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--surface-selected);
+  color: var(--text-accent);
+}
+
 .backup-template-empty h3 {
   color: var(--text);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .backup-template-empty p {
-  margin: 6px 0 0;
-  line-height: 1.6;
+  max-width: 28em;
+  margin: 6px auto 16px;
+  line-height: 1.55;
+  word-break: keep-all;
 }
 
 .backup-template-browser {
@@ -134,6 +148,7 @@
 
 .backup-template-preview-heading > div {
   flex: 1 1 150px;
+  min-width: 0;
 }
 
 .backup-template-preview-heading h3 {
@@ -143,6 +158,13 @@
 .backup-template-preview-heading p {
   margin: 5px 0 0;
   color: var(--text-muted);
+}
+
+.backup-template-preview-heading .backup-template-review-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--warning-text);
 }
 
 .backup-template-preview .field {
@@ -156,12 +178,7 @@
 }
 
 .backup-template-tools {
-  margin: 14px 0;
-}
-
-.backup-template-tools .form-error {
-  flex-basis: 100%;
-  margin: 0;
+  margin: 12px 0 14px;
 }
 
 .backup-template-items {
@@ -199,11 +216,20 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 12px 20px;
+  padding: 10px 20px;
   border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
 }
 
 @media (max-width: 600px) {
+  .dialog-heading.backup-template-heading,
+  .backup-template-empty,
+  .backup-template-footer,
+  .backup-template-message,
+  .backup-template-preview {
+    padding-inline: 16px;
+  }
+
   .backup-template-browser {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: max-content max-content;

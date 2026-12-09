@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Upload } from "lucide-react";
+import { Archive, CircleAlert, Upload } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
 import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { formatBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
@@ -111,23 +111,29 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
     onClose();
   }
 
+  const empty = catalog?.length === 0;
+  const importButton = <button type="button" className={empty ? "primary" : "secondary small"}
+    disabled={busy} onClick={importFile}>
+    <Upload size={14} aria-hidden /> JSON 가져오기
+  </button>;
+
   return <dialog ref={dialog} className="dialog backup-template-dialog" aria-labelledby="batch-template-title"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <div className="backup-template-shell">
       <header className="dialog-heading backup-template-heading">
         <h2 id="batch-template-title">백업 배치 템플릿</h2>
-        <button type="button" className="secondary small" disabled={busy} onClick={importFile}>
-          <Upload size={14} aria-hidden /> JSON 가져오기
-        </button>
+        {!empty && importButton}
       </header>
       {(error || notice) && <div className="backup-template-message">
         {error && <p className="form-error" role="alert">{error}</p>}
         {notice && <p className="form-note" role="status">{notice}</p>}
       </div>}
       {!catalog && !error && <p className="backup-template-empty" role="status">템플릿을 불러오는 중…</p>}
-      {catalog?.length === 0 && <div className="backup-template-empty">
+      {empty && <div className="backup-template-empty">
+        <span className="backup-template-empty-icon"><Archive size={22} aria-hidden /></span>
         <h3>저장된 템플릿이 없습니다</h3>
-        <p>새 배치에서 계획을 선택하고 ‘템플릿으로 저장’을 누르세요.</p>
+        <p>새 배치에서 계획을 고른 뒤 ‘템플릿으로 저장’을 누르세요.</p>
+        {importButton}
       </div>}
       {!!catalog?.length && <div className="backup-template-browser">
         <section className="backup-template-catalog" aria-labelledby="batch-template-catalog">
@@ -147,7 +153,10 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
             <div className="backup-template-preview-heading">
               <div>
                 <h3>{preview.definition.name}</h3>
-                <p>백업 계획 {preview.definition.items.length}개{preview.reviewed ? "" : " · 검토 대기"}</p>
+                <p>백업 계획 {preview.definition.items.length}개</p>
+                {!preview.reviewed && <p className="backup-template-review-state">
+                  <CircleAlert size={13} aria-hidden /> 검토 대기
+                </p>}
               </div>
               <label className="field">버전 이력<select value={preview.revision} disabled={busy}
                 onChange={event => { const revision = Number(event.target.value); void act(() => read(preview.id, revision)); }}>
