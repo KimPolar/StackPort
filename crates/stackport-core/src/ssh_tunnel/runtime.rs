@@ -487,6 +487,7 @@ async fn connect_gateway(
                 connection,
                 hops: Vec::new(),
                 public_key,
+                target: ssh_transport::SshAddress::from(&gateway.profile).target(),
             },
         }),
         Endpoint::TrustRequired(host) => Ok(SshRouteResult::TrustRequired { stage, host }),

@@ -1023,6 +1023,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SFTP_DRAFT_RECOVERY_ONLY === '1') {
+      await verifySftpDraftRecovery(command, server, profile);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP encrypted draft recovery passed (crash, original endpoint and digest, export, and explicit save).');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_CREDENTIAL_ONLY === '1') {
       await verifySavedSshPassword(page, command, profile, server, identity, original.fingerprint);
       assert.deepEqual(errors, []);
@@ -1220,6 +1226,154 @@ async function main() {
     await browser.close();
     await server.close();
   }
+}
+
+async function verifySftpDraftRecovery(command, server, profile) {
+  const fileName = '복구할 원격 파일.txt';
+  const remotePath = `/home/stackport/${fileName}`;
+  const original = Buffer.from('\uFEFForiginal\r\n');
+  const changed = Buffer.from('\uFEFFmodified\r\n');
+  const first = '합성 미저장 원격 초안 48319\n';
+  const latest = '초안 편집 계속 79124\n';
+  const sidecar = path.join(process.env.STACKPORT_DATA_DIR, 'workspace.sftp-recovery.sqlite');
+  const attributes = { ...file('').attrs, size: original.length };
+  server.uploads.files.set(remotePath, { data: original, attrs: attributes });
+  const recovery = page => page.getByRole('dialog', { name: 'SFTP 초안 복구', exact: true });
+  const editor = page => page.getByRole('dialog', { name: '원격 텍스트 편집', exact: true });
+  const text = page => editor(page).getByLabel('파일 내용', { exact: true });
+  const openButton = page => page.getByRole('button', { name: /^SFTP 초안 복구(?: \(\d+\))?$/ });
+  const preview = page => recovery(page).getByRole('button', { name: `${remotePath} 초안 보기`, exact: true });
+  const restore = page => recovery(page).getByRole('button', { name: '원격 편집기로 열기', exact: true });
+  const mode = page => recovery(page).getByLabel('미저장 SFTP 초안 자동 복구', { exact: true });
+  const remote = page => page.getByRole('region', { name: '원격 파일', exact: true });
+  async function openFiles(page) {
+    await page.getByRole('button', { name: '파일 탐색', exact: true }).click();
+    await page.getByRole('region', { name: '파일 탐색', exact: true }).waitFor();
+  }
+  async function connect(page, invoke) {
+    await openFiles(page);
+    if ((await invoke('get_workspace_resume')).state?.sftp_selection) {
+      await page.getByRole('button', { name: 'SFTP 다시 연결', exact: true }).click();
+    }
+    await page.getByRole('button', { name: 'SSH 호스트 키 확인', exact: true }).click();
+    await page.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await page.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+    await page.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await remote(page).getByRole('button', { name: `${fileName} 편집`, exact: true }).waitFor();
+  }
+  async function show(page) {
+    await openButton(page).click();
+    await preview(page).click();
+    return recovery(page).getByLabel('보관된 파일 내용', { exact: true });
+  }
+  async function waitDraft(invoke, expected) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const [entry] = await invoke('list_sftp_recovery');
+      if (entry) {
+        const draft = await invoke('read_sftp_recovery', { id: entry.id, stamp: entry.stamp }).catch(() => null);
+        if (draft?.text === expected) return entry;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('SFTP draft checkpoint was not saved.');
+  }
+
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await connect(page, invoke);
+    await remote(page).getByRole('button', { name: `${fileName} 편집`, exact: true }).click();
+    await text(page).fill(first);
+    assert.equal((await invoke('sftp_recovery_status')).enabled, false);
+    assert.equal(fs.existsSync(sidecar), false);
+    await editor(page).getByRole('button', { name: '닫기', exact: true }).last().click();
+    await editor(page).getByRole('button', { name: '변경 버리기', exact: true }).click();
+    await editor(page).waitFor({ state: 'detached' });
+    await openButton(page).click();
+    await mode(page).click();
+    await recovery(page).getByRole('button', { name: '닫기', exact: true }).click();
+    assert.equal((await invoke('sftp_recovery_status')).enabled, true);
+    await remote(page).getByRole('button', { name: `${fileName} 편집`, exact: true }).click();
+    await text(page).fill(first);
+    for (const client of server.clients) client.end();
+    await waitDraft(invoke, first);
+    const stored = fs.readFileSync(sidecar);
+    assert.equal(stored.includes(Buffer.from(first)) || stored.includes(Buffer.from(remotePath)), false);
+    assert.deepEqual(server.uploads.files.get(remotePath).data, original);
+  });
+
+  await withSecondDesktopInstance(root, async (invoke, page, pid) => {
+    const entry = await waitDraft(invoke, first);
+    const attempts = server.stats.passwords;
+    await page.keyboard.press('Control+Shift+P');
+    const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+    await palette.getByRole('combobox', { name: '명령 검색' }).fill('SFTP 초안 복구');
+    await palette.getByRole('option', { name: /SFTP 초안 복구/ }).click();
+    await preview(page).click();
+    assert.equal(await recovery(page).getByLabel('보관된 파일 내용').inputValue(), first);
+    assert.equal(await restore(page).isDisabled(), true);
+    const exported = path.join(root, '내보낸 SFTP 초안.txt');
+    await recovery(page).getByLabel('새 로컬 초안 파일 경로').fill(exported);
+    await recovery(page).getByRole('button', { name: '로컬에 저장', exact: true }).click();
+    await recovery(page).getByRole('status').getByText(/로컬 초안을 저장했습니다/).waitFor();
+    assert.deepEqual(fs.readFileSync(exported), Buffer.from('\uFEFF' + first.replaceAll('\n', '\r\n')));
+    assert.equal(server.stats.passwords, attempts);
+    await recovery(page).getByRole('button', { name: '닫기', exact: true }).click();
+
+    const quick = await invoke('open_direct_sftp', {
+      host: profile.host, port: profile.port, username: profile.username,
+      authentication: { kind: 'password', password },
+    });
+    await assert.rejects(invoke('recover_sftp_editor', { connection: quick.id, id: entry.id, stamp: entry.stamp }), /편집했던 SFTP 연결/);
+    await invoke('close_sftp', { id: quick.id });
+    await connect(page, invoke);
+    server.uploads.files.set(remotePath, { data: changed, attrs: attributes });
+    assert.equal(await (await show(page)).inputValue(), first);
+    await restore(page).click();
+    await recovery(page).getByRole('alert').getByText(/원격 파일이 변경되었습니다/).waitFor();
+    assert.deepEqual(server.uploads.files.get(remotePath).data, changed);
+    server.uploads.files.set(remotePath, { data: original, attrs: attributes });
+    await restore(page).click();
+    await editor(page).getByRole('status').getByText(/보관된 초안을 열었습니다/).waitFor();
+    assert.equal(await text(page).inputValue(), first);
+    assert.deepEqual(server.uploads.files.get(remotePath).data, original);
+    await text(page).fill(latest);
+    requestClose(pid);
+    const close = editor(page).getByRole('button', { name: '초안 보관 후 앱 종료', exact: true });
+    await Promise.all([page.waitForEvent('close'), close.click()]);
+  });
+
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await waitDraft(invoke, latest);
+    assert.equal((await invoke('list_sftp_recovery')).length, 1);
+    await connect(page, invoke);
+    assert.equal(await (await show(page)).inputValue(), latest);
+    await restore(page).click();
+    assert.equal(await text(page).inputValue(), latest);
+    const save = editor(page).getByRole('button', { name: '저장', exact: true });
+    assert.equal(await save.isDisabled(), true);
+    await editor(page).getByLabel('운영 환경 저장 확인').fill('PROD');
+    await save.click();
+    await editor(page).waitFor({ state: 'detached' });
+    assert.deepEqual(server.uploads.files.get(remotePath).data, Buffer.from('\uFEFF' + latest.replaceAll('\n', '\r\n')));
+    assert.deepEqual(await invoke('list_sftp_recovery'), []);
+
+    await remote(page).getByRole('button', { name: `${fileName} 편집`, exact: true }).click();
+    await text(page).fill(first);
+    const old = await waitDraft(invoke, first);
+    await text(page).fill(latest + '새 변경\n');
+    const current = await waitDraft(invoke, latest + '새 변경\n');
+    assert.equal(old.id, current.id);
+    assert.notEqual(old.stamp, current.stamp);
+    assert.equal(await invoke('discard_sftp_recovery', { id: old.id, stamp: old.stamp }), false);
+    await editor(page).getByRole('button', { name: '닫기', exact: true }).last().click();
+    await editor(page).getByRole('button', { name: '변경 버리기', exact: true }).click();
+    await editor(page).waitFor({ state: 'detached' });
+    assert.deepEqual(await invoke('list_sftp_recovery'), []);
+
+    await openButton(page).click();
+    await mode(page).click();
+    await recovery(page).getByRole('button', { name: '닫기', exact: true }).click();
+  });
+  assert.equal((await command('sftp_recovery_status')).enabled, false);
 }
 
 async function verifySshGroup(page, command, development, developmentKey, identity) {

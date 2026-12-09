@@ -560,6 +560,9 @@ textarea:focus { outline-offset: -2px; }
 .sftp-editor-text { min-height: 220px; max-height: 48vh; }
 .sftp-editor .dialog-actions { flex-wrap: wrap; }
 .sftp-editor .form-note { overflow-wrap: anywhere; }
+.dialog.sftp-recovery-dialog { width: min(580px, calc(100vw - 32px)); }
+.sftp-recovery-preview { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }
+.sftp-recovery-dialog .form-note { overflow-wrap: anywhere; }
 .sftp-external-editor { display: grid; gap: 8px; margin-bottom: 12px; }
 .sftp-external-editor .field[hidden] { display: none; }
 .sftp-external-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }

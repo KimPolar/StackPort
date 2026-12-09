@@ -6,12 +6,12 @@ use super::{
     mutation::{direct_child_name, ensure_current_directory, new_child_path},
     remote_stage::{can_preserve_permissions, preserve_permissions, same_permissions, stage_and_publish, stage_remote_file, StagingTarget},
     transfer::{check_remote_snapshot, read_chunk, remote_file_size, request, CHUNK_SIZE},
-    RemotePath, SftpEntrySource, SftpError, SftpManager, SftpTransferOutcome, SftpTransferProgress,
+    token, FilesSession, RemotePath, SftpEntrySource, SftpError, SftpManager, SftpTransferOutcome, SftpTransferProgress,
     SftpTransferReport, BROWSE_TIMEOUT,
 };
 use crate::{
     text_draft::{encode_text, UTF8_BOM},
-    Result, TextLineEnding,
+    Result, SftpRecoveryContent, SftpRecoverySource, TextLineEnding,
 };
 use russh_sftp::{
     client::RawSftpSession,
@@ -41,6 +41,13 @@ pub struct SftpEditDocument {
     replace_supported: bool,
     production: bool,
     max_bytes: usize,
+    recovery: SftpRecoverySource,
+}
+
+#[derive(Serialize)]
+pub struct SftpRecoveredEdit {
+    document: SftpEditDocument,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -74,47 +81,20 @@ impl SftpManager {
     ) -> Result<SftpEditDocument> {
         let parent = RemotePath::Token(parent).into_path()?;
         let path = RemotePath::Token(source.location.clone()).into_path()?;
-        direct_child_name(&parent, &path)?;
         let session = self.session(id)?;
-        let _operation = session
-            .operation
-            .try_lock()
-            .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
-        session.pending_edit.lock().map_err(|_| CLOSED)?.take();
-        let files = &session.files;
-        ensure_current_directory(files, &parent).await?;
-        let attrs = request(files.lstat(path.clone()))
-            .await
-            .map_err(file_error)?
-            .attrs;
-        source.check_snapshot(&attrs)?;
-        let bytes = read_text_file(files, &path, &attrs).await?;
-        let digest = Sha256::digest(&bytes).into();
-        let (text, line_ending, bom) = decode_text(&bytes)?;
-        let replace_supported = session.posix_rename_supported && can_preserve_permissions(&attrs);
-        let token = Uuid::new_v4().to_string();
-        let display_path = path.to_string_lossy().into_owned();
-        *session.pending_edit.lock().map_err(|_| CLOSED)? = Some(PendingEdit {
-            token: token.clone(),
-            path,
-            parent,
-            attrs,
-            digest,
-            line_ending,
-            bom,
-            replace_supported,
-            external: None,
-        });
-        Ok(SftpEditDocument {
-            token,
-            path: display_path,
-            text,
-            line_ending,
-            bom,
-            replace_supported,
-            production: session.is_production(),
-            max_bytes: LIMIT,
-        })
+        open_document(&session, parent, path, EditorSnapshot::Listed(source)).await
+    }
+
+    pub async fn recover_editor(&self, id: &str, draft: SftpRecoveryContent) -> Result<SftpRecoveredEdit> {
+        let session = self.session(id)?;
+        if endpoint(&session) != draft.source.endpoint {
+            return Err("초안을 편집했던 SFTP 연결을 먼저 여세요.".into());
+        }
+        session.verify_profile(&self.store, "SSH 연결 설정이 바뀌었습니다. 다시 연결하세요.").await?;
+        let parent = RemotePath::Token(draft.source.parent).into_path()?;
+        let path = RemotePath::Token(draft.source.location).into_path()?;
+        let document = open_document(&session, parent, path, EditorSnapshot::Recovered(draft.source.digest)).await?;
+        Ok(SftpRecoveredEdit { document, text: draft.text })
     }
 
     pub fn discard_editor(&self, id: &str, token: &str) {
@@ -214,6 +194,76 @@ impl SftpManager {
             result
         }).await
     }
+}
+
+enum EditorSnapshot {
+    Listed(SftpEntrySource),
+    Recovered([u8; 32]),
+}
+
+fn endpoint(session: &FilesSession) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for part in [&session.ssh.target, &session.ssh.public_key] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    if let Some(profile) = &session.profile {
+        hash.update(&profile.project_id);
+        hash.update([0]);
+        hash.update(&profile.id);
+    }
+    hash.finalize().into()
+}
+
+async fn open_document(
+    session: &FilesSession,
+    parent: SftpString,
+    path: SftpString,
+    snapshot: EditorSnapshot,
+) -> Result<SftpEditDocument> {
+    direct_child_name(&parent, &path)?;
+    let _operation = session.operation.try_lock()
+        .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
+    if matches!(&snapshot, EditorSnapshot::Listed(_)) {
+        session.pending_edit.lock().map_err(|_| CLOSED)?.take();
+    }
+    let files = &session.files;
+    ensure_current_directory(files, &parent).await?;
+    let attrs = request(files.lstat(path.clone())).await.map_err(file_error)?.attrs;
+    if let EditorSnapshot::Listed(source) = &snapshot {
+        source.check_snapshot(&attrs)?;
+    }
+    let bytes = read_text_file(files, &path, &attrs).await?;
+    let digest = Sha256::digest(&bytes).into();
+    if let EditorSnapshot::Recovered(original) = snapshot {
+        if original != digest {
+            return Err("초안을 보관한 뒤 원격 파일이 변경되었습니다. 초안을 로컬에 저장해 원격 파일과 비교하세요.".into());
+        }
+    }
+    let (text, line_ending, bom) = decode_text(&bytes)?;
+    let replace_supported = session.posix_rename_supported && can_preserve_permissions(&attrs);
+    let edit_token = Uuid::new_v4().to_string();
+    let display_path = path.to_string_lossy().into_owned();
+    let recovery = SftpRecoverySource {
+        target: session.profile.as_ref().map_or_else(|| session.ssh.target.clone(), |profile| {
+            format!("{} · {}", profile.name, session.ssh.target)
+        }),
+        path: display_path.clone(),
+        parent: token(&parent),
+        location: token(&path),
+        endpoint: endpoint(session),
+        digest,
+        line_ending,
+        bom,
+    };
+    *session.pending_edit.lock().map_err(|_| CLOSED)? = Some(PendingEdit {
+        token: edit_token.clone(), path, parent, attrs, digest, line_ending, bom,
+        replace_supported, external: None,
+    });
+    Ok(SftpEditDocument {
+        token: edit_token, path: display_path, text, line_ending, bom,
+        replace_supported, production: session.is_production(), max_bytes: LIMIT, recovery,
+    })
 }
 
 async fn ensure_unchanged(files: &RawSftpSession, edit: &PendingEdit) -> Result<()> {

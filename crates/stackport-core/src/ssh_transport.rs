@@ -93,10 +93,22 @@ fn secret<'de, D: Deserializer<'de>>(
 
 pub(crate) type SshConnection = Handle<HostVerifier>;
 
+#[derive(Clone, Copy)]
 pub(crate) struct SshAddress<'a> {
     pub(crate) host: &'a str,
     pub(crate) port: u16,
     pub(crate) username: &'a str,
+}
+
+impl SshAddress<'_> {
+    pub(crate) fn target(self) -> String {
+        let Self { host, port, username } = self;
+        if host.contains(':') {
+            format!("{username}@[{host}]:{port}")
+        } else {
+            format!("{username}@{host}:{port}")
+        }
+    }
 }
 
 impl<'a> From<&'a SshProfile> for SshAddress<'a> {
@@ -109,6 +121,7 @@ pub(crate) struct SshRoute {
     pub(crate) connection: SshConnection,
     pub(crate) hops: Vec<SshConnection>,
     pub(crate) public_key: String,
+    pub(crate) target: String,
 }
 
 pub(crate) async fn connect_route(
@@ -168,6 +181,7 @@ pub(crate) async fn connect_route(
                 connection,
                 hops: connections,
                 public_key,
+                target: SshAddress::from(destination).target(),
             },
         }),
         Endpoint::TrustRequired(host) => Ok(SshRouteResult::TrustRequired { stage, host }),
@@ -206,6 +220,7 @@ impl SshRoute {
                 connection,
                 hops: Vec::new(),
                 public_key,
+                target: address.target(),
             }),
             Endpoint::TrustRequired(_) => Err("SSH 호스트 키 지문을 다시 확인하세요.".into()),
         }
@@ -310,7 +325,7 @@ pub(crate) async fn connect_pinned(
     authentication: SshCredentials,
 ) -> Result<SshRoute> {
     match connect_endpoint(manager, address, authentication, None, false, None).await? {
-        Endpoint::Authenticated { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key }),
+        Endpoint::Authenticated { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key, target: address.target() }),
         Endpoint::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     }
 }
@@ -353,7 +368,7 @@ pub(crate) async fn handshake_pinned_socket(
     socket: tokio::net::TcpStream,
 ) -> Result<SshRoute> {
     match handshake(manager, address, credentials, ConnectionSource::OpenSocket(socket), false, None, None).await? {
-        Handshake::Verified { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key }),
+        Handshake::Verified { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key, target: address.target() }),
         Handshake::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     }
 }

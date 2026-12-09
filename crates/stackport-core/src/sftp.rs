@@ -20,7 +20,7 @@ mod upload;
 pub use audit::SftpTransferReport;
 pub use compare::{save_merged_text, ComparedFile, FileContentComparison};
 pub use delete::SftpDeletePreview;
-pub use editor::{SftpEditDocument, SftpEditSave};
+pub use editor::{SftpEditDocument, SftpEditSave, SftpRecoveredEdit};
 pub use folder_tree::{list_local_tree, FolderTree};
 pub use mutation::{SftpEntrySource, SftpMutationReport};
 pub use permissions::SftpPermissionChange;
@@ -234,7 +234,9 @@ impl SftpManager {
         authentication: SftpAuthentication,
     ) -> Result<SftpOpened> {
         let permit = self.acquire()?;
-        let route = ssh_transport::connect_pinned(ssh, SshAddress { host, port, username }, authentication).await?;
+        let host = crate::ssh::normalize_host(host)?;
+        let username = crate::ssh::normalize_username(username)?;
+        let route = ssh_transport::connect_pinned(ssh, SshAddress { host: &host, port, username: &username }, authentication).await?;
         let ready = start_session(None, Arc::new(route), true, permit, None).await.map_err(|error| error.message)?;
         self.insert_session(ready)
     }

@@ -212,6 +212,7 @@ function App() {
   const [{ tabs: terminalTabCount, live: terminalLiveCount }, setTerminalCounts] = useState({ tabs: 0, live: 0 });
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
   const [sftpResume, setSftpResume] = useState<ResumeSftpSelection | null>(null);
+  const [sftpRecoveryOpen, setSftpRecoveryOpen] = useState(false);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [rdpResume, setRdpResume] = useState<ResumeRdpClient[]>([]);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
@@ -2028,6 +2029,10 @@ function App() {
       commands.push(
         { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
+        { id: "open:sftp-recovery", title: "SFTP 초안 복구", group: "작업", keywords: "원격 파일 자동 저장 recovery autosave", Icon: History, run: () => {
+          showTool("files");
+          setSftpRecoveryOpen(true);
+        } },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
@@ -2622,6 +2627,7 @@ function App() {
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
         quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget}
+        recoveryOpen={sftpRecoveryOpen} onRecoveryOpen={setSftpRecoveryOpen}
         resume={sftpResume} onResumeChange={setSftpResume} resumeProjectName={projects.find(item => item.id === sftpResume?.project_id)?.name ?? ""}
         terminalProjectName={projects.find(item => item.id === terminalFiles?.profile?.project_id)?.name ?? ""} />
     </div>,

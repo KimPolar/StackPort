@@ -121,6 +121,8 @@ pub use ssh_exchange::{SshProfileExportReport, SshProfileImportPreview};
 mod profile_exchange_file;
 pub mod database_exchange;
 mod sftp;
+mod sftp_recovery;
+pub use sftp_recovery::{SftpRecoveryContent, SftpRecoveryEntry, SftpRecoverySource, SftpRecoveryStatus};
 mod png_preview;
 mod ssh_transport;
 pub use ssh_transport::{SshCredentials, SshRouteHop, SshRouteResult, MAX_SSH_HOPS};
@@ -132,7 +134,7 @@ pub use sftp::{
     list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, FileContentComparison, FilePreview, FolderTree, RemotePath,
     SftpAuthentication, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource,
     RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
-    SftpPermissionChange,
+    SftpPermissionChange, SftpRecoveredEdit,
     SftpTransferProgress, SftpTransferReport,
     SavedSyncProfile, SyncPlan, SyncProfileInput, SyncProgress, SyncReport,
     SyncDeleteInput, SyncDeletePreview,
@@ -160,6 +162,7 @@ pub use sql_statement::sqlite_statement_at;
 mod text_draft;
 pub use text_draft::{save_text_draft, TextLineEnding};
 mod sql_recovery;
+mod draft_protection;
 pub use sql_recovery::{SqlRecoveryDraft, SqlRecoveryRecord, SqlRecoveryTarget, SqlRecoveryWrite};
 mod workspace_copy;
 pub use workspace_copy::{WorkspaceCopyPreview, WorkspaceCopyReport};

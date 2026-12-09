@@ -146,8 +146,8 @@ impl TerminalManager {
     ) -> Result<TerminalInfo> {
         let size = terminal_size(rows, cols)?;
         let profile = destination.profile;
-        let address = (&profile).into();
-        let target = terminal_target(&address);
+        let address = SshAddress::from(&profile);
+        let target = address.target();
         let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &destination.authentication));
         let route = ssh_transport::connect_pinned(manager, address, destination.authentication).await?;
         self.start_remote(Some(profile), target, route, size, reconnect).await
@@ -168,7 +168,7 @@ impl TerminalManager {
         let host = ssh::normalize_host(host)?;
         let username = ssh::normalize_username(username)?;
         let address = SshAddress { host: &host, port, username: &username };
-        let target = terminal_target(&address);
+        let target = address.target();
         let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &authentication));
         let route = ssh_transport::connect_pinned(manager, address, authentication).await?;
         self.start_remote(None, target, route, size, reconnect).await
@@ -208,8 +208,8 @@ impl TerminalManager {
     ) -> Result<SshRouteResult<TerminalInfo>> {
         let size = terminal_size(rows, cols)?;
         let profile = destination.profile;
-        let address = (&profile).into();
-        let target = terminal_target(&address);
+        let address = SshAddress::from(&profile);
+        let target = address.target();
         let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &destination.authentication));
         let route = match ssh_transport::connect_route(
             manager,
@@ -301,15 +301,6 @@ impl TerminalManager {
             environment: profile.map(|profile| profile.environment),
             cwd_authority: None,
         })
-    }
-}
-
-fn terminal_target(address: &SshAddress<'_>) -> String {
-    let SshAddress { host, port, username } = address;
-    if host.contains(':') {
-        format!("{username}@[{host}]:{port}")
-    } else {
-        format!("{username}@{host}:{port}")
     }
 }
 

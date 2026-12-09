@@ -2994,6 +2994,55 @@ async fn open_sftp_editor(
 }
 
 #[tauri::command]
+async fn sftp_recovery_status(store: State<'_, Store>) -> Result<stackport_core::SftpRecoveryStatus, String> {
+    let store = store.inner().clone();
+    worker(move || store.sftp_recovery_status()).await
+}
+
+#[tauri::command]
+async fn set_sftp_recovery(store: State<'_, Store>, enabled: bool) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.set_sftp_recovery(enabled)).await
+}
+
+#[tauri::command]
+async fn list_sftp_recovery(store: State<'_, Store>) -> Result<Vec<stackport_core::SftpRecoveryEntry>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_sftp_recovery()).await
+}
+
+#[tauri::command]
+async fn save_sftp_recovery(
+    store: State<'_, Store>, id: String, content: stackport_core::SftpRecoveryContent,
+) -> Result<Option<String>, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_sftp_recovery(&id, content)).await
+}
+
+#[tauri::command]
+async fn read_sftp_recovery(
+    store: State<'_, Store>, id: String, stamp: String,
+) -> Result<stackport_core::SftpRecoveryContent, String> {
+    let store = store.inner().clone();
+    worker(move || store.read_sftp_recovery(&id, &stamp)).await
+}
+
+#[tauri::command]
+async fn discard_sftp_recovery(store: State<'_, Store>, id: String, stamp: String) -> Result<bool, String> {
+    let store = store.inner().clone();
+    worker(move || store.discard_sftp_recovery(&id, &stamp)).await
+}
+
+#[tauri::command]
+async fn recover_sftp_editor(
+    store: State<'_, Store>, sftp: State<'_, SftpManager>, connection: String, id: String, stamp: String,
+) -> Result<stackport_core::SftpRecoveredEdit, String> {
+    let store = store.inner().clone();
+    let draft = worker(move || store.read_sftp_recovery(&id, &stamp)).await?;
+    sftp.recover_editor(&connection, draft).await
+}
+
+#[tauri::command]
 fn discard_sftp_editor(sftp: State<'_, SftpManager>, id: String, token: String) {
     sftp.discard_editor(&id, &token);
 }
@@ -4063,6 +4112,13 @@ fn main() {
             list_sftp_directory,
             preview_sftp_file,
             open_sftp_editor,
+            sftp_recovery_status,
+            set_sftp_recovery,
+            list_sftp_recovery,
+            save_sftp_recovery,
+            read_sftp_recovery,
+            discard_sftp_recovery,
+            recover_sftp_editor,
             discard_sftp_editor,
             choose_sftp_external_editor,
             start_sftp_external_editor,

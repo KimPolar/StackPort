@@ -39,7 +39,7 @@ PARTIAL = {
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
-    "SP-UI-019": "SQL 탭·앱 닫기 시 초안 확인·파일 저장, 선택형 Windows 암호화 초안의 보관과 복구, SFTP 편집기·앱 닫기 시 확인과 로컬 초안 보관",
+    "SP-UI-019": "SQL 탭과 SFTP 편집기·앱 닫기 시 초안 확인, 파일 저장, 선택형 Windows 암호화 초안 보관과 복구",
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
     "SP-UI-017": "SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
@@ -83,7 +83,7 @@ PARTIAL = {
     "SP-FL-009": "로컬·SFTP 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
     "SP-FL-011": "로컬·SFTP 파일의 UTF-8 원문, HEX 및 정적 PNG 미리보기, 전체를 읽은 JSON 들여쓰기·XML 구조·CSV 표와 원문 전환",
-    "SP-FL-012": "최대 512 KiB SFTP UTF-8 편집기, SQL·JSON·XML 구문 강조, 줄 번호·커서 위치와 찾기·바꾸기, BOM·LF/CRLF 유지, 로컬 초안 보관",
+    "SP-FL-012": "최대 512 KiB SFTP UTF-8 편집기, SQL·JSON·XML 구문 강조, 줄 번호·커서 위치와 찾기·바꾸기, BOM·LF/CRLF 유지, 로컬 초안과 선택형 암호화 복구",
     "SP-FL-013": "SFTP 텍스트 열기·편집, 검증한 원격 임시 파일에서 저장, 원본 해시 충돌 확인과 새 이름 저장",
     "SP-FL-014": "Windows .exe 외부 편집기에서 임시 UTF-8 초안 열기, 저장된 내용 감시와 가져오기, 원격 저장 확인 및 임시 파일 정리",
     "SP-FL-015": "현재 로컬·SFTP 폴더에서 각 파일 직접 선택, SHA-256(16 MiB), UTF-8 줄·HEX 차이(64 KiB), 변경 구간 선택 및 UTF-8 병합 결과 별도 저장",
@@ -223,7 +223,7 @@ PARTIAL = {
     "SP-SEC-015": "운영 SQL 실행에서 PostgreSQL·MySQL 계열 스크립트 및 SQL Server·Oracle·Snowflake의 식별된 변경에 PROD 확인. SQLite·PostgreSQL·MySQL 계열 그리드 변경, Redis 키·MongoDB 문서 변경, SFTP 삭제·원격 편집 저장에도 확인",
     "SP-NFR-001": "SQLite 작업을 별도 스레드에서 실행",
     "SP-NFR-002": "한 번에 최대 100행 표시",
-    "SP-NFR-005": "작업 공간·연결 복원과 Windows에서 사용자가 켠 SQL 초안의 암호화 체크포인트, 비정상 종료 후 원래 연결의 새 탭으로 미저장 SQL 복구",
+    "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 비정상 종료 뒤 복구와 로컬 내보내기",
     "SP-NFR-006": "v1~v4 작업 공간을 백업한 뒤 트랜잭션으로 v5 이관, 손상된 배치의 이전 스냅샷 복원",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
     "SP-SEC-013": "Windows SQLite 예약 백업에 생성 지문 저장, 보존 기간 이후 미리보기와 파일 ID·경로·크기·SHA-256 재확인 및 대상 핸들로 영구 삭제",
@@ -331,7 +331,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-AT-025":
                 evidence = "crates/stackport-core/tests/migration.rs"
             elif requirement_id == "SP-NFR-005":
-                evidence = "crates/stackport-core/src/sql_recovery.rs; crates/stackport-core/tests/sql_recovery.rs; tests/sql-draft-recovery-smoke.cjs; tests/workspace-resume-smoke.cjs; src/useSqlDraftRecovery.ts; src/SqlRecoveryDialog.tsx"
+                evidence = "crates/stackport-core/src/sql_recovery.rs; crates/stackport-core/src/sftp_recovery.rs; tests/sql-draft-recovery-smoke.cjs; tests/sftp-smoke.cjs; tests/workspace-resume-smoke.cjs; src/useSqlDraftRecovery.ts; src/useSftpDraftCheckpoint.ts; src/SftpRecoveryDialog.tsx"
             elif requirement_id == "SP-NFR-006":
                 evidence = "crates/stackport-core/tests/migration.rs; crates/stackport-core/tests/workspace_resume.rs"
             elif requirement_id in {"SP-ST-011", "SP-ST-014"}:
@@ -359,7 +359,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-UI-004":
                 evidence = "src/WorkspaceLayout.ts; src/WorkspaceSplit.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-UI-019":
-                evidence = "src/WorkspaceExitDialog.tsx; src/SqlRecoveryDialog.tsx; src/SqlTabs.tsx; src/main.tsx; src/SftpEditorDialog.tsx; tests/sftp-smoke.cjs; tests/sql-file-smoke.cjs; tests/workspace-resume-smoke.cjs; tests/sql-draft-recovery-smoke.cjs"
+                evidence = "src/WorkspaceExitDialog.tsx; src/SqlRecoveryDialog.tsx; src/SqlTabs.tsx; src/main.tsx; src/SftpEditorDialog.tsx; src/SftpRecoveryDialog.tsx; tests/sftp-smoke.cjs; tests/sql-file-smoke.cjs; tests/workspace-resume-smoke.cjs; tests/sql-draft-recovery-smoke.cjs"
             elif requirement_id == "SP-UI-003":
                 evidence = "src/SqlTabs.tsx; tests/sql-file-smoke.cjs; src/WorkspaceNavigation.tsx; src/TerminalWorkspace.tsx; src/ConnectionTabDialog.tsx; tests/terminal-smoke.cjs; tests/ssh-smoke.cjs; tests/ssh-key-smoke.cjs; tests/rdp-smoke.cjs"
             elif requirement_id in {"SP-CN-005", "SP-CN-014"}:
@@ -377,7 +377,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-FL-011":
                 evidence = "crates/stackport-core/src/sftp/preview.rs; crates/stackport-core/src/png_preview.rs; src/FilePreviewDialog.tsx; src/StructuredPreviewView.tsx; src/structuredFilePreview.ts; tests/structured-preview.test.mjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-012":
-                evidence = "src/CodeTextarea.tsx; src/editorSyntax.ts; src/SftpEditorDialog.tsx; crates/stackport-core/src/sftp/editor.rs; crates/stackport-core/tests/text_draft.rs; tests/editor-syntax.test.mjs; tests/sftp-smoke.cjs"
+                evidence = "src/CodeTextarea.tsx; src/editorSyntax.ts; src/SftpEditorDialog.tsx; src/SftpRecoveryDialog.tsx; crates/stackport-core/src/sftp/editor.rs; crates/stackport-core/src/sftp_recovery.rs; crates/stackport-core/tests/text_draft.rs; tests/editor-syntax.test.mjs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-FL-013", "SP-AT-002", "SP-AT-003"}:
                 evidence = "crates/stackport-core/src/sftp/editor.rs; crates/stackport-core/src/sftp/remote_stage.rs; crates/stackport-core/tests/text_draft.rs; tests/sftp-smoke.cjs; src/SftpEditorDialog.tsx"
             elif requirement_id == "SP-FL-014":

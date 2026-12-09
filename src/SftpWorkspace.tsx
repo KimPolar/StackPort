@@ -16,12 +16,14 @@ import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDest
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
 import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameAction } from "./SftpNameDialog";
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
+import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
 import { SftpTransferDialog, type FileSelection, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 import type { ResumeSftpSelection } from "./WorkspaceResume";
+import { emptySftpRecoveryStatus, type SftpRecoveryEntry, type SftpRecoveryStatus } from "./useSftpDraftCheckpoint";
 
 type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
@@ -42,7 +44,7 @@ const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName,
-  quickTarget, onQuickTargetHandled, resume, onResumeChange, resumeProjectName }: {
+  quickTarget, onQuickTargetHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
   projectName: string;
   profiles: SshProfile[];
   onExitGuard: (guard: (() => void) | null) => void;
@@ -56,6 +58,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   resume: ResumeSftpSelection | null;
   onResumeChange: (selection: ResumeSftpSelection | null) => void;
   resumeProjectName: string;
+  recoveryOpen: boolean;
+  onRecoveryOpen: (open: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [activePane, setActivePane] = useState<"local" | "remote">("local");
@@ -78,6 +82,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [destinationSelection, setDestinationSelection] = useState<SftpDestinationSelection | null>(null);
   const [deleteSelection, setDeleteSelection] = useState<SftpDeleteSelection | null>(null);
   const [editorSelection, setEditorSelection] = useState<SftpEditorSelection | null>(null);
+  const [recoveryStatus, setRecoveryStatus] = useState(emptySftpRecoveryStatus);
   const [permissionSelection, setPermissionSelection] = useState<PermissionSelection | null>(null);
   const [savedDraftPath, setSavedDraftPath] = useState("");
   const [nameResult, setNameResult] = useState<{ kind: keyof typeof mutationTitles; name: string; auditWarning: string | null } | null>(null);
@@ -89,7 +94,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const ownedSessions = useRef(new Set<string>());
   const pendingAttachments = useRef(new Set<string>());
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -129,6 +134,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       for (const id of sessions) void closeOwnedSession(id).catch(() => {});
     };
   }, [closeOwnedSession]);
+
+  useEffect(() => {
+    if (recoveryOpen) return;
+    let live = true;
+    void invoke<SftpRecoveryStatus>("sftp_recovery_status").then(status => {
+      if (live) setRecoveryStatus(status);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [editorSelection, recoveryOpen]);
 
   useEffect(() => {
     const keep = (id: string) => liveTerminalIds.has(id) || (followFrozen && id === linkedTerminal);
@@ -374,6 +388,30 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     });
   }
 
+  async function recoverEditor(entry: SftpRecoveryEntry) {
+    if (!remote) return;
+    const connection = remote.id;
+    const result = await invoke<{ document: SftpEditDocument; text: string }>("recover_sftp_editor", {
+      connection, id: entry.id, stamp: entry.stamp,
+    });
+    if (!mounted.current) {
+      void invoke("discard_sftp_editor", { id: connection, token: result.document.token }).catch(() => {});
+      return;
+    }
+    setFinished(null);
+    setNameResult(null);
+    setSavedDraftPath("");
+    setError("");
+    const separator = entry.path.lastIndexOf("/");
+    setEditorSelection({
+      name: entry.path.slice(separator + 1),
+      parentPath: entry.path.slice(0, separator) || "/",
+      result: Promise.resolve(result),
+      restored: entry,
+    });
+    onRecoveryOpen(false);
+  }
+
   function closeEditor() {
     if (remote && editorSelection) {
       void editorSelection.result.then(result => {
@@ -422,14 +460,19 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           {remote.route.length > 0 && <span>경유 {remote.route.join(" → ")}</span>}
         </div>}
       </div>
-      {remote && <div className="files-header-actions">
+      <div className="files-header-actions">
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={closing} onClick={() => onRecoveryOpen(true)}>
+          SFTP 초안 복구{recoveryStatus.count > 0 ? ` (${recoveryStatus.count})` : ""}
+        </button>
+        {remote && <>
         <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("files")}>파일 비교</button>
         <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("folder")}>
           <GitCompareArrows size={14} aria-hidden /> 폴더 비교
         </button>
         {remoteProfile && <button type="button" className="secondary small" disabled={closing} onClick={() => setShowSyncProfiles(true)}>동기화 프로필</button>}
         <button type="button" className="secondary small" disabled={closing} onClick={() => void disconnect()}>SFTP 연결 끊기</button>
-      </div>}
+        </>}
+      </div>
     </header>
     {attaching && <p className="form-note" role="status">SSH 세션에서 원격 파일을 여는 중…</p>}
     {remote?.credential_warning && <p className="form-note" role="status">{remote.credential_warning}</p>}
@@ -547,7 +590,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       selection={deleteSelection} onClose={closeDelete} onDeleted={(path, warning) => mutationSaved("delete", path, warning)} />}
     {remote && editorSelection && <SftpEditorDialog id={remote.id} target={remoteDetails}
       selection={editorSelection} onClose={closeEditor} onSaved={transferSaved} onDraftSaved={setSavedDraftPath}
+      recoveryEnabled={recoveryStatus.enabled} onRecoveryError={setError}
       onExitGuard={onExitGuard} onRequestExit={onRequestExit} />}
+    {recoveryOpen && <SftpRecoveryDialog connected={Boolean(remote)} onStatus={setRecoveryStatus}
+      onRecover={recoverEditor} onClose={() => onRecoveryOpen(false)} />}
     {remote && permissionSelection && <SftpPermissionsDialog id={remote.id} target={remoteDetails}
       production={remoteProfile?.environment === "PROD"} selection={permissionSelection} onClose={() => setPermissionSelection(null)}
       onRefresh={refreshRemote} onSaved={(name, warning) => mutationSaved("permissions", name, warning)} />}

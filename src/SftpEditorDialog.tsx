@@ -6,6 +6,7 @@ import { editorLanguageForFile } from "./editorSyntax";
 import { SftpExternalEditor } from "./SftpExternalEditor";
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 import type { TransferResult } from "./SftpTransferDialog";
+import { useSftpDraftCheckpoint, type SftpRecoveryRef, type SftpRecoverySource } from "./useSftpDraftCheckpoint";
 
 export type SftpEditDocument = {
   token: string;
@@ -16,21 +17,25 @@ export type SftpEditDocument = {
   replace_supported: boolean;
   production: boolean;
   max_bytes: number;
+  recovery: SftpRecoverySource;
 };
 export type SftpEditorSelection = {
   name: string;
   parentPath: string;
-  result: Promise<{ document: SftpEditDocument } | { error: string }>;
+  result: Promise<{ document: SftpEditDocument; text?: string } | { error: string }>;
+  restored?: SftpRecoveryRef;
 };
 const numbers = new Intl.NumberFormat("ko-KR");
 const utf8 = new TextEncoder();
 
 type CloseScope = "editor" | "window";
 
-export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDraftSaved, onExitGuard, onRequestExit }: {
+export function SftpEditorDialog({ id, target, selection, recoveryEnabled, onRecoveryError, onClose, onSaved, onDraftSaved, onExitGuard, onRequestExit }: {
   id: string;
   target: string;
   selection: SftpEditorSelection;
+  recoveryEnabled: boolean;
+  onRecoveryError: (message: string) => void;
   onClose: () => void;
   onSaved: (result: TransferResult) => void;
   onDraftSaved: (path: string) => void;
@@ -51,6 +56,7 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
   const [draftPath, setDraftPath] = useState("");
   const [savedDraftPath, setSavedDraftPath] = useState("");
   const [draftError, setDraftError] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
   const [draftBusy, setDraftBusy] = useState(false);
   const [exitDuringDraft, setExitDuringDraft] = useState(false);
   const [externalLocked, setExternalLocked] = useState(false);
@@ -58,9 +64,11 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
   const draftPending = useRef(false);
   const transfer = useSftpTransfer(id, "저장");
   const doc = result && "document" in result ? result.document : null;
+  const restoredText = result && "document" in result ? result.text : undefined;
+  const checkpoint = useSftpDraftCheckpoint(doc?.token, doc?.recovery, text, doc?.text, restoredText, recoveryEnabled);
   const copy = saveAs || !doc?.replace_supported;
   const dirty = !!doc && text !== doc.text;
-  const editingLocked = externalLocked || transfer.running || closeScope !== null || draftMode !== null;
+  const editingLocked = externalLocked || transfer.running || draftBusy || closeScope !== null || draftMode !== null;
   const bytes = utf8.encode(text).length + (doc?.bom ? 3 : 0) +
     (doc?.line_ending === "crlf" ? (text.match(/\n/g)?.length ?? 0) : 0);
   const oversized = !!doc && bytes > doc.max_bytes;
@@ -69,23 +77,23 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useLayoutEffect(() => {
-    if (!dirty && !transfer.running && !draftBusy && !externalLocked) return;
+    if (!dirty && !transfer.running && !draftBusy && !externalLocked && !(doc && recoveryEnabled)) return;
     onExitGuard(() => {
       if (transfer.running) setExitDuringSave(true);
       else if (draftPending.current) setExitDuringDraft(true);
       else if (externalLocked) setExitDuringExternal(true);
-      else {
+      else if (dirty) {
         setDraftMode(null);
         setCloseScope("window");
-      }
+      } else void closeWithDraft("window", false);
     });
     return () => onExitGuard(null);
-  }, [dirty, transfer.running, draftBusy, externalLocked, onExitGuard]);
+  }, [dirty, doc, recoveryEnabled, transfer.running, draftBusy, externalLocked, onExitGuard]);
   useEffect(() => {
     let mounted = true;
     void selection.result.then(value => {
       if (!mounted) return;
-      if ("document" in value) setText(value.document.text);
+      if ("document" in value) setText(value.text ?? value.document.text);
       setResult(value);
     });
     return () => { mounted = false; };
@@ -102,13 +110,34 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
       return;
     }
     if (dirty) setCloseScope("editor");
-    else dialog.current?.close();
+    else void closeWithDraft("editor", false);
   }
 
   function finishClose(scope: CloseScope) {
     onExitGuard(null);
     dialog.current?.close();
     if (scope === "window") onRequestExit();
+  }
+
+  async function closeWithDraft(scope: CloseScope, keep: boolean) {
+    if (draftPending.current) return;
+    draftPending.current = true;
+    setDraftBusy(true);
+    setRecoveryError("");
+    try {
+      await checkpoint.finish(keep, dirty ? selection.restored : undefined);
+      finishClose(scope);
+    } catch (cause) {
+      setRecoveryError(String(cause));
+    } finally {
+      draftPending.current = false;
+      setDraftBusy(false);
+    }
+  }
+
+  async function removeSavedRecovery() {
+    try { await checkpoint.finish(false, selection.restored); }
+    catch (cause) { onRecoveryError(`파일을 저장했습니다. 보관된 초안을 정리할 수 없습니다. ${String(cause)}`); }
   }
 
   function lockForExternalEditor(locked: boolean) {
@@ -125,7 +154,15 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
     if (!report) return;
     const path = copy ? `${selection.parentPath.replace(/\/$/, "")}/${name}` : doc.path;
     onSaved({ kind: "edit", path, bytes: report.bytes, sha256: report.sha256, auditWarning: report.audit_warning });
-    dialog.current?.close();
+    draftPending.current = true;
+    setDraftBusy(true);
+    try {
+      await removeSavedRecovery();
+      dialog.current?.close();
+    } finally {
+      draftPending.current = false;
+      setDraftBusy(false);
+    }
   }
 
   function openDraft(mode: "keep" | CloseScope) {
@@ -165,6 +202,7 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
         setDraftMode(null);
       } else {
         onDraftSaved(destination);
+        await removeSavedRecovery();
         finishClose(draftMode);
       }
     } catch (error) {
@@ -200,6 +238,7 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
       <p className="confirm-copy files-download-source"><strong>{target}</strong><br />{doc?.path ?? selection.name}</p>
       {!result && <p className="form-note" role="status">원격 파일을 읽는 중…</p>}
       {result && "error" in result && <p role="alert" className="form-error">{result.error}</p>}
+      {restoredText !== undefined && <p className="form-note" role="status">보관된 초안을 열었습니다. 변경 내용을 확인한 뒤 저장하세요.</p>}
       {doc && <>
         <div className="field sftp-code-field">
           <label htmlFor="sftp-editor-text">파일 내용</label>
@@ -225,6 +264,7 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
         </>}
       </>}
       {!draftMode && <SftpTransferStatus transfer={transfer} />}
+      {(recoveryError || checkpoint.error) && <p role="alert" className="form-error">{recoveryError || checkpoint.error}</p>}
       {exitDuringSave && transfer.running && <p className="form-note" role="status">원격 파일 저장을 끝내거나 중단한 뒤 앱을 닫을 수 있습니다.</p>}
       {exitDuringDraft && draftBusy && <p className="form-note" role="status">로컬 초안 작업을 마친 뒤 앱을 닫을 수 있습니다.</p>}
       {exitDuringExternal && externalLocked && <p className="form-note" role="status">외부 편집을 마치거나 취소한 뒤 앱을 닫을 수 있습니다.</p>}
@@ -250,9 +290,14 @@ export function SftpEditorDialog({ id, target, selection, onClose, onSaved, onDr
             {draftMode === "window" ? "초안 저장 후 앱 종료" : draftMode === "editor" ? "초안 저장 후 닫기" : "초안 저장"}
           </button>
         </> : closeScope ? <>
-          <button type="button" className="secondary" onClick={() => setCloseScope(null)}>계속 편집</button>
-          <button type="button" className="secondary" onClick={() => openDraft(closeScope)}>로컬에 초안 저장</button>
-          <button type="button" className="danger" onClick={() => finishClose(closeScope)}>{closeScope === "window" ? "변경 버리고 앱 종료" : "변경 버리기"}</button>
+          <button type="button" className="secondary" disabled={draftBusy} onClick={() => setCloseScope(null)}>계속 편집</button>
+          <button type="button" className="secondary" disabled={draftBusy} onClick={() => openDraft(closeScope)}>로컬에 초안 저장</button>
+          {recoveryEnabled && <button type="button" className="secondary" disabled={draftBusy} onClick={() => void closeWithDraft(closeScope, true)}>
+            {closeScope === "window" ? "초안 보관 후 앱 종료" : "초안 보관 후 닫기"}
+          </button>}
+          <button type="button" className="danger" disabled={draftBusy} onClick={() => void closeWithDraft(closeScope, false)}>
+            {closeScope === "window" ? "변경 버리고 앱 종료" : "변경 버리기"}
+          </button>
         </> : <>
           <button type="button" className="secondary" disabled={externalLocked} onClick={requestClose}>닫기</button>
           {dirty && <button type="button" className="secondary" disabled={externalLocked} onClick={() => openDraft("keep")}>로컬에 초안 저장</button>}
