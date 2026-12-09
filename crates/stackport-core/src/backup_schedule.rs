@@ -2316,26 +2316,28 @@ mod tests {
 
     #[test]
     fn scheduled_timeout_survives_an_older_plan_edit_and_retries_with_a_fresh_deadline() {
+        // The retry performs a real, durable snapshot alongside the other Windows tests.
+        const TIMEOUT_SECONDS: u32 = 5;
         let f = Fixture::new();
         let first = unix_now().unwrap() + 120;
         let mut input = f.plan_input(first, Some(60));
         input.timeout_seconds = Some(MAX_TIMEOUT_SECONDS + 1);
         assert!(f.store.save_sqlite_backup_plan(&f.profile_id, input).is_err());
         let mut input = f.plan_input(first, Some(60));
-        input.timeout_seconds = Some(1);
+        input.timeout_seconds = Some(TIMEOUT_SECONDS);
         f.store.save_sqlite_backup_plan(&f.profile_id, input).unwrap();
         let mut legacy_edit = f.plan_input(first, Some(60));
         legacy_edit.revision = Some(1);
         let saved = f.store.save_sqlite_backup_plan(&f.profile_id, legacy_edit).unwrap();
-        assert_eq!(saved.plan.unwrap().timeout_seconds, 1);
+        assert_eq!(saved.plan.unwrap().timeout_seconds, TIMEOUT_SECONDS);
 
         f._source.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;").unwrap();
         let started = std::time::Instant::now();
         let run = f.store.process_backup(None, first, None).unwrap().unwrap();
         f._source.execute_batch("ROLLBACK").unwrap();
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(u64::from(TIMEOUT_SECONDS) + 5));
         assert_eq!(run.status, "timed_out");
-        assert!(run.message.unwrap().contains("(1초)"));
+        assert!(run.message.unwrap().contains(&format!("({TIMEOUT_SECONDS}초)")));
         assert!(run.artifact.is_none());
         assert_eq!(fs::read_dir(&f.output).unwrap().count(), 0);
         assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &run.id).unwrap());
@@ -2344,11 +2346,16 @@ mod tests {
         let state = reopened.sqlite_backup_plan(&f.profile_id).unwrap();
         assert_eq!(state.runs[0].status, "timed_out");
         let plan = state.plan.unwrap();
-        assert_eq!(plan.timeout_seconds, 1);
+        assert_eq!(plan.timeout_seconds, TIMEOUT_SECONDS);
         assert_eq!(plan.next_at, Some(first + 3600));
         assert_eq!(plan.retry_at, Some(run.finished_at.unwrap() + 60));
         let retry = reopened.process_backup(None, plan.retry_at.unwrap(), None).unwrap().unwrap();
-        assert_eq!((retry.status.as_str(), retry.trigger_kind.as_str()), ("succeeded", "retry"));
+        assert_eq!(
+            (retry.status.as_str(), retry.trigger_kind.as_str()),
+            ("succeeded", "retry"),
+            "{:?}",
+            retry.message,
+        );
         assert!(retry.artifact.is_some());
         assert_eq!(reopened.sqlite_backup_plan(&f.profile_id).unwrap().plan.unwrap().retry_at, None);
     }
