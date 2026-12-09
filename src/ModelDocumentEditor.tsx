@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
@@ -29,6 +30,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
   const [notice, setNotice] = useState(initial.draft ? "보관된 모델 초안을 열었습니다." : "");
   const [closeRequest, setCloseRequest] = useState<{ after: () => void } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showDdl, setShowDdl] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
   const revision = useRef(initial.revision);
@@ -140,6 +142,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
           onClose();
           onOpenCopy(copy);
         })}>복사본으로 저장</button>}
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
       </div>
@@ -166,6 +169,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
         <button type="button" className="secondary small" disabled={busy || dirty} onClick={() => { setError(""); setConfirmDelete(true); }}>모델 삭제</button>
       </div>
     </section>
+    {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">
         <p className="confirm-copy"><strong>{document.name || base.document.name}</strong>의 미저장 변경을 어떻게 처리할지 선택하세요.</p>

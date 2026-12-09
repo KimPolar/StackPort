@@ -87,6 +87,16 @@
 
 .model-message { margin: 8px 12px 0; overflow-wrap: anywhere; }
 
+.dialog.model-ddl-preview { width: min(720px, calc(100vw - 32px)); }
+.model-ddl-content { padding: 0 21px 18px; overflow-wrap: anywhere; }
+.model-ddl-content > .form-note { margin: 0 0 12px; }
+.model-ddl-content > .field { max-width: 220px; }
+.model-ddl-dependencies { margin-bottom: 12px; color: var(--text-muted); font-size: 12px; }
+.model-ddl-dependencies summary { cursor: pointer; }
+.model-ddl-dependencies ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
+.model-ddl-dependencies li { margin-block: 4px; }
+.model-ddl-preview .mysql-inspection-expression { max-height: 40dvh; }
+
 .model-definition {
   min-width: 0;
   margin: 0;

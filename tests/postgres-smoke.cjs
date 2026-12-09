@@ -185,6 +185,20 @@ async function startPostgres(preloadStats = true) {
     ...(preloadStats ? ['-c', 'shared_preload_libraries=pg_stat_statements'] : [])],
   { cwd: directory, windowsHide: true });
   server.stdout.resume();
+  function runScript(file, database = 'postgres', seedDatabase = false) {
+    const python = process.env.STACKPORT_TEST_PYTHON;
+    const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^PG/i.test(name)));
+    const result = spawnSync(python || 'py.exe', [
+      ...(python ? [] : ['-3']), path.join(__dirname, 'postgres-seed.py'), bin, file,
+      ...(seedDatabase ? [] : ['--script-only']),
+    ], {
+      cwd: directory, encoding: 'utf8', windowsHide: true, timeout: 40_000,
+      env: { ...fixtureEnv, PGHOST: 'localhost', PGHOSTADDR: '127.0.0.1', PGPORT: String(port),
+        PGUSER: 'fixture_admin', PGPASSWORD: adminSecret, PGDATABASE: database, PGCONNECT_TIMEOUT: '5',
+        PGSSLMODE: 'verify-full', PGSSLROOTCERT: ca, PGCLIENTENCODING: 'UTF8' },
+    });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  }
   let log = '';
   try {
     await new Promise((resolve, reject) => {
@@ -201,20 +215,10 @@ async function startPostgres(preloadStats = true) {
     // is exercised as it would be on a normally initialized server.
     const seedFile = path.join(directory, 'seed.sql');
     fs.writeFileSync(seedFile, seed);
-    const python = process.env.STACKPORT_TEST_PYTHON;
-    const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^PG/i.test(name)));
-    const initialized = spawnSync(python || 'py.exe', [
-      ...(python ? [] : ['-3']), path.join(__dirname, 'postgres-seed.py'), bin, seedFile,
-    ], {
-      cwd: directory, encoding: 'utf8', windowsHide: true, timeout: 40_000,
-      env: { ...fixtureEnv, PGHOST: 'localhost', PGHOSTADDR: '127.0.0.1', PGPORT: String(port),
-        PGUSER: 'fixture_admin', PGPASSWORD: adminSecret, PGDATABASE: 'postgres', PGCONNECT_TIMEOUT: '5',
-        PGSSLMODE: 'verify-full', PGSSLROOTCERT: ca, PGCLIENTENCODING: 'UTF8' },
-    });
-    assert.equal(initialized.status, 0, initialized.error?.message ?? initialized.stderr);
+    runScript(seedFile, 'postgres', true);
   } catch (error) { server.kill(); throw error; }
   let closed = false;
-  return { ca, port, close() {
+  return { ca, port, runScript, close() {
     if (closed) return;
     closed = true;
     const stopped = spawnSync(path.join(bin, 'pg_ctl.exe'), ['stop', '-D', data, '-m', 'fast', '-w', '-t', '10'],
@@ -2902,6 +2906,34 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.equal(crossSchema.fields.length, 2);
   await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'archive.meta_child' });
   assert.equal(await modelPane.getByLabel('스키마', { exact: true }).inputValue(), 'archive');
+  await modelPane.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await ddl.getByText('스키마 준비 2개 · 테이블 생성 4개 · 외래 키 3개', { exact: true }).waitFor();
+  await ddl.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+  const script = path.join(root, 'postgres-generated.sql');
+  await dialog.getByLabel('새 SQL 파일 경로').fill(script);
+  await dialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+  const create = path.join(root, 'create-model-output-db.sql');
+  fs.writeFileSync(create, 'CREATE DATABASE model_output;');
+  fixture.runScript(create);
+  fixture.runScript(script, 'model_output');
+  const verify = path.join(root, 'verify-model-output.sql');
+  fs.writeFileSync(verify, `
+    INSERT INTO report.meta_parent VALUES (1, 2);
+    INSERT INTO archive.meta_child VALUES (1, 2);
+    UPDATE report.meta_parent SET parent_id = 9;
+    INSERT INTO report."diagram.Case" VALUES (1, 1);
+    INSERT INTO report.meta_child (id, parent_id, tenant) VALUES (1, 9, 2);
+    DO $$ BEGIN
+      IF (SELECT archive_only FROM archive.meta_child) <> 9
+        OR (SELECT status FROM report.meta_child) IS DISTINCT FROM '대기' THEN
+        RAISE EXCEPTION 'Generated DDL did not preserve the default or cascading foreign key';
+      END IF;
+    END $$;
+  `);
+  fixture.runScript(verify, 'model_output');
   assert.deepEqual(errors, []);
 }
 
@@ -2931,7 +2963,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL model import passed (cross-schema FKs, exact identifier case, and read permissions).');
+      console.log('PostgreSQL model round trip passed (cross-schema and self FKs, exact identifier case, defaults, and read permissions).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

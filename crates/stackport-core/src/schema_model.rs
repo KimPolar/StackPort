@@ -157,7 +157,7 @@ impl ModelDefinition {
         }
     }
 
-    fn encode(&self, draft: bool) -> Result<String> {
+    pub(crate) fn encode(&self, draft: bool) -> Result<String> {
         if !matches!(self.format, 1 | 2) {
             return Err("이 모델 문서 형식을 지원하지 않습니다.".into());
         }

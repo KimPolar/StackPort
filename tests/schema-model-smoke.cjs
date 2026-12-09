@@ -79,6 +79,31 @@ async function verifySqliteImport(command, projectId, oldId) {
     assert.equal(document.relationships[0].on_delete, 'CASCADE');
     assert.equal(document.engine, 'sqlite');
     assert.equal(document.format, 2);
+    await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+    const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+    await ddl.getByText('테이블 생성 2개 · 외래 키 1개', { exact: true }).waitFor();
+    await ddl.getByText('외래 키 의존 관계', { exact: true }).click();
+    await ddl.getByRole('listitem').filter({ hasText: /Child.*→.*Parent/ }).waitFor();
+    if (process.env.STACKPORT_TEST_MODEL_DDL_SCREENSHOT) {
+      await ddl.screenshot({ path: process.env.STACKPORT_TEST_MODEL_DDL_SCREENSHOT });
+    }
+    await ddl.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+    const file = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+    const destination = path.join(root, 'model-generated.sqlite.sql');
+    await file.getByLabel('새 SQL 파일 경로', { exact: true }).fill(destination);
+    await file.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+    const generated = new DatabaseSync(':memory:');
+    try {
+      generated.exec(fs.readFileSync(destination, 'utf8'));
+      assert.deepEqual(generated.prepare('PRAGMA table_info(Parent)').all().map(column => column.pk), [2, 1]);
+      assert.throws(() => generated.exec("INSERT INTO Child VALUES ('missing', 7)"), /FOREIGN KEY constraint failed/);
+      generated.exec('INSERT INTO Parent (version) VALUES (7)');
+      assert.equal(generated.prepare('SELECT code FROM Parent').get().code, 'New');
+      generated.exec("INSERT INTO Child VALUES ('New', 7); UPDATE Parent SET version = 8;");
+      assert.equal(generated.prepare('SELECT code FROM Child').get().code, null);
+    } finally { generated.close(); }
+    await ddl.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
     await entityName(page).fill('Parent renamed');
     await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();

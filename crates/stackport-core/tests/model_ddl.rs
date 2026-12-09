@@ -1,5 +1,7 @@
 use serde_json::{json, Value};
-use stackport_core::{read_schema_model_ddl, ModelEngine, SqlFileEncoding};
+use stackport_core::{
+    preview_schema_model_ddl, read_schema_model_ddl, ModelDefinition, ModelEngine, SqlFileEncoding,
+};
 use std::fs;
 
 fn read(sql: &str, engine: ModelEngine) -> Result<Value, String> {
@@ -128,4 +130,85 @@ fn refuses_stale_table_shapes_and_reports_parse_errors_without_sql_text() {
     .unwrap_err();
     assert!(syntax.contains("2행"));
     assert!(!syntax.contains("private-value"));
+}
+
+fn manual_model() -> ModelDefinition {
+    serde_json::from_value(json!({
+        "format": 1,
+        "name": "DDL fixture",
+        "kind": "physical",
+        "entities": [{
+            "id": "01db49a0-ccec-4d4d-b404-d05d9ad082d9",
+            "name": "Order",
+            "columns": [{
+                "id": "7f3fb33c-f181-429e-ba24-ac91dd0d707c",
+                "name": "Key\"Name",
+                "data_type": "INTEGER",
+                "required": false,
+                "primary_key": true
+            }]
+        }],
+        "relationships": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn forward_ddl_reads_legacy_models_and_recreates_sqlite_defaults() {
+    let mut model = manual_model();
+    model.entities[0].columns.push(
+        serde_json::from_value(json!({
+            "id": "b27f60e1-0695-41bd-b12f-eeabbfdd7f26",
+            "name": "Default Value",
+            "data_type": "INTEGER",
+            "required": false,
+            "primary_key": false,
+            "default_sql": "40 + 2"
+        }))
+        .unwrap(),
+    );
+    let preview =
+        serde_json::to_value(preview_schema_model_ddl(&model, ModelEngine::Sqlite).unwrap())
+            .unwrap();
+    let database = rusqlite::Connection::open_in_memory().unwrap();
+    database
+        .execute_batch(preview["sql"].as_str().unwrap())
+        .unwrap();
+    database
+        .execute_batch("INSERT INTO \"Order\" DEFAULT VALUES;")
+        .unwrap();
+    let values: (i64, i64) = database
+        .query_row(
+            "SELECT \"Key\"\"Name\", \"Default Value\" FROM \"Order\"",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(values, (1, 42));
+}
+
+#[test]
+fn forward_ddl_checks_target_types_identifiers_and_default_fragments() {
+    let mut model = manual_model();
+    model.entities[0].columns[0].data_type = "INTEGER NOT NULL".into();
+    assert!(preview_schema_model_ddl(&model, ModelEngine::Postgres)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("자료형"));
+    model.entities[0].columns[0].data_type = "INTEGER".into();
+    model.entities[0].columns[0].default_sql = Some("1, 2".into());
+    assert!(preview_schema_model_ddl(&model, ModelEngine::Postgres)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("기본값"));
+    model.entities[0].columns[0].default_sql = None;
+    model.entities[0].name = "이".repeat(22);
+    assert!(preview_schema_model_ddl(&model, ModelEngine::Postgres)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("63바이트"));
+    assert!(preview_schema_model_ddl(&model, ModelEngine::Sqlite).is_ok());
 }

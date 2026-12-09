@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def seed_fixture(bin_path: Path, seed_path: Path) -> None:
+def seed_fixture(bin_path: Path, seed_path: Path, create_latin_database: bool) -> None:
     with os.add_dll_directory(bin_path):
         pg = ctypes.CDLL(str(bin_path / "libpq.dll"))
         pg.PQconnectdb.argtypes = [ctypes.c_char_p]
@@ -28,10 +28,9 @@ def seed_fixture(bin_path: Path, seed_path: Path) -> None:
         try:
             if pg.PQstatus(connection) != 0:
                 raise RuntimeError(pg.PQerrorMessage(connection).decode("utf-8", errors="replace"))
-            statements = (
-                seed_path.read_bytes(),
-                b"CREATE DATABASE fixture_latin ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
-            )
+            statements = [seed_path.read_bytes()]
+            if create_latin_database:
+                statements.append(b"CREATE DATABASE fixture_latin ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
             for sql in statements:
                 result = pg.PQexec(connection, sql)
                 try:
@@ -45,4 +44,4 @@ def seed_fixture(bin_path: Path, seed_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    seed_fixture(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    seed_fixture(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--script-only" not in sys.argv[3:])
