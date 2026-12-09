@@ -443,11 +443,12 @@ async function verifyBackupFavorites(page, command, define) {
     importTemplate.boundingBox(), closeLibrary.boundingBox(),
   ]);
   assert.ok(frame && title && emptyTitle && importAction && closeAction && title.x >= frame.x + 16 &&
-    importAction.y >= emptyTitle.y + emptyTitle.height && importAction.x >= frame.x + 16 &&
-    Math.abs(closeAction.y - importAction.y) <= 1 && closeAction.x > importAction.x + importAction.width &&
+    importAction.y >= emptyTitle.y + emptyTitle.height &&
+    Math.abs(importAction.x + importAction.width / 2 - (frame.x + frame.width / 2)) <= 1 &&
+    closeAction.y + closeAction.height <= emptyTitle.y && closeAction.x >= title.x + title.width &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    closeAction.y + closeAction.height <= frame.y + frame.height - 8,
-  'The empty template library keeps the heading inset, with import and close aligned in the footer.');
+    importAction.y + importAction.height <= frame.y + frame.height - 16,
+  'The empty template library groups the import action with the empty state and keeps close in the header.');
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
@@ -470,7 +471,8 @@ async function verifyBackupFavorites(page, command, define) {
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
   const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
-  assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision}`);
+  assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision} · 최신`);
+  await preview.getByRole('list', { name: '백업 계획 2개', exact: true }).waitFor();
   const recordedAt = preview.locator('time');
   assert.equal(await recordedAt.getAttribute('datetime'), new Date(template.recorded_at * 1000).toISOString());
   assert.equal(await recordedAt.isVisible(), true);
@@ -498,6 +500,7 @@ async function verifyBackupFavorites(page, command, define) {
   await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true }).click();
   await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true, pressed: true }).waitFor();
   await closeLibrary.click();
+  assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
   await personal.click();
   await openLibrary.click();
   await weekly.click();
