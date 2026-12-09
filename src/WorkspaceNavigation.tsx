@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
-import { Database, FolderOpen, Monitor, Network, TerminalSquare } from "lucide-react";
+import { Database, FolderOpen, Monitor, Network, TerminalSquare, Workflow } from "lucide-react";
 
-export type WorkspacePage = "workspace" | "terminal" | "files" | "rdp" | "network";
+export type WorkspacePage = "workspace" | "terminal" | "files" | "rdp" | "network" | "models";
 
 export const workspaceTools = [
   { id: "workspace", label: "데이터베이스", keywords: "database sqlite sql db", Icon: Database },
@@ -9,6 +9,7 @@ export const workspaceTools = [
   { id: "files", label: "파일 탐색", keywords: "files sftp 원격 파일", Icon: FolderOpen, native: true },
   { id: "rdp", label: "원격 화면", keywords: "rdp remote desktop 원격 데스크톱", Icon: Monitor },
   { id: "network", label: "네트워크", keywords: "network 포트 연결 진단 ping dns tcp http", Icon: Network, native: true },
+  { id: "models", label: "모델", keywords: "schema model ERD 엔터티 관계", Icon: Workflow, native: true },
 ] as const;
 
 export function WorkspaceNavigation({ page, desktop, historyOpen, terminalCount, rdpCount, onSelect }: {

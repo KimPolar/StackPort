@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
+import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
+
+export type ModelTarget = { projectId: string; projectName: string; id: string };
+const timestamp = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
+
+export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, onClose, onOpenCopy }: {
+  target: ModelTarget;
+  initial: OpenSchemaModel;
+  setExitGuard: (guard: GridEditExitGuard | null) => void;
+  onUpdated: () => void;
+  onClose: () => void;
+  onOpenCopy: (id: string) => void;
+}) {
+  const { projectId, projectName, id } = target;
+  const [document, setDocument] = useState(initial.draft?.document ?? initial.document);
+  const [base, setBase] = useState({ revision: initial.revision, document: initial.document });
+  const [versions, setVersions] = useState<ModelVersion[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState(initial.revision);
+  const versionSelect = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [checkpointError, setCheckpointError] = useState("");
+  const [notice, setNotice] = useState(initial.draft ? "보관된 모델 초안을 열었습니다." : "");
+  const [closeRequest, setCloseRequest] = useState<{ after: () => void } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const running = useRef(false);
+  const revision = useRef(initial.revision);
+  const checkpoint = useRef({ stamp: initial.draft?.stamp ?? null,
+    key: initial.draft ? JSON.stringify(initial.draft.document) : null });
+  const key = JSON.stringify(document);
+  const dirty = key !== JSON.stringify(base.document);
+
+  useEffect(() => {
+    let live = true;
+    void invoke<ModelVersion[]>("list_schema_model_versions", { projectId, id }).then(list => {
+      if (live) setVersions(list);
+    }).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [projectId, id, base.revision]);
+
+  const enqueue = useCallback(<T,>(operation: () => Promise<T>) => {
+    const next = queue.current.then(operation);
+    queue.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const writeDraft = useCallback(async (draft: ModelDocument | null, nextKey: string | null, force = false) => {
+    if (!force && checkpoint.current.key === nextKey) return;
+    const stamp = await invoke<string | null>("save_schema_model_draft", {
+      projectId, id, expected: revision.current, stamp: checkpoint.current.stamp, document: draft,
+    });
+    checkpoint.current = { stamp, key: nextKey };
+  }, [projectId, id]);
+
+  useEffect(() => {
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void enqueue(async () => {
+        if (!live || running.current) return;
+        try {
+          await writeDraft(dirty ? document : null, dirty ? key : null);
+          if (live) setCheckpointError("");
+        } catch (cause) {
+          if (live) setCheckpointError(String(cause));
+        }
+      });
+    }, 600);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [dirty, key, document, enqueue, writeDraft]);
+
+  useLayoutEffect(() => {
+    setExitGuard(after => {
+      if (running.current) return;
+      const closeThen = () => { onClose(); after(); };
+      if (dirty) setCloseRequest({ after: closeThen });
+      else void run(() => writeDraft(null, null), closeThen);
+    });
+    return () => setExitGuard(null);
+  }, [dirty, onClose, setExitGuard, writeDraft]);
+
+  async function run(action: () => Promise<void>, after?: () => void) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await enqueue(action);
+      setCheckpointError("");
+      if (after) {
+        setExitGuard(null);
+        setCloseRequest(null);
+        setConfirmDelete(false);
+        after();
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  function saveVersion(after?: () => void) {
+    void run(async () => {
+      const number = await invoke<number>("save_schema_model", {
+        projectId, id, expected: revision.current, stamp: checkpoint.current.stamp, document,
+      });
+      checkpoint.current = { stamp: null, key: null };
+      revision.current = number;
+      setBase({ revision: number, document });
+      setSelectedVersion(number);
+      setNotice(`버전 ${number} 저장 완료`);
+      onUpdated();
+    }, after);
+  }
+
+  function requestClose() {
+    if (dirty) setCloseRequest({ after: onClose });
+    else void run(() => writeDraft(null, null), onClose);
+  }
+
+  return <section className="model-editor" aria-label="모델 문서 편집">
+    <header className="model-editor-bar">
+      <div>
+        <h2>{document.name || "이름 없는 모델"}</h2>
+        <p className="form-note">{projectName} · 버전 {base.revision}{dirty ? " · 미저장" : ""}</p>
+      </div>
+      <div className="model-actions">
+        {(checkpointError || error) && <button type="button" className="secondary small" disabled={busy || !dirty} onClick={() => void run(async () => {
+          const copy = await invoke<string>("create_schema_model", { projectId, document: { ...document, name: `${Array.from(document.name).slice(0, 77).join("")} 사본` } });
+          setExitGuard(null);
+          setCloseRequest(null);
+          onClose();
+          onOpenCopy(copy);
+        })}>복사본으로 저장</button>}
+        <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
+        <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
+      </div>
+    </header>
+    {notice && <p className="form-note model-message" role="status">{notice}</p>}
+    {(error || checkpointError) && !closeRequest && !confirmDelete && <p className="form-error model-message" role="alert">{error || checkpointError}</p>}
+    <ModelDefinitionEditor document={document} busy={busy || closeRequest !== null || confirmDelete}
+      onChange={next => { setNotice(""); setDocument(next); }} />
+    <section className="model-history" aria-label="모델 버전 이력">
+      <div className="field">
+        <label htmlFor={versionSelect}>버전 이력</label>
+        <select id={versionSelect} disabled={busy} value={selectedVersion} onChange={event => setSelectedVersion(Number(event.target.value))}>
+          {versions.map(item => <option value={item.revision} key={item.revision}>
+            v{item.revision} · {item.name} · {timestamp.format(new Date(item.saved_at * 1000))}
+          </option>)}
+        </select>
+      </div>
+      <div className="model-actions">
+        <button type="button" className="secondary small" disabled={busy || dirty || base.revision === selectedVersion} onClick={() => void run(async () => {
+          const previous = await invoke<ModelDocument>("read_schema_model_version", { projectId, id, revision: selectedVersion });
+          setDocument(previous);
+          setNotice(`버전 ${selectedVersion}의 내용을 편집기로 가져왔습니다.`);
+        })}>선택 버전 편집</button>
+        <button type="button" className="secondary small" disabled={busy || dirty} onClick={() => { setError(""); setConfirmDelete(true); }}>모델 삭제</button>
+      </div>
+    </section>
+    {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
+      <div className="workspace-exit-body">
+        <p className="confirm-copy"><strong>{document.name || base.document.name}</strong>의 미저장 변경을 어떻게 처리할지 선택하세요.</p>
+        {(error || checkpointError) && <p className="form-error" role="alert">{error || checkpointError}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={() => setCloseRequest(null)}>계속 편집</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => writeDraft(document, key, true), closeRequest.after)}>초안 보관</button>
+          <button type="button" className="danger" disabled={busy} onClick={() => void run(() => writeDraft(null, null), closeRequest.after)}>변경 버리기</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => saveVersion(closeRequest.after)}>새 버전 저장</button>
+        </div>
+      </div>
+    </Dialog>, window.document.body)}
+    {confirmDelete && createPortal(<Dialog title="모델 삭제" role="alertdialog" className="workspace-exit" busy={busy} onClose={() => setConfirmDelete(false)}>
+      <div className="workspace-exit-body">
+        <p className="confirm-copy"><strong>{base.document.name}</strong>의 저장된 버전과 보관된 초안을 삭제합니다.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>취소</button>
+          <button type="button" className="danger" disabled={busy} onClick={() => void run(async () => {
+            await invoke("delete_schema_model", { projectId, id, expected: revision.current, stamp: checkpoint.current.stamp });
+            onUpdated();
+          }, onClose)}>삭제</button>
+        </div>
+      </div>
+    </Dialog>, window.document.body)}
+  </section>;
+}

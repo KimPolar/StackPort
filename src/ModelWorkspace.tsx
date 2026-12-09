@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Plus } from "lucide-react";
+import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelDocumentEditor, type ModelTarget } from "./ModelDocumentEditor";
+import { modelKinds, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
+import "./modelWorkspace.css";
+
+type Project = { id: string; name: string };
+
+export function ModelWorkspace({ project, onExitGuard }: {
+  project: Project | undefined;
+  onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
+}) {
+  const [list, setList] = useState<{ project: string; entries: ModelListEntry[] } | null>(null);
+  const [reload, setReload] = useState(0);
+  const [active, setActive] = useState<{ target: ModelTarget; initial: OpenSchemaModel } | null>(null);
+  const [creating, setCreating] = useState<Project | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const guard = useRef<GridEditExitGuard | null>(null);
+  const pending = useRef(false);
+  const projectId = project?.id;
+  const openedProjectId = active?.target.projectId;
+  const setGuard = useCallback((next: GridEditExitGuard | null) => {
+    guard.current = next;
+    onExitGuard(openedProjectId, next);
+  }, [onExitGuard, openedProjectId]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let live = true;
+    void invoke<ModelListEntry[]>("list_schema_models", { projectId }).then(entries => {
+      if (live) setList({ project: projectId, entries });
+    }).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [projectId, reload]);
+
+  const updated = useCallback(() => setReload(number => number + 1), []);
+  const closeDocument = useCallback(() => {
+    setActive(null);
+    updated();
+  }, [updated]);
+
+  function switchDocument(after: () => void) {
+    if (pending.current) return;
+    if (guard.current) guard.current(after);
+    else after();
+  }
+
+  async function openModel(target: ModelTarget) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const initial = await invoke<OpenSchemaModel>("open_schema_model", { projectId: target.projectId, id: target.id });
+      setActive({ target, initial });
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  const entries = list?.project === projectId ? list?.entries ?? [] : [];
+  return <section className="network-workspace model-workspace" aria-label="데이터 모델">
+    <header className="model-heading">
+      <div><h1>데이터 모델</h1>{project && <p className="form-note">{project.name}</p>}</div>
+      <button type="button" className="secondary small" disabled={busy || !project}
+        onClick={() => switchDocument(() => setCreating(project ?? null))}><Plus size={14} aria-hidden /> 새 모델</button>
+    </header>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <div className="model-workspace-columns">
+      <aside className="erd-index" aria-label="프로젝트 모델 목록">
+        <h2>프로젝트 모델</h2>
+        {!project && <p className="form-note">프로젝트를 선택하세요.</p>}
+        {project && entries.length === 0 && <p className="form-note">{list?.project === projectId ? "저장된 모델이 없습니다." : "모델을 불러오는 중…"}</p>}
+        <ul>{entries.map(item => <li key={item.id}>
+          <button type="button" aria-pressed={item.id === active?.target.id} disabled={busy}
+            onClick={() => {
+              if (project && active?.target.id !== item.id) switchDocument(() => void openModel({ id: item.id, projectId: project.id, projectName: project.name }));
+            }}>
+            <strong>{item.name}</strong>
+            <span>v{item.revision}{item.has_draft ? " · 초안" : ""}</span>
+          </button>
+        </li>)}</ul>
+      </aside>
+      {active ? <ModelDocumentEditor key={active.target.id} target={active.target} initial={active.initial}
+        setExitGuard={setGuard} onUpdated={updated} onClose={closeDocument}
+        onOpenCopy={id => { updated(); void openModel({ ...active.target, id }); }} />
+        : <div className="model-empty">{busy ? "모델을 여는 중…" : "프로젝트 모델을 선택하거나 새 모델을 만드세요."}</div>}
+    </div>
+    {creating && <CreateModelDialog project={creating} onClose={() => setCreating(null)} onCreated={id => {
+      const target = { id, projectId: creating.id, projectName: creating.name };
+      setCreating(null);
+      updated();
+      void openModel(target);
+    }} />}
+  </section>;
+}
+
+function CreateModelDialog({ project, onClose, onCreated }: { project: Project; onClose: () => void; onCreated: (id: string) => void }) {
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<ModelKind>("logical");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const id = await invoke<string>("create_schema_model", {
+        projectId: project.id, document: { format: 1, name: name.trim(), kind, entities: [], relationships: [] },
+      });
+      onCreated(id);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Dialog title="새 모델" busy={busy} onClose={onClose} initialFocus={input}>
+    <form onSubmit={event => void submit(event)} aria-busy={busy}>
+      <label className="field">모델 이름<input ref={input} required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      <label className="field">모델 유형<select value={kind} disabled={busy} onChange={event => setKind(event.target.value as ModelKind)}>
+        {Object.entries(modelKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="submit" className="primary" disabled={busy || !name.trim()}>모델 만들기</button></div>
+    </form>
+  </Dialog>;
+}

@@ -94,6 +94,7 @@ impl Store {
         copied_total += crate::workspace_favorites::groups::copy_group_names(&tx, source, &duplicate.id)?;
         copied_total += crate::mongo::copy_project_pipelines(&tx, source, &duplicate.id)?;
         copied_total += crate::sql_parameter_sets::copy_project_sets(&tx, source, &duplicate.id)?;
+        copied_total += crate::schema_model::copy_project_models(&tx, source, &duplicate.id)?;
         copied_total += crate::postgres::copy_profiles(&tx, source, &duplicate.id)?;
         copied_total += crate::redis::copy_profiles(&tx, source, &duplicate.id)?;
         copied_total += crate::mysql::copy_profiles(&tx, source, &duplicate.id)?;

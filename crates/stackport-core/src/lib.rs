@@ -207,7 +207,10 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 67;
+mod schema_model;
+pub use schema_model::{ModelDefinition, ModelListEntry, ModelVersion, OpenSchemaModel};
+
+const SCHEMA_VERSION: i64 = 68;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -518,6 +521,7 @@ impl Store {
                 tx.execute_batch(workspace_favorites::groups::SCHEMA).map_err(db_error)?;
                 database_folders::migrate(&tx)?;
                 workspace_favorites::migrate(&tx)?;
+                tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {
@@ -594,6 +598,7 @@ impl Store {
                 if current < 57 {
                     workspace_favorites::migrate(&tx)?;
                 }
+                tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {

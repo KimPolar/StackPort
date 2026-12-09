@@ -39,7 +39,7 @@ PARTIAL = {
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
-    "SP-UI-019": "SQL 탭과 SFTP 편집기·앱 닫기 시 초안 확인, 파일 저장, 선택형 Windows 암호화 초안 보관과 복구",
+    "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
     "SP-UI-017": "SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
@@ -156,10 +156,15 @@ PARTIAL = {
     "SP-SQ-018": "7개 관계형 엔진에서 1 MiB 이하 UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 SQL 파일 열기·저장 및 BOM·LF/CRLF 유지, SQLite·PostgreSQL·MySQL·MariaDB 대용량 UTF-8 실행과 SQL Server 다중 인코딩 GO 배치 실행",
     "SP-SQ-022": "쓰기 가능한 관계형 SQL 편집기에서 선택한 실행 범위의 조건 없는 DML·DDL·대량 작업·동적 실행 식별, 줄 번호·반복·연결·환경 표시와 운영 확인. SQLite·PostgreSQL·MySQL 계열 읽기 전용 실행 보호",
     "SP-SQ-023": "관계형 SQL 편집기의 연결별 메모리 실행 기록, 현재 문장·배치 범위, 상태·시간·제공된 행 수, 가린 미리보기와 연결별 원문 보관 선택·삭제",
-    "SP-MD-002": "SQLite·PostgreSQL 기본 키 및 외래 키 방향을 표시하는 읽기 전용 관계형 ERD",
+    "SP-MD-001": "프로젝트별 개념·논리·물리·하이브리드 유형의 독립 편집 문서",
+    "SP-MD-002": "SQLite·PostgreSQL 스키마 ERD와 모델 문서의 편집 가능한 관계형 ERD",
+    "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
+    "SP-MD-004": "1:1·1:N·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
+    "SP-MD-005": "물리 모델 문서에서 속성별 선언 자료형, 필수 여부 및 기본 키 저장",
     "SP-MD-006": "SQLite·PostgreSQL 스키마의 읽기 스냅샷에서 테이블·열·복합 외래 키를 추출하고 이름과 관계로 선택·필터",
-    "SP-MD-015": "선택한 SQLite·PostgreSQL 테이블과 인접 관계 자동 배치, 60~150% 확대·축소",
+    "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 열, 기본값·키·인덱스·트리거·외래 키와 제약을 담은 구조 문서 자동 생성",
+    "SP-MD-018": "작업 공간 포맷 v68의 프로젝트 모델과 불변 버전 이력, 이전 버전 편집, 프로젝트 복제 및 로컬 초안 복구",
     "SP-MD-019": "SQLite·PostgreSQL 외래 키를 따라 탐색하고 관계 없는 테이블 표시, SQLite의 미확인 참조 표시, PostgreSQL의 다른 스키마 직접 참조와 데이터 그리드 이동",
     "SP-MD-020": "SQLite 테이블·뷰 데이터 사전을 Markdown·HTML로 저장하고 생성 SQL의 주석·선언 타입 포함",
     "SP-SQ-025": "SQL 파일 BOM 자동 확인, UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 수동 선택과 무손실 변환, 표현할 수 없는 문자 경고, DB 연결 문자 전송과 분리",
@@ -223,7 +228,7 @@ PARTIAL = {
     "SP-SEC-015": "운영 SQL 실행에서 PostgreSQL·MySQL 계열 스크립트 및 SQL Server·Oracle·Snowflake의 식별된 변경에 PROD 확인. SQLite·PostgreSQL·MySQL 계열 그리드 변경, Redis 키·MongoDB 문서 변경, SFTP 삭제·원격 편집 저장에도 확인",
     "SP-NFR-001": "SQLite 작업을 별도 스레드에서 실행",
     "SP-NFR-002": "한 번에 최대 100행 표시",
-    "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 비정상 종료 뒤 복구와 로컬 내보내기",
+    "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 로컬 모델 초안과 비정상 종료 뒤 복구",
     "SP-NFR-006": "v1~v4 작업 공간을 백업한 뒤 트랜잭션으로 v5 이관, 손상된 배치의 이전 스냅샷 복원",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
     "SP-SEC-013": "Windows SQLite 예약 백업에 생성 지문 저장, 보존 기간 이후 미리보기와 파일 ID·경로·크기·SHA-256 재확인 및 대상 핸들로 영구 삭제",
@@ -331,7 +336,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-AT-025":
                 evidence = "crates/stackport-core/tests/migration.rs"
             elif requirement_id == "SP-NFR-005":
-                evidence = "crates/stackport-core/src/sql_recovery.rs; crates/stackport-core/src/sftp_recovery.rs; tests/sql-draft-recovery-smoke.cjs; tests/sftp-smoke.cjs; tests/workspace-resume-smoke.cjs; src/useSqlDraftRecovery.ts; src/useSftpDraftCheckpoint.ts; src/SftpRecoveryDialog.tsx"
+                evidence = "crates/stackport-core/src/sql_recovery.rs; crates/stackport-core/src/sftp_recovery.rs; crates/stackport-core/src/schema_model.rs; tests/sql-draft-recovery-smoke.cjs; tests/sftp-smoke.cjs; tests/schema-model-smoke.cjs; tests/workspace-resume-smoke.cjs"
             elif requirement_id == "SP-NFR-006":
                 evidence = "crates/stackport-core/tests/migration.rs; crates/stackport-core/tests/workspace_resume.rs"
             elif requirement_id in {"SP-ST-011", "SP-ST-014"}:
@@ -359,7 +364,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-UI-004":
                 evidence = "src/WorkspaceLayout.ts; src/WorkspaceSplit.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-UI-019":
-                evidence = "src/WorkspaceExitDialog.tsx; src/SqlRecoveryDialog.tsx; src/SqlTabs.tsx; src/main.tsx; src/SftpEditorDialog.tsx; src/SftpRecoveryDialog.tsx; tests/sftp-smoke.cjs; tests/sql-file-smoke.cjs; tests/workspace-resume-smoke.cjs; tests/sql-draft-recovery-smoke.cjs"
+                evidence = "src/WorkspaceExitDialog.tsx; src/SqlRecoveryDialog.tsx; src/SqlTabs.tsx; src/main.tsx; src/SftpEditorDialog.tsx; src/SftpRecoveryDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/sftp-smoke.cjs; tests/sql-file-smoke.cjs; tests/sql-draft-recovery-smoke.cjs"
             elif requirement_id == "SP-UI-003":
                 evidence = "src/SqlTabs.tsx; tests/sql-file-smoke.cjs; src/WorkspaceNavigation.tsx; src/TerminalWorkspace.tsx; src/ConnectionTabDialog.tsx; tests/terminal-smoke.cjs; tests/ssh-smoke.cjs; tests/ssh-key-smoke.cjs; tests/rdp-smoke.cjs"
             elif requirement_id in {"SP-CN-005", "SP-CN-014"}:
@@ -436,8 +441,12 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/sql_templates.rs; crates/stackport-core/tests/sql_templates.rs; src/SqlTemplateLibrary.tsx; src/SqlHistoryDialog.tsx; tests/sql-file-smoke.cjs; tests/postgres-smoke.cjs; tests/snowflake-editor-smoke.cjs"
             elif requirement_id == "SP-SQ-023":
                 evidence = "src/main.tsx; src/sqlHistory.ts; src/SqlHistoryDialog.tsx; src/SqlTabs.tsx; crates/stackport-core/src/sql_risk.rs; tests/sql-history.test.mjs; tests/sql-file-smoke.cjs; tests/postgres-smoke.cjs; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs"
+            elif requirement_id in {"SP-MD-001", "SP-MD-003", "SP-MD-004", "SP-MD-005", "SP-MD-018"}:
+                evidence = "src/ModelWorkspace.tsx; src/ModelDocumentEditor.tsx; src/ModelDefinitionEditor.tsx; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-MD-002", "SP-MD-006", "SP-MD-015", "SP-MD-019"}:
                 evidence = "crates/stackport-core/src/schema_diagram.rs; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/tests/schema.rs; src/sqlSchemaDiagram.ts; src/SqlSchemaDiagramDialog.tsx; src/PostgresSchemaDiagramDialog.tsx; tests/sql-schema-diagram.test.mjs; tests/sql-file-smoke.cjs; tests/postgres-smoke.cjs"
+                if requirement_id in {"SP-MD-002", "SP-MD-015"}:
+                    evidence += "; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-SQ-010", "SP-SQ-014", "SP-SQ-015", "SP-AT-011"}:
                 evidence = "crates/stackport-core/tests/query_parameters.rs; crates/stackport-core/tests/query_cancel.rs; tests/desktop-smoke.cjs; src/SqlParameterFields.tsx; src/SqliteQueryPlan.tsx; src-tauri/"
             elif requirement_id == "SP-CN-008":

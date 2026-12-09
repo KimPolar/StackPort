@@ -457,6 +457,60 @@ async fn sqlite_schema_diagram(store: State<'_, Store>, profile_id: String) -> R
 }
 
 #[tauri::command]
+async fn list_schema_models(store: State<'_, Store>, project_id: String) -> Result<Vec<stackport_core::ModelListEntry>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_schema_models(&project_id)).await
+}
+
+#[tauri::command]
+async fn create_schema_model(store: State<'_, Store>, project_id: String, document: stackport_core::ModelDefinition) -> Result<String, String> {
+    let store = store.inner().clone();
+    worker(move || store.create_schema_model(&project_id, document)).await
+}
+
+#[tauri::command]
+async fn open_schema_model(store: State<'_, Store>, project_id: String, id: String) -> Result<stackport_core::OpenSchemaModel, String> {
+    let store = store.inner().clone();
+    worker(move || store.open_schema_model(&project_id, &id)).await
+}
+
+#[tauri::command]
+async fn list_schema_model_versions(store: State<'_, Store>, project_id: String, id: String) -> Result<Vec<stackport_core::ModelVersion>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_schema_model_versions(&project_id, &id)).await
+}
+
+#[tauri::command]
+async fn read_schema_model_version(store: State<'_, Store>, project_id: String, id: String, revision: i64) -> Result<stackport_core::ModelDefinition, String> {
+    let store = store.inner().clone();
+    worker(move || store.read_schema_model_version(&project_id, &id, revision)).await
+}
+
+#[tauri::command]
+async fn save_schema_model_draft(
+    store: State<'_, Store>, project_id: String, id: String, expected: i64, stamp: Option<String>, document: Option<stackport_core::ModelDefinition>,
+) -> Result<Option<String>, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_schema_model_draft(&project_id, &id, expected, stamp.as_deref(), document)).await
+}
+
+#[tauri::command]
+async fn save_schema_model(
+    store: State<'_, Store>, project_id: String, id: String, expected: i64, stamp: Option<String>, document: stackport_core::ModelDefinition,
+) -> Result<i64, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_schema_model(&project_id, &id, expected, stamp.as_deref(), document)).await
+}
+
+#[tauri::command]
+async fn delete_schema_model(
+    store: State<'_, Store>, project_id: String, id: String, expected: i64, stamp: Option<String>,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.delete_schema_model(&project_id, &id, expected, stamp.as_deref())).await
+}
+
+#[tauri::command]
 async fn compare_sqlite_schema(store: State<'_, Store>, source_id: String, target_id: String) -> Result<SchemaComparison, String> {
     let store = store.inner().clone();
     worker(move || store.compare_sqlite_schema(&source_id, &target_id)).await
@@ -3767,6 +3821,14 @@ fn main() {
             list_objects,
             describe_object,
             sqlite_schema_diagram,
+            list_schema_models,
+            create_schema_model,
+            open_schema_model,
+            list_schema_model_versions,
+            read_schema_model_version,
+            save_schema_model_draft,
+            save_schema_model,
+            delete_schema_model,
             compare_sqlite_schema,
             schema_comparison_connections,
             preview_schema_sync,

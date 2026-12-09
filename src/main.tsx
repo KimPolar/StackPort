@@ -159,6 +159,7 @@ const SqlTemplateLibrary = React.lazy(() => import("./SqlTemplateLibrary").then(
 const SqlHistoryDialog = React.lazy(() => import("./SqlHistoryDialog").then(module => ({ default: module.SqlHistoryDialog })));
 const SqlQueryBuilderDialog = React.lazy(() => import("./SqlQueryBuilderDialog").then(module => ({ default: module.SqlQueryBuilderDialog })));
 const SqlSchemaDiagramDialog = React.lazy(() => import("./SqlSchemaDiagramDialog").then(module => ({ default: module.SqlSchemaDiagramDialog })));
+const ModelWorkspace = React.lazy(() => import("./ModelWorkspace").then(module => ({ default: module.ModelWorkspace })));
 const SchemaDocumentDialog = React.lazy(() => import("./SchemaDocumentDialog").then(module => ({ default: module.SchemaDocumentDialog })));
 const SchemaComparisonDialog = React.lazy(() => import("./SchemaComparisonDialog").then(module => ({ default: module.SchemaComparisonDialog })));
 const SqliteDataComparisonDialog = React.lazy(() => import("./SqliteDataComparisonDialog").then(module => ({ default: module.SqliteDataComparisonDialog })));
@@ -437,6 +438,7 @@ function App() {
   exitPromptOpen.current = exitPrompt;
   const sftpExitGuard = useRef<(() => void) | null>(null);
   const gridEditExitGuard = useRef<GridEditExitGuard | null>(null);
+  const modelExitGuard = useRef<{ projectId: string; guard: GridEditExitGuard } | null>(null);
   const localFileBusy = useRef(false);
   const networkBusy = useRef(new Set<string>());
   const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
@@ -463,6 +465,9 @@ function App() {
   const consumeSftpTarget = useCallback(() => { setSftpTarget(null); }, []);
   const setSftpExitGuard = useCallback((guard: (() => void) | null) => { sftpExitGuard.current = guard; }, []);
   const setGridEditExitGuard = useCallback((guard: GridEditExitGuard | null) => { gridEditExitGuard.current = guard; }, []);
+  const setModelExitGuard = useCallback((projectId: string | undefined, guard: GridEditExitGuard | null) => {
+    modelExitGuard.current = projectId && guard ? { projectId, guard } : null;
+  }, []);
   const setNetworkBusy = useCallback((id: string, busy: boolean) => {
     if (busy) networkBusy.current.add(id);
     else networkBusy.current.delete(id);
@@ -750,7 +755,7 @@ function App() {
 
   useEffect(() => {
     function warnBeforeClose(event: BeforeUnloadEvent) {
-      if (!closeApproved.current && (localFileBusy.current || networkBusy.current.size || gridEditExitGuard.current || networkEditGuards.current.size || sftpExitGuard.current || terminalCount.current > 0 || rdpCount.current > 0 || tunnelCount.current > 0 || hasDirtySqlTabs(drafts.current))) {
+      if (!closeApproved.current && (localFileBusy.current || networkBusy.current.size || gridEditExitGuard.current || networkEditGuards.current.size || sftpExitGuard.current || modelExitGuard.current || terminalCount.current > 0 || rdpCount.current > 0 || tunnelCount.current > 0 || hasDirtySqlTabs(drafts.current))) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -788,6 +793,10 @@ function App() {
     }
     if (sftpExitGuard.current) {
       sftpExitGuard.current();
+      return;
+    }
+    if (modelExitGuard.current) {
+      modelExitGuard.current.guard(requestAppClose);
       return;
     }
     if (hasDirtySqlTabs(drafts.current)) {
@@ -1422,6 +1431,11 @@ function App() {
   }
 
   function openModal(next: Modal) {
+    const model = modelExitGuard.current;
+    if (model && model.projectId === projectId && (next === "archiveProject" || next === "deleteProject")) {
+      model.guard(() => openModal(next));
+      return;
+    }
     setFormError("");
     setName(next === "rename" ? project?.name ?? "" : next === "duplicateProject" && project ? `${project.name} 복사본` : "");
     setPath(""); setEnvironment("DEV"); setModal(next);
@@ -2607,6 +2621,9 @@ function App() {
 
   const toolPanes: Record<WorkspacePage, React.ReactNode> = {
     workspace: databasePane,
+    models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
+      <ModelWorkspace project={project} onExitGuard={setModelExitGuard} />
+    </React.Suspense>,
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
@@ -2769,7 +2786,7 @@ function App() {
           : "기존 파일만 열 수 있습니다. SQL은 읽기 전용이며 지원되는 셀은 별도 미리보기와 승인 후 수정할 수 있습니다."}</p>
       </>}
       {modal === "backup" && <><p className="confirm-copy">원본: <strong>{profile?.name}</strong><br />{profile && displayPath(profile.path)}</p><label className="field">새 백업 파일 경로<span className="file-input"><input required disabled={saving} value={path} onChange={e => setPath(e.target.value)} placeholder="절대 경로를 입력하세요" /><button type="button" className="secondary" disabled={saving} onClick={async () => { try { const folder = await call<string | null>("choose_backup_directory"); if (folder) setPath(`${folder}${folder.endsWith("\\") || folder.endsWith("/") ? "" : folder.includes("\\") ? "\\" : "/"}stackport-backup.sqlite`); } catch (e) { setFormError(errorText(e)); } }}>폴더 선택</button></span></label><p className="form-note">전체 데이터베이스를 백업하고 무결성을 검사합니다. 기존 파일은 덮어쓰지 않습니다. 백업은 암호화되지 않으므로 저장 폴더의 접근 권한을 확인하세요.</p></>}
-      {modal === "deleteProject" && <p className="confirm-copy"><strong>{project?.name}</strong> 프로젝트와 SQLite 연결 {profiles.length}개, SSH 연결 {sshProfiles.length}개, SQL 초안 및 템플릿을 삭제합니다. 원본 데이터베이스 파일과 SSH 호스트 키 신뢰 기록, 열린 SSH 세션은 유지됩니다.</p>}
+      {modal === "deleteProject" && <p className="confirm-copy"><strong>{project?.name}</strong> 프로젝트와 SQLite 연결 {profiles.length}개, SSH 연결 {sshProfiles.length}개, SQL 초안과 템플릿, 모델과 모델 이력을 삭제합니다. 원본 데이터베이스 파일과 SSH 호스트 키 신뢰 기록, 열린 SSH 세션은 유지됩니다.</p>}
       {modal === "deleteProfile" && <p className="confirm-copy"><strong>{profile?.name}</strong> 연결 정의와 SQL 초안을 삭제합니다. 원본 데이터베이스 파일은 삭제되지 않습니다.</p>}
       {modal === "backup" && <button type="button" className="secondary small" disabled={saving}
         onClick={() => { setModal(null); setBackupPlanOpen(true); }}>백업 계획</button>}

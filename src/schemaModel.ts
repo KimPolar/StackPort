@@ -1,0 +1,63 @@
+import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
+
+export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
+export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_many: "N:M" } as const;
+
+export type ModelKind = keyof typeof modelKinds;
+export type ModelColumn = { id: string; name: string; data_type: string; required: boolean; primary_key: boolean };
+export type ModelEntity = { id: string; name: string; columns: ModelColumn[] };
+export type ModelRelation = {
+  id: string;
+  source: string;
+  target: string;
+  cardinality: keyof typeof cardinalities;
+  identifying: boolean;
+  optional: boolean;
+  fields: { source: string; target: string }[];
+};
+export type ModelDocument = {
+  format: 1;
+  name: string;
+  kind: ModelKind;
+  entities: ModelEntity[];
+  relationships: ModelRelation[];
+};
+export type ModelVersion = { revision: number; name: string; saved_at: number };
+export type ModelListEntry = ModelVersion & { id: string; has_draft: boolean };
+export type OpenSchemaModel = {
+  revision: number;
+  document: ModelDocument;
+  draft: { stamp: string; document: ModelDocument } | null;
+};
+
+export function modelDiagram(document: ModelDocument) {
+  const tables = new Map<string, DiagramTable>();
+  const fields = new Map<string, ModelColumn>();
+  for (const entity of document.entities) {
+    let primaryKeyPosition = 0;
+    tables.set(entity.id, {
+      name: entity.id,
+      label: entity.name || "이름 없는 엔터티",
+      columns: entity.columns.map(column => ({
+        name: column.name, declared_type: column.data_type, primary_key_position: column.primary_key ? ++primaryKeyPosition : 0,
+      })),
+      foreign_keys: [],
+    });
+    for (const column of entity.columns) fields.set(column.id, column);
+  }
+  const relationships: DiagramRelationship[] = [];
+  for (const [id, relation] of document.relationships.entries()) {
+    const table = tables.get(relation.source);
+    if (!table || !tables.has(relation.target)) continue;
+    const pairs = relation.fields.flatMap(pair => {
+      const source = fields.get(pair.source);
+      const target = fields.get(pair.target);
+      return source && target ? [{ source: source.name, target: target.name }] : [];
+    });
+    table.foreign_keys.push(...pairs.map((pair, sequence) => ({
+      id, sequence, target_table: relation.target, from_column: pair.source, to_column: pair.target, on_delete: "", on_update: "",
+    })));
+    relationships.push({ id, source: relation.source, target: relation.target, issue: null, fields: pairs, onDelete: "", onUpdate: "" });
+  }
+  return { tables, relationships };
+}

@@ -1,0 +1,491 @@
+use crate::{db_error, valid_name, workspace_resume::active_project_name, Result, Store};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+const MAX_SIZE: usize = 8 * 1024 * 1024;
+pub(crate) const SCHEMA: &str = "CREATE TABLE schema_models (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision > 0)
+);
+CREATE INDEX schema_models_project ON schema_models(project_id);
+CREATE TABLE schema_model_versions (
+    model_id TEXT NOT NULL REFERENCES schema_models(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    name TEXT NOT NULL,
+    saved_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    document TEXT NOT NULL,
+    PRIMARY KEY(model_id, revision)
+);
+CREATE TABLE schema_model_drafts (
+    model_id TEXT PRIMARY KEY NOT NULL REFERENCES schema_models(id) ON DELETE CASCADE,
+    base_revision INTEGER NOT NULL,
+    stamp TEXT NOT NULL,
+    document TEXT NOT NULL,
+    FOREIGN KEY(model_id, base_revision) REFERENCES schema_model_versions(model_id, revision)
+);";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    Conceptual,
+    Logical,
+    Physical,
+    Hybrid,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelColumn {
+    pub id: Uuid,
+    pub name: String,
+    pub data_type: String,
+    pub required: bool,
+    pub primary_key: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEntity {
+    pub id: Uuid,
+    pub name: String,
+    pub columns: Vec<ModelColumn>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCardinality {
+    OneToOne,
+    OneToMany,
+    ManyToMany,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelFieldPair {
+    pub source: Uuid,
+    pub target: Uuid,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRelation {
+    pub id: Uuid,
+    pub source: Uuid,
+    pub target: Uuid,
+    pub cardinality: ModelCardinality,
+    pub identifying: bool,
+    pub optional: bool,
+    pub fields: Vec<ModelFieldPair>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelDefinition {
+    pub format: u8,
+    pub name: String,
+    pub kind: ModelKind,
+    pub entities: Vec<ModelEntity>,
+    pub relationships: Vec<ModelRelation>,
+}
+
+#[derive(Serialize)]
+pub struct ModelVersion {
+    pub revision: i64,
+    pub name: String,
+    pub saved_at: i64,
+}
+
+#[derive(Serialize)]
+pub struct ModelListEntry {
+    pub id: String,
+    #[serde(flatten)]
+    pub version: ModelVersion,
+    pub has_draft: bool,
+}
+
+#[derive(Serialize)]
+pub struct ModelDraft {
+    pub stamp: String,
+    pub document: ModelDefinition,
+}
+
+#[derive(Serialize)]
+pub struct OpenSchemaModel {
+    pub revision: i64,
+    pub document: ModelDefinition,
+    pub draft: Option<ModelDraft>,
+}
+
+fn identifier(value: &str) -> Result<()> {
+    if value.trim().is_empty() || value.chars().count() > 256 || value.chars().any(char::is_control)
+    {
+        return Err("엔터티와 속성 이름은 비어 있지 않은 256자 이하여야 합니다.".into());
+    }
+    Ok(())
+}
+
+impl ModelDefinition {
+    fn encode(&self, draft: bool) -> Result<String> {
+        if self.format != 1 {
+            return Err("이 모델 문서 형식을 지원하지 않습니다.".into());
+        }
+        if self.entities.len() > 512 || self.relationships.len() > 4096 {
+            return Err("모델에는 엔터티 512개와 관계 4,096개까지 보관할 수 있습니다.".into());
+        }
+        if !draft {
+            self.validate()?;
+        }
+        let document =
+            serde_json::to_string(self).map_err(|_| "모델 문서를 기록할 수 없습니다.")?;
+        if document.len() > MAX_SIZE {
+            return Err("모델 문서는 8 MiB 이하여야 합니다.".into());
+        }
+        Ok(document)
+    }
+
+    fn validate(&self) -> Result<()> {
+        valid_name(&self.name)?;
+        let mut entities = HashMap::new();
+        let mut names = HashSet::new();
+        for entity in &self.entities {
+            identifier(&entity.name)?;
+            if !names.insert(entity.name.to_lowercase()) || entities.contains_key(&entity.id) {
+                return Err(format!(
+                    "엔터티 이름 또는 식별자가 중복되었습니다. {}",
+                    entity.name
+                ));
+            }
+            let mut columns = HashSet::new();
+            let mut column_names = HashSet::new();
+            for column in &entity.columns {
+                identifier(&column.name)?;
+                if !columns.insert(column.id) || !column_names.insert(column.name.to_lowercase()) {
+                    return Err(format!(
+                        "{}에 중복된 속성이 있습니다. {}",
+                        entity.name, column.name
+                    ));
+                }
+                if column.data_type.chars().count() > 256
+                    || column.data_type.chars().any(char::is_control)
+                {
+                    return Err("속성 자료형은 256자 이하의 한 줄로 입력하세요.".into());
+                }
+            }
+            entities.insert(entity.id, columns);
+        }
+        let mut relations = HashSet::new();
+        for relationship in &self.relationships {
+            if !relations.insert(relationship.id) {
+                return Err("관계 식별자가 중복되었습니다.".into());
+            }
+            let source = entities
+                .get(&relationship.source)
+                .ok_or("관계 시작 엔터티를 찾을 수 없습니다.")?;
+            let target = entities
+                .get(&relationship.target)
+                .ok_or("관계 대상 엔터티를 찾을 수 없습니다.")?;
+            let mut source_fields = HashSet::new();
+            let mut target_fields = HashSet::new();
+            for pair in &relationship.fields {
+                if !source.contains(&pair.source)
+                    || !target.contains(&pair.target)
+                    || !source_fields.insert(pair.source)
+                    || !target_fields.insert(pair.target)
+                {
+                    return Err("관계에 지정한 두 엔터티의 속성 연결을 확인하세요.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decode(document: &str) -> Result<ModelDefinition> {
+    let model: ModelDefinition =
+        serde_json::from_str(document).map_err(|_| "모델 문서를 읽을 수 없습니다.")?;
+    if model.format != 1 {
+        return Err("이 모델 문서 형식을 지원하지 않습니다.".into());
+    }
+    Ok(model)
+}
+
+fn active(db: &Connection, project: &str) -> Result<()> {
+    if active_project_name(db, project)?.is_none() {
+        return Err("활성 프로젝트를 선택하세요.".into());
+    }
+    Ok(())
+}
+
+fn revision(db: &Connection, project: &str, id: &str) -> Result<i64> {
+    active(db, project)?;
+    db.query_row(
+        "SELECT revision FROM schema_models WHERE id=?1 AND project_id=?2",
+        [id, project],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_error)?
+    .ok_or_else(|| "이 프로젝트에서 모델을 찾을 수 없습니다.".into())
+}
+
+fn exact_revision(db: &Connection, project: &str, id: &str, expected: i64) -> Result<()> {
+    if revision(db, project, id)? != expected {
+        return Err(
+            "다른 창에서 모델의 새 버전을 저장했습니다. 변경 내용은 복사본으로 저장할 수 있습니다."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn exact_draft(db: &Connection, id: &str, expected: Option<&str>) -> Result<()> {
+    let actual: Option<String> = db
+        .query_row(
+            "SELECT stamp FROM schema_model_drafts WHERE model_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    if actual.as_deref() != expected {
+        return Err(
+            "다른 창에서 모델 초안을 변경했습니다. 변경 내용은 복사본으로 저장할 수 있습니다."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn store_version(db: &Connection, id: &str, number: i64, name: &str, encoded: &str) -> Result<()> {
+    db.execute("INSERT INTO schema_model_versions (model_id, revision, name, document) VALUES (?1, ?2, ?3, ?4)",
+        params![id, number, name, encoded]).map_err(db_error)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn list_schema_models(&self, project: &str) -> Result<Vec<ModelListEntry>> {
+        let db = self.connect()?;
+        active(&db, project)?;
+        let mut query = db.prepare(
+            "SELECT m.id, v.revision, v.name, v.saved_at, d.model_id IS NOT NULL
+             FROM schema_models m JOIN schema_model_versions v ON v.model_id=m.id AND v.revision=m.revision
+             LEFT JOIN schema_model_drafts d ON d.model_id=m.id
+             WHERE m.project_id=?1 ORDER BY v.name COLLATE NOCASE, m.id").map_err(db_error)?;
+        let rows = query
+            .query_map([project], |row| {
+                Ok(ModelListEntry {
+                    id: row.get(0)?,
+                    version: ModelVersion {
+                        revision: row.get(1)?,
+                        name: row.get(2)?,
+                        saved_at: row.get(3)?,
+                    },
+                    has_draft: row.get(4)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
+    pub fn create_schema_model(&self, project: &str, document: ModelDefinition) -> Result<String> {
+        let encoded = document.encode(false)?;
+        let id = Uuid::new_v4().to_string();
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        active(&tx, project)?;
+        tx.execute(
+            "INSERT INTO schema_models(id, project_id, revision) VALUES (?1, ?2, 1)",
+            params![id, project],
+        )
+        .map_err(db_error)?;
+        store_version(&tx, &id, 1, &document.name, &encoded)?;
+        tx.commit().map_err(db_error)?;
+        Ok(id)
+    }
+
+    pub fn open_schema_model(&self, project: &str, id: &str) -> Result<OpenSchemaModel> {
+        let mut db = self.connect()?;
+        let tx = db.transaction().map_err(db_error)?;
+        let revision = revision(&tx, project, id)?;
+        let document: String = tx
+            .query_row(
+                "SELECT document FROM schema_model_versions WHERE model_id=?1 AND revision=?2",
+                params![id, revision],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        let draft: Option<(String, String)> = tx
+            .query_row(
+                "SELECT stamp, document FROM schema_model_drafts WHERE model_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let draft = draft
+            .map(|(stamp, document)| {
+                decode(&document).map(|document| ModelDraft { stamp, document })
+            })
+            .transpose()?;
+        Ok(OpenSchemaModel {
+            revision,
+            document: decode(&document)?,
+            draft,
+        })
+    }
+
+    pub fn list_schema_model_versions(&self, project: &str, id: &str) -> Result<Vec<ModelVersion>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction().map_err(db_error)?;
+        revision(&tx, project, id)?;
+        let mut query = tx
+            .prepare(
+                "SELECT revision, name, saved_at FROM schema_model_versions
+             WHERE model_id=?1 ORDER BY revision DESC",
+            )
+            .map_err(db_error)?;
+        let rows = query
+            .query_map([id], |row| {
+                Ok(ModelVersion {
+                    revision: row.get(0)?,
+                    name: row.get(1)?,
+                    saved_at: row.get(2)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
+    pub fn read_schema_model_version(
+        &self,
+        project: &str,
+        id: &str,
+        number: i64,
+    ) -> Result<ModelDefinition> {
+        let mut db = self.connect()?;
+        let tx = db.transaction().map_err(db_error)?;
+        revision(&tx, project, id)?;
+        let document: String = tx
+            .query_row(
+                "SELECT document FROM schema_model_versions WHERE model_id=?1 AND revision=?2",
+                params![id, number],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or("요청한 모델 버전이 없습니다.")?;
+        decode(&document)
+    }
+
+    pub fn save_schema_model_draft(
+        &self,
+        project: &str,
+        id: &str,
+        expected: i64,
+        stamp: Option<&str>,
+        document: Option<ModelDefinition>,
+    ) -> Result<Option<String>> {
+        let encoded = document.map(|document| document.encode(true)).transpose()?;
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        exact_revision(&tx, project, id, expected)?;
+        exact_draft(&tx, id, stamp)?;
+        let stamp = if let Some(encoded) = encoded {
+            let next = Uuid::new_v4().to_string();
+            tx.execute("INSERT OR REPLACE INTO schema_model_drafts(model_id, base_revision, stamp, document) VALUES (?1, ?2, ?3, ?4)",
+                params![id, expected, next, encoded]).map_err(db_error)?;
+            Some(next)
+        } else {
+            tx.execute("DELETE FROM schema_model_drafts WHERE model_id=?1", [id])
+                .map_err(db_error)?;
+            None
+        };
+        tx.commit().map_err(db_error)?;
+        Ok(stamp)
+    }
+
+    pub fn save_schema_model(
+        &self,
+        project: &str,
+        id: &str,
+        expected: i64,
+        stamp: Option<&str>,
+        document: ModelDefinition,
+    ) -> Result<i64> {
+        let encoded = document.encode(false)?;
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        exact_revision(&tx, project, id, expected)?;
+        exact_draft(&tx, id, stamp)?;
+        let next = expected
+            .checked_add(1)
+            .ok_or("모델 버전 한도를 넘었습니다.")?;
+        store_version(&tx, id, next, &document.name, &encoded)?;
+        tx.execute(
+            "UPDATE schema_models SET revision=?1 WHERE id=?2",
+            params![next, id],
+        )
+        .map_err(db_error)?;
+        tx.execute("DELETE FROM schema_model_drafts WHERE model_id=?1", [id])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(next)
+    }
+
+    pub fn delete_schema_model(
+        &self,
+        project: &str,
+        id: &str,
+        expected: i64,
+        stamp: Option<&str>,
+    ) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        exact_revision(&tx, project, id, expected)?;
+        exact_draft(&tx, id, stamp)?;
+        tx.execute("DELETE FROM schema_models WHERE id=?1", [id])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn copy_project_models(
+    db: &Connection,
+    source: &str,
+    destination: &str,
+) -> Result<usize> {
+    let mut query = db
+        .prepare("SELECT id, revision FROM schema_models WHERE project_id=?1")
+        .map_err(db_error)?;
+    let models = query
+        .query_map([source], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?;
+    for (old_id, revision) in &models {
+        let id = Uuid::new_v4().to_string();
+        db.execute(
+            "INSERT INTO schema_models(id, project_id, revision) VALUES (?1, ?2, ?3)",
+            params![id, destination, revision],
+        )
+        .map_err(db_error)?;
+        db.execute("INSERT INTO schema_model_versions(model_id, revision, name, saved_at, document)
+             SELECT ?1, revision, name, saved_at, document FROM schema_model_versions WHERE model_id=?2",
+            params![id, old_id]).map_err(db_error)?;
+    }
+    Ok(models.len())
+}

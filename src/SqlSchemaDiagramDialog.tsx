@@ -32,7 +32,7 @@ function TableCard({ name, table, selected, x, y, onSelect, identifierKey }: {
       {title}
     </button> : <div className="erd-table-name">{title}</div>}
     {table ? <>
-      <ul>{columns.slice(0, 4).map(column => <li key={column.name}>
+      <ul>{columns.slice(0, 4).map((column, index) => <li key={`${index}:${column.name}`}>
         <span title={column.name}>{displayName(column.name)}</span>
         <code title={column.declared_type}>{column.declared_type}</code>
         <small>{column.primary_key_position > 0 && "PK"}{column.primary_key_position > 0 && column.foreign && " · "}{column.foreign && "FK"}</small>
@@ -42,7 +42,7 @@ function TableCard({ name, table, selected, x, y, onSelect, identifierKey }: {
   </article>;
 }
 
-function DiagramCanvas({ selected, relationships, tables, zoom, onSelect, identifierKey, labelFor }: {
+export function DiagramCanvas({ selected, relationships, tables, zoom, onSelect, identifierKey, labelFor }: {
   selected: string;
   relationships: DiagramRelationship[];
   tables: Map<string, DiagramTable>;

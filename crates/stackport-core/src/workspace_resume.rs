@@ -54,6 +54,7 @@ pub enum ResumeTool {
     Files,
     Rdp,
     Network,
+    Models,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
