@@ -6,13 +6,13 @@ use uuid::Uuid;
 
 const MAX_SIZE: usize = 8 * 1024 * 1024;
 pub(crate) const DEFAULT_SQL_LIMIT: usize = 4096;
-pub(crate) const SCHEMA: &str = "CREATE TABLE schema_models (
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS schema_models (
     id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL CHECK(revision > 0)
 );
-CREATE INDEX schema_models_project ON schema_models(project_id);
-CREATE TABLE schema_model_versions (
+CREATE INDEX IF NOT EXISTS schema_models_project ON schema_models(project_id);
+CREATE TABLE IF NOT EXISTS schema_model_versions (
     model_id TEXT NOT NULL REFERENCES schema_models(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL CHECK(revision > 0),
     name TEXT NOT NULL,
@@ -20,7 +20,7 @@ CREATE TABLE schema_model_versions (
     document TEXT NOT NULL,
     PRIMARY KEY(model_id, revision)
 );
-CREATE TABLE schema_model_drafts (
+CREATE TABLE IF NOT EXISTS schema_model_drafts (
     model_id TEXT PRIMARY KEY NOT NULL REFERENCES schema_models(id) ON DELETE CASCADE,
     base_revision INTEGER NOT NULL,
     stamp TEXT NOT NULL,
