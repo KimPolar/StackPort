@@ -1531,7 +1531,7 @@ async function verifyQuickSftp(page, server, host, identity) {
 
   const direct = await startHost(host, identity);
   try {
-    await open(`sftp://127.0.0.1:${direct.port}/missing-folder`, 'SFTP 연결 준비');
+    await open(`sftp://localhost:${direct.port}/missing-folder`, 'SFTP 연결 준비');
     await connection.getByLabel('사용자 이름').fill('stackport');
     await connection.getByText(host.fingerprint, { exact: true }).waitFor();
     await connection.getByLabel('별도로 받은 지문과 일치합니다').check();

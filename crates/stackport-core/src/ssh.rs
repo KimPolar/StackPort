@@ -665,8 +665,37 @@ fn system_ssh_program(_name: &str) -> Result<PathBuf> {
 
 fn scan_host(host: &str, port: u16) -> Result<Vec<HostKey>> {
     let program = system_ssh_program("ssh-keyscan.exe")?;
+    let deadline = Instant::now() + SCAN_TIMEOUT;
+    let output = scan_host_output(&program, host, port, None, deadline)?;
+    let result = parse_scan(host, port, &output);
+    if result.is_ok() || host.parse::<IpAddr>().is_ok() {
+        return result;
+    }
+
+    // A hostname can resolve to both families even when SSH only listens on one.
+    for family in ["-4", "-6"] {
+        if Instant::now() >= deadline {
+            break;
+        }
+        if let Ok(keys) = scan_host_output(&program, host, port, Some(family), deadline)
+            .and_then(|output| parse_scan(host, port, &output))
+        {
+            return Ok(keys);
+        }
+    }
+    result
+}
+
+fn scan_host_output(
+    program: &Path,
+    host: &str,
+    port: u16,
+    family: Option<&str>,
+    deadline: Instant,
+) -> Result<String> {
     let mut command = Command::new(program);
     command
+        .args(family)
         .args([
             "-T",
             "5",
@@ -700,13 +729,10 @@ fn scan_host(host: &str, port: u16) -> Result<Vec<HostKey>> {
             .map(|_| bytes);
         let _ = sender.send(result);
     });
-    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < SCAN_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -720,15 +746,17 @@ fn scan_host(host: &str, port: u16) -> Result<Vec<HostKey>> {
         }
     }
     let bytes = receiver
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(2)),
+        )
         .map_err(|_| "호스트 키 조회 출력을 읽을 수 없습니다.")?
         .map_err(|error| format!("호스트 키 조회 출력을 읽을 수 없습니다: {error}"))?;
     if bytes.len() as u64 > MAX_SCAN_BYTES {
         return Err("호스트 키 조회 결과가 너무 큽니다.".into());
     }
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| "호스트 키 조회 결과의 형식이 잘못되었습니다.")?;
-    parse_scan(host, port, text)
+    String::from_utf8(bytes).map_err(|_| "호스트 키 조회 결과의 형식이 잘못되었습니다.".into())
 }
 
 fn parse_scan(host: &str, port: u16, text: &str) -> Result<Vec<HostKey>> {

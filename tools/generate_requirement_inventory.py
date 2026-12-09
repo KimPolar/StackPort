@@ -43,7 +43,7 @@ PARTIAL = {
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
-    "SP-CN-002": "SSH 연결의 DNS·TCP 단계 진단과 호스트 키 사전 조회; 인증·권한 검사는 미제공",
+    "SP-CN-002": "SSH 연결의 DNS·TCP 단계 진단, 키를 받지 못했을 때 IPv4·IPv6 주소 계열별 재조회와 연결 전 지문 확인",
     "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, DB 그룹 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
@@ -396,7 +396,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-RG-001", "SP-RG-002", "SP-RG-003", "SP-RG-004", "SP-RG-018"}:
                 evidence = "crates/stackport-core/src/rdp.rs; tests/rdp-smoke.cjs; src/RdpWorkspace.tsx; src-tauri/"
             elif requirement_id == "SP-CN-002":
-                evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; tests/ssh-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
+                evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; crates/stackport-core/src/ssh.rs; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-UI-014", "SP-SQ-009"}:
                 evidence = "crates/stackport-core/tests/query_cancel.rs; crates/stackport-core/src/query.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-SQ-001":
