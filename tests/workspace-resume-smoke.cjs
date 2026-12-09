@@ -1,9 +1,9 @@
 /* Run each phase in an isolated StackPort process with the same metadata directory. */
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
-const { execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { requestClose } = require('./desktop-instance.cjs');
 
 const projectName = 'Z 재시작 복원 검증';
 const secondProjectName = 'A 재시작 기본 프로젝트';
@@ -13,12 +13,6 @@ const secondProfileName = '다른 프로젝트 SQLite';
 const draft = "SELECT 'SYNTHETIC_RESUME_PRIVATE_DRAFT'";
 const discardedDraft = "SELECT 'SYNTHETIC_DISCARDED_DRAFT'";
 const savedFile = () => path.join(path.dirname(process.env.STACKPORT_TEST_DATABASE), '복원할 SQL.sql');
-
-function requestClose(pid) {
-  if (!/^\d+$/.test(pid)) throw new Error('Set STACKPORT_TEST_WINDOW_PID to the isolated app PID.');
-  const source = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ResumeTest { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $p = Get-Process -Id ${pid} -ErrorAction Stop; if ($p.ProcessName -ne 'stackport' -or $p.MainWindowHandle -eq 0) { throw 'Invalid isolated StackPort window' }; [ResumeTest]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null`;
-  execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', source], { stdio: 'pipe' });
-}
 
 async function waitForSavedLayout(invoke, verify) {
   const deadline = Date.now() + 5000;
@@ -143,7 +137,7 @@ async function readLayout(page, invoke) {
   await remoteTab.waitFor();
   await page.getByRole('button', { name: 'Redis 연결', exact: true }).waitFor();
   const record = await invoke('get_workspace_resume');
-  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id']);
+  assert.deepEqual(Object.keys(record.state).sort(), ['database_selection', 'explorer_open', 'layout', 'profile_id', 'project_id', 'terminal_selection']);
   const { active, tabs: savedTabs } = record.state.database_selection;
   assert.deepEqual(active, { engine: 'redis', id: savedTabs[0].id });
   assert.deepEqual(savedTabs.map(tab => [tab.engine, tab.pinned]), [['redis', true], ['sqlite', false]]);
@@ -168,7 +162,14 @@ async function readLayout(page, invoke) {
   assert.equal(await rootSeparator.getAttribute('aria-valuenow'), '60');
   assert.equal(await page.locator('#workspace-panes > .workspace-pane-slot:visible').count(), 4);
   assert.equal(await editor.inputValue(), '');
-  await page.getByText('열린 터미널이 없습니다', { exact: true }).waitFor();
+  assert.deepEqual(record.state.terminal_selection, { active_number: 1, tabs: [{ number: 1, pinned: false, launch: { kind: 'local', shell: 'cmd' } }] });
+  const terminal = page.getByRole('tabpanel', { name: 'CMD 1', exact: true });
+  const reopen = terminal.getByRole('button', { name: 'CMD 다시 열기', exact: true });
+  await reopen.waitFor();
+  assert.equal(await terminal.locator('.xterm').count(), 0);
+  await reopen.click();
+  await terminal.locator('.xterm').waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'CMD 1', exact: true }).count(), 1);
   await page.getByText('열린 원격 데스크톱 창이 없습니다.', { exact: true }).waitFor();
   await page.getByRole('button', { name: '탐색기 펼치기', exact: true }).click();
   const project = page.getByLabel('프로젝트', { exact: true });

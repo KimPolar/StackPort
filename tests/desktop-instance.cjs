@@ -1,9 +1,15 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const net = require('node:net');
 const path = require('node:path');
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
+
+function requestClose(pid) {
+  if (!/^\d+$/.test(pid)) throw new Error('Set STACKPORT_TEST_WINDOW_PID to the isolated app PID.');
+  const source = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ResumeTest { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $p = Get-Process -Id ${pid} -ErrorAction Stop; if ($p.ProcessName -ne 'stackport' -or $p.MainWindowHandle -eq 0) { throw 'Invalid isolated StackPort window' }; [ResumeTest]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null`;
+  execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', source], { stdio: 'pipe' });
+}
 
 async function withSecondDesktopInstance(root, run) {
   const executable = process.env.STACKPORT_TEST_APP_EXE;
@@ -34,7 +40,7 @@ async function withSecondDesktopInstance(root, run) {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
-    return await run(command);
+    return await run(command, page);
   } finally {
     try { await browser?.close(); }
     finally {
@@ -47,4 +53,4 @@ async function withSecondDesktopInstance(root, run) {
   }
 }
 
-module.exports = { withSecondDesktopInstance };
+module.exports = { requestClose, withSecondDesktopInstance };

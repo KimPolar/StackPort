@@ -1,8 +1,9 @@
 use rusqlite::Connection;
 use stackport_core::{
     DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
-    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeTool, Store, WorkspaceResume,
-    WorkspaceResumeWrite,
+    ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeTerminalLaunch,
+    ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SshProfileInput, Store,
+    WorkspaceResume, WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -14,6 +15,7 @@ fn state(explorer_open: bool) -> WorkspaceResume {
         project_id: None,
         profile_id: None,
         database_selection: None,
+        terminal_selection: None,
         explorer_open,
         layout: ResumeLayout::Split {
             direction: ResumeDirection::Stack,
@@ -22,6 +24,97 @@ fn state(explorer_open: bool) -> WorkspaceResume {
             second: Box::new(tool(ResumeTool::Terminal)),
         },
     }
+}
+
+#[test]
+fn restores_terminal_tabs_across_projects_and_drops_stale_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Selected").unwrap();
+    let other = store.create_project("SSH project").unwrap();
+    let create = |id: &str, name: &str, port| {
+        store
+            .create_ssh_profile(
+                id,
+                SshProfileInput {
+                    name: name.into(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    username: "test".into(),
+                    environment: "DEV".into(),
+                },
+            )
+            .unwrap()
+    };
+    let target = create(&other.id, "Current name", 22);
+    let hop = create(&other.id, "Jump", 23);
+    let unrelated = create(&project.id, "Other jump", 24);
+    let ssh = |number, hop_ids| ResumeTerminalTab {
+        number,
+        pinned: true,
+        launch: ResumeTerminalLaunch::Ssh {
+            project_id: other.id.clone(),
+            profile_id: target.id.clone(),
+            name: "Old title".into(),
+            hop_ids,
+            with_files: true,
+        },
+    };
+    let local = ResumeTerminalTab {
+        number: 1,
+        pinned: false,
+        launch: ResumeTerminalLaunch::Local {
+            shell: ResumeLocalShell::Cmd,
+        },
+    };
+    let mut requested = state(true);
+    requested.project_id = Some(project.id.clone());
+    requested.terminal_selection = Some(ResumeTerminalSelection {
+        active_number: Some(2),
+        tabs: vec![
+            ssh(2, vec![hop.id.clone()]),
+            ssh(3, vec![unrelated.id]),
+            ssh(2, vec![]),
+            local.clone(),
+        ],
+    });
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    store.save_workspace_resume(1, requested).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE workspace_resume SET terminal_selection='damaged' WHERE slot=0",
+            [],
+        )
+        .unwrap();
+    let record = Store::open(&path).unwrap().workspace_resume().unwrap();
+    assert!(record.recovered);
+    let mut route = ssh(2, vec![hop.id.clone()]);
+    let ResumeTerminalLaunch::Ssh { name, .. } = &mut route.launch else {
+        unreachable!()
+    };
+    *name = target.name;
+    assert_eq!(
+        record.state.unwrap().terminal_selection,
+        Some(ResumeTerminalSelection {
+            active_number: Some(2),
+            tabs: vec![route, local.clone()],
+        })
+    );
+    store.archive_project(&other.id).unwrap();
+    assert_eq!(
+        store
+            .workspace_resume()
+            .unwrap()
+            .state
+            .unwrap()
+            .terminal_selection,
+        Some(ResumeTerminalSelection {
+            active_number: Some(1),
+            tabs: vec![local]
+        })
+    );
 }
 
 #[test]

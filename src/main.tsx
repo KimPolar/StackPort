@@ -93,7 +93,7 @@ import {
   editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
   type SplitDirection, type WorkspaceLayout,
 } from "./WorkspaceLayout";
-import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord } from "./WorkspaceResume";
+import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRecord, type ResumeTerminalSelection } from "./WorkspaceResume";
 import {
   applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
   subscribeSystemTheme, systemTheme, type ThemePreference, type WorkspaceDensity,
@@ -205,7 +205,8 @@ function App() {
   const [rdpTarget, setRdpTarget] = useState<NetworkAddress | null>(null);
   const [sftpTarget, setSftpTarget] = useState<SftpOpenRequest | null>(null);
   const [recentCommands, setRecentCommands] = useState<string[]>([]);
-  const [terminalTabCount, setTerminalTabCount] = useState(0);
+  const [{ tabs: terminalTabCount, live: terminalLiveCount }, setTerminalCounts] = useState({ tabs: 0, live: 0 });
+  const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [sshTunnelCount, setSshTunnelCount] = useState(0);
   const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
@@ -429,9 +430,12 @@ function App() {
   const networkBusy = useRef(new Set<string>());
   const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
   const startupDatabase = useRef<{ projectId: string; profileId: string | null; selection: ResumeDatabaseSelection | null } | null>(null);
-  const updateTerminalCount = useCallback((count: number) => {
-    terminalCount.current = count;
-    setTerminalTabCount(count);
+  const updateTerminalCount = useCallback((tabs: number, live: number) => {
+    terminalCount.current = live;
+    setTerminalCounts(current => current.tabs === tabs && current.live === live ? current : { tabs, live });
+  }, []);
+  const updateTerminalResume = useCallback((selection: ResumeTerminalSelection | null) => {
+    setTerminalResume(current => JSON.stringify(current) === JSON.stringify(selection) ? current : selection);
   }, []);
   const updateRdpCount = useCallback((count: number) => {
     rdpCount.current = count;
@@ -547,6 +551,7 @@ function App() {
       explorer_open: explorerOpen,
       layout: saveLayout(layout),
       database_selection: databaseTabs.length ? { active: selectedDatabase, tabs: databaseTabs } : null,
+      terminal_selection: terminalResume,
     } : null,
   );
 
@@ -611,6 +616,7 @@ function App() {
           explorer_open: saved?.explorer_open ?? true,
           layout: saved?.layout ?? toolPane("workspace"),
           database_selection: initialSelection,
+          terminal_selection: saved?.terminal_selection ?? null,
         });
       } else {
         setError(errorText(projectResult.reason));
@@ -619,6 +625,8 @@ function App() {
       if (saved) {
         const restored = restoreLayout(saved.layout, () => ++nextSplit.current);
         setExplorerOpen(saved.explorer_open);
+        setTerminalResume(saved.terminal_selection ?? null);
+        setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0 });
         setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
         setLayout(restored);
       }
@@ -2513,9 +2521,10 @@ function App() {
 
   const toolPanes: Record<WorkspacePage, React.ReactNode> = {
     workspace: databasePane,
-    terminal: loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
+    terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
+          initialResume={terminalResume} onResumeChange={updateTerminalResume}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} />
       </React.Suspense>
@@ -2684,7 +2693,7 @@ function App() {
     {workspaceCopyOpen && <WorkspaceCopyDialog displayPath={displayPath} onClose={() => setWorkspaceCopyOpen(false)} />}
     {exitPrompt && <WorkspaceExitDialog drafts={Object.values(sqlTabSets).flatMap(group => group.tabs).filter(isSqlDraftDirty).map(draft => ({
       ...draft, projectName: projects.find(item => item.id === draft.projectId)?.name ?? draft.projectName,
-    }))} terminals={terminalTabCount} rdpClients={rdpClientCount} sshTunnels={sshTunnelCount}
+    }))} terminals={terminalLiveCount} rdpClients={rdpClientCount} sshTunnels={sshTunnelCount}
       busy={exitClosing} error={exitError} onClose={() => setExitPrompt(false)}
       onSave={draft => setSqlFileAction({ mode: "save", draft })} onExit={finishAppClose} />}
     {closingSqlTab && <CloseSqlTabDialog draft={closingSqlTab} onCancel={() => setClosingSqlTab(null)}

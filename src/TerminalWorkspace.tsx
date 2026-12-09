@@ -14,6 +14,7 @@ import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs } from "./terminalDirectory";
+import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
 import "@xterm/xterm/css/xterm.css";
 
@@ -23,11 +24,14 @@ type TerminalInfo = { id: string; shell: Shell; process_id: number | null; targe
 type TerminalExit = { code: number | null; error: string | null };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
-  | { kind: "saved_ssh"; projectId: string; profileId: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
-  | { kind: "routed_ssh"; projectId: string; profileId: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
+  | { kind: "saved_ssh"; projectId: string; profileId: string; name: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
+  | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
-type ClosedTab = { number: number; name: string; launch: TerminalLaunch };
-type Tab = TerminalInfo & { number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean; launch: TerminalLaunch; files?: TerminalFiles };
+type ClosedTab = { number: number; name: string; launch: TerminalLaunch | ResumeTerminalLaunch };
+type LiveTab = TerminalInfo & { number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean; launch: TerminalLaunch; files?: TerminalFiles; restored?: false };
+type RestoredTab = ResumeTerminalTab & { id: string; shell: Shell; target: string | null; restored: true; exit?: never; directory?: never; unreadOutput?: never; files?: never };
+type Tab = LiveTab | RestoredTab;
+type ReopenTab = { kind: "recent" | "restored"; number: number };
 type SshDialogRequest = {
   profile: SshProfile | null;
   target?: SshEndpoint;
@@ -35,7 +39,7 @@ type SshDialogRequest = {
   route?: { ids: string[]; returnToConnection: boolean };
   authentication?: SshAuthenticationMode;
   withFiles?: boolean;
-  reopen?: number;
+  reopen?: ReopenTab;
 };
 const groupOutcome = { opened: "탭 열림", skipped: "건너뜀", stopped: "중단됨", changed: "연결 정의 변경" };
 type GroupOutcome = keyof typeof groupOutcome;
@@ -49,6 +53,22 @@ const call = <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(
 const errorText = (error: unknown) => typeof error === "string" ? error : String(error);
 const shellName = (shell: Shell) => shell === "powershell" ? "PowerShell" : shell === "cmd" ? "CMD" : "SSH";
 const tabName = (tab: Tab) => `${shellName(tab.shell)} ${tab.number}${tab.target ? ` · ${tab.target}` : ""}`;
+const restoredId = (number: number) => `restored-${number}`;
+
+function restoreTab(tab: ResumeTerminalTab): RestoredTab {
+  const { launch } = tab;
+  return { ...tab, id: restoredId(tab.number), restored: true,
+    shell: launch.kind === "local" ? launch.shell : "ssh", target: launch.kind === "ssh" ? launch.name : null };
+}
+
+function saveTerminalTab({ number, pinned, launch }: Tab): ResumeTerminalTab[] {
+  if (launch.kind === "direct_ssh") return [];
+  if (launch.kind === "local" || launch.kind === "ssh") return [{ number, pinned, launch }];
+  return [{ number, pinned, launch: {
+    kind: "ssh", project_id: launch.projectId, profile_id: launch.profileId, name: launch.name,
+    hop_ids: launch.kind === "routed_ssh" ? launch.hops.map(hop => hop.id) : [], with_files: launch.withFiles,
+  } }];
+}
 
 const lightAnsi = {
   black: "#223630", red: "#993e36", green: "#176747", yellow: "#805b13",
@@ -70,10 +90,12 @@ function terminalTheme(host: HTMLElement) {
   };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, onCountChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, onFilesChange, filesVisible, onShowFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
-  onCountChange: (count: number) => void;
+  onCountChange: (count: number, live: number) => void;
+  initialResume: ResumeTerminalSelection | null;
+  onResumeChange: (selection: ResumeTerminalSelection | null) => void;
   request: SshOpenRequest | null;
   sshProfiles: SshProfile[];
   projectId: string;
@@ -83,8 +105,8 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   filesVisible: boolean;
   onShowFiles: () => void;
 }) {
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [selectedId, setActiveId] = useState("");
+  const [tabs, setTabs] = useState<Tab[]>(() => initialResume?.tabs.map(restoreTab) ?? []);
+  const [selectedId, setActiveId] = useState(() => initialResume?.active_number ? restoredId(initialResume.active_number) : "");
   const [recentTabs, setRecentTabs] = useState<ClosedTab[]>([]);
   const [tabDialogOpen, setTabDialogOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState("");
@@ -97,13 +119,13 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   const closingRef = useRef(new Set<string>());
   const openingRef = useRef(false);
   const draggedTab = useRef("");
-  const nextNumber = useRef(1);
+  const nextNumber = useRef(tabs.reduce((next, tab) => Math.max(next, tab.number + 1), 1));
   const sshRequestGeneration = useRef(0);
   const activeId = tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? "";
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
-  const activeLaunch = activeTab?.launch;
+  const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
   const groupIndex = group?.outcomes.length ?? 0;
   const groupProfile = group?.profiles[groupIndex];
@@ -114,7 +136,14 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
     (groupProfile && (groupProfileCurrent || sshOpening) ? { profile: groupProfile } : null);
   const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}` : "single";
 
-  useEffect(() => { onCountChange(tabs.length + (opening ? 1 : 0) + (sshOpening ? 1 : 0)); }, [tabs.length, opening, sshOpening, onCountChange]);
+  const pendingCount = Number(opening) + Number(sshOpening);
+  const liveCount = tabs.filter(tab => !tab.restored).length;
+  useEffect(() => { onCountChange(tabs.length + pendingCount, liveCount + pendingCount); }, [tabs.length, pendingCount, liveCount, onCountChange]);
+  useEffect(() => {
+    const saved = tabs.flatMap(saveTerminalTab);
+    const active = saved.find(tab => tab.number === activeTab?.number) ?? saved.at(-1);
+    onResumeChange(saved.length ? { active_number: active?.number ?? null, tabs: saved } : null);
+  }, [activeTab?.number, tabs, onResumeChange]);
   useEffect(() => {
     onFilesChange({ active: activeFiles ?? null, liveIds: new Set(tabs.flatMap(tab => tab.files && !tab.exit ? [tab.id] : [])) });
   }, [activeFiles, tabs, onFilesChange]);
@@ -132,7 +161,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   useEffect(() => {
     if (!visible || !activeId) return;
     setTabs(current => current.some(tab => tab.id === activeId && tab.unreadOutput)
-      ? current.map(tab => tab.id === activeId ? { ...tab, unreadOutput: false } : tab)
+      ? current.map(tab => !tab.restored && tab.id === activeId ? { ...tab, unreadOutput: false } : tab)
       : current);
   }, [visible, activeId]);
   useEffect(() => {
@@ -164,21 +193,24 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
     } : current);
   }
 
-  function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: number, profile?: SshProfile, route: SshProfile[] = []) {
-    const number = nextNumber.current++;
+  function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: ReopenTab, profile?: SshProfile, route: SshProfile[] = []) {
+    const number = reopened?.kind === "restored" ? reopened.number : nextNumber.current++;
     let files: TerminalFiles | undefined;
     if (terminal.target && "withFiles" in launch && launch.withFiles) {
       const endpoint = { terminalId: terminal.id, endpoint: terminal.target };
       if (launch.kind === "direct_ssh") files = { ...endpoint, target: launch.target, route: [] };
       else if (profile) files = { ...endpoint, profile, route };
     }
-    setTabs(current => [...current, { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files }]);
-    if (reopened !== undefined) setRecentTabs(current => current.filter(tab => tab.number !== reopened));
+    const tab: LiveTab = { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files };
+    setTabs(current => reopened?.kind === "restored"
+      ? current.map(item => item.id === restoredId(number) ? { ...tab, pinned: item.pinned } : item)
+      : [...current, tab]);
+    if (reopened?.kind === "recent") setRecentTabs(current => current.filter(tab => tab.number !== reopened.number));
     setActiveId(terminal.id);
     if (files) onShowFiles();
   }
 
-  async function openTerminal(launch: TerminalLaunch, reopened?: number) {
+  async function openTerminal(launch: TerminalLaunch | ResumeTerminalLaunch, reopened?: ReopenTab) {
     if (openingRef.current) return;
     setTabDialogOpen(false);
     setError("");
@@ -193,19 +225,22 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
         const terminal = await call<TerminalInfo>("open_terminal", { shell: launch.shell, rows: 24, cols: 80 });
         addTerminal(terminal, launch, reopened);
       } else {
-        const profiles = await call<SshProfile[]>("list_ssh_profiles", { projectId: launch.projectId });
+        const project = launch.kind === "ssh" ? launch.project_id : launch.projectId;
+        const profileId = launch.kind === "ssh" ? launch.profile_id : launch.profileId;
+        const withFiles = launch.kind === "ssh" ? launch.with_files : launch.withFiles;
+        const ids = launch.kind === "ssh" ? launch.hop_ids : launch.kind === "routed_ssh" ? launch.hops.map(hop => hop.id) : [];
+        const profiles = await call<SshProfile[]>("list_ssh_profiles", { projectId: project });
         if (generation !== sshRequestGeneration.current) return;
-        const profile = profiles.find(item => item.id === launch.profileId);
+        const profile = profiles.find(item => item.id === profileId);
         if (!profile) throw "저장된 SSH 연결을 찾을 수 없습니다.";
-        if (launch.kind === "routed_ssh") {
-          const ids = launch.hops.map(hop => hop.id);
+        if (ids.length) {
           const endpoints = [profile, ...ids.map(id => profiles.find(item => item.id === id))];
           if (endpoints.some(item => !item) || new Set(endpoints.map(item => `${item?.host}:${item?.port}`)).size !== endpoints.length) {
             throw "이전 경유 연결을 사용할 수 없습니다. 저장된 연결에서 경유 서버를 다시 선택하세요.";
           }
-          setSshDialog({ profile, profiles, route: { ids, returnToConnection: false }, withFiles: launch.withFiles, reopen: reopened });
+          setSshDialog({ profile, profiles, route: { ids, returnToConnection: false }, withFiles, reopen: reopened });
         } else {
-          setSshDialog({ profile, profiles, authentication: launch.authentication, withFiles: launch.withFiles, reopen: reopened });
+          setSshDialog({ profile, profiles, authentication: launch.kind === "saved_ssh" ? launch.authentication : undefined, withFiles, reopen: reopened });
         }
       }
     } catch (e) { if (launch.kind === "local" || generation === sshRequestGeneration.current) setError(errorText(e)); }
@@ -213,13 +248,13 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   }
 
   async function closeTabs(targets: Tab[], warning: string) {
-    const available = targets.filter(tab => !closingRef.current.has(tab.id));
-    if (!available.length || !window.confirm(warning)) return;
+    const available = targets.filter(tab => !closingRef.current.has(tab.id) && !(tab.restored && openingRef.current));
+    if (!available.length || (available.some(tab => !tab.restored) && !window.confirm(warning))) return;
     setTabDialogOpen(false);
     setError("");
     for (const tab of available) closingRef.current.add(tab.id);
     setClosing([...closingRef.current]);
-    const results = await Promise.allSettled(available.map(tab => call("close_terminal", { id: tab.id })));
+    const results = await Promise.allSettled(available.map(tab => tab.restored ? Promise.resolve() : call("close_terminal", { id: tab.id })));
     const closed = available.filter((_, index) => results[index].status === "fulfilled");
     const closedIds = new Set(closed.map(tab => tab.id));
     setTabs(current => current.filter(tab => !closedIds.has(tab.id)));
@@ -246,18 +281,18 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
   }
 
   function reportExit(id: string, exit: TerminalExit) {
-    setTabs(current => current.map(tab => tab.id === id ? { ...tab, exit } : tab));
+    setTabs(current => current.map(tab => !tab.restored && tab.id === id ? { ...tab, exit } : tab));
   }
 
   function reportDirectory(id: string, directory: string | null) {
     setTabs(current => current.some(tab => tab.id === id && tab.directory !== directory)
-      ? current.map(tab => tab.id === id ? { ...tab, directory } : tab)
+      ? current.map(tab => !tab.restored && tab.id === id ? { ...tab, directory } : tab)
       : current);
   }
 
   function reportActivity(id: string) {
     setTabs(current => current.some(tab => tab.id === id && !tab.unreadOutput)
-      ? current.map(tab => tab.id === id ? { ...tab, unreadOutput: true } : tab)
+      ? current.map(tab => !tab.restored && tab.id === id ? { ...tab, unreadOutput: true } : tab)
       : current);
   }
 
@@ -328,7 +363,8 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
         <div className="terminal-tabs" role="tablist" aria-label="터미널 목록">{tabs.map((tab, index) => <div
           className={`terminal-tab ${tab.id === activeId ? "selected" : ""}`} data-drop-target={tab.id === dropTarget || undefined} key={tab.id}>
           <button type="button" role="tab" id={`terminal-tab-${tab.id}`} aria-label={tabName(tab)}
-            aria-describedby={[tab.pinned && `terminal-pin-${tab.id}`, tab.unreadOutput && `terminal-activity-${tab.id}`, tab.exit && `terminal-exit-tab-${tab.id}`].filter(Boolean).join(" ") || undefined}
+            aria-describedby={[tab.pinned && `terminal-pin-${tab.id}`, tab.unreadOutput && `terminal-activity-${tab.id}`, tab.exit && `terminal-exit-tab-${tab.id}`,
+              tab.restored && `terminal-restored-tab-${tab.id}`].filter(Boolean).join(" ") || undefined}
             aria-selected={tab.id === activeId} aria-controls={`terminal-panel-${tab.id}`} tabIndex={tab.id === activeId ? 0 : -1}
             onKeyDown={event => moveTab(event, index)} onClick={() => setActiveId(tab.id)}
             onContextMenu={event => { event.preventDefault(); openTabDialog(tab); }}
@@ -354,14 +390,22 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
             <span>{tabName(tab)}</span>
             {tab.unreadOutput && <small className="terminal-activity" id={`terminal-activity-${tab.id}`}>새 출력</small>}
             {tab.exit && <small id={`terminal-exit-tab-${tab.id}`}>종료</small>}
+            {tab.restored && <small id={`terminal-restored-tab-${tab.id}`}>{tab.shell === "ssh" ? "연결 전" : "시작 전"}</small>}
           </button>
           <button type="button" className="terminal-close" aria-label={`${tabName(tab)} 터미널 닫기`}
-            disabled={closing.includes(tab.id)} onClick={() => void closeTerminal(tab)}><X size={14} aria-hidden /></button>
+            disabled={closing.includes(tab.id) || (tab.restored && opening)} onClick={() => void closeTerminal(tab)}><X size={14} aria-hidden /></button>
         </div>)}</div>
         <button type="button" className="icon-button terminal-tab-menu" aria-label="터미널 탭 관리" aria-haspopup="dialog"
           title="터미널 탭 관리" disabled={!activeTab} onClick={() => setTabDialogOpen(true)}><Ellipsis size={17} aria-hidden /></button>
       </div>
-      {tabs.map(tab => <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} visible={visible && tab.id === activeId} onExit={reportExit}
+      {tabs.map(tab => tab.restored ? <div key={tab.id} role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`}
+        className="terminal-empty terminal-resume" hidden={!visible || tab.id !== activeId}>
+        <TerminalSquare size={26} aria-hidden /><strong>{tab.target ?? shellName(tab.shell)}</strong>
+        <button type="button" className="primary small" disabled={opening || closing.includes(tab.id)} aria-haspopup={tab.shell === "ssh" ? "dialog" : undefined}
+          onClick={() => void openTerminal(tab.launch, { kind: "restored", number: tab.number })}>
+          {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
+        </button>
+      </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} visible={visible && tab.id === activeId} onExit={reportExit}
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
     {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
@@ -373,7 +417,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       onDuplicate={() => { if (activeTab) void openTerminal(activeTab.launch); }}
       onReopen={number => {
         const item = recentTabs.find(tab => tab.number === number);
-        if (item) void openTerminal(item.launch, number);
+        if (item) void openTerminal(item.launch, { kind: "recent", number });
       }}
       onClose={() => setTabDialogOpen(false)} />}
     {connectionDialog?.route && connectionDialog.profile ? <SshRouteDialog<TerminalInfo> key={groupDialogKey} tool="terminal"
@@ -382,7 +426,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
       onOpened={(terminal, hops, withFiles) => {
         const profile = connectionDialog.profile!;
         addTerminal(terminal, { kind: "routed_ssh", projectId: profile.project_id, profileId: profile.id,
-          revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, connectionDialog.reopen, profile, hops);
+          name: profile.name, revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, connectionDialog.reopen, profile, hops);
         finishSshStep("opened");
       }} /> : connectionDialog && <SshDialog key={groupDialogKey} profile={connectionDialog.profile} target={connectionDialog.target}
       initialAuthentication={connectionDialog.authentication} initialFiles={connectionDialog.withFiles}
@@ -395,7 +439,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, request
 }
 
 function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirectory }: {
-  tab: Tab;
+  tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   onExit: (id: string, exit: TerminalExit) => void;
@@ -712,7 +756,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
         });
       }
       const launch: TerminalLaunch = profile
-        ? { kind: "saved_ssh", projectId: profile.project_id, profileId: profile.id, revision: profile.revision, authentication, withFiles }
+        ? { kind: "saved_ssh", projectId: profile.project_id, profileId: profile.id, name: profile.name, revision: profile.revision, authentication, withFiles }
         : { kind: "direct_ssh", target: { host: info.host, port: info.port, username }, authentication, withFiles };
       onOpened(terminal, launch);
     } catch (e) { setError(errorText(e)); }

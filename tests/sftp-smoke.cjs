@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { withSecondDesktopInstance } = require('./desktop-instance.cjs');
+const { requestClose, withSecondDesktopInstance } = require('./desktop-instance.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const password = 'fixture-sftp-password';
@@ -511,6 +511,8 @@ async function verifyRoutedSftp(page, command, identity) {
     const profile = await create('경유 대상', destinationHost, target.port, 'DEV');
     const firstProfile = await create('첫 경유 서버', '127.0.0.1', first.port, 'DEV');
     const secondProfile = await create('둘째 경유 서버', secondName, second.port, 'PROD');
+    const resumeProfile = process.env.STACKPORT_SSH_RESUME_ONLY === '1'
+      ? await create('직접 복원 서버', '127.0.0.1', target.port, 'PROD') : null;
     if (withVault) credentialProfiles.push(firstProfile, secondProfile, profile);
     const review = item => command('ssh_credential_review', { profileId: item.id, revision: item.revision });
     const authentication = { kind: 'password', password };
@@ -590,7 +592,7 @@ async function verifyRoutedSftp(page, command, identity) {
     await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
     await page.getByRole('button', { name: '경유 서버 사용', exact: true }).waitFor();
     await verifyHopsClosed(first, second);
-    await verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity);
+    await verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity, resumeProfile);
   } finally {
     await Promise.all([
       first.close(), second.close(), target.close(),
@@ -606,7 +608,7 @@ async function verifyHopsClosed(first, second) {
   assert.equal(first.clients.size + second.clients.size, 0, 'All SSH hop connections closed');
 }
 
-async function verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity) {
+async function verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity, resumeProfile) {
   const authentication = { kind: 'password', password };
   const hops = [firstProfile, secondProfile].map(profile => ({ profile, authentication }));
   await assert.rejects(command('open_routed_ssh_terminal', { profile, authentication, hops, confirmation: '', rows: 24, cols: 80 }), /경유 2.*PROD/);
@@ -639,6 +641,10 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   const rows = page.locator('[role=tabpanel]:visible .xterm-rows');
   const input = page.locator('[role=tabpanel]:visible .xterm-helper-textarea');
   await rows.getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+  if (resumeProfile) {
+    await verifySshResume(page, command, profile, firstProfile, secondProfile, first, second, target, resumeProfile);
+    return;
+  }
   const tabName = await page.getByRole('tab', { name: /^SSH \d+ · stackport@fixture-sftp\.invalid:\d+$/ }).getAttribute('aria-label');
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   await workspace.getByText('경유 첫 경유 서버 → 둘째 경유 서버', { exact: true }).waitFor();
@@ -734,6 +740,101 @@ async function verifyRoutedTerminal(page, command, profile, firstProfile, second
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
+async function verifySshResume(page, command, profile, firstProfile, secondProfile, first, second, target, direct) {
+  const titles = current => current.getByRole('tablist', { name: '터미널 목록', exact: true });
+  const shell = current => current.locator('[role=tabpanel]:visible .xterm-rows');
+  const sshDialog = current => current.getByRole('dialog', { name: 'SSH 연결', exact: true });
+  const prepareDirect = async current => {
+    const ssh = sshDialog(current);
+    await ssh.getByLabel('SSH 인증 방식').selectOption('profile_password');
+    await ssh.getByRole('button', { name: '지문 확인', exact: true }).click();
+    return ssh;
+  };
+  async function finishDirect(ssh) {
+    const secret = ssh.getByLabel('SSH 암호', { exact: true });
+    assert.equal(await secret.inputValue(), '');
+    assert.equal(await ssh.getByLabel('운영 환경 확인: PROD 입력').inputValue(), '');
+    await secret.fill(password);
+    const connect = ssh.getByRole('button', { name: '연결', exact: true });
+    assert.equal(await connect.isDisabled(), true);
+    await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+    await connect.click();
+  }
+
+  await titles(page).getByRole('tab', { selected: true }).press('Shift+F10');
+  const manager = page.getByRole('dialog', { name: '터미널 탭 관리', exact: true });
+  await manager.getByRole('button', { name: '탭 고정', exact: true }).click();
+  await manager.getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByRole('button', { name: `SSH ${direct.name} 연결`, exact: true }).click();
+  await sshDialog(page).getByLabel('파일 탐색 함께 열기').uncheck();
+  const directSsh = await prepareDirect(page);
+  await directSsh.getByRole('radio').first().check();
+  await directSsh.getByRole('button', { name: '지문을 확인하고 신뢰', exact: true }).click();
+  await finishDirect(directSsh);
+  await directSsh.waitFor({ state: 'detached' });
+  await shell(page).getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+
+  let stored;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    stored = (await command('get_workspace_resume')).state?.terminal_selection;
+    if (stored?.tabs.length === 2) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(stored, { active_number: 2, tabs: [
+    { number: 1, pinned: true, launch: { kind: 'ssh', project_id: profile.project_id, profile_id: profile.id,
+      name: profile.name, hop_ids: [firstProfile.id, secondProfile.id], with_files: true } },
+    { number: 2, pinned: false, launch: { kind: 'ssh', project_id: direct.project_id, profile_id: direct.id,
+      name: direct.name, hop_ids: [], with_files: false } },
+  ] });
+  const closing = page.waitForEvent('dialog');
+  requestClose(process.env.STACKPORT_TEST_WINDOW_PID);
+  const confirm = await closing;
+  assert.match(confirm.message(), /열린 터미널 2개/);
+  await Promise.all([page.waitForEvent('close'), confirm.accept()]);
+  await verifyHopsClosed(first, second);
+  const connectionCounts = () => [first.stats.attempts, second.stats.attempts, target.stats.passwords, target.stats.subsystem];
+  const initial = connectionCounts();
+
+  await withSecondDesktopInstance(root, async (_, restored) => {
+    const directTab = titles(restored).getByRole('tab', { name: `SSH 2 · ${direct.name}`, exact: true });
+    const routeTab = titles(restored).getByRole('tab', { name: `SSH 1 · ${profile.name}`, exact: true });
+    await directTab.waitFor();
+    assert.equal(await directTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await titles(restored).getByRole('tab').first().getAttribute('aria-label'), `SSH 1 · ${profile.name}`);
+    assert.equal(await routeTab.getByText('고정됨', { exact: true }).count(), 1);
+    assert.equal(await shell(restored).count(), 0);
+    await restored.getByRole('button', { name: 'SSH 다시 연결', exact: true }).click();
+    assert.equal(await sshDialog(restored).getByLabel('파일 탐색 함께 열기').isChecked(), false);
+    assert.deepEqual(connectionCounts(), initial);
+    await finishDirect(await prepareDirect(restored));
+    await sshDialog(restored).waitFor({ state: 'detached' });
+    await shell(restored).getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+    assert.deepEqual(connectionCounts(), [initial[0], initial[1], initial[2] + 1, initial[3]]);
+
+    await routeTab.click();
+    await restored.getByRole('button', { name: 'SSH 다시 연결', exact: true }).click();
+    const route = restored.getByRole('dialog', { name: '경유 서버로 SSH 터미널 연결', exact: true });
+    assert.equal(await route.getByLabel('경유 1 서버').inputValue(), firstProfile.id);
+    assert.equal(await route.getByLabel('경유 2 서버').inputValue(), secondProfile.id);
+    assert.equal(await route.getByLabel('파일 탐색 함께 열기').isChecked(), true);
+    assert.deepEqual(connectionCounts(), [initial[0], initial[1], initial[2] + 1, initial[3]]);
+    for (const [stage, value] of [['경유 1', 'fixture-first'], ['경유 2', 'fixture-second'], ['대상 · 경유 대상', password]]) {
+      const input = route.getByRole('group', { name: stage, exact: true }).getByLabel('SSH 암호', { exact: true });
+      assert.equal(await input.inputValue(), '');
+      await input.fill(value);
+    }
+    assert.equal(await route.getByLabel('운영 환경 확인').inputValue(), '');
+    await route.getByLabel('운영 환경 확인').fill('PROD');
+    await route.getByRole('button', { name: 'SSH 터미널 연결', exact: true }).click();
+    await route.waitFor({ state: 'detached' });
+    await shell(restored).getByText('ROUTED_SHELL_READY', { exact: true }).waitFor();
+    await restored.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.equal(await titles(restored).getByRole('tab').count(), 2);
+    assert.equal(await titles(restored).getByRole('tab').first().getAttribute('aria-selected'), 'true');
+    assert.equal(await titles(restored).getByRole('tab').first().getByText('고정됨', { exact: true }).count(), 1);
+  });
+}
+
 async function main() {
   assert.ok(root && path.isAbsolute(root), 'The test requires a fresh isolated root.');
   const local = path.join(root, '로컬 폴더');
@@ -766,6 +867,13 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
+    if (process.env.STACKPORT_SSH_RESUME_ONLY === '1') {
+      assert.notEqual(process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS, '1');
+      await verifyRoutedSftp(page, command, identity);
+      assert.deepEqual(errors, []);
+      console.log('Windows SSH tab restart passed (selection, pin, route order, explicit production approval, and linked SFTP).');
+      return;
+    }
     if (process.env.STACKPORT_SSH_GROUP_ONLY === '1') {
       await verifySshGroup(page, command, server, original, identity);
       assert.deepEqual(errors, []);

@@ -166,7 +166,8 @@ pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEng
 mod workspace_resume;
 pub use workspace_resume::{
     ResumeDatabaseRef, ResumeDatabaseSelection, ResumeDatabaseTab, ResumeDirection, ResumeLayout,
-    ResumeTool, WorkspaceResume, WorkspaceResumeRecord, WorkspaceResumeWrite,
+    ResumeLocalShell, ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab, ResumeTool,
+    WorkspaceResume, WorkspaceResumeRecord, WorkspaceResumeWrite,
 };
 #[cfg(windows)]
 mod windows_system;
@@ -200,7 +201,7 @@ mod tls;
 pub mod backup_schedule;
 pub mod backup_artifact;
 
-const SCHEMA_VERSION: i64 = 63;
+const SCHEMA_VERSION: i64 = 64;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -539,7 +540,7 @@ impl Store {
                 if current < 5 {
                     tx.execute_batch(workspace_resume::SCHEMA).map_err(db_error)?;
                 } else {
-                    workspace_resume::migrate_database_selection(&tx)?;
+                    workspace_resume::migrate(&tx)?;
                 }
                 if current < 6 {
                     tx.execute_batch(sftp::SYNC_PROFILE_SCHEMA).map_err(db_error)?;

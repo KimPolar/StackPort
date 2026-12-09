@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 63;
+const CURRENT_WORKSPACE_VERSION: i64 = 64;
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {
@@ -476,7 +476,7 @@ fn version_five_migration_preserves_workspace_resume_and_creates_sftp_profiles()
     let project = store.create_project("existing").unwrap();
     store.save_workspace_resume(0, WorkspaceResume {
         project_id: Some(project.id.clone()), profile_id: None, explorer_open: true,
-        database_selection: None,
+        database_selection: None, terminal_selection: None,
         layout: ResumeLayout::Tool { tool: ResumeTool::Files },
     }).unwrap();
     let db = Connection::open(&path).unwrap();
@@ -504,11 +504,12 @@ fn version_sixty_two_migration_preserves_the_previous_workspace_layout() {
     let project = store.create_project("Migration").unwrap();
     let state = WorkspaceResume {
         project_id: Some(project.id), profile_id: None, explorer_open: false,
-        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None,
+        layout: ResumeLayout::Tool { tool: ResumeTool::Files }, database_selection: None, terminal_selection: None,
     };
     store.save_workspace_resume(0, state.clone()).unwrap();
     Connection::open(&path).unwrap().execute_batch(
-        "ALTER TABLE workspace_resume DROP COLUMN database_selection; PRAGMA user_version=62;",
+        "ALTER TABLE workspace_resume DROP COLUMN database_selection;
+         ALTER TABLE workspace_resume DROP COLUMN terminal_selection; PRAGMA user_version=62;",
     ).unwrap();
 
     let migrated = Store::open(&path).unwrap().workspace_resume().unwrap();
@@ -519,6 +520,7 @@ fn version_sixty_two_migration_preserves_the_previous_workspace_layout() {
     let backup = Connection::open(backup_path).unwrap();
     assert_eq!(backup.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 62);
     assert!(backup.prepare("SELECT database_selection FROM workspace_resume").is_err());
+    assert!(backup.prepare("SELECT terminal_selection FROM workspace_resume").is_err());
 }
 
 #[test]

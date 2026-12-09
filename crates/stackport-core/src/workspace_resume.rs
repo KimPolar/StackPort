@@ -1,4 +1,4 @@
-use crate::{db_error, DatabaseFolderEngine, Result, Store};
+use crate::{db_error, DatabaseFolderEngine, Result, Store, MAX_SSH_HOPS};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -10,18 +10,25 @@ pub(super) const SCHEMA: &str = "CREATE TABLE workspace_resume (
     profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
     explorer_open INTEGER NOT NULL CHECK(explorer_open IN (0, 1)),
     layout TEXT NOT NULL CHECK(length(layout) <= 4096),
-    database_selection TEXT
+    database_selection TEXT,
+    terminal_selection TEXT
 );";
 
-pub(super) fn migrate_database_selection(db: &Connection) -> Result<()> {
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_resume') WHERE name='database_selection')",
-        [],
-        |row| row.get(0),
-    ).map_err(db_error)?;
-    if !installed {
-        db.execute_batch("ALTER TABLE workspace_resume ADD COLUMN database_selection TEXT;")
+pub(super) fn migrate(db: &Connection) -> Result<()> {
+    for column in ["database_selection", "terminal_selection"] {
+        let installed: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_resume') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
             .map_err(db_error)?;
+        if !installed {
+            db.execute_batch(&format!(
+                "ALTER TABLE workspace_resume ADD COLUMN {column} TEXT;"
+            ))
+            .map_err(db_error)?;
+        }
     }
     Ok(())
 }
@@ -65,6 +72,44 @@ pub struct WorkspaceResume {
     pub explorer_open: bool,
     pub layout: ResumeLayout,
     pub database_selection: Option<ResumeDatabaseSelection>,
+    pub terminal_selection: Option<ResumeTerminalSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeTerminalSelection {
+    pub active_number: Option<u32>,
+    pub tabs: Vec<ResumeTerminalTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeTerminalTab {
+    pub number: u32,
+    pub pinned: bool,
+    pub launch: ResumeTerminalLaunch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResumeTerminalLaunch {
+    Local {
+        shell: ResumeLocalShell,
+    },
+    Ssh {
+        project_id: String,
+        profile_id: String,
+        name: String,
+        hop_ids: Vec<String>,
+        with_files: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeLocalShell {
+    Powershell,
+    Cmd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +155,7 @@ struct StoredResume {
     explorer_open: bool,
     layout: String,
     database_selection: Option<String>,
+    terminal_selection: Option<String>,
 }
 
 impl StoredResume {
@@ -124,12 +170,19 @@ impl StoredResume {
             .map(serde_json::from_str)
             .transpose()
             .ok()?;
+        let terminal_selection = self
+            .terminal_selection
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .ok()?;
         Some(WorkspaceResume {
             project_id: self.project_id.clone(),
             profile_id: self.profile_id.clone(),
             explorer_open: self.explorer_open,
             layout,
             database_selection,
+            terminal_selection,
         })
     }
 }
@@ -161,7 +214,7 @@ fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>
 
 fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
     db.query_row(
-        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection FROM workspace_resume WHERE slot=?1",
+        "SELECT revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection FROM workspace_resume WHERE slot=?1",
         [slot],
         |row| Ok(StoredResume {
             revision: row.get(0)?,
@@ -170,6 +223,7 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
             explorer_open: row.get(3)?,
             layout: row.get(4)?,
             database_selection: row.get(5)?,
+            terminal_selection: row.get(6)?,
         }),
     )
     .optional()
@@ -177,6 +231,12 @@ fn snapshot(db: &Connection, slot: u8) -> Result<Option<StoredResume>> {
 }
 
 fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result<()> {
+    if let Some(selection) = &mut state.terminal_selection {
+        retain_terminal_tabs(db, selection)?;
+        if selection.tabs.is_empty() {
+            state.terminal_selection = None;
+        }
+    }
     if let Some(project) = &state.project_id {
         let active: bool = db
             .query_row(
@@ -223,6 +283,62 @@ fn retain_live_selection(db: &Connection, state: &mut WorkspaceResume) -> Result
         if selection.active.is_none() {
             state.database_selection = None;
         }
+    }
+    Ok(())
+}
+
+fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection) -> Result<()> {
+    let mut profile_name = db
+        .prepare_cached(
+            "SELECT s.name FROM ssh_profiles s WHERE s.id=?1 AND s.project_id=?2
+         AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=s.project_id)",
+        )
+        .map_err(db_error)?;
+    let mut numbers = HashSet::new();
+    'tabs: for mut tab in std::mem::take(&mut selection.tabs) {
+        if tab.number == 0 || numbers.contains(&tab.number) {
+            continue;
+        }
+        if let ResumeTerminalLaunch::Ssh {
+            project_id,
+            profile_id,
+            name,
+            hop_ids,
+            ..
+        } = &mut tab.launch
+        {
+            if hop_ids.len() > MAX_SSH_HOPS {
+                continue;
+            }
+            let mut ids = HashSet::from([profile_id.as_str()]);
+            for id in hop_ids.iter() {
+                if !ids.insert(id.as_str())
+                    || !profile_name
+                        .exists(params![id, project_id.as_str()])
+                        .map_err(db_error)?
+                {
+                    continue 'tabs;
+                }
+            }
+            let Some(current_name) = profile_name
+                .query_row(params![profile_id.as_str(), project_id.as_str()], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(db_error)?
+            else {
+                continue;
+            };
+            *name = current_name;
+        }
+        numbers.insert(tab.number);
+        selection.tabs.push(tab);
+    }
+    if selection
+        .active_number
+        .is_none_or(|number| !numbers.contains(&number))
+    {
+        selection.active_number = selection.tabs.last().map(|tab| tab.number);
     }
     Ok(())
 }
@@ -292,18 +408,24 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "데이터베이스 탭을 저장할 수 없습니다.".to_owned())?;
+        let terminal_selection = state
+            .terminal_selection
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "터미널 탭을 저장할 수 없습니다.".to_owned())?;
         if current.as_ref().and_then(StoredResume::decode).is_some() {
             tx.execute(
-                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection)
-                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection FROM workspace_resume WHERE slot=0",
+                "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection)
+                 SELECT 1, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection FROM workspace_resume WHERE slot=0",
                 [],
             )
             .map_err(db_error)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection],
+            "INSERT OR REPLACE INTO workspace_resume(slot, revision, project_id, profile_id, explorer_open, layout, database_selection, terminal_selection)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![next, state.project_id, state.profile_id, state.explorer_open, layout, database_selection, terminal_selection],
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
