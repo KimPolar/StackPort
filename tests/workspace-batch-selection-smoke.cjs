@@ -18,7 +18,7 @@ async function verify(page) {
   const other = await invoke('create_project', { name: '별도 프로젝트' });
   const file = path.join(root, 'batch-selection.sqlite');
   const db = new DatabaseSync(file);
-  db.exec('CREATE TABLE sample (value INTEGER)');
+  db.exec('CREATE TABLE sample (value INTEGER); INSERT INTO sample VALUES (17)');
   db.close();
   const sqlite = await invoke('create_sqlite_profile', { projectId, name: '배치 파일', path: file, environment: 'DEV' });
   const postgresProfile = name => invoke('create_postgres_profile', { projectId, input: {
@@ -42,7 +42,7 @@ async function verify(page) {
   const button = name => explorer.getByRole('button', named(name));
   const filter = explorer.getByRole('searchbox', named('탐색기 검색'));
   const actions = explorer.getByRole('group', named('선택한 연결 작업'));
-  await button('여러 연결 선택').press('Enter');
+  await button('여러 연결 선택').click();
   await filter.fill('배치 파일');
   await explorer.getByRole('checkbox', named('SQLite 배치 파일 선택')).press('Space');
   await actions.getByText('연결 1개 선택', { exact: true }).waitFor();
@@ -102,6 +102,62 @@ async function verify(page) {
   await actions.waitFor({ state: 'detached' });
   await projects.selectOption(projectId);
   assert.equal(await explorer.getByRole('checkbox').count(), 0);
+
+  const folder = await invoke('list_database_folders', { projectId });
+  assert.ok(folder.folders.some(item => item.id === destination.id));
+  await invoke('write_workspace_group', { projectId, write: { kind: 'create', name: '삭제 검증 그룹' } });
+  const [virtualGroup] = await invoke('list_workspace_groups', { projectId });
+  const ssh = (await invoke('list_ssh_profiles', { projectId })).find(item => item.name === '작업 서버');
+  const sshTarget = { kind: 'ssh', profile_id: ssh.id };
+  await invoke('change_workspace_group_memberships', { projectId, target: sshTarget, addTo: [virtualGroup.id], removeFrom: [], sessionId: null });
+  const sqliteTarget = { kind: 'sqlite', profile_id: sqlite.id };
+  await invoke('set_workspace_favorite', { projectId, scope: 'project', target: sqliteTarget, present: true });
+
+  await button('배치 파일 DEV').click();
+  await page.getByRole('button', named('새 SQL 탭')).click();
+  await page.getByRole('textbox', named('SQL 쿼리')).fill('SELECT value FROM sample');
+  await page.getByRole('button', named('쿼리 실행')).click();
+  await page.getByRole('cell', named('17')).waitFor();
+  await button('여러 연결 선택').click();
+  await explorer.getByRole('checkbox', named('SQLite 배치 파일 선택')).check();
+  await explorer.getByRole('checkbox', named('SSH 작업 서버 선택')).check();
+  const deletion = page.getByRole('alertdialog', named('선택한 연결 삭제'));
+  const deleteSelection = deletion.getByRole('button', named('선택한 연결 삭제'));
+  const affected = deletion.getByRole('list', named('연결별 삭제 영향'));
+  async function openDelete() {
+    await button('연결 삭제…').click();
+    await deletion.getByText('삭제 대상 연결 2개', { exact: true }).waitFor();
+    await affected.getByRole('listitem').filter({ hasText: '배치 파일' }).getByText(/즐겨찾기 1개.*SQL 탭 [1-9].*SQL 실행 이력 1건/).waitFor();
+    await affected.getByRole('listitem').filter({ hasText: '작업 서버' }).getByText('가상 그룹 항목 1개', { exact: true }).waitFor();
+  }
+  await openDelete();
+  assert.equal(await deletion.getByRole('button', named('취소')).evaluate(element => element === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  await deletion.waitFor({ state: 'detached' });
+  assert.equal((await invoke('list_ssh_profiles', { projectId })).length, 2);
+
+  await openDelete();
+  await invoke('set_workspace_favorite', { projectId, scope: 'project', target: sshTarget, present: true });
+  await deleteSelection.click();
+  await deletion.getByRole('alert').getByText(/관련 설정이 변경/).waitFor();
+  assert.equal((await invoke('list_profiles', { projectId })).length, 1);
+  assert.equal((await invoke('list_ssh_profiles', { projectId })).length, 2);
+  await deletion.getByRole('button', named('영향 다시 확인')).click();
+  await deletion.getByText(/즐겨찾기 2개.*가상 그룹 항목 1개.*SQL 탭 [1-9]/).waitFor();
+  await deleteSelection.click();
+  await deletion.getByRole('status').getByText('연결 2개 삭제 · 0개 실패', { exact: true }).waitFor();
+  await deletion.getByRole('button', named('완료')).click();
+  await actions.getByText('연결 0개 선택', { exact: true }).waitFor();
+  assert.deepEqual(await invoke('list_profiles', { projectId }), []);
+  assert.deepEqual((await invoke('list_ssh_profiles', { projectId })).map(item => item.name), ['별도 서버']);
+  assert.equal((await invoke('list_postgres_profiles', { projectId })).length, 2);
+  assert.deepEqual((await invoke('list_workspace_groups', { projectId }))[0].members, []);
+  assert.deepEqual(await invoke('list_workspace_favorites', { projectId }), []);
+  await button('배치 파일 DEV').waitFor({ state: 'detached' });
+  assert.ok(fs.existsSync(file));
+  const preserved = new DatabaseSync(file);
+  try { assert.equal(preserved.prepare('SELECT value FROM sample').get().value, 17); }
+  finally { preserved.close(); }
   assert.deepEqual(errors, []);
 }
 
@@ -111,7 +167,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
     await verify(page);
-    console.log('Windows explorer batch selection, folder preview and move, selected DB and SSH export, and project reset passed.');
+    console.log('Windows explorer batch selection, folder move, DB and SSH export, project reset, and reviewed mixed deletion passed.');
   } finally {
     await browser.close();
   }

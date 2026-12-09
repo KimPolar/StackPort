@@ -168,12 +168,16 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let profile: DatabaseProfile<T> = current(&tx, id, revision)?;
+        self.delete_native_db_profile_on::<T>(&tx, id, revision)?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub(crate) fn delete_native_db_profile_on<T: Settings>(&self, tx: &Connection, id: &str, revision: i64) -> Result<()> {
+        let profile: DatabaseProfile<T> = current(tx, id, revision)?;
         tx.execute("DELETE FROM native_db_profiles WHERE id=?1", [id])
             .map_err(db_error)?;
-        audit(&tx, &profile, T::AUDIT_OPERATIONS[2])?;
-        vault::delete(&vault::target(self, T::ENGINE, id)?)?;
-        tx.commit().map_err(db_error)
+        audit(tx, &profile, T::AUDIT_OPERATIONS[2])?;
+        vault::delete(&vault::target(self, T::ENGINE, id)?)
     }
 
     pub(crate) fn native_db_credential_status<T: Settings>(

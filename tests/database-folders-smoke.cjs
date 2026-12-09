@@ -82,6 +82,11 @@ async function verify(page) {
   const folderId = firstState.folders.find(folder => folder.name === '검증 환경').id;
   assert.deepEqual(firstState.placements.map(item => item.engine).sort(), entries.map(entry => entry.engine).sort());
   assert.ok(firstState.placements.every(item => item.folder_id === folderId));
+  const deletePreview = await invoke('preview_connection_delete', {
+    projectId, targets: entries.map(({ engine, id }) => ({ kind: 'database', engine, id })),
+  });
+  assert.deepEqual(deletePreview.items.map(item => item.target.id), entries.map(entry => entry.id));
+  assert.ok(deletePreview.items.every(item => item.name && item.environment === 'DEV'));
 
   await button('서비스 폴더').click();
   assert.equal(await button('서비스 폴더').getAttribute('aria-expanded'), 'false');
@@ -232,13 +237,19 @@ async function verify(page) {
   assert.equal((await state(duplicate.id)).placements.length, entries.length);
   await invoke('delete_redis_profile', { id: redis.id, revision: redis.revision });
   assert.ok(!(await invoke('list_workspace_favorites', { projectId })).some(item => item.target.profile_id === redis.id));
+  const targets = entries.filter(entry => entry.id !== redis.id).map(({ engine, id }) => ({ kind: 'database', engine, id }));
+  const review = await invoke('preview_connection_delete', { projectId, targets });
+  const results = await invoke('delete_reviewed_connections', { projectId, targets, fingerprint: review.fingerprint });
+  assert.deepEqual(results, targets.map(target => ({ target, error: null })));
+  assert.deepEqual(await invoke('list_database_exchange_candidates', { projectId }), []);
+  assert.equal((await state(duplicate.id)).placements.length, entries.length);
 }
 
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   try {
     await verify(browser.contexts()[0].pages()[0]);
-    console.log('Windows database folders, favorites, and palette passed: all profile types, nested folders from focus mode, deduplicated scopes, recency, protected local paths, project copy, and cleanup.');
+    console.log('Windows database folders, favorites, and palette passed: all profile types, project copy, and reviewed deletion of original connections.');
   } finally {
     await browser.close();
   }

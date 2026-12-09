@@ -112,7 +112,12 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let profile = find(&tx, id)?;
+        self.delete_postgres_profile_on(&tx, id, revision)?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub(crate) fn delete_postgres_profile_on(&self, tx: &Connection, id: &str, revision: i64) -> Result<()> {
+        let profile = find(tx, id)?;
         check_revision(&profile, revision)?;
         require_changed(
             tx.execute("DELETE FROM postgres_profiles WHERE id=?1", [id])
@@ -120,8 +125,7 @@ impl Store {
             "연결을 찾을 수 없습니다.",
         )?;
         audit(&tx, &profile, "postgres_profile.delete")?;
-        self.delete_postgres_password_if_present(id)?;
-        tx.commit().map_err(db_error)
+        self.delete_postgres_password_if_present(id)
     }
 }
 

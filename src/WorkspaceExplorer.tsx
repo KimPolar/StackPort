@@ -28,6 +28,7 @@ import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
 import { useWorkspaceGroups, WorkspaceGroupButton, type GroupTarget } from "./WorkspaceGroups";
 import type { BackupBatchConnection } from "./BackupBatchView";
+import { ConnectionDeleteDialog, type ConnectionDeleteTarget, type LocalSqlImpact } from "./ConnectionDeleteDialog";
 import "./workspaceExplorer.css";
 
 type Project = { id: string; name: string };
@@ -73,6 +74,8 @@ type ExplorerProps = {
   onDatabaseExchange: (request: ProfileExchangeRequest<DatabaseConnectionRef>) => void;
   onSshExport: (profileIds: string[]) => void;
   onBackupBatch: (connections: BackupBatchConnection[]) => void;
+  localSqlImpact: (profileId: string) => LocalSqlImpact;
+  onDeletedConnections: (projectId: string, targets: ConnectionDeleteTarget[]) => void;
 };
 
 const projectActions = [
@@ -168,7 +171,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
 
 export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
-  onBackupBatch }: ExplorerProps) {
+  onBackupBatch, localSqlImpact, onDeletedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<{ id: string; term: string; page: number } | null>(null);
@@ -177,6 +180,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const [closedFolders, setClosedFolders] = useState<Set<string>>(() => new Set());
   const [databasesExpanded, setDatabasesExpanded] = useState(true);
   const [selection, setSelection] = useState<{ projectId: string; keys: Set<string> } | null>(null);
+  const [deleteReview, setDeleteReview] = useState<{ projectId: string; targets: ConnectionDeleteTarget[] } | null>(null);
   const selected = selection?.projectId === projectId ? selection.keys : null;
   const input = useRef<HTMLInputElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -185,7 +189,9 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const terms = useMemo(() => workspaceSearchTerms(query), [query]);
   const filtering = terms.length > 0;
 
-  useEffect(() => { setQuery(""); setMenuOpen(false); setRemoteSearch(null); setFolderAction(null); setClosedFolders(new Set()); setSelection(null); }, [projectId]);
+  useEffect(() => {
+    setQuery(""); setMenuOpen(false); setRemoteSearch(null); setFolderAction(null); setClosedFolders(new Set()); setSelection(null); setDeleteReview(null);
+  }, [projectId]);
 
   const folderArgs = useMemo(() => desktop && projectId ? { projectId } : null, [desktop, projectId]);
   const folderRead = useNativeRead<DatabaseFolderState>("list_database_folders", folderArgs, folderRevision, true);
@@ -725,6 +731,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             onClick={() => onSshExport(selectedSsh)}>SSH 내보내기</button>
           <button type="button" className="secondary small" disabled={!selectedDb.length}
             onClick={() => onBackupBatch(selectedDb.map(({ engine, id, name }) => ({ engine, id, name })))}>DB 백업 배치</button>
+          <button type="button" className="secondary small" disabled={!selectedCount}
+            onClick={() => setDeleteReview({ projectId, targets: [
+              ...selectedDb.map(({ engine, id }) => ({ kind: "database" as const, engine, id })),
+              ...selectedSsh.map(id => ({ kind: "ssh" as const, id })),
+            ] })}>연결 삭제…</button>
         </div>
       </div>}
     </div>
@@ -827,6 +838,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     {project && folderAction && <DatabaseFolderDialog key={`${projectId}:${folderAction.kind}`} projectId={projectId} action={folderAction}
       paths={paths} onClose={() => setFolderAction(null)} onChanged={finishFolderAction}
       onSubfolder={parentId => setFolderAction({ kind: "create", parentId })} />}
+    {project && deleteReview?.projectId === projectId && <ConnectionDeleteDialog projectId={projectId} targets={deleteReview.targets}
+      localSqlImpact={localSqlImpact} onClose={() => setDeleteReview(null)} onDeleted={targets => {
+        const removed = new Set(targets.map(target => `${target.kind === "database" ? target.engine : "ssh"}:${target.id}`));
+        setSelection(current => current?.projectId === projectId ? { projectId, keys: new Set([...current.keys].filter(key => !removed.has(key))) } : current);
+        onDeletedConnections(projectId, targets);
+        groups?.refresh();
+        setFolderRevision(value => value + 1);
+      }} />}
   </aside>
     {commandPalette && <CommandPalette {...commandPalette} commands={commandsWithFavorites(commandPalette.commands)} />}
   </>;

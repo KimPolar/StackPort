@@ -109,12 +109,16 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let profile = current(&tx, id, revision)?;
+        self.delete_redis_profile_on(&tx, id, revision)?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub(crate) fn delete_redis_profile_on(&self, tx: &Connection, id: &str, revision: i64) -> Result<()> {
+        let profile = current(tx, id, revision)?;
         tx.execute("DELETE FROM redis_profiles WHERE id=?1", [id])
             .map_err(db_error)?;
-        audit(&tx, &profile, "redis_profile.delete")?;
-        self.delete_redis_password_if_present(id)?;
-        tx.commit().map_err(db_error)
+        audit(tx, &profile, "redis_profile.delete")?;
+        self.delete_redis_password_if_present(id)
     }
 }
 

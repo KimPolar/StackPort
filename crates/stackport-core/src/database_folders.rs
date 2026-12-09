@@ -63,7 +63,7 @@ pub enum DatabaseFolderEngine {
 }
 
 impl DatabaseFolderEngine {
-    fn table(self) -> (&'static str, &'static str, Option<&'static str>) {
+    pub(crate) fn table(self) -> (&'static str, &'static str, Option<&'static str>) {
         match self {
             Self::Sqlite => ("profiles", "NULL", None),
             Self::Postgres => ("postgres_profiles", "NULL", None),

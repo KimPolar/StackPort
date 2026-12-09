@@ -76,6 +76,8 @@ pub use postgres::{PostgresValuePage, PostgresValueRepresentation, PostgresValue
 mod project_lifecycle;
 mod database_folders;
 pub use database_folders::{DatabaseFolder, DatabaseFolderEngine, DatabaseFolderMove, DatabaseFolderState, DatabasePlacement};
+mod connection_delete;
+pub use connection_delete::{ConnectionDeleteOutcome, ConnectionDeletePreview, ConnectionDeleteTarget};
 pub use project_lifecycle::ArchivedProject;
 mod query;
 pub use query::{QueryOutcome, SqlParameterValue};
@@ -753,6 +755,11 @@ impl Store {
     pub fn delete_profile(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction().map_err(db_error)?;
+        Self::delete_sqlite_profile_on(&tx, id)?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub(crate) fn delete_sqlite_profile_on(tx: &Connection, id: &str) -> Result<()> {
         let profile = tx
             .query_row(
                 "SELECT id, project_id, name, path, environment FROM profiles WHERE id = ?1",
@@ -767,7 +774,7 @@ impl Store {
             .map_err(db_error)?;
         require_changed(changed, "연결을 찾을 수 없습니다.")?;
         insert_audit(
-            &tx,
+            tx,
             AuditRecord {
                 correlation_id: &Uuid::new_v4().to_string(),
                 operation: "sqlite_profile.delete",
@@ -778,8 +785,7 @@ impl Store {
                 outcome: "succeeded",
                 affected_count: Some(1),
             },
-        )?;
-        tx.commit().map_err(db_error)
+        )
     }
 
     pub fn list_audit_events(&self, before: Option<i64>) -> Result<AuditPage> {

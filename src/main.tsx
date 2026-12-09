@@ -11,6 +11,7 @@ import {
 import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
+import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
@@ -898,6 +899,23 @@ function App() {
     forgetSqlQueryViews(new Set(tabs.map(draft => draft.id)));
     clearSqlHistory(ids);
     for (const id of ids) maskedOnlyHistory.current.delete(id);
+  }
+
+  function applyDeletedConnections(project: string, targets: ConnectionDeleteTarget[]) {
+    const dbIds = new Set(targets.filter(target => target.kind === "database").map(target => target.id));
+    if (dbIds.size) removeSqlConnections(dbIds);
+    if (selectedProject.current !== project) return;
+    if (dbIds.size) {
+      setProfileId(current => dbIds.has(current) ? "" : current);
+      setNetworkProfile(current => current && dbIds.has(current.id) ? null : current);
+      void reloadDatabaseProfiles(project, () => selectedProject.current === project);
+    }
+    const sshIds = new Set(targets.filter(target => target.kind === "ssh").map(target => target.id));
+    if (sshIds.size) {
+      setSshOpenRequest(current => current && "profile" in current && sshIds.has(current.profile.id) ? null : current);
+      void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
+    }
+    void refreshFavorites();
   }
 
   function clearSqlHistory(ids: Set<string>) {
@@ -2316,6 +2334,8 @@ function App() {
           onProjectSelect={setProjectId} onProjectAction={runExplorerProjectAction} onAddDatabase={() => setDatabasePicker(true)}
           onDatabaseExchange={setDatabaseExchange} onSshExport={selection => setSshExchange({ mode: "export", selection })}
           onBackupBatch={connections => showHistory(undefined, { kind: "selection", projectId, connections })}
+          localSqlImpact={id => ({ tabs: sqlTabSets[id]?.tabs.length ?? 0, history: sqlHistory.filter(entry => entry.profileId === id).length })}
+          onDeletedConnections={applyDeletedConnections}
           sqlite={{ profiles, loadedId: profileId, active: sqliteWorkspace, objects, selected: sqliteWorkspace ? selectedObject?.name : undefined,
             loading, displayPath, open: selectSqliteProfile, openObject, openPinnedObject, refresh: refreshObjects, duplicate: duplicateSqliteProfile,
             restore: () => { setRestoreOpen(true); showTool("workspace"); } }}
