@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { ModelComparisonDialog } from "./ModelComparisonDialog";
+import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
 import { modelEngines } from "./schemaModel";
@@ -37,9 +38,12 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showDdl, setShowDdl] = useState(false);
   const [showComparison, setShowComparison] = useState(false);
+  const [showConversion, setShowConversion] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
   const revision = useRef(initial.revision);
+  // Explicit saves may finish while an older autosave is still queued.
+  const draftEpoch = useRef(0);
   const checkpoint = useRef({ stamp: initial.draft?.stamp ?? null,
     key: initial.draft ? JSON.stringify(initial.draft.document) : null });
   const key = JSON.stringify(document);
@@ -69,9 +73,10 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
 
   useEffect(() => {
     let live = true;
+    const epoch = draftEpoch.current;
     const timer = window.setTimeout(() => {
       void enqueue(async () => {
-        if (!live || running.current) return;
+        if (!live || running.current || epoch !== draftEpoch.current) return;
         try {
           await writeDraft(dirty ? document : null, dirty ? key : null);
           if (live) setCheckpointError("");
@@ -102,6 +107,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       await enqueue(action);
       setCheckpointError("");
       if (after) {
+        draftEpoch.current += 1;
         setExitGuard(null);
         setCloseRequest(null);
         setConfirmDelete(false);
@@ -120,6 +126,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       const number = await invoke<number>("save_schema_model", {
         projectId, id, expected: revision.current, stamp: checkpoint.current.stamp, document,
       });
+      draftEpoch.current += 1;
       checkpoint.current = { stamp: null, key: null };
       revision.current = number;
       setBase({ revision: number, document });
@@ -141,10 +148,26 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       const nextKey = JSON.stringify(next);
       const changed = nextKey !== JSON.stringify(base.document);
       await enqueue(() => writeDraft(changed ? next : null, changed ? nextKey : null, true));
+      draftEpoch.current += 1;
       setDocument(next);
       setCheckpointError("");
       setNotice("선택한 항목을 모델 초안에 병합했습니다.");
       setShowComparison(false);
+    } finally { running.current = false; }
+  }
+
+  async function saveConversion(converted: ModelDocument) {
+    if (running.current) throw new Error("진행 중인 모델 작업이 끝난 뒤 다시 시도하세요.");
+    running.current = true;
+    try {
+      const copy = await enqueue(async () => {
+        if (dirty) await writeDraft(document, key);
+        return invoke<string>("create_schema_model", { projectId, document: converted });
+      });
+      draftEpoch.current += 1;
+      setExitGuard(null);
+      setShowConversion(false);
+      onOpenCopy(copy);
     } finally { running.current = false; }
   }
 
@@ -162,6 +185,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
           onClose();
           onOpenCopy(copy);
         })}>복사본으로 저장</button>}
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          onClick={() => setShowConversion(true)}>모델 변환</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
@@ -194,6 +219,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
       revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
+    {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">
         <p className="confirm-copy"><strong>{document.name || base.document.name}</strong>의 미저장 변경을 어떻게 처리할지 선택하세요.</p>

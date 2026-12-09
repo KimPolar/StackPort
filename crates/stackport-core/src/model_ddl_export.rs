@@ -21,6 +21,12 @@ pub struct ModelDdlPreview {
     warnings: Vec<String>,
 }
 
+impl ModelDdlPreview {
+    pub(crate) fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
 #[derive(Serialize)]
 struct DdlDependency {
     source: String,
@@ -69,7 +75,7 @@ fn names<'a>(columns: impl IntoIterator<Item = &'a ModelColumn>) -> String {
         .join(", ")
 }
 
-fn fragment<'a, T>(
+pub(crate) fn fragment<'a, T>(
     dialect: &'a dyn Dialect,
     text: &str,
     parse: impl FnOnce(&mut Parser<'a>) -> std::result::Result<T, sqlparser::parser::ParserError>,
@@ -208,7 +214,7 @@ fn default_sql(
     Ok(format!("({value})"))
 }
 
-fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
+pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
     match engine {
         ModelEngine::Sqlite => &SQLiteDialect {},
         ModelEngine::Postgres => &PostgreSqlDialect {},

@@ -291,6 +291,77 @@ async function verifyDdlImport(projectId) {
   });
 }
 
+async function verifyModelConversion(command, projectId) {
+  const field = (name, data_type, primary_key, default_sql) => ({
+    id: randomUUID(), name, data_type, primary_key, default_sql, required: false,
+  });
+  const original = {
+    format: 1, kind: 'logical', name: '변환 원본',
+    entities: [{ id: randomUUID(), name: 'invoice', columns: [
+      field('id', 'INTEGER', true), field('amount', 'DomainMoney', false, '-1.25'),
+      field('caption', 'VARCHAR(24)', false, "'송장'"),
+    ] }],
+    relationships: [],
+  };
+  const id = await command('create_schema_model', { projectId, document: original });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^변환 원본 / }).click();
+    await editor(page).getByLabel('모델 이름', { exact: true }).fill('변환할 원본 초안');
+    const open = editor(page).getByRole('button', { name: '모델 변환', exact: true });
+    const dialog = page.getByRole('dialog', { name: '모델 변환', exact: true });
+    const prepare = dialog.getByRole('button', { name: '변환 미리보기', exact: true });
+    const save = dialog.getByRole('button', { name: '변환 모델 저장', exact: true });
+    const review = dialog.getByRole('checkbox', { name: '변환 후 달라지는 항목을 검토했습니다.', exact: true });
+    await open.click();
+    await dialog.getByLabel('변환 모델 이름').fill('PostgreSQL 변환본');
+    await prepare.click();
+    await dialog.getByRole('status').getByText(/수정 필요 1건/).waitFor();
+    assert.equal(await save.isDisabled(), true);
+    const count = (await invoke('list_schema_models', { projectId })).length;
+    await dialog.getByLabel('invoice.amount 대상 자료형', { exact: true }).selectOption('NUMERIC');
+    await dialog.getByText(/미리보기 갱신 필요/).waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await prepare.click();
+    await review.waitFor();
+    assert.equal(await save.isDisabled(), true);
+    assert.equal((await invoke('list_schema_models', { projectId })).length, count);
+    await review.check();
+    if (process.env.STACKPORT_TEST_MODEL_CONVERSION_SCREENSHOT) {
+      await dialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_CONVERSION_SCREENSHOT });
+    }
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'PostgreSQL 변환본', exact: true }).waitFor();
+    const restored = await invoke('open_schema_model', { projectId, id });
+    assert.equal(restored.revision, 1);
+    assert.deepEqual(restored.document, JSON.parse(JSON.stringify(original)));
+    assert.equal(restored.draft.document.name, '변환할 원본 초안');
+    const pgEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'PostgreSQL 변환본');
+    const pg = (await invoke('open_schema_model', { projectId, id: pgEntry.id })).document;
+    assert.equal(pg.kind, 'physical');
+    assert.equal(pg.engine, 'postgres');
+    assert.deepEqual(pg.entities[0].columns.map(column => column.data_type), ['BIGINT', 'NUMERIC', 'VARCHAR(24)']);
+
+    await open.click();
+    await dialog.getByLabel('변환 모델 이름').fill('SQLite 변환본');
+    await prepare.click();
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'SQLite 변환본', exact: true }).waitFor();
+    const entry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'SQLite 변환본');
+    const sqlite = (await invoke('open_schema_model', { projectId, id: entry.id })).document;
+    assert.equal(sqlite.engine, 'sqlite');
+    const ddl = await invoke('preview_schema_model_ddl', { document: sqlite, engine: 'sqlite' });
+    const database = new DatabaseSync(':memory:');
+    try {
+      database.exec(ddl.sql);
+      database.exec('INSERT INTO invoice (id) VALUES (1);');
+      const record = database.prepare('SELECT amount, caption FROM invoice').get();
+      assert.deepEqual([record.amount, record.caption], [-1.25, '송장']);
+    } finally { database.close(); }
+  });
+}
+
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const primary = browser.contexts()[0].pages()[0];
@@ -360,8 +431,9 @@ async function main() {
     await verifySqliteImport(command, projectId, id);
     await verifyDdlImport(projectId);
     await verifyModelMerge(command, projectId);
+    await verifyModelConversion(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (draft merges, dependency conflicts, DDL export, SQLite review, backup, application and recheck).');
+    console.log('Windows schema models passed (draft merge, conflict review, conversion, DDL export, backup and SQLite application).');
   } finally {
     await browser.close();
   }

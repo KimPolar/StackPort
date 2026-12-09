@@ -2934,6 +2934,32 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(verify, 'model_output');
+  const converted = await command('preview_schema_model_conversion', {
+    engine: 'postgres', overrides: [], document: {
+      format: 1, name: '변환 실행 검증', kind: 'logical', relationships: [],
+      entities: [{ id: randomUUID(), name: 'converted_invoice', columns: [
+        { id: randomUUID(), name: 'id', data_type: 'integer', required: false, primary_key: true },
+        { id: randomUUID(), name: 'amount', data_type: 'decimal(10,2)', required: true, primary_key: false, default_sql: '-1.25' },
+        { id: randomUUID(), name: 'description', data_type: 'varchar(24)', required: true, primary_key: false, default_sql: "'송장'" },
+      ] }],
+    },
+  });
+  assert.ok(converted.document);
+  const convertedDdl = await command('preview_schema_model_ddl', { document: converted.document, engine: 'postgres' });
+  const convertedFile = path.join(root, 'converted-model.sql');
+  fs.writeFileSync(convertedFile, convertedDdl.sql + `
+    INSERT INTO public.converted_invoice (id) VALUES (4294967296);
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT FROM public.converted_invoice WHERE id = 4294967296 AND amount = -1.25 AND description = '송장')
+        OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'converted_invoice'
+          AND column_name = 'amount' AND numeric_precision = 10 AND numeric_scale = 2)
+        OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'converted_invoice'
+          AND column_name = 'description' AND character_maximum_length = 24) THEN
+        RAISE EXCEPTION 'Converted physical model did not preserve types and defaults';
+      END IF;
+    END $$;
+  `);
+  fixture.runScript(convertedFile, 'model_output');
   await ddl.getByRole('button', { name: '닫기', exact: true }).click();
   await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'report.meta_child' });
   const inspector = modelPane.getByRole('region', { name: '엔터티 속성', exact: true });

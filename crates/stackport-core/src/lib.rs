@@ -212,6 +212,8 @@ mod schema_model;
 pub use schema_model::{ModelDefinition, ModelEngine, ModelListEntry, ModelVersion, OpenSchemaModel};
 mod model_ddl;
 pub use model_ddl::{read_schema_model_ddl, DdlModelSnapshot};
+mod model_conversion;
+pub use model_conversion::{preview_schema_model_conversion, ModelConversion, ModelConversionOverride};
 mod model_ddl_export;
 pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,

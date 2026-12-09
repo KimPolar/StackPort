@@ -96,6 +96,18 @@
 .model-ddl-dependencies ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
 .model-ddl-dependencies li { margin-block: 4px; }
 .model-ddl-preview .mysql-inspection-expression { max-height: 40dvh; }
+.dialog.model-conversion-dialog { width: min(780px, calc(100vw - 32px)); }
+.model-conversion-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 0 12px; }
+.model-conversion-dialog .form-note { text-wrap: pretty; }
+.model-conversion-mappings { max-height: 28dvh; border: 1px solid var(--divider); border-radius: 6px; }
+.model-conversion-mappings table { table-layout: fixed; }
+.model-conversion-mappings :is(th, td) { overflow-wrap: anywhere; white-space: normal; }
+.model-conversion-mappings td select { width: 100%; min-height: 30px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); }
+.model-conversion-issues { margin-top: 12px; color: var(--text-muted); font-size: 12px; }
+.model-conversion-issues summary { cursor: pointer; font-weight: 600; }
+.model-conversion-issues ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
+.model-conversion-issues li { margin-block: 4px; overflow-wrap: anywhere; text-wrap: pretty; }
+.model-conversion-dialog .model-conversion-confirmation { margin: 10px 0 0; }
 .model-compare-review { min-width: 0; }
 .model-compare-export { margin-top: 12px; border-top: 1px solid var(--divider); }
 .model-compare-export > .form-note { margin: 8px 0; }
