@@ -74,7 +74,7 @@ import { SnowflakeProfileDialog, type SnowflakeProfile, type SnowflakeProfileAct
 import { MysqlProfileDialog, type MysqlProfile, type MysqlProfileAction } from "./MysqlProfileDialog";
 import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
-import { SftpWorkspace } from "./SftpWorkspace";
+import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
 import type { TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
@@ -197,6 +197,7 @@ function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickConnectOpen, setQuickConnectOpen] = useState(false);
   const [rdpTarget, setRdpTarget] = useState<NetworkAddress | null>(null);
+  const [sftpTarget, setSftpTarget] = useState<SftpOpenRequest | null>(null);
   const [recentCommands, setRecentCommands] = useState<string[]>([]);
   const [terminalTabCount, setTerminalTabCount] = useState(0);
   const [rdpClientCount, setRdpClientCount] = useState(0);
@@ -430,6 +431,7 @@ function App() {
     setSshOpenRequest(current => current?.sequence === sequence ? null : current);
   }, []);
   const consumeRdpTarget = useCallback(() => { setRdpTarget(null); }, []);
+  const consumeSftpTarget = useCallback(() => { setSftpTarget(null); }, []);
   const setSftpExitGuard = useCallback((guard: (() => void) | null) => { sftpExitGuard.current = guard; }, []);
   const setGridEditExitGuard = useCallback((guard: GridEditExitGuard | null) => { gridEditExitGuard.current = guard; }, []);
   const setNetworkBusy = useCallback((id: string, busy: boolean) => {
@@ -1721,8 +1723,12 @@ function App() {
     }
     switch (target.kind) {
       case "ssh":
+      case "sftp":
         return sshProfiles.filter(item => item.project_id === projectId && matchesNetworkAddress(target, item))
-          .map(item => match(item.id, item.name, item.environment, () => openSavedSsh(item)));
+          .map(item => match(item.id, item.name, item.environment, () => {
+            if (target.kind === "ssh") openSavedSsh(item);
+            else openQuickSftp({ address: target, profile: item });
+          }));
       case "sqlite":
         return profiles.filter(item => item.project_id === projectId && displayPath(item.path) === target.path)
           .map(item => match(item.id, item.name, item.environment, () => selectSqliteProfile(item.id)));
@@ -1762,6 +1768,8 @@ function App() {
         setSshOpenRequest({ target, sequence: ++sshRequestSequence.current });
         showTool("terminal");
       }
+    } else if (target.kind === "sftp") {
+      openQuickSftp({ address: target });
     } else if (target.kind === "rdp") {
       setRdpTarget(target);
       showTool("rdp");
@@ -1772,6 +1780,11 @@ function App() {
     } else {
       openQuickDatabaseDraft(target);
     }
+  }
+
+  function openQuickSftp(request: SftpOpenRequest) {
+    setSftpTarget(request);
+    showTool("files");
   }
 
   function openQuickDatabaseDraft(target: QuickDatabaseTarget) {
@@ -1881,7 +1894,7 @@ function App() {
     });
     if (desktop) {
       commands.push(
-        { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
+        { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
@@ -2470,6 +2483,7 @@ function App() {
     files: loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles}
+        quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget}
         terminalProjectName={projects.find(item => item.id === terminalFiles?.profile?.project_id)?.name ?? ""} />
     </div>,
   };

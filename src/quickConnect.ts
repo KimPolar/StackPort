@@ -1,28 +1,31 @@
 type SqlKind = "postgres" | "mysql" | "sqlServer";
-type NetworkKind = "ssh" | "rdp" | SqlKind | "redis" | "mongo" | "oracle" | "snowflake";
+type NetworkKind = "ssh" | "sftp" | "rdp" | SqlKind | "redis" | "mongo" | "oracle" | "snowflake";
 export type NetworkAddress = { host: string; port: number; username: string };
+export type QuickSftpTarget = NetworkAddress & { kind: "sftp"; path: string };
 export type QuickTarget = (NetworkAddress & { kind: "ssh" }) | (NetworkAddress & { kind: "rdp" })
+  | QuickSftpTarget
   | (NetworkAddress & { kind: SqlKind; database: string })
   | (NetworkAddress & { kind: "oracle"; service: string; transport?: "tcp" | "tcps" })
   | (NetworkAddress & { kind: "redis"; database: number | null; tls?: boolean })
   | { kind: "mongo"; uri: string; username: string }
   | { kind: "snowflake"; host: string; database: string }
   | { kind: "sqlite"; path: string; name: string };
-export type QuickDatabaseTarget = Exclude<QuickTarget, { kind: "ssh" | "rdp" | "sqlite" }>;
+export type QuickDatabaseTarget = Exclude<QuickTarget, { kind: "ssh" | "sftp" | "rdp" | "sqlite" }>;
 
 const schemes = new Map<string, NetworkKind>([
-  ["ssh", "ssh"], ["rdp", "rdp"], ["postgres", "postgres"], ["postgresql", "postgres"],
+  ["ssh", "ssh"], ["sftp", "sftp"], ["rdp", "rdp"], ["postgres", "postgres"], ["postgresql", "postgres"],
   ["mysql", "mysql"], ["mariadb", "mysql"], ["sqlserver", "sqlServer"], ["mssql", "sqlServer"],
   ["redis", "redis"], ["rediss", "redis"], ["mongodb", "mongo"], ["mongodb+srv", "mongo"],
   ["oracle", "oracle"], ["oracle+tcp", "oracle"], ["oracle+tcps", "oracle"], ["snowflake", "snowflake"],
 ]);
-const defaultPorts = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, sqlServer: 1433,
+const defaultPorts = { ssh: 22, sftp: 22, rdp: 3389, postgres: 5432, mysql: 3306, sqlServer: 1433,
   redis: 6379, mongo: 27017, oracle: 2484, snowflake: 443 };
-const inferredPorts = new Map<number, NetworkKind>([
+const inferredPorts = new Map<number, Exclude<NetworkKind, "sftp">>([
   [3389, "rdp"], [5432, "postgres"], [3306, "mysql"], [1433, "sqlServer"], [6379, "redis"],
   [27017, "mongo"], [1521, "oracle"], [2484, "oracle"],
 ]);
 const controls = /[\u0000-\u001f\u007f]/;
+const sshUsername = /^[a-z0-9_.][a-z0-9._-]{0,127}$/i;
 const snowflakeSuffix = ".snowflakecomputing.com";
 
 function component(value: string) {
@@ -112,6 +115,13 @@ export function parseQuickTarget(input: string): QuickTarget {
   }
   const username = component(user);
   if (username.includes(":")) throw new Error("암호 없이 사용자 이름만 입력하세요.");
+  if (explicit === "sftp") {
+    if (username && !sshUsername.test(username)) {
+      throw new Error("SSH 사용자 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.");
+    }
+    const { host, port } = parseEndpoint(endpoint, false);
+    return { kind: "sftp", host, port: port ?? defaultPorts.sftp, username, path: slash < 0 ? "" : component("/" + path) };
+  }
   if (path.includes("/")) throw new Error("주소 경로에는 데이터베이스 이름 또는 서비스 하나를 입력하세요.");
   const database = component(path);
   if (protocol === "mongodb" || protocol === "mongodb+srv") return mongoTarget(protocol, endpoint, database, username);
@@ -124,7 +134,7 @@ export function parseQuickTarget(input: string): QuickTarget {
     case "ssh":
     case "rdp":
       if (database) throw new Error("SSH·RDP 주소에는 호스트와 포트만 입력하세요.");
-      if (kind === "ssh" && username && !/^[a-z0-9_.][a-z0-9._-]{0,127}$/i.test(username)) {
+      if (kind === "ssh" && username && !sshUsername.test(username)) {
         throw new Error("SSH 사용자 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.");
       }
       return { kind, ...target };
@@ -183,6 +193,7 @@ export function quickTargetAddress(target: QuickTarget) {
   if (target.kind === "mongo") return target.uri + (target.username ? ` · ${target.username}` : "");
   if (target.kind === "snowflake") return target.host + (target.database ? `/${target.database}` : "");
   const address = (target.username ? `${target.username}@` : "") + networkAddressText(target);
+  if (target.kind === "sftp") return address + target.path;
   const location = "service" in target ? target.service : "database" in target ? target.database : "";
   return address + (location !== null && location !== "" ? `/${location}` : "");
 }

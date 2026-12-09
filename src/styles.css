@@ -417,6 +417,7 @@ textarea:focus { outline-offset: -2px; }
 .files-credentials .field { margin: 0; }
 .files-credentials .primary { min-height: 38px; }
 .dialog.sftp-route-dialog { width: min(660px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.sftp-quick-dialog > .form-note { margin: 0 21px 12px; overflow-wrap: anywhere; }
 .sftp-route-settings, .sftp-route-trust, .sftp-route-stage { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .sftp-route-list { margin: 0; padding: 0; list-style: none; }
 .sftp-route-stage { margin-block: 14px; padding: 0 12px 12px; border: 1px solid var(--border); border-radius: 6px; }

@@ -36,7 +36,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   initialFiles?: boolean;
   onBusy: (value: boolean) => void;
   onClose: () => void;
-  onOpened: (session: Session, route: SshProfile[], withFiles: boolean) => void;
+  onOpened: (session: Session, route: SshProfile[], withFiles: boolean) => void | Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -105,7 +105,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
         ...(tool === "terminal" ? { rows: 24, cols: 80, withFiles } : {}),
         ...(tunnel ? { tunnel, scopeConfirmed } : {}),
       });
-      if (result.status === "open") onOpened(result.session, hops.map(hop => hop.profile), tool === "terminal" && withFiles);
+      if (result.status === "open") await onOpened(result.session, hops.map(hop => hop.profile), tool === "terminal" && withFiles);
       else { setNotice(""); setCompared(false); setTrust(result); }
     });
   }

@@ -420,7 +420,9 @@ SQLite 연결 헤더의 **관계도** 또는 명령 팔레트에서 읽기 전�
 
 공통 작업 공간의 상단에는 현재 프로젝트와 작업 기록, 도구 전환을 배치합니다. 어느 도구에서든 프로젝트 탐색기를 펼치거나 접을 수 있습니다. 탐색기에서 SQLite 연결·객체를 선택하면 데이터베이스 화면이 열리고, 저장된 SSH 연결을 선택하면 해당 연결 설정과 터미널로 이동합니다. 도구 버튼에 초점이 있을 때 좌우 화살표와 Home·End로 이동하고 Enter로 엽니다. 열려 있는 터미널과 RDP 작업 수는 다른 도구에서도 표시합니다. 원격 파일 화면의 연결 표시는 연결할 때의 프로젝트와 서버를 계속 보여줍니다. [PuTTY의 저장된 세션](https://the.earth.li/~sgtatham/putty/latest/htmldoc/Chapter4.html#config-saving) · [Navicat의 객체 탐색](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/main_window.html) · [MobaXterm의 세션 관리](https://mobaxterm.mobatek.net/documentation.html)
 
-Windows 상단의 **빠른 연결**은 `Ctrl+Shift+Q`와 명령 팔레트에서도 열립니다. SSH·RDP 주소, SQLite 파일의 절대 경로, 지원 DB의 연결 주소를 인식합니다. 주소의 프로토콜이 우선하며, 프로토콜이 없으면 알려진 DB·RDP 포트와 Snowflake 계정 호스트를 판별합니다. 그 밖의 호스트는 SSH로 표시합니다. 현재 프로젝트에 대상과 일치하는 저장 연결이 있으면 이름과 환경을 표시하고 기존 설정으로 엽니다. 새 대상은 도구나 등록 양식에 주소를 채웁니다. DB를 등록하기 위해 새 프로젝트를 만들어도 입력한 주소가 남습니다.
+Windows 상단의 **빠른 연결**은 `Ctrl+Shift+Q`와 명령 팔레트에서도 열립니다. SSH·SFTP·RDP 주소, SQLite 파일의 절대 경로, 지원 DB의 연결 주소를 인식합니다. 주소의 프로토콜이 우선하며, 프로토콜이 없으면 알려진 DB·RDP 포트와 Snowflake 계정 호스트를 판별합니다. 그 밖의 호스트는 SSH로 표시합니다. 현재 프로젝트에 대상과 일치하는 저장 연결이 있으면 이름과 환경을 표시하고 기존 설정으로 엽니다. 새 대상은 도구나 등록 양식에 주소를 채웁니다. DB를 등록하기 위해 새 프로젝트를 만들어도 입력한 주소가 남습니다.
+
+`sftp://user@host:22/remote/folder` 주소로 파일 전용 연결을 준비할 수 있습니다. 호스트 키와 사용자 인증을 확인한 뒤 지정한 원격 폴더를 열며, 폴더를 읽지 못하면 메시지와 함께 서버의 시작 폴더를 표시합니다. 기존 SSH 터미널은 유지되고, 이전 파일 전용 연결은 새 연결에 성공한 뒤 닫습니다.
 
 DB 주소는 `postgresql://user@host/database`, `mysql://` 또는 `mariadb://`, `sqlserver://`, `oracle://`, `snowflake://account/database`, `redis://host/0` 또는 `rediss://`, `mongodb://host1,host2/database` 또는 `mongodb+srv://`, `sqlite:///`를 지원합니다. Oracle은 `oracle+tcp://`와 `oracle+tcps://`로 전송 방식을 지정할 수 있습니다. MongoDB 사용자 이름은 등록 창의 인증 입력란으로 옮깁니다. 암호, 토큰, URL 옵션은 빠른 연결 주소에서 거절합니다. [PuTTY의 저장 세션 열기](https://the.earth.li/~sgtatham/putty/0.83/htmldoc/Chapter3.html#using-cmdline-load) · [MobaXterm의 빠른 연결](https://mobaxterm.mobatek.net/documentation.html)
 

@@ -29,6 +29,18 @@ test("reads SQLite paths with literal or escaped spaces", () => {
   assert.deepEqual(parseQuickTarget("/data/local.db"), { kind: "sqlite", path: "/data/local.db", name: "local.db" });
 });
 
+test("recognizes SFTP URLs with an optional username and an absolute remote folder", () => {
+  assert.deepEqual(parseQuickTarget("sftp://operator@[2001:db8::3]:2222/home/shared%20files"), {
+    kind: "sftp", host: "2001:db8::3", port: 2222, username: "operator", path: "/home/shared files",
+  });
+  assert.deepEqual(parseQuickTarget("sftp://files.example"), {
+    kind: "sftp", host: "files.example", port: 22, username: "", path: "",
+  });
+  assert.equal(parseQuickTarget("sftp://files.example/").path, "/");
+  assert.throws(() => parseQuickTarget("sftp://operator:discard-me@host/folder"), error => /암호/.test(error.message));
+  assert.throws(() => parseQuickTarget("sftp://host/folder/%00"), /인코딩/);
+});
+
 test("identifies each registered database engine by scheme or known port and preserves its destination", () => {
   assert.deepEqual(parseQuickTarget("mariadb://reader@db.example:3307/orders"), {
     kind: "mysql", host: "db.example", port: 3307, username: "reader", database: "orders",

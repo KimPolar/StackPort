@@ -810,9 +810,10 @@ async function main() {
       await verifyStandaloneAndLinkedSftp(page, server);
       await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifySeparateSftp(page, command, server);
+      await verifyQuickSftp(page, server, original, identity);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Saved and direct SSH open SFTP automatically, including shared channel refusal, subsystem refusal, and closure during protocol startup. Initial directory recovery, startup stderr, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery passed.');
+      console.log('Quick SFTP opened a remote folder without a shell. Saved and direct SSH open SFTP automatically, including shared channel refusal, subsystem refusal, and closure during protocol startup. Initial directory recovery, startup stderr, timeout, protocol errors, standalone restoration, keyboard-interactive password, full layout, and manual recovery passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -1504,6 +1505,46 @@ async function verifyDirectLinkedSftp(page, server) {
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: `${second} 터미널 닫기`, exact: true }).click();
   await retry.waitFor({ state: 'detached' });
+}
+
+async function verifyQuickSftp(page, server, host, identity) {
+  const ptys = server.stats.ptys.length;
+  const quick = page.getByRole('dialog', { name: '빠른 연결', exact: true });
+  const connection = page.getByRole('dialog', { name: 'SFTP 빠른 연결', exact: true });
+  const remote = page.getByRole('region', { name: '원격 파일', exact: true });
+  const remotePath = remote.getByLabel('원격 파일 경로');
+  const quickButton = page.getByRole('button', { name: '빠른 연결', exact: true });
+  async function open(address, action) {
+    await quickButton.click();
+    await quick.getByLabel('연결 주소').fill(address);
+    await quick.getByRole('button', { name: action, exact: true }).click();
+    await connection.getByRole('button', { name: 'SSH 호스트 키 확인' }).click();
+  }
+
+  await open(`sftp://stackport@127.0.0.1:${server.port}/home/stackport/${encodeURIComponent('문서')}`, '운영 파일 서버 PROD');
+  await connection.getByLabel('SSH 암호', { exact: true }).fill(password);
+  await connection.getByLabel('운영 환경 확인').fill('PROD');
+  await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+  await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  assert.equal(await remotePath.inputValue(), '/home/stackport/문서');
+  assert.equal(server.stats.ptys.length, ptys);
+
+  const direct = await startHost(host, identity);
+  try {
+    await open(`sftp://127.0.0.1:${direct.port}/missing-folder`, 'SFTP 연결 준비');
+    await connection.getByLabel('사용자 이름').fill('stackport');
+    await connection.getByText(host.fingerprint, { exact: true }).waitFor();
+    await connection.getByLabel('별도로 받은 지문과 일치합니다').check();
+    await connection.getByRole('button', { name: '확인한 키 신뢰' }).click();
+    await connection.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    await remote.getByText(/요청한 원격 폴더를 열지 못했습니다/).waitFor();
+    assert.equal(await remotePath.inputValue(), '/home/stackport');
+    assert.equal(direct.stats.ptys.length, 0);
+    await page.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
+    await verifyHopsClosed(server, direct);
+  } finally { await direct.close(); }
 }
 
 async function verifyStandaloneAndLinkedSftp(page, server) {
