@@ -171,11 +171,11 @@ PARTIAL = {
     "SP-MD-013": "작업 공간 공통·프로젝트별 도메인 용어·정의·자료형·표준명·금지어 관리와 검색, 프로젝트 우선 규칙과 모델 이름 검사 연결",
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
-    "SP-MD-016": "SQLite 테이블·뷰 열, 기본값·키·인덱스·트리거·외래 키와 제약을 담은 구조 문서 자동 생성",
+    "SP-MD-016": "SQLite 테이블·뷰 구조 문서 및 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·외래 키·관계 데이터 사전 생성",
     "SP-MD-017": "모델에서 미리 본 SQLite·PostgreSQL 생성·변경 DDL을 UTF-8 SQL 파일로 저장",
     "SP-MD-018": "작업 공간 포맷 v68의 모델·버전 이력·초안 복구, 프로젝트 복제, 모델 문서 v1·v2 호환과 스키마 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL 외래 키를 따라 탐색하고 관계 없는 테이블 표시, SQLite의 미확인 참조 표시, PostgreSQL의 다른 스키마 직접 참조와 데이터 그리드 이동",
-    "SP-MD-020": "SQLite 테이블·뷰 데이터 사전을 Markdown·HTML로 저장하고 생성 SQL의 주석·선언 타입 포함",
+    "SP-MD-020": "SQLite 테이블·뷰 데이터 사전의 Markdown·HTML 저장, 모델 초안·버전 및 선택 엔터티 사전의 PDF·HTML·Markdown·CSV 저장",
     "SP-SQ-025": "SQL 파일 BOM 자동 확인, UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 수동 선택과 무손실 변환, 표현할 수 없는 문자 경고, DB 연결 문자 전송과 분리",
     "SP-SQ-026": "PostgreSQL 연결당 단일 실행, 읽기 전용 트랜잭션, 결과 100행·24열 및 서버 문장 제한 8초",
     "SP-MG-001": "SQLite·PostgreSQL의 CSV·TSV·TXT 구분 텍스트, JSON 객체 배열과 StackPort 결과 JSON, 경로를 선택한 XML 레코드 가져오기, MongoDB의 UTF-8 Extended JSON 객체·배열, JSON Lines와 CSV 가져오기",
@@ -334,6 +334,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/postgres/edit/row/sqlite_transfer/profiles.rs; src/SqlitePostgresTransferDialog.tsx; src/PostgresWorkspace.tsx; crates/stackport-core/tests/migration.rs; tests/sqlite-postgres-transfer-smoke.cjs; tests/sqlite-postgres-create-transfer-smoke.cjs"
             elif requirement_id in {"SP-MD-016", "SP-MD-020", "SP-MG-024"}:
                 evidence = "crates/stackport-core/src/schema_document.rs; crates/stackport-core/tests/schema.rs; src/SchemaDocumentDialog.tsx; src-tauri/src/main.rs; tests/sql-file-smoke.cjs"
+                if requirement_id in {"SP-MD-016", "SP-MD-020"}:
+                    evidence += "; crates/stackport-core/src/model_dictionary.rs; crates/stackport-core/tests/schema_model.rs; src/ModelDictionaryDialog.tsx; src-tauri/src/pdf_export.rs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-MG-001", "SP-MG-004", "SP-MG-006", "SP-MG-007", "SP-MG-026"}:
                 evidence = "src/main.tsx; src/PostgresWorkspace.tsx"
             elif requirement_id == "SP-DB-022" or requirement_id.startswith("SP-MG-"):

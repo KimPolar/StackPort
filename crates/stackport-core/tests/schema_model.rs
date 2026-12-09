@@ -1,5 +1,5 @@
 use serde_json::json;
-use stackport_core::{preview_schema_model_ddl, ModelDefinition, ModelEngine, Store};
+use stackport_core::{preview_schema_model_ddl, render_model_dictionary, ModelDefinition, ModelDictionaryFormat, ModelEngine, Store};
 
 fn document(name: &str) -> ModelDefinition {
     serde_json::from_value(json!({
@@ -14,6 +14,31 @@ fn document(name: &str) -> ModelDefinition {
         "relationships": []
     }))
     .unwrap()
+}
+
+#[test]
+fn dictionary_escapes_comments_and_preserves_primary_key_order() {
+    let mut model = document("Orders & details");
+    let table = &mut model.entities[0];
+    table.primary_key_name = Some("order_pk".into());
+    table.columns[0].primary_key_position = Some(2);
+    table.columns[0].comment = Some("=<img src=\"example\">\r\n다음 줄 | 주석".into());
+    table.columns.push(serde_json::from_value(json!({
+        "id": "20000000-0000-4000-8000-000000000002", "name": "tenant", "data_type": "TEXT",
+        "required": true, "primary_key": true, "primary_key_position": 1
+    })).unwrap());
+    let scope = Some(table.id);
+    let html = render_model_dictionary(&model, Some(3), scope, ModelDictionaryFormat::Html).unwrap();
+    assert_eq!((html.entities, html.columns, html.relationships), (1, 2, 0));
+    assert!(html.text.contains("<title>Orders &amp; details 데이터 사전</title>"));
+    assert!(html.text.contains("기본 키 · order_pk (tenant, order_id)"));
+    assert!(html.text.contains("=&lt;img src=\"example\"&gt;<br>다음 줄 | 주석"));
+    let markdown = render_model_dictionary(&model, None, scope, ModelDictionaryFormat::Markdown).unwrap();
+    assert!(markdown.text.contains("다음 줄 \\| 주석"));
+    let csv = render_model_dictionary(&model, Some(3), scope, ModelDictionaryFormat::Csv).unwrap();
+    assert!(csv.text.starts_with('\u{feff}'));
+    assert!(csv.text.contains("\"'=<img src=\"\"example\"\">\r\n다음 줄 | 주석\""));
+    assert!(render_model_dictionary(&model, Some(3), Some(uuid::Uuid::nil()), ModelDictionaryFormat::Html).is_err());
 }
 
 #[test]

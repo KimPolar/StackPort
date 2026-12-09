@@ -488,7 +488,61 @@ async function verifyModelBulkEdit(command, projectId) {
     assert.deepEqual(saved.document, next);
     const ddl = await invoke('preview_schema_model_ddl', { document: saved.document, engine: 'postgres' });
     assert.match(ddl.sql, /COMMENT ON COLUMN "public"\."orders"\."Order_id" IS E'연결 기준 ''주문''\\\\경로\n두 번째 줄';/);
+    await verifyModelDictionary(page, orders.id);
   });
+}
+
+async function verifyModelDictionary(page, entityId) {
+  await editor(page).getByRole('button', { name: '데이터 사전', exact: true }).click();
+  const dictionary = page.getByRole('dialog', { name: '모델 데이터 사전', exact: true });
+  const source = dictionary.getByLabel('문서 원본', { exact: true });
+  const scope = dictionary.getByLabel('문서 범위', { exact: true });
+  const format = dictionary.getByLabel('파일 형식', { exact: true });
+  const preview = dictionary.frameLocator('iframe[title="데이터 사전 문서"]');
+  const save = dictionary.getByRole('button', { name: '새 파일에 저장', exact: true });
+  const selectPath = dictionary.getByLabel('새 파일 경로', { exact: true });
+  const status = dictionary.getByText('데이터 사전을 저장했습니다.', { exact: true });
+  await preview.getByText(/물리 모델 · PostgreSQL · 버전 2/).waitFor();
+  await preview.getByRole('cell', { name: /두 번째 줄/ }).first().waitFor();
+  await source.selectOption('1');
+  await preview.getByText(/물리 모델 · PostgreSQL · 버전 1/).waitFor();
+  assert.equal(await preview.getByText(/두 번째 줄/).count(), 0);
+  await source.selectOption('');
+  await scope.selectOption(entityId);
+  await preview.getByText(/버전 2 · 엔터티 1개 · 열 2개 · 관계 1개/).waitFor();
+  assert.equal(await preview.getByRole('heading', { name: 'lines', exact: true }).count(), 0);
+  await preview.getByRole('cell', { name: 'lines → orders', exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_DICTIONARY_SCREENSHOT) {
+    await dictionary.screenshot({ path: process.env.STACKPORT_TEST_DICTIONARY_SCREENSHOT });
+  }
+
+  for (const [choice, extension] of [['markdown', 'md'], ['html', 'html'], ['csv', 'csv'], ['pdf', 'pdf']]) {
+    await format.selectOption(choice);
+    const destination = path.join(root, `model-dictionary.${extension}`);
+    await selectPath.fill(destination);
+    await save.click();
+    await status.or(dictionary.locator('.model-dictionary-settings').getByRole('alert')).waitFor({ timeout: 70000 });
+    assert.equal(await status.isVisible(), true, await dictionary.ariaSnapshot());
+    const bytes = fs.readFileSync(destination);
+    const text = bytes.toString('utf8');
+    if (extension === 'pdf') {
+      assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+      assert.ok(bytes.length > 2_000);
+      if (process.env.STACKPORT_TEST_DICTIONARY_PDF) fs.copyFileSync(destination, process.env.STACKPORT_TEST_DICTIONARY_PDF);
+    } else {
+      assert.match(text, /두 번째 줄/);
+      assert.match(text, /bigint/);
+      if (choice !== 'csv') assert.match(text, /lines → orders/);
+    }
+  }
+  const exportPath = path.join(root, 'model-dictionary.html');
+  const contents = fs.readFileSync(exportPath);
+  await format.selectOption('html');
+  await selectPath.fill(exportPath);
+  await save.click();
+  await dictionary.getByRole('alert').getByText(/같은 이름의 파일/).waitFor();
+  assert.deepEqual(fs.readFileSync(exportPath), contents);
+  await dictionary.getByRole('button', { name: '닫기', exact: true }).click();
 }
 
 async function verifyModelGlossary(command, projectId) {
@@ -634,7 +688,7 @@ async function main() {
     await verifyModelBulkEdit(command, projectId);
     await verifyModelGlossary(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (bulk edits, glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
+    console.log('Windows schema models passed (data dictionaries, bulk edits, glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
   } finally {
     await browser.close();
   }

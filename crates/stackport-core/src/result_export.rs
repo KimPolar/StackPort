@@ -582,7 +582,7 @@ fn csv_number(value: &str) -> bool {
         && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E'))
 }
 
-fn formula_prefix(value: &str) -> bool {
+pub(crate) fn formula_prefix(value: &str) -> bool {
     value.starts_with(['\t', '\r', '\n'])
         || value
             .trim_start_matches(|character: char| {

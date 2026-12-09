@@ -96,6 +96,24 @@
 .model-ddl-dependencies ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
 .model-ddl-dependencies li { margin-block: 4px; }
 .model-ddl-preview .mysql-inspection-expression { max-height: 40dvh; }
+
+.dialog.model-dictionary-dialog { width: min(1080px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.model-dictionary-dialog .dialog-heading { border-bottom: 1px solid var(--divider); padding: 10px 18px; }
+.model-dictionary-browser { display: grid; grid-template-columns: minmax(240px, 290px) minmax(0, 1fr); }
+.model-dictionary-dialog .model-dictionary-settings { background: var(--surface-inset); padding: 16px 18px; border-inline-end: 1px solid var(--divider); }
+.model-dictionary-settings .field { margin-bottom: 12px; }
+.model-dictionary-settings .field :is(select, input) { height: 34px; }
+.model-dictionary-settings .form-note { margin: 0 0 12px; }
+.model-dictionary-settings .success-banner { margin-bottom: 12px; overflow-wrap: anywhere; }
+.model-dictionary-settings > .primary { width: 100%; }
+.model-dictionary-preview { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; padding: 10px 14px 14px; }
+.model-dictionary-preview > p { margin: 0 0 8px; }
+.model-dictionary-preview iframe { display: block; width: 100%; height: clamp(280px, 59dvh, 550px); border: 1px solid var(--divider); border-radius: 6px; color-scheme: light; }
+@media (max-width: 680px) {
+  .model-dictionary-browser { grid-template-columns: minmax(0, 1fr); }
+  .model-dictionary-dialog .model-dictionary-settings { border-inline-end: 0; border-bottom: 1px solid var(--divider); }
+}
+
 .dialog.model-conversion-dialog { width: min(780px, calc(100vw - 32px)); }
 .model-conversion-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 0 12px; }
 .model-conversion-dialog .form-note { text-wrap: pretty; }

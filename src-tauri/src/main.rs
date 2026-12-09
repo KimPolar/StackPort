@@ -4,10 +4,12 @@ mod backup_schedule;
 mod database_folders;
 mod connection_delete;
 mod connection_rename;
+mod pdf_export;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
+use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
 use stackport_core::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
 use stackport_core::{
     SqliteDataComparison, SqliteDataComparisonInput, SqliteDataDifferencePage, SqliteDataDifferencePageInput,
@@ -515,6 +517,33 @@ async fn preview_model_bulk_edit(store: State<'_, Store>, project_id: String, do
     edits: Vec<stackport_core::ModelBulkColumnEdit>) -> Result<stackport_core::ModelBulkPreview, String> {
     let store = store.inner().clone();
     worker(move || store.preview_model_bulk_edit(&project_id, document, edits)).await
+}
+
+#[tauri::command]
+async fn model_dictionary_preview(document: ModelDefinition, revision: Option<i64>, scope: Option<uuid::Uuid>) -> Result<ModelDictionary, String> {
+    worker(move || render_model_dictionary(&document, revision, scope, ModelDictionaryFormat::Html)).await
+}
+
+#[tauri::command]
+async fn choose_model_dictionary_path(format: ModelDictionaryFormat) -> Result<Option<String>, String> {
+    worker(move || Ok(rfd::FileDialog::new()
+        .set_title("모델 데이터 사전을 새 파일로 저장")
+        .set_file_name(format!("StackPort-dictionary.{}", format.extension()))
+        .add_filter(format.label(), &[format.extension()])
+        .save_file()
+        .map(|path| path.to_string_lossy().into_owned()))).await
+}
+
+#[tauri::command]
+async fn export_model_dictionary(app: tauri::AppHandle, document: ModelDefinition, revision: Option<i64>, scope: Option<uuid::Uuid>,
+    format: ModelDictionaryFormat, destination: String) -> Result<usize, String> {
+    let report = worker(move || render_model_dictionary(&document, revision, scope, format)).await?;
+    let bytes = if matches!(format, ModelDictionaryFormat::Pdf) {
+        pdf_export::render_pdf(app, report.text).await?
+    } else {
+        report.text.into_bytes()
+    };
+    worker(move || save_model_dictionary(&destination, format, &bytes)).await
 }
 
 #[tauri::command]
@@ -3955,6 +3984,9 @@ fn main() {
             check_model_names,
             propose_model_column_names,
             preview_model_bulk_edit,
+            model_dictionary_preview,
+            choose_model_dictionary_path,
+            export_model_dictionary,
             list_model_glossary,
             save_model_glossary_term,
             delete_model_glossary_term,

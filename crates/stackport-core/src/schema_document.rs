@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 const MAX_OBJECTS: usize = 512;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const TOO_LARGE: &str = "데이터 사전이 16 MiB를 초과했습니다. 객체 한 개를 선택해 다시 저장하세요.";
+pub(crate) const TOO_LARGE: &str =
+    "데이터 사전이 16 MiB를 초과했습니다. 객체 한 개를 선택해 다시 저장하세요.";
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -120,7 +121,7 @@ impl Store {
 }
 
 #[derive(Default)]
-struct DocumentText(String);
+pub(crate) struct DocumentText(pub(crate) String);
 
 impl Write for DocumentText {
     fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -132,9 +133,10 @@ impl Write for DocumentText {
     }
 }
 
-struct Document {
+pub(crate) struct Document {
     format: SchemaDocumentFormat,
     text: DocumentText,
+    multiline: bool,
 }
 
 impl Document {
@@ -144,30 +146,50 @@ impl Document {
         environment: &str,
         objects: usize,
     ) -> std::result::Result<Self, fmt::Error> {
+        Self::with_title(
+            format,
+            "SQLite 데이터 사전",
+            &format!("{connection} · {environment} · main · 객체 {objects}개"),
+            false,
+        )
+    }
+
+    pub(crate) fn with_title(
+        format: SchemaDocumentFormat,
+        title: &str,
+        metadata: &str,
+        multiline: bool,
+    ) -> std::result::Result<Self, fmt::Error> {
         let mut document = Self {
             format,
             text: DocumentText::default(),
+            multiline,
         };
         if matches!(format, SchemaDocumentFormat::Html) {
             document.text.write_str(concat!(
                 "<!doctype html>\n<html lang=\"ko\"><head><meta charset=\"utf-8\">\n",
                 "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n",
-                "<title>SQLite 데이터 사전</title>\n",
+                "<title>",
+            ))?;
+            html_text(&mut document.text, title)?;
+            document.text.write_str(concat!(
+                "</title>\n",
                 "<style>:root{color-scheme:light dark}body{margin:2rem auto;padding:0 1rem;max-width:76rem;font:1rem/1.5 system-ui,sans-serif}",
                 "table{border-collapse:collapse;width:100%;margin-block:1rem}th,td{border:1px solid GrayText;padding:.4rem;vertical-align:top;text-align:start;overflow-wrap:anywhere}",
-                "pre{border:1px solid GrayText;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}h2{border-top:1px solid GrayText;padding-top:1rem}</style>\n",
+                "th{background:light-dark(#eef3f1,#263532)}pre{border:1px solid GrayText;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}",
+                "h2{border-top:1px solid GrayText;padding-top:1rem}p,h1,h2,h3{overflow-wrap:anywhere}",
+                "@media print{:root{color-scheme:light}body{margin:0;padding:0;font-size:10pt}h1,h2,h3{break-after:avoid}thead{display:table-header-group}tr{break-inside:avoid}}",
+                "</style>\n",
                 "</head><body><main>\n",
             ))?;
         }
-        document.heading(1, "SQLite 데이터 사전")?;
-        document.paragraph(&format!(
-            "{connection} · {environment} · main · 객체 {objects}개"
-        ))?;
+        document.heading(1, title)?;
+        document.paragraph(metadata)?;
         Ok(document)
     }
 
-    fn finish(mut self) -> std::result::Result<String, fmt::Error> {
+    pub(crate) fn finish(mut self) -> std::result::Result<String, fmt::Error> {
         if matches!(self.format, SchemaDocumentFormat::Html) {
             self.text.write_str("</main></body></html>\n")?;
         }
@@ -273,7 +295,7 @@ impl Document {
         Ok(())
     }
 
-    fn heading(&mut self, level: usize, value: &str) -> fmt::Result {
+    pub(crate) fn heading(&mut self, level: usize, value: &str) -> fmt::Result {
         match self.format {
             SchemaDocumentFormat::Markdown => write!(self.text, "{} ", "#".repeat(level))?,
             SchemaDocumentFormat::Html => write!(self.text, "<h{level}>")?,
@@ -285,7 +307,7 @@ impl Document {
         }
     }
 
-    fn paragraph(&mut self, value: &str) -> fmt::Result {
+    pub(crate) fn paragraph(&mut self, value: &str) -> fmt::Result {
         if matches!(self.format, SchemaDocumentFormat::Html) {
             self.text.write_str("<p>")?;
         }
@@ -313,7 +335,7 @@ impl Document {
         }
     }
 
-    fn table<const N: usize>(
+    pub(crate) fn table<const N: usize>(
         &mut self,
         columns: [&str; N],
         rows: impl IntoIterator<Item = [String; N]>,
@@ -370,8 +392,17 @@ impl Document {
     }
 
     fn value(&mut self, value: &str) -> fmt::Result {
-        for character in value.chars() {
-            if character.is_control() {
+        let mut characters = value.chars().peekable();
+        while let Some(character) = characters.next() {
+            if self.multiline && matches!(character, '\r' | '\n') {
+                if character == '\r' && characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                self.text.write_str(match self.format {
+                    SchemaDocumentFormat::Html => "<br>",
+                    SchemaDocumentFormat::Markdown => " ⏎ ",
+                })?;
+            } else if character.is_control() {
                 write!(self.text, "⟦U+{:04X}⟧", u32::from(character))?;
             } else if matches!(self.format, SchemaDocumentFormat::Markdown) {
                 if character.is_ascii_punctuation() {

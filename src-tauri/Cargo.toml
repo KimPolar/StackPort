@@ -21,6 +21,11 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 uuid = { version = "1", features = ["serde"] }
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [dev-dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"

@@ -7,6 +7,7 @@ import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
+import { ModelDictionaryDialog } from "./ModelDictionaryDialog";
 import { ModelNameCheckDialog } from "./ModelNamingDialogs";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
@@ -43,6 +44,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showConversion, setShowConversion] = useState(false);
   const [showNameCheck, setShowNameCheck] = useState(false);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
+  const [showDictionary, setShowDictionary] = useState(false);
   const [selection, setSelection] = useState("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
@@ -207,6 +209,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
         <button type="button" className="secondary small" disabled={busy || !document.entities.some(entity => entity.columns.length)}
           onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDictionary(true)}>데이터 사전</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
       </div>
@@ -238,6 +241,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
       revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
+    {showDictionary && <ModelDictionaryDialog document={document} revision={base.revision} dirty={dirty} versions={versions}
+      projectId={projectId} modelId={id} onClose={() => setShowDictionary(false)} />}
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}
     {showNameCheck && <ModelNameCheckDialog document={document} projectId={projectId} onClose={() => setShowNameCheck(false)}
       onInspect={entity => { setSelection(entity); setShowNameCheck(false); }} />}

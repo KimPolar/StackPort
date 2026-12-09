@@ -218,6 +218,8 @@ mod model_naming;
 pub use model_naming::{ModelNameIssue, ModelNamingPolicy, ModelNamingRules};
 mod model_bulk_edit;
 pub use model_bulk_edit::{ModelBulkColumnEdit, ModelBulkPreview};
+mod model_dictionary;
+pub use model_dictionary::{render_model_dictionary, save_model_dictionary, ModelDictionary, ModelDictionaryFormat};
 mod model_glossary;
 pub use model_glossary::{ModelGlossaryInput, ModelGlossaryPage, ModelGlossaryTerm, ModelGlossaryVersion};
 mod model_ddl_export;
