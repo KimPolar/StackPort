@@ -692,6 +692,8 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .ssh-probe-result dd[data-status="passed"] { color: var(--success-text); }
 .ssh-probe-result dd[data-status="failed"], .ssh-probe-failure code { color: var(--danger-text); }
 .ssh-probe-failure { border-top: 1px solid var(--divider); padding-top: 8px; }
+.dialog.database-test-dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.profile-test-trigger { margin-inline-end: auto; }
 .ssh-exchange-dialog { width: min(580px, calc(100vw - 32px)); }
 .exchange-list { border: 1px solid var(--border); border-radius: 6px; margin: 12px 0; padding: 8px 12px; max-height: 240px; overflow: auto; }
 .exchange-list legend { font-size: 12px; font-weight: 700; color: var(--text-subtle); }

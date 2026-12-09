@@ -205,6 +205,41 @@ impl From<Error> for ReadError {
 type ReadResult<T> = std::result::Result<T, ReadError>;
 type Work<'a, T> = Pin<Box<dyn Future<Output = ReadResult<T>> + Send + 'a>>;
 
+fn connection_options(settings: &MysqlSettings, password: &MysqlPassword, tls: Option<mysql_async::SslOpts>) -> OptsBuilder {
+    OptsBuilder::default()
+        .ip_or_hostname(settings.host.clone())
+        .tcp_port(settings.port)
+        .user(Some(settings.username.clone()))
+        .pass(Some(password.0.as_str()))
+        .db_name(settings.database.clone())
+        .prefer_socket(false)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .ssl_opts(tls)
+        .max_allowed_packet(Some(4 * 1024 * 1024))
+        .init(vec![UTF8_SESSION, "SET SESSION TRANSACTION READ ONLY"])
+}
+
+pub(crate) async fn test_connection(settings: MysqlSettings, password: MysqlPassword) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    if password.0.len() > 4096 {
+        return Err(CheckFailure::connection("MySQL 암호가 너무 깁니다."));
+    }
+    let tls = settings.tls.then(|| tls::options(&settings)).transpose().map_err(CheckFailure::connection)?;
+    let options = connection_options(&settings, &password, tls);
+    let mut connection = timeout(CONNECT, Conn::new(options))
+        .await
+        .map_err(|_| CheckFailure::connection("MySQL 연결 시간이 초과되었습니다."))?
+        .map_err(|error| CheckFailure::connection(read_message(&ReadError::Server(error))))?;
+    let result = timeout(READ, connection.query_first::<i32, _>("SELECT 1")).await;
+    let _ = timeout(Duration::from_secs(2), connection.disconnect()).await;
+    match result {
+        Ok(Ok(Some(1))) => Ok(()),
+        Ok(_) => Err(CheckFailure::read("MySQL 기본 읽기 쿼리를 실행할 수 없습니다.")),
+        Err(_) => Err(CheckFailure::read("MySQL 읽기 요청 시간이 초과되었습니다.")),
+    }
+}
+
 impl MysqlManager {
     pub fn new(store: Store) -> Self {
         Self {
@@ -261,24 +296,13 @@ impl MysqlManager {
                 "127.0.0.1".to_owned(),
                 endpoint.port,
                 // Authenticate the configured database server when dialing the local listener.
-                tls.map(|tls| tls.with_danger_tls_hostname_override(Some(settings.host))),
+                tls.map(|tls| tls.with_danger_tls_hostname_override(Some(settings.host.clone()))),
             ),
-            None => (settings.host, settings.port, tls),
+            None => (settings.host.clone(), settings.port, tls),
         };
-        let options = OptsBuilder::default()
+        let options = connection_options(&settings, &password, tls)
             .ip_or_hostname(host)
-            .tcp_port(port)
-            .user(Some(settings.username))
-            .pass(Some(password.0.as_str()))
-            .db_name(settings.database.clone())
-            .prefer_socket(false)
-            .tcp_keepalive(Some(Duration::from_secs(30)))
-            .ssl_opts(tls)
-            .max_allowed_packet(Some(4 * 1024 * 1024))
-            .init(vec![
-                UTF8_SESSION,
-                "SET SESSION TRANSACTION READ ONLY",
-            ]);
+            .tcp_port(port);
         drop(password);
         let (connection, version, mode) = through_tunnel(tunnel.as_ref(), async {
             timeout(CONNECT, async {

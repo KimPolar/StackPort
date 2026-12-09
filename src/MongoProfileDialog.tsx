@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
 export type MongoSettings = {
@@ -27,6 +28,8 @@ export function MongoProfileDialog({ action, projectId, onClose, onSaved }: {
   const pending = useRef(false);
   const deleting = action.kind === "delete";
   const title = "MongoDB 연결 " + profileActionVerb[action.kind];
+  const input = { ...values, ca_path: values.tls ? values.ca_path || null : null,
+    auth_database: values.username ? values.auth_database || null : null };
 
   function update<K extends keyof MongoSettings>(key: K, value: MongoSettings[K]) {
     setValues(current => ({ ...current, [key]: value }));
@@ -37,8 +40,6 @@ export function MongoProfileDialog({ action, projectId, onClose, onSaved }: {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const input = { ...values, ca_path: values.tls ? values.ca_path || null : null,
-        auth_database: values.username ? values.auth_database || null : null };
       if (!("profile" in action)) onSaved(await invoke<MongoProfile>("create_mongo_profile", { projectId, input }));
       else {
         const target = { id: action.profile.id, revision: action.profile.revision };
@@ -77,6 +78,7 @@ export function MongoProfileDialog({ action, projectId, onClose, onSaved }: {
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
+        {!deleting && <DatabaseProfileTest target={{ engine: "mongo", settings: input }} disabled={busy} />}
         <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className={deleting ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button>
       </div>

@@ -72,6 +72,45 @@ impl Store {
     }
 }
 
+fn validate_token(token: &AccessToken) -> Result<()> {
+    if token.0.is_empty() || token.0.len() > 16_384 || !token.0.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Snowflake 액세스 토큰을 확인하세요.".into());
+    }
+    Ok(())
+}
+
+async fn read_context(api: &Api, expected: &ProfileSettings) -> Result<(String, String, String, String)> {
+    let rows = api.query(
+        "SELECT CURRENT_DATABASE(), CURRENT_VERSION(), CURRENT_ROLE(), CURRENT_WAREHOUSE()",
+        &[],
+        1,
+    ).await?;
+    let [Some(database), Some(version), Some(role), warehouse] = rows
+        .first()
+        .map(Vec::as_slice)
+        .ok_or("Snowflake 접속 정보를 확인할 수 없습니다.")?
+    else {
+        return Err("Snowflake 접속 정보를 확인할 수 없습니다.".into());
+    };
+    let warehouse = warehouse.as_ref().ok_or("Snowflake 웨어하우스 또는 계정의 기본 웨어하우스를 지정하세요.")?;
+    if database != &expected.database
+        || expected.role.as_ref().is_some_and(|name| name != role)
+        || expected.warehouse.as_ref().is_some_and(|name| name != warehouse)
+    {
+        return Err("Snowflake 접속 권한과 데이터베이스, 역할, 웨어하우스 설정을 확인하세요.".into());
+    }
+    Ok((database.clone(), version.clone(), role.clone(), warehouse.clone()))
+}
+
+pub(crate) async fn test_connection(settings: ProfileSettings, token: AccessToken) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    validate_token(&token).map_err(CheckFailure::connection)?;
+    let api = Api::new(settings.clone(), token).map_err(CheckFailure::connection)?;
+    read_context(&api, &settings).await.map_err(CheckFailure::connection)?;
+    Ok(())
+}
+
 impl Manager {
     pub fn new(store: Store) -> Self {
         Self {
@@ -114,42 +153,10 @@ impl Manager {
         .await
         .map_err(|_| "Snowflake 연결 설정을 읽을 수 없습니다.")??;
         let expected = &profile.settings;
-        if token.0.is_empty()
-            || token.0.len() > 16_384
-            || !token.0.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err("Snowflake 액세스 토큰을 확인하세요.".into());
-        }
+        validate_token(&token)?;
         let mut api = make_api(expected.clone(), token)?;
-        let rows = api
-            .query(
-                "SELECT CURRENT_DATABASE(), CURRENT_VERSION(), CURRENT_ROLE(), CURRENT_WAREHOUSE()",
-                &[],
-                1,
-            )
-            .await?;
-        let [Some(database), Some(version), Some(role), warehouse] = rows
-            .first()
-            .map(Vec::as_slice)
-            .ok_or("Snowflake 접속 정보를 확인할 수 없습니다.")?
-        else {
-            return Err("Snowflake 접속 정보를 확인할 수 없습니다.".into());
-        };
-        let warehouse = warehouse
-            .as_ref()
-            .ok_or("Snowflake 웨어하우스 또는 계정의 기본 웨어하우스를 지정하세요.")?;
-        if database != &expected.database
-            || expected.role.as_ref().is_some_and(|name| name != role)
-            || expected
-                .warehouse
-                .as_ref()
-                .is_some_and(|name| name != warehouse)
-        {
-            return Err(
-                "Snowflake 접속 권한과 데이터베이스, 역할, 웨어하우스 설정을 확인하세요.".into(),
-            );
-        }
-        api.set_context(role, warehouse);
+        let (database, version, role, warehouse) = read_context(&api, expected).await?;
+        api.set_context(&role, &warehouse);
 
         let credential_warning = if remember {
             self.store
@@ -176,8 +183,8 @@ impl Manager {
             );
         Ok(SessionInfo {
             id,
-            database: database.clone(),
-            version: version.clone(),
+            database,
+            version,
             context: format!("{role} / {warehouse}"),
             credential_warning,
         })

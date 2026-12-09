@@ -320,6 +320,28 @@ async fn job_client(config: Config, tls: TlsConnector, tunnel: Option<&DatabaseT
     Ok((client, JobConnection(tokio::spawn(async move { let _ = connection.await; }))))
 }
 
+pub(crate) async fn test_connection(
+    settings: PostgresProfileInput,
+    password: PostgresPassword,
+) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    if password.0.len() > 4096 || password.0.contains('\0') {
+        return Err(CheckFailure::connection("PostgreSQL 암호를 확인하세요."));
+    }
+    let tls = tls_connector(settings.ca_path.as_deref()).map_err(CheckFailure::connection)?;
+    let mut config = connection_config(&settings, &password, None, "StackPort Connection Test");
+    config.options("-c default_transaction_read_only=on -c statement_timeout=5000");
+    let (client, _connection) = job_client(config, tls, None, "PostgreSQL 연결 시간이 초과되었습니다.")
+        .await
+        .map_err(CheckFailure::connection)?;
+    timeout(Duration::from_secs(6), client.query_one("SELECT 1", &[]))
+        .await
+        .map_err(|_| CheckFailure::read("PostgreSQL 읽기 요청 시간이 초과되었습니다."))?
+        .map_err(|_| CheckFailure::read("PostgreSQL 기본 읽기 쿼리를 실행할 수 없습니다."))?;
+    Ok(())
+}
+
 impl Session {
     fn closed_reason(&self) -> Option<PostgresDisconnect> {
         if self.tunnel.as_ref().is_some_and(|route| !route.running()) {

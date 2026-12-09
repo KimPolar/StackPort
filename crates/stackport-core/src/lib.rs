@@ -18,6 +18,8 @@ pub use postgres::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview, Sqlit
 pub use postgres::{SqlitePostgresSavedTransfer, SqlitePostgresTransferScope, SqlitePostgresTransferWrite};
 mod network;
 pub use network::{NetworkDiagnostics, NetworkManager};
+mod database_diagnostics;
+pub use database_diagnostics::{test_database_connection, DatabaseDiagnostic, DatabaseTestTarget};
 mod network_tools;
 pub use network_tools::{RouteDiagnostic, RouteFamily, RouteTool};
 mod web_check;
@@ -1327,11 +1329,7 @@ fn prepare_sqlite_profile(project_id: &str, name: &str, path: &str, environment:
     if !matches!(environment, "DEV" | "STAGING" | "PROD") {
         return Err("유효한 환경을 선택하세요.".into());
     }
-    let path = std::fs::canonicalize(path.trim())
-        .map_err(|e| format!("파일을 찾을 수 없습니다: {e}"))?;
-    if !path.is_file() {
-        return Err("데이터베이스 파일을 선택하세요.".into());
-    }
+    let path = sqlite_profile_path(path)?;
     let db = open_user_db(&path)?;
     db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())).map_err(db_error)?;
     Ok(Profile {
@@ -1341,6 +1339,15 @@ fn prepare_sqlite_profile(project_id: &str, name: &str, path: &str, environment:
         path: path.to_string_lossy().into_owned(),
         environment: environment.into(),
     })
+}
+
+fn sqlite_profile_path(path: &str) -> Result<PathBuf> {
+    let path = std::fs::canonicalize(path.trim())
+        .map_err(|error| format!("파일을 찾을 수 없습니다: {error}"))?;
+    if !path.is_file() {
+        return Err("데이터베이스 파일을 선택하세요.".into());
+    }
+    Ok(path)
 }
 
 fn insert_sqlite_profile(db: &Connection, profile: &Profile) -> Result<()> {

@@ -1451,6 +1451,16 @@ async function main() {
     ]);
     secure = await proxy(port);
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
+    if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
+      cli(port, [['ACL', 'SETUSER', 'probe_denied_read', 'on', '>' + secret, '+ping']]);
+      await require('./database-profile-test.cjs').verifyDatabaseProfileTest(browser.contexts()[0].pages()[0], {
+        engine: 'redis', secret, settings: {
+          host: 'localhost', port: secure.port, username: 'fixture_reader', database: 3, tls: true, ca_path: secure.ca,
+        },
+      }, { username: 'probe_denied_read' });
+      console.log('Redis draft connection distinguished authentication and read denial without saving a profile.');
+      return;
+    }
     if (process.env.STACKPORT_REDIS_PALETTE_ONLY === '1') {
       await verify(browser, port, secure, hasJson, true);
       console.log('Redis Windows palette passed (DB scope, scan cursor navigation, literal binary key, value loaded on open, and keyboard focus).');

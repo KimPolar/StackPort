@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
 export type MysqlSettings = { name: string; host: string; port: number; username: string; database: string | null;
@@ -22,6 +23,10 @@ export function MysqlProfileDialog({ action, projectId, onSaved, onClose }: {
   const pending = useRef(false);
   const deleting = action.kind === "delete";
   const title = "MySQL 계열 연결 " + profileActionVerb[action.kind];
+  const input = { ...settings, port: Number(port), database: settings.database || null,
+    ca_path: settings.tls ? settings.ca_path || null : null,
+    client_certificate_path: settings.tls ? settings.client_certificate_path || null : null,
+    client_key_path: settings.tls ? settings.client_key_path || null : null };
 
   function update<K extends keyof MysqlSettings>(key: K, value: MysqlSettings[K]) {
     setSettings(current => ({ ...current, [key]: value }));
@@ -32,10 +37,6 @@ export function MysqlProfileDialog({ action, projectId, onSaved, onClose }: {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const input = { ...settings, port: Number(port), database: settings.database || null,
-        ca_path: settings.tls ? settings.ca_path || null : null,
-        client_certificate_path: settings.tls ? settings.client_certificate_path || null : null,
-        client_key_path: settings.tls ? settings.client_key_path || null : null };
       if (!("profile" in action)) onSaved(await invoke<MysqlProfile>("create_mysql_profile", { projectId, input }));
       else {
         const target = { id: action.profile.id, revision: action.profile.revision };
@@ -94,7 +95,9 @@ export function MysqlProfileDialog({ action, projectId, onSaved, onClose }: {
           </> : <p className="form-note">일반 TCP 연결에는 TLS 전송 보호가 적용되지 않습니다.</p>}
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
+      <div className="dialog-actions">
+        {!deleting && <DatabaseProfileTest target={{ engine: "mysql", settings: input }} disabled={busy} />}
+        <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className={deleting ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button></div>
     </form>
   </Dialog>;

@@ -13,6 +13,7 @@ mod restore;
 mod search;
 mod schedule;
 mod session;
+pub(crate) use session::test_connection;
 mod sql;
 mod sql_file;
 mod sql_range;

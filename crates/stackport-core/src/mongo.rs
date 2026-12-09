@@ -395,6 +395,29 @@ fn name_filter(search: &str) -> Result<Document> {
     Ok(doc! { "name": { "$regex": pattern, "$options": "i" } })
 }
 
+pub(crate) async fn test_connection(settings: MongoSettings, password: MongoPassword) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    if password.0.len() > 4096 || (settings.username.is_none() && !password.0.is_empty()) {
+        return Err(CheckFailure::connection("MongoDB 사용자 이름과 암호를 확인하세요."));
+    }
+    let (client, database, _) = connect_profile(settings, &password, false).await.map_err(CheckFailure::connection)?;
+    let result = timeout(READ_TIMEOUT, async {
+        if let Some(database) = database {
+            let mut cursor = client.database(&database)
+                .run_cursor_command(doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true, "cursor": { "batchSize": 1 } })
+                .await?;
+            cursor.try_next().await?;
+        } else {
+            client.list_database_names().authorized_databases(true).await?;
+        }
+        Ok::<_, Error>(())
+    }).await;
+    client.shutdown().await;
+    result.map_err(|_| CheckFailure::read("MongoDB 목록 조회 시간이 초과되었습니다."))?
+        .map_err(|error| CheckFailure::read(message(error)))
+}
+
 async fn connect_profile(
     settings: MongoSettings,
     password: &MongoPassword,

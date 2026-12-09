@@ -109,6 +109,11 @@ fn elapsed_ms(start: Instant) -> u64 {
 }
 
 impl NetworkManager {
+    pub(crate) fn reserve_probe(&self) -> Result<Permit> {
+        reserve(&self.active, MAX_PROBES)
+            .ok_or_else(|| "동시에 실행할 수 있는 연결 진단 수를 초과했습니다. 진행 중인 진단이 끝나면 다시 시도하세요.".into())
+    }
+
     pub fn probe_web(&self, address: &str, method: WebMethod, samples: u8) -> Result<WebDiagnostic> {
         let target = web_check::parse_address(address)?;
         if !(1..=5).contains(&samples) {
@@ -143,8 +148,7 @@ impl NetworkManager {
     ) -> Result<(NetworkDiagnostics, Option<TcpStream>, Permit)> {
         let host = ssh::normalize_host(host)?;
         ssh::validate_port(port)?;
-        let probe = reserve(&self.active, MAX_PROBES)
-            .ok_or("동시에 실행할 수 있는 연결 진단 수를 초과했습니다. 진행 중인 진단이 끝나면 다시 시도하세요.")?;
+        let probe = self.reserve_probe()?;
         let dns_start = Instant::now();
         let (dns_status, addresses) = if let Ok(ip) = host.parse::<IpAddr>() {
             ("literal", vec![SocketAddr::new(ip, port)])

@@ -856,6 +856,15 @@ async fn diagnose_ssh_network(
 }
 
 #[tauri::command]
+async fn test_database_connection(
+    network: State<'_, Arc<NetworkManager>>,
+    target: stackport_core::DatabaseTestTarget,
+    confirmation: String,
+) -> Result<stackport_core::DatabaseDiagnostic, String> {
+    stackport_core::test_database_connection(Arc::clone(network.inner()), target, &confirmation).await
+}
+
+#[tauri::command]
 async fn trust_ssh_host(
     ssh: State<'_, Arc<SshManager>>,
     token: String,
@@ -3730,6 +3739,7 @@ fn main() {
             inspect_ssh_host,
             diagnose_ssh_network,
             test_ssh_connection,
+            test_database_connection,
             trust_ssh_host,
             reinspect_ssh_host,
             list_ssh_trust_events,

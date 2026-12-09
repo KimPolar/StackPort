@@ -252,6 +252,27 @@ impl Session {
     }
 }
 
+pub(crate) async fn test_connection(settings: ProfileSettings, password: Password) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    if password.0.encode_utf16().count() > 128 || password.0.contains('\0') {
+        return Err(CheckFailure::connection("SQL Server 로그인 암호를 확인하세요."));
+    }
+    let auth = authentication(&settings, &password).map_err(CheckFailure::connection)?;
+    let mut client = timeout(TIMEOUT, connect(&settings, auth))
+        .await
+        .map_err(|_| CheckFailure::connection("SQL Server 연결 시간이 초과되었습니다."))?
+        .map_err(CheckFailure::connection)?;
+    timeout(TIMEOUT, async {
+        client.simple_query("SELECT 1").await?.into_row().await
+    })
+    .await
+    .map_err(|_| CheckFailure::read("SQL Server 읽기 요청 시간이 초과되었습니다."))?
+    .map_err(|error| CheckFailure::read(query_error(error)))?
+    .ok_or_else(|| CheckFailure::read("SQL Server 기본 읽기 쿼리 결과를 확인할 수 없습니다."))?;
+    Ok(())
+}
+
 fn authentication(settings: &ProfileSettings, password: &Password) -> Result<AuthMethod> {
     match settings.authentication {
         Authentication::SqlLogin => {

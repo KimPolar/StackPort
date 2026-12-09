@@ -252,6 +252,26 @@ impl Session {
     }
 }
 
+pub(crate) async fn test_connection(settings: ProfileSettings, password: Password) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    tokio::task::spawn_blocking(move || {
+        if password.0.is_empty() || password.0.len() > 256 || password.0.contains('\0') {
+            return Err(CheckFailure::connection("Oracle 로그인 암호를 확인하세요."));
+        }
+        let config = connection_config(&settings, &password).map_err(CheckFailure::connection)?;
+        let (connection, wallet) = connect(&settings, config).map_err(CheckFailure::connection)?;
+        let result = connection.query_row("SELECT 1 FROM DUAL", &[])
+            .map(|_| ())
+            .map_err(|error| CheckFailure::read(query_error(error)));
+        drop(connection);
+        drop(wallet);
+        result
+    })
+    .await
+    .map_err(|_| CheckFailure::connection("Oracle 연결 진단을 완료하지 못했습니다."))?
+}
+
 fn connection_config(settings: &ProfileSettings, password: &Password) -> Result<Config> {
     Ok(Config::default()
         .set_connect_string(&settings.descriptor())

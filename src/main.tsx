@@ -13,6 +13,7 @@ import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
 import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane";
@@ -2624,7 +2625,10 @@ function App() {
       {modal === "backup" && <button type="button" className="secondary small" disabled={saving}
         onClick={() => { setModal(null); setBackupPlanOpen(true); }}>백업 계획</button>}
       {formError && <p className="form-error" role="alert">{formError}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary" disabled={saving} onClick={() => setModal(null)}>취소</button><button type="submit" disabled={saving} className={modal.startsWith("delete") ? "danger" : "primary"}>{saving ? "처리 중…" : modal.startsWith("delete") ? "삭제" : modal === "backup" ? "백업 만들기" : modal === "duplicateProject" ? "프로젝트 복제" : modal === "duplicateProfile" ? "복제" : modal === "archiveProject" ? "프로젝트 보관" : "저장"}</button></div>
+      <div className="dialog-actions">
+        {sqliteProfileForm && <DatabaseProfileTest target={{ engine: "sqlite", path, environment }} disabled={saving} />}
+        <button type="button" className="secondary" disabled={saving} onClick={() => setModal(null)}>취소</button>
+        <button type="submit" disabled={saving} className={modal.startsWith("delete") ? "danger" : "primary"}>{saving ? "처리 중…" : modal.startsWith("delete") ? "삭제" : modal === "backup" ? "백업 만들기" : modal === "duplicateProject" ? "프로젝트 복제" : modal === "duplicateProfile" ? "복제" : modal === "archiveProject" ? "프로젝트 보관" : "저장"}</button></div>
     </form></Dialog>}
     {archivedProjectsOpen && <ArchivedProjectsDialog onClose={() => setArchivedProjectsOpen(false)} onRestored={id => {
       setArchivedProjectsOpen(false);

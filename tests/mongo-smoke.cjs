@@ -1924,6 +1924,16 @@ async function main() {
     assert.ok(listening, 'The isolated MongoDB server did not start.');
     run(python, [path.join(__dirname, 'mongo-fixture.py'), String(port), ca, ...(replica ? ['initialize_replica'] : [])]);
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
+    if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
+      await require('./database-profile-test.cjs').verifyDatabaseProfileTest(browser.contexts()[0].pages()[0], {
+        engine: 'mongo', secret, settings: {
+          uri: `mongodb://localhost:${port}/visible?authSource=admin&directConnection=true`,
+          username: 'catalog_reader', auth_database: null, tls: true, ca_path: ca,
+        },
+      });
+      console.log('MongoDB draft connection verified TLS, login and collection access without saving a profile.');
+      return;
+    }
     if (process.env.STACKPORT_MONGO_PALETTE_ONLY === '1') {
       await verify(browser.contexts()[0].pages()[0], port, ca, true);
       console.log('MongoDB Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');

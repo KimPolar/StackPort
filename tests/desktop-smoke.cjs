@@ -60,7 +60,24 @@ async function main() {
   }
   await chooseDatabase(page, 'SQLite');
   await page.getByLabel('이름', { exact: true }).fill('테스트 DB');
+  const initialDraft = page.getByRole('dialog', { name: 'SQLite 연결 추가', exact: true });
+  const sqliteTest = page.getByRole('dialog', { name: 'SQLite 연결 테스트', exact: true });
+  const missing = path.join(path.dirname(database), 'missing-probe.sqlite');
+  await initialDraft.getByLabel('SQLite 파일 경로').fill(missing);
+  await initialDraft.getByRole('button', { name: '연결 테스트', exact: true }).click();
+  await sqliteTest.getByRole('button', { name: '테스트 실행', exact: true }).click();
+  await sqliteTest.getByText('DB_CONNECTION_FAILED', { exact: true }).waitFor();
+  assert.equal(fs.existsSync(missing), false);
+  await page.keyboard.press('Escape');
+  await initialDraft.waitFor();
   await page.getByLabel('SQLite 파일 경로').fill(database);
+  await initialDraft.getByRole('button', { name: '연결 테스트', exact: true }).click();
+  await sqliteTest.getByRole('button', { name: '테스트 실행', exact: true }).click();
+  await sqliteTest.getByText('연결 테스트를 통과했습니다.', { exact: true }).waitFor();
+  const testProjectId = await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('list_projects'))
+    .find(project => project.name === 'E2E 테스트').id);
+  assert.deepEqual(await page.evaluate(projectId => window.__TAURI_INTERNALS__.invoke('list_profiles', { projectId }), testProjectId), []);
+  await sqliteTest.getByRole('button', { name: '닫기', exact: true }).last().click();
   await page.getByRole('button', { name: '저장' }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   async function quickAddress(value) {
@@ -95,6 +112,9 @@ async function main() {
   assert.equal(await postgresDraft.getByLabel('데이터베이스 이름').inputValue(), 'reporting');
   assert.equal(await postgresDraft.getByLabel('사용자 이름').inputValue(), 'fixture_reader');
   assert.equal(await postgresDraft.getByLabel('포트').inputValue(), '6432');
+  await postgresDraft.getByRole('button', { name: '연결 테스트', exact: true }).click();
+  await page.getByRole('dialog', { name: 'PostgreSQL 연결 테스트', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
   await postgresDraft.getByRole('button', { name: '취소', exact: true }).click();
 
   for (const [uri, engine, fields] of [
@@ -126,6 +146,9 @@ async function main() {
         draft.getByLabel(label, { exact: true });
       assert.equal(await field.inputValue(), expected);
     }
+    await draft.getByRole('button', { name: '연결 테스트', exact: true }).click();
+    await page.getByRole('dialog', { name: `${engine} 연결 테스트`, exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     await draft.getByRole('button', { name: '취소', exact: true }).click();
   }
 

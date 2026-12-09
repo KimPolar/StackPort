@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import type { PostgresProfile, PostgresProfileAction, PostgresSettings } from "./PostgresWorkspace";
 import { profileActionVerb, profileSubmitVerb } from "./profileActions";
 
@@ -21,6 +22,7 @@ export function PostgresProfileDialog({ action, projectId, onClose, onSaved }: {
   const [error, setError] = useState("");
   const pending = useRef(false);
   const heading = "PostgreSQL 연결 " + profileActionVerb[action.kind];
+  const input = { ...values, port: Number(port), ca_path: values.ca_path || null };
   useEffect(() => { dialog.current?.showModal(); }, []);
 
   function update<K extends keyof PostgresSettings>(key: K, value: PostgresSettings[K]) {
@@ -38,7 +40,6 @@ export function PostgresProfileDialog({ action, projectId, onClose, onSaved }: {
   function save(event: FormEvent) {
     event.preventDefault();
     void perform(async () => {
-      const input = { ...values, port: Number(port), ca_path: values.ca_path || null };
       if (!("profile" in action)) onSaved(await invoke<PostgresProfile>("create_postgres_profile", { projectId, input }));
       else {
         const { id, revision } = action.profile;
@@ -68,7 +69,9 @@ export function PostgresProfileDialog({ action, projectId, onClose, onSaved }: {
           </span></div>
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>취소</button>
+      <div className="dialog-actions">
+        {action.kind !== "delete" && <DatabaseProfileTest target={{ engine: "postgres", settings: input }} disabled={busy} />}
+        <button type="button" className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>취소</button>
         <button type="submit" className={action.kind === "delete" ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button></div>
     </form>
   </dialog>;

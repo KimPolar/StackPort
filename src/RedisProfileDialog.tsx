@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
 export type RedisSettings = {
@@ -23,6 +24,7 @@ export function RedisProfileDialog({ action, projectId, onClose, onSaved }: {
   const pending = useRef(false);
   const deleting = action.kind === "delete";
   const title = "Redis 연결 " + profileActionVerb[action.kind];
+  const input = { ...values, port: Number(port), database: Number(database), ca_path: values.tls && values.ca_path ? values.ca_path : null };
 
   function update<K extends keyof RedisSettings>(key: K, value: RedisSettings[K]) {
     setValues(current => ({ ...current, [key]: value }));
@@ -33,7 +35,6 @@ export function RedisProfileDialog({ action, projectId, onClose, onSaved }: {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const input = { ...values, port: Number(port), database: Number(database), ca_path: values.tls && values.ca_path ? values.ca_path : null };
       if (!("profile" in action)) onSaved(await invoke<RedisProfile>("create_redis_profile", { projectId, input }));
       else if (action.kind === "edit") onSaved(await invoke<RedisProfile>("update_redis_profile", { id: action.profile.id, revision: action.profile.revision, input }));
       else { await invoke("delete_redis_profile", { id: action.profile.id, revision: action.profile.revision }); onSaved(null); }
@@ -70,7 +71,9 @@ export function RedisProfileDialog({ action, projectId, onClose, onSaved }: {
           {!values.tls && <p className="form-note">일반 TCP는 암호와 데이터를 평문으로 전송합니다.</p>}
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
+      <div className="dialog-actions">
+        {!deleting && <DatabaseProfileTest target={{ engine: "redis", settings: input }} disabled={busy} />}
+        <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className={deleting ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button></div>
     </form>
   </Dialog>;

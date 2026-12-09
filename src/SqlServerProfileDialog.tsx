@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
 type SqlServerSettings = {
@@ -27,6 +28,10 @@ export function SqlServerProfileDialog({ projectId, action, onClose, onSaved }: 
   const pending = useRef(false);
   const authHint = useId();
   const title = "SQL Server 연결 " + profileActionVerb[action.kind];
+  const input = {
+    ...values, port: Number(port), ca_path: values.ca_path || null,
+    username: values.authentication === "sql_login" ? values.username : null,
+  };
 
   function change<K extends keyof SqlServerSettings>(key: K, value: SqlServerSettings[K]) {
     setValues(current => ({ ...current, [key]: value }));
@@ -37,10 +42,6 @@ export function SqlServerProfileDialog({ projectId, action, onClose, onSaved }: 
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const input = {
-        ...values, port: Number(port), ca_path: values.ca_path || null,
-        username: values.authentication === "sql_login" ? values.username : null,
-      };
       if (!("profile" in action)) onSaved(await invoke<SqlServerProfile>("create_sql_server_profile", { projectId, input }));
       else {
         const target = { id: action.profile.id, revision: action.profile.revision };
@@ -88,6 +89,7 @@ export function SqlServerProfileDialog({ projectId, action, onClose, onSaved }: 
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
+        {action.kind !== "delete" && <DatabaseProfileTest target={{ engine: "sql_server", settings: input }} disabled={busy} />}
         <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className={action.kind === "delete" ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button>
       </div>

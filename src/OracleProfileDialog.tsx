@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
 type OracleSettings = {
@@ -27,6 +28,7 @@ export function OracleProfileDialog({ projectId, action, onClose, onSaved }: {
   const pending = useRef(false);
   const transportHint = useId();
   const verb = profileActionVerb[action.kind];
+  const input = { ...values, port: Number(port), ca_path: values.transport === "tcps" ? values.ca_path || null : null };
 
   function change<K extends keyof OracleSettings>(key: K, value: OracleSettings[K]) {
     setValues(current => ({ ...current, [key]: value }));
@@ -43,7 +45,6 @@ export function OracleProfileDialog({ projectId, action, onClose, onSaved }: {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const input = { ...values, port: Number(port), ca_path: values.transport === "tcps" ? values.ca_path || null : null };
       if (!("profile" in action)) onSaved(await invoke<OracleProfile>("create_oracle_profile", { projectId, input }));
       else {
         const target = { id: action.profile.id, revision: action.profile.revision };
@@ -90,6 +91,7 @@ export function OracleProfileDialog({ projectId, action, onClose, onSaved }: {
         </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
+        {action.kind !== "delete" && <DatabaseProfileTest target={{ engine: "oracle", settings: input }} disabled={busy} />}
         <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
         <button type="submit" className={action.kind === "delete" ? "danger" : "primary"} disabled={busy}>{profileSubmitVerb[action.kind]}</button>
       </div>

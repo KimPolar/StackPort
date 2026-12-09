@@ -42,10 +42,10 @@ PARTIAL = {
     "SP-UI-019": "SQLite·PostgreSQL 탭·앱 닫기 시 탭별 초안 확인 및 개별 파일 저장, SFTP 편집기·앱 닫기 시 확인과 로컬 초안 보관",
     "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
-    "SP-UI-017": "SSH·SFTP 연결 화면에서 DNS·TCP 진단과 실패한 단계별 재시도 안내",
-    "SP-UI-020": "SSH·SFTP 테스트 결과에서 실패 단계의 기술 코드, 원인과 안전한 재시도 조건 표시",
+    "SP-UI-017": "SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
+    "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
-    "SP-CN-002": "SSH·SFTP의 DNS·TCP·키 교환과 지문 검증·인증·세션 채널 또는 SFTP 시작 폴더 접근을 단계별 검사, 주소 계열별 호스트 키 재조회",
+    "SP-CN-002": "SSH·SFTP의 DNS·TCP·키 교환·지문 검증·인증·채널 또는 폴더 접근 단계 검사와 주소 계열별 호스트 키 재조회, 지원 DBMS 9종의 저장 전 파일 또는 네트워크 검사·드라이버 연결·기본 읽기",
     "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, DB 그룹 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
@@ -398,7 +398,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-RG-001", "SP-RG-002", "SP-RG-003", "SP-RG-004", "SP-RG-018"}:
                 evidence = "crates/stackport-core/src/rdp.rs; tests/rdp-smoke.cjs; src/RdpWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-CN-002", "SP-UI-017", "SP-UI-020"}:
-                evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; crates/stackport-core/src/ssh.rs; crates/stackport-core/src/ssh_diagnostics.rs; src/SshDiagnosticResult.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs; src-tauri/"
+                evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; crates/stackport-core/src/ssh.rs; crates/stackport-core/src/ssh_diagnostics.rs; crates/stackport-core/src/database_diagnostics.rs; src/SshDiagnosticResult.tsx; src/DatabaseProfileTest.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs; tests/database-profile-test.cjs; tests/desktop-smoke.cjs; src-tauri/"
             elif requirement_id in {"SP-UI-014", "SP-SQ-009"}:
                 evidence = "crates/stackport-core/tests/query_cancel.rs; crates/stackport-core/src/query.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-SQ-001":

@@ -2858,6 +2858,16 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await require('./database-profile-test.cjs').verifyDatabaseProfileTest(browser.contexts()[0].pages()[0], {
+        engine: 'postgres', secret: password, settings: {
+          host: 'localhost', port: fixture.port, username: 'fixture_reader', database: 'postgres', ca_path: fixture.ca,
+        },
+      });
+      console.log('PostgreSQL draft connection verified TLS, login and read without saving a profile.');
+      return;
+    }
     if (process.env.STACKPORT_POSTGRES_PALETTE_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresPaletteOnly(browser, fixture);

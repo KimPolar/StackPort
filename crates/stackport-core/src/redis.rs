@@ -422,6 +422,12 @@ async fn establish(
     connector: Option<native_tls::TlsConnector>,
     password: &RedisPassword,
 ) -> Result<(&'static str, String, Wire)> {
+    let mut wire = authenticate(settings, connector, password).await?;
+    let (engine, version) = prepare_database(settings, &mut wire).await?;
+    Ok((engine, version, wire))
+}
+
+async fn authenticate(settings: &RedisSettings, connector: Option<native_tls::TlsConnector>, password: &RedisPassword) -> Result<Wire> {
     let socket = TcpStream::connect((settings.host.as_str(), settings.port))
         .await
         .map_err(|_| "Redis 호스트 또는 포트에 연결할 수 없습니다.")?;
@@ -449,13 +455,17 @@ async fn establish(
     } else if !password.0.is_empty() {
         verify_status(&mut wire, &[b"AUTH", password.0.as_bytes()], b"OK").await?;
     }
-    let cluster = info(&mut wire, b"cluster").await?;
+    Ok(wire)
+}
+
+async fn prepare_database(settings: &RedisSettings, wire: &mut Wire) -> Result<(&'static str, String)> {
+    let cluster = info(wire, b"cluster").await?;
     if info_field(&cluster, "cluster_enabled") != Some("0") {
         return Err(
             "Redis 단독 서버를 선택하세요. 클러스터에서는 노드별 탐색이 필요합니다.".into(),
         );
     }
-    let server = info(&mut wire, b"server").await?;
+    let server = info(wire, b"server").await?;
     let redis_version =
         info_field(&server, "redis_version").ok_or("Redis 서버 버전을 확인할 수 없습니다.")?;
     let mut version_numbers = redis_version.split('.');
@@ -470,9 +480,27 @@ async fn establish(
     };
     if settings.database != 0 {
         let database = settings.database.to_string();
-        verify_status(&mut wire, &[b"SELECT", database.as_bytes()], b"OK").await?;
+        verify_status(wire, &[b"SELECT", database.as_bytes()], b"OK").await?;
     }
-    Ok((engine, version.chars().take(64).collect(), wire))
+    Ok((engine, version.chars().take(64).collect()))
+}
+
+pub(crate) async fn test_connection(settings: RedisSettings, password: RedisPassword) -> crate::database_diagnostics::CheckResult {
+    use crate::database_diagnostics::CheckFailure;
+
+    if password.0.len() > 4096 {
+        return Err(CheckFailure::connection("Redis ACL 사용자 이름과 암호를 확인하세요."));
+    }
+    let tls = connector(&settings).map_err(CheckFailure::connection)?;
+    let mut wire = timeout(CONNECT_TIMEOUT, authenticate(&settings, tls, &password))
+        .await
+        .map_err(|_| CheckFailure::connection("Redis 연결 시간이 초과되었습니다."))?
+        .map_err(CheckFailure::connection)?;
+    timeout(READ_TIMEOUT, prepare_database(&settings, &mut wire))
+        .await
+        .map_err(|_| CheckFailure::read("Redis 시작 데이터베이스 확인 시간이 초과되었습니다."))?
+        .map(|_| ())
+        .map_err(CheckFailure::read)
 }
 
 fn connector(settings: &RedisSettings) -> Result<Option<native_tls::TlsConnector>> {

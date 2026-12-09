@@ -1900,6 +1900,16 @@ async function main() {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
+      await require('./database-profile-test.cjs').verifyDatabaseProfileTest(page, {
+        engine: 'mysql', secret, settings: {
+          host: 'localhost', port: server.port, username: 'catalog_reader', database: 'visible_db', tls: true,
+          ca_path: server.ca, client_certificate_path: null, client_key_path: null,
+        },
+      });
+      console.log(`${engine} draft connection verified TLS, login and read without saving a profile.`);
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_PALETTE_ONLY === '1') {
       await verify(page, server, true);
       console.log(engine + ' Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');
