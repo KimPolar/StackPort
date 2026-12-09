@@ -2934,6 +2934,35 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(verify, 'model_output');
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+  await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'report.meta_child' });
+  const inspector = modelPane.getByRole('region', { name: '엔터티 속성', exact: true });
+  const columns = await inspector.getByLabel('속성 이름', { exact: true }).evaluateAll(inputs => inputs.map(input => input.value));
+  const statusIndex = columns.indexOf('status');
+  assert.ok(statusIndex >= 0, 'The imported status column is editable.');
+  await inspector.locator('fieldset').nth(statusIndex).locator('textarea').fill("'진행'");
+  await modelPane.getByRole('button', { name: '모델 비교', exact: true }).click();
+  const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+  await comparison.getByRole('button', { name: '비교', exact: true }).click();
+  await comparison.getByRole('checkbox', { name: 'report.meta_child status 변경 SQL에 포함', exact: true }).check();
+  await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
+  await comparison.getByLabel('변경 SQL 원문', { exact: true }).waitFor();
+  await comparison.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const changes = path.join(root, 'postgres-model-alter.sql');
+  await dialog.getByLabel('새 SQL 파일 경로').fill(changes);
+  await dialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await comparison.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+  fixture.runScript(changes, 'model_output');
+  fs.writeFileSync(verify, `
+    INSERT INTO report.meta_child (id, parent_id, tenant) VALUES (2, 9, 2);
+    DO $$ BEGIN
+      IF (SELECT status FROM report.meta_child WHERE id = 1) IS DISTINCT FROM '대기'
+        OR (SELECT status FROM report.meta_child WHERE id = 2) IS DISTINCT FROM '진행' THEN
+        RAISE EXCEPTION 'Model migration did not retain existing data and change the default';
+      END IF;
+    END $$;
+  `);
+  fixture.runScript(verify, 'model_output');
   assert.deepEqual(errors, []);
 }
 
@@ -2963,7 +2992,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL model round trip passed (cross-schema and self FKs, exact identifier case, defaults, and read permissions).');
+      console.log('PostgreSQL model round trip and default migration passed (cross-schema and self FKs, exact case, and existing rows retained).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use stackport_core::{
-    preview_schema_model_ddl, read_schema_model_ddl, ModelDefinition, ModelEngine, SqlFileEncoding,
+    preview_schema_model_changes, preview_schema_model_ddl, read_schema_model_ddl, ModelDdlChange,
+    ModelDefinition, ModelEngine, SqlFileEncoding,
 };
 use std::fs;
 
@@ -211,4 +212,44 @@ fn forward_ddl_checks_target_types_identifiers_and_default_fragments() {
         .to_string()
         .contains("63바이트"));
     assert!(preview_schema_model_ddl(&model, ModelEngine::Sqlite).is_ok());
+}
+
+#[test]
+fn change_ddl_validates_selected_column_additions_and_defaults() {
+    let mut model = manual_model();
+    let entity = model.entities[0].id;
+    let column = model.entities[0].columns[0].id;
+    let add = [ModelDdlChange::AddColumn { entity, column }];
+    assert!(preview_schema_model_changes(&model, ModelEngine::Sqlite, &add).is_err());
+    model.entities[0].columns[0].primary_key = false;
+    let database = rusqlite::Connection::open_in_memory().unwrap();
+    database
+        .execute_batch("CREATE TABLE \"Order\" (id INTEGER); INSERT INTO \"Order\" VALUES (7);")
+        .unwrap();
+    database
+        .execute_batch(&preview_schema_model_changes(&model, ModelEngine::Sqlite, &add).unwrap())
+        .unwrap();
+    let row: (i64, Option<i64>) = database
+        .query_row("SELECT id, \"Key\"\"Name\" FROM \"Order\"", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(row, (7, None));
+    model.entities[0].columns[0].data_type = "serial /* implicit sequence */".into();
+    assert!(
+        preview_schema_model_changes(&model, ModelEngine::Postgres, &add)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("자동 증가")
+    );
+    model.entities[0].columns[0].data_type = "INTEGER".into();
+    model.entities[0].columns[0].default_sql = Some("5".into());
+    let change = [ModelDdlChange::ChangeDefault { entity, column }];
+    assert!(preview_schema_model_changes(&model, ModelEngine::Sqlite, &change).is_err());
+    assert!(
+        preview_schema_model_changes(&model, ModelEngine::Postgres, &change)
+            .unwrap()
+            .contains("SET DEFAULT (5)")
+    );
 }

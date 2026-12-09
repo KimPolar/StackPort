@@ -4,11 +4,12 @@ import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(["./schemaModel", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
-    /\/src\/(modelImport|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
+    /\/src\/(modelComparison|modelImport|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
 const { indexSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
 const { prepareModelImport, toImportedModel } = await import("../src/modelImport.ts");
 const { modelEntityLabel } = await import("../src/schemaModel.ts");
+const { compareSchemaModels } = await import("../src/modelComparison.ts");
 hooks.deregister();
 
 const column = (name, primary_key_position = 0, not_null = false, default_sql = null) => ({
@@ -16,6 +17,23 @@ const column = (name, primary_key_position = 0, not_null = false, default_sql = 
 });
 const foreignKey = (id, sequence, target_table, from_column, to_column = null) => ({
   id, sequence, target_table, from_column, to_column, on_update: "RESTRICT", on_delete: "CASCADE",
+});
+
+test("compares independently imported models by SQLite names and preserves stored-version renames", () => {
+  const tables = [{ name: "Entry", columns: [column("name", 1)], foreign_keys: [] }];
+  const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Entry"])), "Fixture", "sqlite");
+  const baseline = load();
+  const independent = load();
+  assert.equal(compareSchemaModels(baseline, independent, { sameModel: false }).unchanged, 1);
+  const [entry] = independent.entities;
+  entry.columns.push({ id: "new-column", name: "notes", data_type: "TEXT", required: false, primary_key: false });
+  assert.deepEqual(compareSchemaModels(baseline, independent, { sameModel: false }).differences[0].members[0].change,
+    { operation: "add_column", entity: entry.id, column: "new-column" });
+  assert.equal(compareSchemaModels(baseline, independent, { sameModel: false, sqliteRestricted: new Set(["entry"]) }).differences[0].members[0].change, undefined);
+  const renamed = structuredClone(baseline);
+  renamed.entities[0].name = "EntryArchive";
+  const [change] = compareSchemaModels(baseline, renamed, { sameModel: true }).differences;
+  assert.deepEqual(change.members, [{ category: "엔터티", name: "이름", before: "Entry", after: "EntryArchive" }]);
 });
 
 test("imports an implicit composite SQLite reference in declared key order", () => {

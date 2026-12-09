@@ -477,6 +477,18 @@ async fn preview_schema_model_ddl(
 }
 
 #[tauri::command]
+async fn sqlite_model_baseline(store: State<'_, Store>, project_id: String, profile_id: String) -> Result<stackport_core::SqliteModelBaseline, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_model_baseline(&project_id, &profile_id)).await
+}
+
+#[tauri::command]
+async fn preview_schema_model_changes(document: stackport_core::ModelDefinition, engine: stackport_core::ModelEngine,
+    changes: Vec<stackport_core::ModelDdlChange>) -> Result<String, String> {
+    worker(move || stackport_core::preview_schema_model_changes(&document, engine, &changes)).await
+}
+
+#[tauri::command]
 async fn create_schema_model(store: State<'_, Store>, project_id: String, document: stackport_core::ModelDefinition) -> Result<String, String> {
     let store = store.inner().clone();
     worker(move || store.create_schema_model(&project_id, document)).await
@@ -3838,6 +3850,8 @@ fn main() {
             list_schema_models,
             read_schema_model_ddl,
             preview_schema_model_ddl,
+            sqlite_model_baseline,
+            preview_schema_model_changes,
             create_schema_model,
             open_schema_model,
             list_schema_model_versions,

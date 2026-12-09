@@ -3,7 +3,7 @@ use crate::{
     sql_file::validate_definition,
     ModelDefinition, ModelEngine, Result,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlparser::{
     dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
@@ -27,6 +27,13 @@ struct DdlDependency {
     target: String,
     source_columns: Vec<String>,
     target_columns: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelDdlChange {
+    AddColumn { entity: Uuid, column: Uuid },
+    ChangeDefault { entity: Uuid, column: Uuid },
 }
 
 struct Table<'a> {
@@ -67,6 +74,7 @@ fn column_sql(
     table: &str,
     engine: ModelEngine,
     dialect: &dyn Dialect,
+    adding_to_existing: bool,
 ) -> Result<String> {
     if engine == ModelEngine::Postgres && column.name.len() > 63 {
         return Err(format!(
@@ -79,29 +87,35 @@ fn column_sql(
     if !declared.is_empty() || engine == ModelEngine::Postgres {
         let data_type = fragment(dialect, declared, Parser::parse_data_type)
             .ok_or_else(|| format!("{table}.{sql}에 대상 엔진의 자료형을 입력하세요."))?;
+        let data_type = data_type.to_string();
+        if adding_to_existing
+            && engine == ModelEngine::Postgres
+            && matches!(
+                data_type.trim_matches('"').to_ascii_uppercase().as_str(),
+                "SERIAL" | "SMALLSERIAL" | "BIGSERIAL" | "SERIAL2" | "SERIAL4" | "SERIAL8"
+            )
+        {
+            return Err(
+                "기존 테이블에 열을 추가할 때는 자동 증가를 설정하지 않은 자료형을 선택하세요."
+                    .into(),
+            );
+        }
         sql.push(' ');
-        sql.push_str(&data_type.to_string());
+        sql.push_str(&data_type);
     }
     if column.required {
         sql.push_str(" NOT NULL");
     }
     if let Some(default) = &column.default_sql {
-        let value = fragment(dialect, default, Parser::parse_expr).ok_or_else(|| {
-            format!(
-                "{table}.{}의 기본값 표현식을 확인하세요.",
-                quoted(&column.name)
-            )
-        })?;
-        sql.push_str(&format!(" DEFAULT ({value})"));
+        sql.push_str(&format!(
+            " DEFAULT {}",
+            default_sql(dialect, column, table, default)?
+        ));
     }
     Ok(sql)
 }
 
-fn create_table<'a>(
-    entity: &'a ModelEntity,
-    engine: ModelEngine,
-    dialect: &dyn Dialect,
-) -> Result<Table<'a>> {
+fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, String)> {
     let schema = match engine {
         ModelEngine::Postgres => {
             let schema = entity.schema.as_deref().unwrap_or("public");
@@ -123,14 +137,25 @@ fn create_table<'a>(
             }
         },
     };
-    let name = format!("{}.{}", quoted(schema), quoted(&entity.name));
+    Ok((
+        schema,
+        format!("{}.{}", quoted(schema), quoted(&entity.name)),
+    ))
+}
+
+fn create_table<'a>(
+    entity: &'a ModelEntity,
+    engine: ModelEngine,
+    dialect: &dyn Dialect,
+) -> Result<Table<'a>> {
+    let (schema, name) = qualified_table(entity, engine)?;
     if entity.columns.is_empty() {
         return Err(format!("{name}에 열을 추가하세요."));
     }
     let mut definitions = entity
         .columns
         .iter()
-        .map(|column| column_sql(column, &name, engine, dialect))
+        .map(|column| column_sql(column, &name, engine, dialect, false))
         .collect::<Result<Vec<_>>>()?;
     let columns = entity
         .columns
@@ -155,6 +180,137 @@ fn create_table<'a>(
     })
 }
 
+fn default_sql(
+    dialect: &dyn Dialect,
+    column: &ModelColumn,
+    table: &str,
+    default: &str,
+) -> Result<String> {
+    let value = fragment(dialect, default, Parser::parse_expr).ok_or_else(|| {
+        format!(
+            "{table}.{}의 기본값 표현식을 확인하세요.",
+            quoted(&column.name)
+        )
+    })?;
+    Ok(format!("({value})"))
+}
+
+fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
+    match engine {
+        ModelEngine::Sqlite => &SQLiteDialect {},
+        ModelEngine::Postgres => &PostgreSqlDialect {},
+    }
+}
+
+fn transaction_sql(
+    engine: ModelEngine,
+    statements: impl IntoIterator<Item = String>,
+) -> Result<String> {
+    let begin = match engine {
+        ModelEngine::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN;",
+        ModelEngine::Postgres => "BEGIN;",
+    };
+    let sql = std::iter::once(begin.to_owned())
+        .chain(statements)
+        .chain(std::iter::once("COMMIT;\n".into()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    validate_definition(&sql)?;
+    Ok(sql)
+}
+
+pub fn preview_schema_model_changes(
+    document: &ModelDefinition,
+    engine: ModelEngine,
+    changes: &[ModelDdlChange],
+) -> Result<String> {
+    document.encode(false)?;
+    if document.engine.is_some_and(|source| source != engine)
+        || changes.is_empty()
+        || changes.len() > 30_000
+    {
+        return Err("대상 엔진과 변경 항목을 확인하세요.".into());
+    }
+    let dialect = engine_dialect(engine);
+    let entities: HashMap<_, _> = document
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity))
+        .collect();
+    let relationship_fields: HashSet<_> = document
+        .relationships
+        .iter()
+        .flat_map(|relation| {
+            relation.fields.iter().flat_map(move |pair| {
+                [
+                    (relation.source, pair.source),
+                    (relation.target, pair.target),
+                ]
+            })
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut statements = Vec::with_capacity(changes.len());
+    let mut tables = HashMap::new();
+    for change in changes {
+        let (entity_id, column_id, add) = match *change {
+            ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
+            ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
+        };
+        if !seen.insert((entity_id, column_id)) {
+            return Err("같은 열을 한 번만 선택하세요.".into());
+        }
+        let entity = entities
+            .get(&entity_id)
+            .ok_or("변경할 테이블을 찾을 수 없습니다.")?;
+        let (name, columns) = match tables.entry(entity_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert((
+                qualified_table(entity, engine)?.1,
+                entity
+                    .columns
+                    .iter()
+                    .map(|column| (column.id, column))
+                    .collect::<HashMap<_, _>>(),
+            )),
+        };
+        let column = columns
+            .get(&column_id)
+            .ok_or("변경할 열을 찾을 수 없습니다.")?;
+        if add {
+            if column.required
+                || column.primary_key
+                || column.default_sql.is_some()
+                || relationship_fields.contains(&(entity_id, column_id))
+            {
+                return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
+            }
+            let definition = column_sql(column, name, engine, dialect, true)?;
+            statements.push(format!("ALTER TABLE {name} ADD COLUMN {definition};"));
+        } else {
+            if engine != ModelEngine::Postgres {
+                return Err("기본값 변경 SQL은 PostgreSQL에서 사용할 수 있습니다.".into());
+            }
+            if column.name.len() > 63 {
+                return Err(format!(
+                    "{name}.{}의 이름은 PostgreSQL에서 63바이트까지 사용할 수 있습니다.",
+                    quoted(&column.name)
+                ));
+            }
+            let update = if let Some(value) = &column.default_sql {
+                format!("SET DEFAULT {}", default_sql(dialect, column, name, value)?)
+            } else {
+                "DROP DEFAULT".into()
+            };
+            statements.push(format!(
+                "ALTER TABLE {name} ALTER COLUMN {} {update};",
+                quoted(&column.name)
+            ));
+        }
+    }
+    transaction_sql(engine, statements)
+}
+
 pub fn preview_schema_model_ddl(
     document: &ModelDefinition,
     engine: ModelEngine,
@@ -167,10 +323,7 @@ pub fn preview_schema_model_ddl(
         return Err("모델에 엔터티를 추가하세요.".into());
     }
 
-    let dialect: &dyn Dialect = match engine {
-        ModelEngine::Sqlite => &SQLiteDialect {},
-        ModelEngine::Postgres => &PostgreSqlDialect {},
-    };
+    let dialect = engine_dialect(engine);
     let mut tables = document
         .entities
         .iter()
@@ -293,10 +446,7 @@ pub fn preview_schema_model_ddl(
     if engine == ModelEngine::Sqlite && tables.iter().any(|table| table.schema == "temp") {
         warnings.push("temp 스키마에 생성되는 테이블은 SQLite 연결을 닫으면 사라집니다.".into());
     }
-    let mut statements = vec![match engine {
-        ModelEngine::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN;".into(),
-        ModelEngine::Postgres => "BEGIN;".into(),
-    }];
+    let mut statements = Vec::new();
     statements.extend(
         schemas
             .iter()
@@ -310,9 +460,7 @@ pub fn preview_schema_model_ddl(
         )
     }));
     statements.extend(alter);
-    statements.push("COMMIT;\n".into());
-    let sql = statements.join("\n\n");
-    validate_definition(&sql)?;
+    let sql = transaction_sql(engine, statements)?;
     Ok(ModelDdlPreview {
         sql,
         schemas: schemas.len(),

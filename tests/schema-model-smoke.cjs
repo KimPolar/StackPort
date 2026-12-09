@@ -104,6 +104,41 @@ async function verifySqliteImport(command, projectId, oldId) {
       assert.equal(generated.prepare('SELECT code FROM Child').get().code, null);
     } finally { generated.close(); }
     await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Child' });
+    await inspector(page).getByRole('button', { name: '속성 추가', exact: true }).click();
+    await inspector(page).getByLabel('속성 이름', { exact: true }).last().fill('메모');
+    await inspector(page).getByLabel('자료형', { exact: true }).last().fill('TEXT');
+    await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
+    const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+    const compare = comparison.getByRole('button', { name: '비교', exact: true });
+    const addedColumn = comparison.getByRole('checkbox', { name: 'Child 메모 변경 SQL에 포함', exact: true });
+    await compare.click();
+    await addedColumn.waitFor();
+    await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
+    await compare.click();
+    await addedColumn.check();
+    await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
+    const changes = comparison.getByLabel('변경 SQL 원문', { exact: true });
+    await changes.waitFor();
+    if (process.env.STACKPORT_TEST_MODEL_COMPARE_SCREENSHOT) {
+      await comparison.screenshot({ path: process.env.STACKPORT_TEST_MODEL_COMPARE_SCREENSHOT });
+    }
+    await comparison.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+    const patchFile = path.join(root, 'model-alter.sqlite.sql');
+    await file.getByLabel('새 SQL 파일 경로', { exact: true }).fill(patchFile);
+    await file.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await comparison.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+    const targetPath = path.join(root, 'alter-target.sqlite');
+    fs.copyFileSync(database, targetPath);
+    const altered = new DatabaseSync(targetPath);
+    try {
+      altered.exec(fs.readFileSync(patchFile, 'utf8'));
+      assert.deepEqual(altered.prepare('PRAGMA table_info(Child)').all().map(column => column.name), ['code', 'version', '메모']);
+      assert.equal(altered.prepare('SELECT code FROM Parent').get().code, 'fixture');
+      assert.equal(altered.prepare('PRAGMA foreign_key_list(Child)').all().length, 2);
+    } finally { altered.close(); }
+    assert.deepEqual(fs.readFileSync(database), original);
+    await comparison.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
     await entityName(page).fill('Parent renamed');
     await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
@@ -220,7 +255,7 @@ async function main() {
     await verifySqliteImport(command, projectId, id);
     await verifyDdlImport(projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (editing, versions, draft recovery, SQLite schema import and offline PostgreSQL DDL import).');
+    console.log('Windows schema models passed (editing, draft recovery, SQLite DDL round trip and change export, and offline PostgreSQL DDL import).');
   } finally {
     await browser.close();
   }

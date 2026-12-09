@@ -100,7 +100,7 @@ pub use table_query_presets::shortcuts::QueryPresetShortcut;
 pub use workspace_favorites::{OpenedSqlScript, SqlScriptFavoriteDetails};
 pub use workspace_favorites::groups::{WorkspaceGroup, WorkspaceGroupWrite};
 mod schema_diagram;
-pub use schema_diagram::{DiagramColumn, DiagramTable};
+pub use schema_diagram::{DiagramColumn, DiagramTable, SqliteModelBaseline};
 mod schema_compare;
 pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDifferenceStatus, SchemaMemberDifference, SchemaObjectDifference};
 mod schema_sync;
@@ -212,7 +212,9 @@ pub use schema_model::{ModelDefinition, ModelEngine, ModelListEntry, ModelVersio
 mod model_ddl;
 pub use model_ddl::{read_schema_model_ddl, DdlModelSnapshot};
 mod model_ddl_export;
-pub use model_ddl_export::{preview_schema_model_ddl, ModelDdlPreview};
+pub use model_ddl_export::{
+    preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
+};
 
 const SCHEMA_VERSION: i64 = 68;
 pub const PAGE_SIZE: usize = 100;

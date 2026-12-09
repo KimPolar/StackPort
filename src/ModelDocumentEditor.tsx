@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
 import { modelEngines } from "./schemaModel";
@@ -31,6 +32,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
   const [closeRequest, setCloseRequest] = useState<{ after: () => void } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showDdl, setShowDdl] = useState(false);
+  const [showComparison, setShowComparison] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
   const revision = useRef(initial.revision);
@@ -161,6 +163,8 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
         </select>
       </div>
       <div className="model-actions">
+        <button type="button" className="secondary small" disabled={busy || !versions.length}
+          onClick={() => setShowComparison(true)}>모델 비교</button>
         <button type="button" className="secondary small" disabled={busy || dirty || base.revision === selectedVersion} onClick={() => void run(async () => {
           const previous = await invoke<ModelDocument>("read_schema_model_version", { projectId, id, revision: selectedVersion });
           setDocument(previous);
@@ -169,6 +173,8 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
         <button type="button" className="secondary small" disabled={busy || dirty} onClick={() => { setError(""); setConfirmDelete(true); }}>모델 삭제</button>
       </div>
     </section>
+    {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id}
+      revision={selectedVersion} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">

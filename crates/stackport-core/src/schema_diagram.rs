@@ -1,4 +1,5 @@
 use super::{db_error, open_schema_db, ForeignKeyInfo, Result, Store};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::path::Path;
 
@@ -21,11 +22,48 @@ pub struct DiagramTable {
     pub foreign_keys: Vec<ForeignKeyInfo>,
 }
 
+#[derive(Serialize)]
+pub struct SqliteModelBaseline {
+    tables: Vec<DiagramTable>,
+    restricted_tables: Vec<String>,
+}
+
 impl Store {
     pub fn schema_diagram(&self, profile_id: &str) -> Result<Vec<DiagramTable>> {
         let profile = self.profile(profile_id)?;
         let db = open_schema_db(Path::new(&profile.path))?;
-        let names = Self::schema_object_names(&db, false, None, TABLE_LIMIT + 1)?;
+        Self::schema_diagram_on(&db)
+    }
+
+    pub fn sqlite_model_baseline(
+        &self,
+        project_id: &str,
+        profile_id: &str,
+    ) -> Result<SqliteModelBaseline> {
+        let profile = self.profile(profile_id)?;
+        if profile.project_id != project_id
+            || crate::workspace_resume::active_project_name(&self.connect()?, project_id)?.is_none()
+        {
+            return Err("같은 프로젝트의 SQLite 연결을 선택하세요.".into());
+        }
+        let db = open_schema_db(Path::new(&profile.path))?;
+        let tables = Self::schema_diagram_on(&db)?;
+        let mut restricted = db.prepare(
+            "SELECT name FROM pragma_table_list WHERE schema = 'main' AND (type = 'virtual' OR strict <> 0) LIMIT ?1",
+        ).map_err(db_error)?;
+        let restricted_tables = restricted
+            .query_map([TABLE_LIMIT], |row| row.get(0))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        Ok(SqliteModelBaseline {
+            tables,
+            restricted_tables,
+        })
+    }
+
+    fn schema_diagram_on(db: &Connection) -> Result<Vec<DiagramTable>> {
+        let names = Self::schema_object_names(db, false, None, TABLE_LIMIT + 1)?;
         if names.len() > TABLE_LIMIT {
             return Err(format!(
                 "관계도는 테이블을 최대 {TABLE_LIMIT}개까지 열 수 있습니다."
@@ -64,7 +102,7 @@ impl Store {
             remaining = remaining.checked_sub(columns.len()).ok_or_else(|| {
                 "관계도로 표시할 수 있는 열과 외래 키의 합계를 초과했습니다.".to_owned()
             })?;
-            let foreign_keys = Self::object_foreign_keys(&db, &name, (remaining + 1) as i64)?;
+            let foreign_keys = Self::object_foreign_keys(db, &name, (remaining + 1) as i64)?;
             remaining = remaining.checked_sub(foreign_keys.len()).ok_or_else(|| {
                 "관계도로 표시할 수 있는 열과 외래 키의 합계를 초과했습니다.".to_owned()
             })?;
