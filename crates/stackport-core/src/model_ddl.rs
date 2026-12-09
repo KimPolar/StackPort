@@ -48,9 +48,11 @@ struct TableSpec {
     name: DdlName,
     columns: Vec<DiagramColumn>,
     foreign_keys: Vec<ForeignKeySpec>,
+    primary_key_name: Option<String>,
 }
 
 struct ForeignKeySpec {
+    name: Option<String>,
     columns: Vec<String>,
     targets: Vec<NameKey>,
     referred_columns: Vec<String>,
@@ -229,6 +231,7 @@ fn foreign_key(
         engine,
     );
     Ok(ForeignKeySpec {
+        name: key.name.as_ref().map(|name| name_part(name, engine)),
         columns,
         targets,
         referred_columns: key
@@ -260,6 +263,7 @@ fn add_constraint(
                     || !key.include.is_empty(),
             );
             assign_primary(table, primary_columns(&key, engine)?, engine)?;
+            table.primary_key_name = key.name.as_ref().map(|name| name_part(name, engine));
             Ok(omitted)
         }
         TableConstraint::ForeignKey(key) => {
@@ -316,9 +320,15 @@ fn add_column(
                 omitted +=
                     usize::from(key.characteristics.is_some() || !key.index_options.is_empty());
                 assign_primary(table, vec![name.clone()], engine)?;
+                table.primary_key_name = option
+                    .name
+                    .as_ref()
+                    .or(key.name.as_ref())
+                    .map(|name| name_part(name, engine));
             }
-            ColumnOption::ForeignKey(key) => {
+            ColumnOption::ForeignKey(mut key) => {
                 omitted += usize::from(key.match_kind.is_some() || key.characteristics.is_some());
+                key.name = option.name.or(key.name);
                 table.foreign_keys.push(foreign_key(
                     key,
                     vec![name.clone()],
@@ -382,7 +392,7 @@ impl Catalog {
                 if self.tables.len() >= TABLE_LIMIT {
                     return Err("DDL 파일에서 최대 512개 테이블을 가져올 수 있습니다.".into());
                 }
-                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new() };
+                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None };
                 self.omitted += usize::from(table.strict || table.without_rowid || table.partition_by.is_some() || table.temporary || table.unlogged);
                 for column in table.columns {
                     self.omitted += add_column(&mut spec, column, false, &self.search_path, self.engine)?;
@@ -500,6 +510,7 @@ impl Catalog {
                             to_column,
                             on_delete: key.on_delete.clone(),
                             on_update: key.on_update.clone(),
+                            name: key.name.clone(),
                         });
                     }
                 }
@@ -520,6 +531,7 @@ impl Catalog {
                         name: index.to_string(),
                         columns: table.columns,
                         foreign_keys,
+                        primary_key_name: table.primary_key_name,
                     },
                 })
             })

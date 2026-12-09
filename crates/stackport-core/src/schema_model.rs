@@ -66,6 +66,8 @@ pub struct ModelEntity {
     pub columns: Vec<ModelColumn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -98,6 +100,8 @@ pub struct ModelRelation {
     pub on_delete: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_update: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -183,6 +187,7 @@ impl ModelDefinition {
         valid_name(&self.name)?;
         let mut entities = HashMap::new();
         let mut names = HashSet::new();
+        let mut key_names = HashMap::<Uuid, HashSet<String>>::new();
         for entity in &self.entities {
             identifier(&entity.name)?;
             if let Some(schema) = &entity.schema {
@@ -204,6 +209,19 @@ impl ModelDefinition {
             let mut columns = HashSet::new();
             let mut column_names = HashSet::new();
             let mut primary_positions = HashSet::new();
+            if let Some(name) = &entity.primary_key_name {
+                identifier(name)?;
+                if !entity.columns.iter().any(|column| column.primary_key) {
+                    return Err(format!(
+                        "{}의 기본 키에 속하는 열을 선택하세요.",
+                        entity.name
+                    ));
+                }
+                key_names
+                    .entry(entity.id)
+                    .or_default()
+                    .insert(self.identifier_key(name));
+            }
             for column in &entity.columns {
                 identifier(&column.name)?;
                 if !columns.insert(column.id)
@@ -236,6 +254,16 @@ impl ModelDefinition {
         for relationship in &self.relationships {
             if !relations.insert(relationship.id) {
                 return Err("관계 식별자가 중복되었습니다.".into());
+            }
+            if let Some(name) = &relationship.name {
+                identifier(name)?;
+                if !key_names
+                    .entry(relationship.source)
+                    .or_default()
+                    .insert(self.identifier_key(name))
+                {
+                    return Err(format!("테이블에 같은 키 이름이 있습니다. {name}"));
+                }
             }
             for action in [&relationship.on_delete, &relationship.on_update]
                 .into_iter()

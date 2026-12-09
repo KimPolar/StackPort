@@ -7,6 +7,7 @@ export type DiagramTable = {
   source?: { schema?: string; name: string };
   columns: { name: string; declared_type: string; primary_key_position: number; not_null?: boolean; default_sql?: string | null }[];
   foreign_keys: ForeignKeyInfo[];
+  primary_key_name?: string;
 };
 
 export type DiagramRelationship = {
@@ -17,6 +18,7 @@ export type DiagramRelationship = {
   fields: { source: string; target: string | null }[];
   onDelete: string;
   onUpdate: string;
+  name?: string;
 };
 
 export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifierKey = sqliteNameKey) {
@@ -51,6 +53,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
         id, source: table.name, target: target?.name ?? first.target_table,
         issue: !target ? "missing_table" : unresolved ? "missing_columns" : null,
         fields, onDelete: first.on_delete, onUpdate: first.on_update,
+        ...(first.name && { name: first.name }),
       };
       relationships.get(table.name)?.push(relationship);
       if (target && target.name !== table.name) relationships.get(target.name)?.push(relationship);

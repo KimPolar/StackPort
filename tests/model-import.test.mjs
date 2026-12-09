@@ -112,6 +112,29 @@ test("ignores PostgreSQL's implicit text cast when comparing a live default", ()
   assert.equal(compareSchemaModels(baseline, draft, options).differences[0].members[0].change.operation, "change_default");
 });
 
+test("imports and merges named keys while preserving names across SQLite catalog comparisons", () => {
+  const tables = [
+    { name: "Parent", columns: [column("id", 1)], primary_key_name: "pk_parent", foreign_keys: [] },
+    { name: "Child", columns: [column("parent_id")], foreign_keys: [{ ...foreignKey(1, 0, "Parent", "parent_id", "id"), name: "fk_child" }] },
+  ];
+  const imported = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Parent", "Child"])), "Named keys", "sqlite");
+  assert.equal(imported.entities[0].primary_key_name, "pk_parent");
+  assert.equal(imported.relationships[0].name, "fk_child");
+  const current = structuredClone(imported);
+  current.entities[0].primary_key_name = "old_parent_key";
+  current.relationships[0].name = "old_child_key";
+  const comparison = compareSchemaModels(imported, current, { sameModel: true });
+  assert.deepEqual(comparison.differences.map(item => item.members.map(member => [member.before, member.after])), [
+    [["pk_parent · id", "old_parent_key · id"]],
+    [["fk_child · N:1 · 비식별 · 선택 · 삭제 CASCADE · 갱신 RESTRICT", "old_child_key · N:1 · 비식별 · 선택 · 삭제 CASCADE · 갱신 RESTRICT"]],
+  ]);
+  const changes = comparison.differences.flatMap(item => item.members.map(member => member.merge));
+  const { document } = mergeSchemaModel(current, imported, comparison.matches, changes);
+  assert.equal(document.entities[0].primary_key_name, "pk_parent");
+  assert.equal(document.relationships[0].name, "fk_child");
+  assert.equal(compareSchemaModels(imported, current, { sameModel: false, live: { blockedAdds: new Set() } }).differences.length, 0);
+});
+
 test("compares database and model edits against the same stored schema", () => {
   const tables = [
     { name: "entry", columns: [column("status", 0, false, "'ready'"), column("title"), column("code", 1), column("parent_id")],

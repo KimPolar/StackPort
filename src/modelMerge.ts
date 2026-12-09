@@ -98,6 +98,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       const donor = sourceEntity(change.baseline);
       const positions = new Map([...primaryPositions(donor.columns)].map(([id, position]) => [translatedColumn(donor, id), position]));
       entity.columns = entity.columns.map(column => ({ ...column, primary_key: positions.has(column.id), primary_key_position: positions.get(column.id) }));
+      entity.primary_key_name = positions.size ? (change.keepKeyName ? entity.primary_key_name : donor.primary_key_name) : undefined;
     }
     if (change.kind !== "relation") continue;
     if (!change.baseline) {
@@ -118,6 +119,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
     const previous = relations.get(id);
     const options = change.physicalOnly && previous ? {
       optional: previous.optional, identifying: previous.identifying, cardinality: previous.cardinality,
+      ...(change.keepKeyName && { name: previous.name }),
     } : {};
     relations.set(id, { ...donor, ...options, id, source, target, fields });
     if (usesPrimaryKey(donor, donorKeys)) keyedRelations.add(id);

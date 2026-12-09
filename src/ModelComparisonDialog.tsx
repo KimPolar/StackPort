@@ -198,7 +198,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     }
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined,
-        common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0 } });
+        common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
     return { ...compared, baseline: model, ...warnings, checkpoint, postgresSession: connectionId,
       postgresScope: baseline.schema ?? "조회 가능한 전체 스키마", postgresToken: baseline.review_token,
       postgresApplyEntities: new Set(compared.matches.filter(match => owned.has(match.baseline)).map(match => match.current)) };

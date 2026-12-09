@@ -33,6 +33,8 @@ pub(super) struct Table {
     pub(super) can_add_columns: bool,
     pub(super) can_apply_model: bool,
     pub(super) columns: Vec<Column>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primary_key_name: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -57,6 +59,7 @@ struct KeyPair {
     to_column: String,
     on_delete: String,
     on_update: String,
+    name: String,
 }
 
 async fn accessible_schema(tx: &Transaction<'_>, schema: i64) -> Result<(u32, String)> {
@@ -152,6 +155,7 @@ pub(super) async fn read_diagram(
             to_column: field(row, 5)?,
             on_delete: action(field(row, 6)?),
             on_update: action(field(row, 7)?),
+            name: field(row, 8)?,
         };
         ids.extend([key.source, key.target]);
         foreign_keys.push(key);
@@ -196,7 +200,8 @@ pub(super) async fn read_diagram(
                 pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text,
                 c.relkind = 'r' AND NOT c.relispartition AND c.reloftype = 0 AND NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid
-                ), pg_catalog.pg_has_role(c.relowner, 'USAGE')
+                ), pg_catalog.pg_has_role(c.relowner, 'USAGE'),
+                (SELECT pk.conname::text FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p')
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE c.oid = ANY($1::oid[]) AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
            AND pg_catalog.has_table_privilege(c.oid, 'SELECT') ORDER BY n.oid <> $2, n.nspname, c.relname, c.oid",
@@ -218,6 +223,7 @@ pub(super) async fn read_diagram(
                 can_add_columns: field(row, 6)?,
                 can_apply_model: field(row, 7)?,
                 columns: columns.remove(&id).unwrap_or_default(),
+                primary_key_name: field(row, 8)?,
             })
         })
         .collect::<Result<_>>()?;
@@ -241,7 +247,7 @@ fn action(code: i8) -> String {
 
 const FOREIGN_KEYS: &str = "
     SELECT k.oid, src.oid, dst.oid, (cols.position - 1)::integer,
-           a.attname::text, b.attname::text, k.confdeltype, k.confupdtype
+           a.attname::text, b.attname::text, k.confdeltype, k.confupdtype, k.conname::text
     FROM pg_catalog.pg_constraint k
     JOIN pg_catalog.pg_class src ON src.oid = k.conrelid
     JOIN pg_catalog.pg_class dst ON dst.oid = k.confrelid

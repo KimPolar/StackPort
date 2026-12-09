@@ -2901,6 +2901,9 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.equal(selfRelation.fields[0].source, caseTable.columns.find(column => column.name === 'key').id);
   assert.equal(selfRelation.fields[0].target, caseTable.columns.find(column => column.name === 'Key').id);
   const archive = document.entities.find(entity => entity.schema === 'archive');
+  const namedTable = document.entities.find(entity => entity.schema === 'report' && entity.name === 'meta_child');
+  assert.equal(namedTable.primary_key_name, 'meta_child_pkey');
+  assert.ok(document.relationships.some(relation => relation.source === namedTable.id && relation.name === 'meta_fk'));
   const crossSchema = document.relationships.find(relation => relation.source === archive.id);
   assert.equal(crossSchema.on_update, 'CASCADE');
   assert.equal(crossSchema.fields.length, 2);

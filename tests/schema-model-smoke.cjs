@@ -362,6 +362,65 @@ async function verifyModelConversion(command, projectId) {
   });
 }
 
+async function verifyModelNaming(command, projectId) {
+  const orders = { id: randomUUID(), name: 'Order', columns: [
+    { id: randomUUID(), name: 'SELECT', data_type: 'INTEGER', required: true, primary_key: true },
+  ] };
+  const parent = { id: randomUUID(), name: 'tbl_parent', primary_key_name: 'key_parent', columns: [
+    { id: randomUUID(), name: 'parent_id', data_type: 'INTEGER', required: true, primary_key: true },
+  ] };
+  const id = await command('create_schema_model', { projectId, document: {
+    format: 2, kind: 'logical', name: '명명 검사 모델', entities: [orders, parent], relationships: [
+      { id: randomUUID(), source: orders.id, target: parent.id, cardinality: 'many_to_one', identifying: false, optional: false,
+        fields: [{ source: orders.columns[0].id, target: parent.columns[0].id }] },
+    ],
+  } });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    const settings = page.getByRole('button', { name: '명명 규칙', exact: true });
+    const rules = page.getByRole('dialog', { name: '모델 명명 규칙', exact: true });
+    await settings.click();
+    const table = rules.getByRole('group', { name: '테이블', exact: true });
+    await table.getByLabel('접두어', { exact: true }).fill('tbl_');
+    await table.getByLabel('최대 글자 수', { exact: true }).fill('32');
+    await table.getByLabel('대소문자', { exact: true }).selectOption('lower');
+    await rules.getByRole('group', { name: '열', exact: true }).getByLabel('접미어', { exact: true }).fill('_id');
+    await rules.getByRole('group', { name: '키', exact: true }).getByLabel('접두어', { exact: true }).fill('key_');
+    await rules.getByRole('button', { name: '규칙 저장', exact: true }).click();
+    await rules.waitFor({ state: 'hidden' });
+    await settings.click();
+    assert.equal(await table.getByLabel('접두어', { exact: true }).inputValue(), 'tbl_');
+    await rules.getByRole('button', { name: '닫기', exact: true }).click();
+
+    await library(page).getByRole('button', { name: /^명명 검사 모델 / }).click();
+    const check = editor(page).getByRole('button', { name: '이름 검사', exact: true });
+    await check.click();
+    const report = page.getByRole('dialog', { name: '모델 이름 검사', exact: true });
+    await report.getByRole('status').getByText('수정할 이름 4개', { exact: true }).waitFor();
+    const findings = report.getByRole('table', { name: '이름 검사 결과', exact: true });
+    assert.equal(await findings.getByText('PostgreSQL 예약어입니다.', { exact: true }).count(), 2);
+    if (process.env.STACKPORT_TEST_MODEL_NAMING_SCREENSHOT) {
+      await report.screenshot({ path: process.env.STACKPORT_TEST_MODEL_NAMING_SCREENSHOT });
+    }
+    await findings.getByRole('button', { name: 'Order', exact: true }).first().click();
+    await entityName(page).fill('tbl_order');
+    await inspector(page).getByLabel('속성 이름', { exact: true }).fill('order_id');
+    await inspector(page).getByLabel('기본 키 이름', { exact: true }).fill('key_order');
+    await editor(page).getByLabel('외래 키 이름', { exact: true }).fill('key_order_parent');
+    await check.click();
+    await report.getByRole('status').getByText('명명 규칙에 맞습니다.', { exact: true }).waitFor();
+    await report.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await editor(page).getByRole('status').getByText(/버전 2/).waitFor();
+    const document = (await invoke('open_schema_model', { projectId, id })).document;
+    assert.equal(document.entities[0].primary_key_name, 'key_order');
+    assert.equal(document.relationships[0].name, 'key_order_parent');
+    const ddl = await invoke('preview_schema_model_ddl', { document, engine: 'sqlite' });
+    assert.match(ddl.sql, /CONSTRAINT "key_order" PRIMARY KEY/);
+    assert.match(ddl.sql, /CONSTRAINT "key_order_parent" FOREIGN KEY/);
+  });
+}
+
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const primary = browser.contexts()[0].pages()[0];
@@ -432,8 +491,9 @@ async function main() {
     await verifyDdlImport(projectId);
     await verifyModelMerge(command, projectId);
     await verifyModelConversion(command, projectId);
+    await verifyModelNaming(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (draft merge, conflict review, conversion, DDL export, backup and SQLite application).');
+    console.log('Windows schema models passed (naming rules, named keys, draft merge, conflict review, conversion, DDL export, backup and SQLite application).');
   } finally {
     await browser.close();
   }

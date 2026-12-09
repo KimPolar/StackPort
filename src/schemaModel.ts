@@ -12,7 +12,7 @@ export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
   primary_key_position?: number; default_sql?: string;
 };
-export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string };
+export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string };
 export type ModelRelation = {
   id: string;
   source: string;
@@ -23,6 +23,7 @@ export type ModelRelation = {
   fields: { source: string; target: string }[];
   on_delete?: ModelReferenceAction;
   on_update?: ModelReferenceAction;
+  name?: string;
 };
 export type ModelDocument = {
   format: 1 | 2;

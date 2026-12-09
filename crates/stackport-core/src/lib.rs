@@ -214,12 +214,14 @@ mod model_ddl;
 pub use model_ddl::{read_schema_model_ddl, DdlModelSnapshot};
 mod model_conversion;
 pub use model_conversion::{preview_schema_model_conversion, ModelConversion, ModelConversionOverride};
+mod model_naming;
+pub use model_naming::{ModelNameIssue, ModelNamingPolicy, ModelNamingRules};
 mod model_ddl_export;
 pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 68;
+const SCHEMA_VERSION: i64 = 69;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -310,6 +312,8 @@ pub struct ForeignKeyInfo {
     pub to_column: Option<String>,
     pub on_update: String,
     pub on_delete: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -531,6 +535,7 @@ impl Store {
                 database_folders::migrate(&tx)?;
                 workspace_favorites::migrate(&tx)?;
                 tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(model_naming::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {
@@ -608,6 +613,7 @@ impl Store {
                     workspace_favorites::migrate(&tx)?;
                 }
                 tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(model_naming::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {
@@ -992,6 +998,7 @@ impl Store {
                     to_column: row.get(4)?,
                     on_update: row.get(5)?,
                     on_delete: row.get(6)?,
+                    name: None,
                 })
             })
             .map_err(db_error)?

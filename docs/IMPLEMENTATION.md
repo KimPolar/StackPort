@@ -907,6 +907,10 @@ SQLite·PostgreSQL 연결과 비교할 때 DB와 모델의 구조가 같았던 *
 
 **모델 변환**에서 편집 중인 논리 모델을 SQLite 또는 PostgreSQL 물리 모델로 만들거나 SQLite와 PostgreSQL 모델을 서로 변환할 수 있습니다. 미리보기의 열별 매핑에서 자동으로 정한 자료형을 확인하고, 배열이나 사용자 정의 자료형처럼 직접 대응하기 어려운 열은 대상 자료형을 지정합니다. 스키마를 SQLite 테이블 이름으로 펼칠 때 생기는 이름 충돌은 수정이 필요하다고 표시합니다. 길이·정밀도 옵션, 기본값, 시퀀스와 외래 키에서 달라지거나 제외되는 항목을 확인한 뒤 변환본을 새 모델로 저장합니다. 원본의 저장 이력과 편집 중인 초안이 보존되며, 변환본의 생성 SQL은 **DDL 미리보기**에서 확인합니다. [SQLite 자료형과 어피니티](https://www.sqlite.org/datatype3.html) · [PostgreSQL 자료형](https://www.postgresql.org/docs/current/datatype.html)
 
+모델 작업 공간의 **명명 규칙**에서 프로젝트별로 테이블·열·키의 접두어, 접미어, 최대 글자 수와 대소문자를 설정합니다. 편집기의 **이름 검사**는 현재 초안을 읽고 항목별 위반 사유와 엔터티 위치를 보여줍니다. 논리 모델은 검사할 엔진을 선택합니다. PostgreSQL은 63바이트 한도와 PostgreSQL 18의 식별자 예약어를, SQLite는 앱에 내장된 엔진의 키워드와 테이블의 `sqlite_` 접두어를 확인합니다. 작업 공간 v69 마이그레이션에서 프로젝트 규칙 저장소를 추가하며, 프로젝트를 복제할 때 같은 규칙에서 시작합니다. [PostgreSQL 식별자](https://www.postgresql.org/docs/18/sql-syntax-lexical.html) · [PostgreSQL 18 키워드](https://www.postgresql.org/docs/18/sql-keywords-appendix.html) · [SQLite 키워드 검사](https://sqlite.org/c3ref/keyword_check.html)
+
+엔터티의 **기본 키 이름**과 관계의 **외래 키 이름**은 모델 버전과 초안에 저장하고 생성 DDL의 `CONSTRAINT` 이름으로 내보냅니다. SQLite·PostgreSQL의 SQL DDL 파일과 PostgreSQL 관계도에서 가져온 키 이름을 보존합니다. 저장 모델과 PostgreSQL 스키마를 비교할 때 키 이름 차이도 검토할 수 있습니다.
+
 미저장 편집은 입력을 멈춘 뒤 작업 공간 데이터베이스의 모델 초안으로 보관됩니다. 앱이 비정상 종료된 뒤 모델 목록의 **초안** 표시가 있는 문서를 열면 마지막으로 보관된 편집을 이어갈 수 있습니다. 모델이나 앱을 닫을 때 **초안 보관**, **변경 버리기**, **새 버전 저장**을 선택할 수 있습니다. 다른 창이 먼저 초안이나 새 버전을 저장했다면 현재 편집을 복사본으로 저장할 수 있습니다.
 
 ## 현재 증거

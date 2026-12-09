@@ -20,6 +20,8 @@ pub struct DiagramTable {
     pub name: String,
     pub columns: Vec<DiagramColumn>,
     pub foreign_keys: Vec<ForeignKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_key_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -114,6 +116,7 @@ impl Store {
                 name,
                 columns,
                 foreign_keys,
+                primary_key_name: None,
             });
         }
         Ok(tables)

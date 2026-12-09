@@ -1,4 +1,5 @@
 use crate::{
+    model_naming::POSTGRES_IDENTIFIER_BYTES,
     schema_model::{ModelCardinality, ModelColumn, ModelEntity},
     sql_file::validate_definition,
     ModelDefinition, ModelEngine, Result,
@@ -65,6 +66,16 @@ struct Table<'a> {
 
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Result<String> {
+    let Some(name) = name else {
+        return Ok(String::new());
+    };
+    if engine == ModelEngine::Postgres && name.len() > POSTGRES_IDENTIFIER_BYTES {
+        return Err(format!("{table}의 키 이름은 PostgreSQL에서 {POSTGRES_IDENTIFIER_BYTES}바이트까지 사용할 수 있습니다. {}", quoted(name)));
+    }
+    Ok(format!("CONSTRAINT {} ", quoted(name)))
 }
 
 fn names<'a>(columns: impl IntoIterator<Item = &'a ModelColumn>) -> String {
@@ -188,7 +199,11 @@ fn create_table<'a>(
         .collect();
     primary.sort_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX));
     if !primary.is_empty() {
-        definitions.push(format!("PRIMARY KEY ({})", names(primary.iter().copied())));
+        let prefix = constraint_prefix(entity.primary_key_name.as_deref(), engine, &name)?;
+        definitions.push(format!(
+            "{prefix}PRIMARY KEY ({})",
+            names(primary.iter().copied())
+        ));
     }
     Ok(Table {
         name,
@@ -390,6 +405,19 @@ pub fn preview_schema_model_ddl(
             schemas.insert(table.schema);
         }
     }
+    if engine == ModelEngine::Postgres {
+        for (entity, table) in document.entities.iter().zip(&tables) {
+            if let Some(name) = &entity.primary_key_name {
+                if !seen.insert((table.schema, name.clone())) {
+                    return Err(format!(
+                        "{}.{} 기본 키의 인덱스 이름이 대상 스키마에서 중복됩니다.",
+                        quoted(table.schema),
+                        quoted(name)
+                    ));
+                }
+            }
+        }
+    }
 
     let indexes: HashMap<_, _> = document
         .entities
@@ -458,8 +486,9 @@ pub fn preview_schema_model_ddl(
         } else {
             quoted(&document.entities[indexes[&relation.target]].name)
         };
+        let prefix = constraint_prefix(relation.name.as_deref(), engine, &source.name)?;
         let mut definition = format!(
-            "FOREIGN KEY ({}) REFERENCES {target_name} ({})",
+            "{prefix}FOREIGN KEY ({}) REFERENCES {target_name} ({})",
             names(from.iter().copied()),
             names(to.iter().copied())
         );

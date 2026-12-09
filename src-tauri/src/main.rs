@@ -485,6 +485,26 @@ async fn preview_schema_model_conversion(
 }
 
 #[tauri::command]
+async fn model_naming_rules(store: State<'_, Store>, project_id: String) -> Result<stackport_core::ModelNamingPolicy, String> {
+    let store = store.inner().clone();
+    worker(move || store.model_naming_rules(&project_id)).await
+}
+
+#[tauri::command]
+async fn save_model_naming_rules(store: State<'_, Store>, project_id: String, expected: i64,
+    rules: stackport_core::ModelNamingRules) -> Result<i64, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_model_naming_rules(&project_id, expected, rules)).await
+}
+
+#[tauri::command]
+async fn check_model_names(store: State<'_, Store>, project_id: String, document: stackport_core::ModelDefinition,
+    engine: stackport_core::ModelEngine) -> Result<Vec<stackport_core::ModelNameIssue>, String> {
+    let store = store.inner().clone();
+    worker(move || store.check_model_names(&project_id, &document, engine)).await
+}
+
+#[tauri::command]
 async fn sqlite_model_baseline(store: State<'_, Store>, project_id: String, profile_id: String) -> Result<stackport_core::SqliteModelBaseline, String> {
     let store = store.inner().clone();
     worker(move || store.sqlite_model_baseline(&project_id, &profile_id)).await
@@ -3897,6 +3917,9 @@ fn main() {
             read_schema_model_ddl,
             preview_schema_model_ddl,
             preview_schema_model_conversion,
+            model_naming_rules,
+            save_model_naming_rules,
+            check_model_names,
             sqlite_model_baseline,
             preview_schema_model_changes,
             preview_sqlite_model_sync,

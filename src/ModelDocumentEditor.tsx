@@ -6,6 +6,7 @@ import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
+import { ModelNameCheckDialog } from "./ModelNamingDialogs";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
 import type { ModelPostgresConnection } from "./schemaModelNavigation";
@@ -39,6 +40,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showDdl, setShowDdl] = useState(false);
   const [showComparison, setShowComparison] = useState(false);
   const [showConversion, setShowConversion] = useState(false);
+  const [showNameCheck, setShowNameCheck] = useState(false);
+  const [selection, setSelection] = useState("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
   const revision = useRef(initial.revision);
@@ -187,6 +190,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
         })}>복사본으로 저장</button>}
         <button type="button" className="secondary small" disabled={busy || !document.entities.length}
           onClick={() => setShowConversion(true)}>모델 변환</button>
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          onClick={() => setShowNameCheck(true)}>이름 검사</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
@@ -194,7 +199,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     </header>
     {notice && <p className="form-note model-message" role="status">{notice}</p>}
     {(error || checkpointError) && !closeRequest && !confirmDelete && <p className="form-error model-message" role="alert">{error || checkpointError}</p>}
-    <ModelDefinitionEditor document={document} busy={busy || closeRequest !== null || confirmDelete}
+    <ModelDefinitionEditor document={document} busy={busy || closeRequest !== null || confirmDelete} selection={selection} onSelect={setSelection}
       onChange={next => { setNotice(""); setDocument(next); }} />
     <section className="model-history" aria-label="모델 버전 이력">
       <div className="field">
@@ -220,6 +225,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}
+    {showNameCheck && <ModelNameCheckDialog document={document} projectId={projectId} onClose={() => setShowNameCheck(false)}
+      onInspect={entity => { setSelection(entity); setShowNameCheck(false); }} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">
         <p className="confirm-copy"><strong>{document.name || base.document.name}</strong>의 미저장 변경을 어떻게 처리할지 선택하세요.</p>

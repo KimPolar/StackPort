@@ -42,7 +42,8 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
     }));
     stores.set(table.name, { id, columns: new Map(columns.map(column => [column.name, column])),
       primary: columns.filter(column => column.primary_key).length });
-    return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns };
+    return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
+      ...(table.primary_key_name && { primary_key_name: table.primary_key_name }) };
   });
   const relationships = preview.links.map(link => {
     const source = stores.get(link.source);
@@ -65,6 +66,7 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       optional: mapped.some(({ from }) => !from.required),
       on_delete: action(link.onDelete),
       on_update: action(link.onUpdate),
+      ...(link.name && { name: link.name }),
     };
   });
   return { format: 2, name, kind: "physical", engine, entities, relationships };

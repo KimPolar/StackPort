@@ -108,6 +108,26 @@
 .model-conversion-issues ul { max-height: 22dvh; overflow: auto; margin: 8px 0; padding-inline-start: 22px; }
 .model-conversion-issues li { margin-block: 4px; overflow-wrap: anywhere; text-wrap: pretty; }
 .model-conversion-dialog .model-conversion-confirmation { margin: 10px 0 0; }
+.dialog.model-naming-dialog { width: min(760px, calc(100vw - 32px)); }
+.model-naming-rule {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 123px), 1fr));
+  gap: 8px 10px;
+  min-width: 0;
+  margin: 0 0 10px;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+}
+.model-naming-rule legend { padding: 0 4px; color: var(--text); font-size: 12px; font-weight: 700; }
+.model-naming-rule .field { min-width: 0; margin: 0; }
+.model-naming-dialog .model-name-keywords { margin: 12px 0 0; }
+.model-name-check { padding: 0 21px 21px; }
+.model-name-engine { max-width: 235px; }
+.model-name-issues { max-height: 42dvh; border: 1px solid var(--divider); border-radius: 6px; }
+.model-name-issues table :is(th, td) { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.model-name-issues td ul { margin: 0; padding-inline-start: 18px; }
+.model-name-issues tbody th button { max-width: 100%; white-space: normal; text-align: start; }
 .model-compare-review { min-width: 0; }
 .model-compare-export { margin-top: 12px; border-top: 1px solid var(--divider); }
 .model-compare-export > .form-note { margin: 8px 0; }
