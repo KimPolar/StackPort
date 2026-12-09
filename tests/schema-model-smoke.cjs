@@ -1,7 +1,9 @@
 /* Use an isolated desktop data folder and WebView2 CDP endpoint. */
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { requestClose, withSecondDesktopInstance } = require('./desktop-instance.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
@@ -34,6 +36,55 @@ async function waitDraft(invoke, projectId, id, name) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.fail('The model draft was not saved.');
+}
+
+async function verifySqliteImport(command, projectId, oldId) {
+  const database = path.join(root, 'model-source.sqlite');
+  const sqlite = new DatabaseSync(database);
+  sqlite.exec(`CREATE TABLE Parent (version INTEGER, code TEXT NOT NULL DEFAULT 'New', PRIMARY KEY(code, version));
+    CREATE TABLE Child (code TEXT, version INTEGER, FOREIGN KEY(code, version) REFERENCES Parent ON DELETE CASCADE ON UPDATE SET NULL);
+    INSERT INTO Parent(version, code) VALUES (1, 'fixture');`);
+  sqlite.close();
+  const original = fs.readFileSync(database);
+  await command('create_sqlite_profile', { projectId, name: 'SQLite 모델 원본', path: database, environment: 'DEV' });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /주문 모델/ }).click();
+    await editor(page).getByLabel('모델 이름', { exact: true }).fill('가져오기 전 초안');
+    await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
+    await page.getByRole('button', { name: 'SQLite 모델 원본 DEV', exact: true }).click();
+    await page.getByRole('button', { name: '관계도', exact: true }).click();
+    const diagram = page.getByRole('dialog', { name: 'SQLite 관계도', exact: true });
+    await diagram.getByLabel('관계도 테이블 검색', { exact: true }).fill('Child');
+    await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
+    const importDialog = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+    await importDialog.getByText('선택 범위 밖의 관계 1개 제외', { exact: true }).waitFor();
+    await importDialog.getByLabel('테이블 검색', { exact: true }).fill('Parent');
+    await importDialog.getByRole('button', { name: '표시된 테이블 선택', exact: true }).click();
+    await importDialog.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+    await importDialog.getByLabel('모델 이름', { exact: true }).fill('SQLite 가져온 모델');
+    if (process.env.STACKPORT_TEST_MODEL_IMPORT_SCREENSHOT) {
+      await importDialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_IMPORT_SCREENSHOT });
+    }
+    await importDialog.getByRole('button', { name: '모델 만들기', exact: true }).click();
+    await confirm(page).getByRole('button', { name: '초안 보관', exact: true }).click();
+    await editor(page).getByRole('heading', { name: 'SQLite 가져온 모델', exact: true }).waitFor();
+    assert.equal((await invoke('open_schema_model', { projectId, id: oldId })).draft.document.name, '가져오기 전 초안');
+    const imported = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'SQLite 가져온 모델');
+    const { document } = await invoke('open_schema_model', { projectId, id: imported.id });
+    const parent = document.entities.find(entity => entity.name === 'Parent');
+    assert.deepEqual(parent.columns.map(item => item.primary_key_position), [2, 1]);
+    assert.equal(parent.columns[1].default_sql, "'New'");
+    assert.equal(document.relationships[0].on_update, 'SET NULL');
+    assert.equal(document.relationships[0].on_delete, 'CASCADE');
+    assert.equal(document.engine, 'sqlite');
+    assert.equal(document.format, 2);
+    await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
+    await entityName(page).fill('Parent renamed');
+    await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await editor(page).getByRole('status').getByText(/버전 2/).waitFor();
+    assert.deepEqual(fs.readFileSync(database), original);
+  });
 }
 
 async function main() {
@@ -102,6 +153,7 @@ async function main() {
       assert.equal(previous.entities[1].name, '주문');
       assert.equal(previous.relationships[0].fields.length, 1);
     });
+    await verifySqliteImport(command, projectId, id);
     assert.deepEqual(errors, []);
     console.log('Windows schema models passed (entity and FK editing, immutable versions, crash draft, hidden-pane exit and discard).');
   } finally {

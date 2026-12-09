@@ -30,6 +30,8 @@ struct Column {
     name: String,
     declared_type: String,
     primary_key_position: i32,
+    not_null: bool,
+    default_sql: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,7 +108,14 @@ pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSc
     let ids: Vec<u32> = ids.into_iter().collect();
 
     let rows = tx
-        .query(COLUMNS, &[&ids, &(COLUMN_LIMIT + 1)])
+        .query(
+            COLUMNS,
+            &[
+                &ids,
+                &(COLUMN_LIMIT + 1),
+                &(crate::schema_model::DEFAULT_SQL_LIMIT as i32 + 1),
+            ],
+        )
         .await
         .map_err(pg_error)?;
     if rows.len() as i64 > COLUMN_LIMIT {
@@ -118,6 +127,8 @@ pub(super) async fn load(tx: &Transaction<'_>, schema: i64) -> Result<PostgresSc
             name: field(row, 1)?,
             declared_type: field(row, 2)?,
             primary_key_position: field(row, 3)?,
+            not_null: field(row, 4)?,
+            default_sql: field(row, 5)?,
         });
     }
 
@@ -186,8 +197,10 @@ const FOREIGN_KEYS: &str = "
 
 const COLUMNS: &str = "
     SELECT a.attrelid, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod),
-           COALESCE(pg_catalog.array_position(pk.conkey, a.attnum), 0)
+           COALESCE(pg_catalog.array_position(pk.conkey, a.attnum), 0), a.attnotnull,
+           CASE WHEN a.attgenerated = '' THEN pg_catalog.left(pg_catalog.pg_get_expr(d.adbin, d.adrelid), $3) END
     FROM pg_catalog.pg_attribute a
     LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = a.attrelid AND pk.contype = 'p'
+    LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     WHERE a.attrelid = ANY($1::oid[]) AND a.attnum > 0 AND NOT a.attisdropped
     ORDER BY a.attrelid, a.attnum LIMIT $2";

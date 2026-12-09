@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
+import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
 
 export type ModelTarget = { projectId: string; projectName: string; id: string };
@@ -129,7 +130,7 @@ export function ModelDocumentEditor({ target, initial, setExitGuard, onUpdated, 
     <header className="model-editor-bar">
       <div>
         <h2>{document.name || "이름 없는 모델"}</h2>
-        <p className="form-note">{projectName} · 버전 {base.revision}{dirty ? " · 미저장" : ""}</p>
+        <p className="form-note">{projectName}{document.engine ? ` · ${modelEngines[document.engine]}` : ""} · 버전 {base.revision}{dirty ? " · 미저장" : ""}</p>
       </div>
       <div className="model-actions">
         {(checkpointError || error) && <button type="button" className="secondary small" disabled={busy || !dirty} onClick={() => void run(async () => {

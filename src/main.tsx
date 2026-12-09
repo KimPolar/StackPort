@@ -87,6 +87,8 @@ import { useSqlDraftRecovery, type SqlRecoveryDraft } from "./useSqlDraftRecover
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceGroups } from "./WorkspaceGroups";
+import { SchemaModelImportContext } from "./schemaModelNavigation";
+import type { ModelTarget } from "./ModelDocumentEditor";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
@@ -439,6 +441,8 @@ function App() {
   const sftpExitGuard = useRef<(() => void) | null>(null);
   const gridEditExitGuard = useRef<GridEditExitGuard | null>(null);
   const modelExitGuard = useRef<{ projectId: string; guard: GridEditExitGuard } | null>(null);
+  const [modelRequest, setModelRequest] = useState<ModelTarget | null>(null);
+  const consumeModelRequest = useCallback(() => setModelRequest(null), []);
   const localFileBusy = useRef(false);
   const networkBusy = useRef(new Set<string>());
   const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
@@ -2622,7 +2626,7 @@ function App() {
   const toolPanes: Record<WorkspacePage, React.ReactNode> = {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
-      <ModelWorkspace project={project} onExitGuard={setModelExitGuard} />
+      <ModelWorkspace project={project} request={modelRequest} onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard} />
     </React.Suspense>,
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
@@ -2650,7 +2654,8 @@ function App() {
     </div>,
   };
 
-  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><QueryPresetRequestContext
+  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><SchemaModelImportContext
+    value={desktop && project ? { project, onCreated: target => { setModelRequest(target); showTool("models"); } } : null}><QueryPresetRequestContext
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
     <div className="app-shell" data-density={density}>
     <div className="workspace">
@@ -2968,7 +2973,7 @@ function App() {
       selection={databaseExchange.mode === "export" ? databaseExchange.selection : undefined}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></QueryPresetRequestContext></WorkspaceGroups></WorkspaceFavoriteContext>;
+  </div></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {

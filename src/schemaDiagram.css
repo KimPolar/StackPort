@@ -2,6 +2,8 @@
 .erd-context { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 21px 12px; color: var(--text-muted); font-size: 12px; }
 .erd-context > span { min-width: 0; overflow-wrap: anywhere; }
 .erd-context > button { flex-shrink: 0; }
+.erd-context-actions, .model-import-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.erd-context-actions { justify-content: flex-end; }
 .erd-message { padding: 0 21px 18px; font-size: 12px; }
 .erd-body { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 14px; padding: 0 21px 21px; }
 .erd-index { border: 1px solid var(--border); border-radius: 7px; background: var(--surface-inset); padding: 10px; align-self: start; }
@@ -51,5 +53,15 @@
 .erd-relations ul { margin-block: 7px; padding-inline-start: 24px; }
 .erd-relations p { margin-bottom: 0; }
 .erd-issue { margin-inline-start: 8px; color: var(--danger-text); }
+.dialog.schema-model-import { width: min(540px, calc(100vw - 32px)); }
+.model-import-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-inset); font-size: 12px; }
+.model-import-context div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px; }
+.model-import-context dt { color: var(--text-muted); }
+.model-import-context dd { margin: 0; overflow-wrap: anywhere; }
+.model-import-picker .field { margin-bottom: 6px; }
+.model-import-tables { list-style: none; margin: 8px 0 0; padding: 3px 8px; max-height: 230px; overflow: auto; border: 1px solid var(--border); border-radius: 5px; }
+.model-import-tables .files-check { min-height: 28px; padding: 3px 0; margin: 0; overflow-wrap: anywhere; }
+.model-import-tables .files-check input { flex: none; }
+.model-import-warnings { margin: 6px 0; padding-inline-start: 18px; color: var(--warning-text); font-size: 12px; }
 @media (max-width: 760px) { .erd-body { grid-template-columns: 1fr; } .erd-index ul { max-height: 115px; } }
 @media (forced-colors: active) { .erd-link { stroke: CanvasText; } .erd-edges marker { fill: CanvasText; } .erd-table[data-selected] { border-color: Highlight; } }

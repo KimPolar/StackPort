@@ -159,12 +159,12 @@ PARTIAL = {
     "SP-MD-001": "프로젝트별 개념·논리·물리·하이브리드 유형의 독립 편집 문서",
     "SP-MD-002": "SQLite·PostgreSQL 스키마 ERD와 모델 문서의 편집 가능한 관계형 ERD",
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
-    "SP-MD-004": "1:1·1:N·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
-    "SP-MD-005": "물리 모델 문서에서 속성별 선언 자료형, 필수 여부 및 기본 키 저장",
-    "SP-MD-006": "SQLite·PostgreSQL 스키마의 읽기 스냅샷에서 테이블·열·복합 외래 키를 추출하고 이름과 관계로 선택·필터",
+    "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
+    "SP-MD-005": "SQLite·PostgreSQL 물리 모델의 선언 자료형, 필수 여부, 기본값, 기본 키 순서와 외래 키 동작 보존",
+    "SP-MD-006": "SQLite·PostgreSQL 관계도의 읽기 스냅샷에서 테이블 선택·필터 후 복합 외래 키를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 열, 기본값·키·인덱스·트리거·외래 키와 제약을 담은 구조 문서 자동 생성",
-    "SP-MD-018": "작업 공간 포맷 v68의 프로젝트 모델과 불변 버전 이력, 이전 버전 편집, 프로젝트 복제 및 로컬 초안 복구",
+    "SP-MD-018": "작업 공간 포맷 v68의 모델·버전 이력·초안 복구, 프로젝트 복제, 모델 문서 v1·v2 호환과 스키마 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL 외래 키를 따라 탐색하고 관계 없는 테이블 표시, SQLite의 미확인 참조 표시, PostgreSQL의 다른 스키마 직접 참조와 데이터 그리드 이동",
     "SP-MD-020": "SQLite 테이블·뷰 데이터 사전을 Markdown·HTML로 저장하고 생성 SQL의 주석·선언 타입 포함",
     "SP-SQ-025": "SQL 파일 BOM 자동 확인, UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 수동 선택과 무손실 변환, 표현할 수 없는 문자 경고, DB 연결 문자 전송과 분리",
@@ -443,10 +443,14 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/main.tsx; src/sqlHistory.ts; src/SqlHistoryDialog.tsx; src/SqlTabs.tsx; crates/stackport-core/src/sql_risk.rs; tests/sql-history.test.mjs; tests/sql-file-smoke.cjs; tests/postgres-smoke.cjs; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs"
             elif requirement_id in {"SP-MD-001", "SP-MD-003", "SP-MD-004", "SP-MD-005", "SP-MD-018"}:
                 evidence = "src/ModelWorkspace.tsx; src/ModelDocumentEditor.tsx; src/ModelDefinitionEditor.tsx; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/schema-model-smoke.cjs"
+                if requirement_id in {"SP-MD-005", "SP-MD-018"}:
+                    evidence += "; src/modelImport.ts; tests/model-import.test.mjs; tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-MD-002", "SP-MD-006", "SP-MD-015", "SP-MD-019"}:
                 evidence = "crates/stackport-core/src/schema_diagram.rs; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/tests/schema.rs; src/sqlSchemaDiagram.ts; src/SqlSchemaDiagramDialog.tsx; src/PostgresSchemaDiagramDialog.tsx; tests/sql-schema-diagram.test.mjs; tests/sql-file-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id in {"SP-MD-002", "SP-MD-015"}:
                     evidence += "; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
+                if requirement_id == "SP-MD-006":
+                    evidence += "; src/SchemaModelImportDialog.tsx; src/modelImport.ts; tests/model-import.test.mjs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-SQ-010", "SP-SQ-014", "SP-SQ-015", "SP-AT-011"}:
                 evidence = "crates/stackport-core/tests/query_parameters.rs; crates/stackport-core/tests/query_cancel.rs; tests/desktop-smoke.cjs; src/SqlParameterFields.tsx; src/SqliteQueryPlan.tsx; src-tauri/"
             elif requirement_id == "SP-CN-008":

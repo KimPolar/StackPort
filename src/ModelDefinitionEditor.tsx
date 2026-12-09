@@ -1,10 +1,10 @@
 import { useCallback, useId, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
-import { cardinalities, modelDiagram, modelKinds, type ModelColumn, type ModelDocument, type ModelEntity, type ModelKind, type ModelRelation } from "./schemaModel";
+import { cardinalities, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, type ModelColumn, type ModelDocument,
+  type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation } from "./schemaModel";
 
 const identity = (id: string) => id;
-const entityName = (entity: ModelEntity | undefined) => entity?.name || "이름 없는 엔터티";
 
 function availableName(prefix: string, items: { name: string }[]) {
   const names = new Set(items.map(item => item.name.toLowerCase()));
@@ -28,7 +28,7 @@ export function ModelDefinitionEditor({ document, onChange, busy }: {
 
   function updateEntity(next: ModelEntity, removeColumn?: string) {
     onChange({
-      ...document,
+      ...document, format: next.columns.some(column => column.default_sql !== undefined) ? 2 : document.format,
       entities: document.entities.map(item => item.id === next.id ? next : item),
       relationships: removeColumn ? document.relationships.map(relation => ({
         ...relation,
@@ -78,7 +78,7 @@ export function ModelDefinitionEditor({ document, onChange, busy }: {
           <div className="field">
             <label htmlFor={entitySelect}>편집할 엔터티</label>
             <select id={entitySelect} value={entity.id} onChange={event => setSelection(event.target.value)}>
-              {document.entities.map(item => <option key={item.id} value={item.id}>{entityName(item)}</option>)}
+              {document.entities.map(item => <option key={item.id} value={item.id}>{modelEntityLabel(item)}</option>)}
             </select>
           </div>
           <DiagramCanvas selected={entity.id} tables={diagram.tables} relationships={lines} zoom={zoom}
@@ -86,7 +86,8 @@ export function ModelDefinitionEditor({ document, onChange, busy }: {
         </> : <div className="model-empty">엔터티를 추가해 관계도를 시작하세요.</div>}
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
-        <EntityEditor key={entity.id} entity={entity} onChange={updateEntity} onDelete={() => onChange({
+        <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine}
+          qualified={document.engine === "postgres"} onChange={updateEntity} onDelete={() => onChange({
           ...document,
           entities: document.entities.filter(item => item.id !== entity.id),
           relationships: document.relationships.filter(item => item.source !== entity.id && item.target !== entity.id),
@@ -98,8 +99,9 @@ export function ModelDefinitionEditor({ document, onChange, busy }: {
             </button>
           </div>
           {document.relationships.filter(item => item.source === entity.id || item.target === entity.id).map(relation =>
-            <RelationshipEditor key={relation.id} entities={document.entities} relation={relation}
-              onChange={next => onChange({ ...document, relationships: document.relationships.map(item => item.id === next.id ? next : item) })}
+            <RelationshipEditor key={relation.id} entities={document.entities} relation={relation} physical={document.kind === "physical" || !!document.engine}
+              onChange={next => onChange({ ...document, format: next.on_delete || next.on_update || next.cardinality === "many_to_one" ? 2 : document.format,
+                relationships: document.relationships.map(item => item.id === next.id ? next : item) })}
               onDelete={() => onChange({ ...document, relationships: document.relationships.filter(item => item.id !== relation.id) })} />)}
         </section>
       </aside>}
@@ -107,12 +109,15 @@ export function ModelDefinitionEditor({ document, onChange, busy }: {
   </fieldset>;
 }
 
-function EntityEditor({ entity, onChange, onDelete }: {
+function EntityEditor({ entity, physical, qualified, onChange, onDelete }: {
   entity: ModelEntity;
+  physical: boolean;
+  qualified: boolean;
   onChange: (entity: ModelEntity, removeColumn?: string) => void;
   onDelete: () => void;
 }) {
   const updateColumn = (column: ModelColumn) => onChange({ ...entity, columns: entity.columns.map(item => item.id === column.id ? column : item) });
+  const lastPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
   return <section aria-label="엔터티 속성">
     <div className="model-section-heading">
       <h3>엔터티</h3>
@@ -121,6 +126,10 @@ function EntityEditor({ entity, onChange, onDelete }: {
     <label className="field">엔터티 이름
       <input value={entity.name} maxLength={256} onChange={event => onChange({ ...entity, name: event.target.value })} />
     </label>
+    {(qualified || entity.schema !== undefined) && <label className="field">스키마
+      <input value={entity.schema ?? ""} maxLength={256}
+        onChange={event => onChange({ ...entity, schema: event.target.value || undefined })} />
+    </label>}
     {entity.columns.map((column, index) => <fieldset className="model-field-row" key={column.id}>
       <legend>속성 {index + 1}</legend>
       <div className="model-fields">
@@ -131,9 +140,17 @@ function EntityEditor({ entity, onChange, onDelete }: {
           <input value={column.data_type} maxLength={256} onChange={event => updateColumn({ ...column, data_type: event.target.value })} />
         </label>
       </div>
+      {(physical || column.default_sql !== undefined) && <label className="field">기본값 표현식
+        <textarea className="edit-value" rows={2} spellCheck={false} maxLength={4096} value={column.default_sql ?? ""}
+          onChange={event => updateColumn({ ...column, default_sql: event.target.value || undefined })} />
+      </label>}
       <div className="model-column-flags">
-        <label className="files-check"><input type="checkbox" checked={column.primary_key} onChange={event => updateColumn({ ...column, primary_key: event.target.checked })} /> 기본 키</label>
+        <label className="files-check"><input type="checkbox" checked={column.primary_key} onChange={event => {
+          const primary_key = event.target.checked;
+          updateColumn({ ...column, primary_key, primary_key_position: primary_key && lastPosition ? lastPosition + 1 : undefined });
+        }} /> 기본 키</label>
         <label className="files-check"><input type="checkbox" checked={column.required} onChange={event => updateColumn({ ...column, required: event.target.checked })} /> 필수</label>
+        {column.primary_key_position && <span className="form-note">키 순서 {column.primary_key_position}</span>}
         <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`}
           onClick={() => onChange({ ...entity, columns: entity.columns.filter(item => item.id !== column.id) }, column.id)}>
           <Trash2 size={14} aria-hidden />
@@ -146,9 +163,10 @@ function EntityEditor({ entity, onChange, onDelete }: {
   </section>;
 }
 
-function RelationshipEditor({ entities, relation, onChange, onDelete }: {
+function RelationshipEditor({ entities, relation, physical, onChange, onDelete }: {
   entities: ModelEntity[];
   relation: ModelRelation;
+  physical: boolean;
   onChange: (relation: ModelRelation) => void;
   onDelete: () => void;
 }) {
@@ -157,19 +175,27 @@ function RelationshipEditor({ entities, relation, onChange, onDelete }: {
   const freeSource = source?.columns.find(column => !relation.fields.some(pair => pair.source === column.id));
   const freeTarget = target?.columns.find(column => !relation.fields.some(pair => pair.target === column.id));
   return <fieldset className="model-field-row">
-    <legend>{entityName(source)} → {entityName(target)}</legend>
+    <legend>{modelEntityLabel(source)} → {modelEntityLabel(target)}</legend>
     <div className="model-fields">
       <label className="field">시작 엔터티
         <select value={relation.source} onChange={event => onChange({ ...relation, source: event.target.value, fields: [] })}>
-          {entities.map(entity => <option key={entity.id} value={entity.id}>{entityName(entity)}</option>)}
+          {entities.map(entity => <option key={entity.id} value={entity.id}>{modelEntityLabel(entity)}</option>)}
         </select>
       </label>
       <label className="field">대상 엔터티
         <select value={relation.target} onChange={event => onChange({ ...relation, target: event.target.value, fields: [] })}>
-          {entities.map(entity => <option key={entity.id} value={entity.id}>{entityName(entity)}</option>)}
+          {entities.map(entity => <option key={entity.id} value={entity.id}>{modelEntityLabel(entity)}</option>)}
         </select>
       </label>
     </div>
+    {(physical || relation.on_delete || relation.on_update) && <div className="model-fields">
+      {(["on_delete", "on_update"] as const).map(field => <label className="field" key={field}>{field === "on_delete" ? "삭제 동작" : "갱신 동작"}
+        <select value={relation[field] ?? ""} onChange={event => onChange({ ...relation, [field]: (event.target.value || undefined) as ModelReferenceAction | undefined })}>
+          <option value="">지정 없음</option>
+          {modelReferenceActions.map(action => <option key={action} value={action}>{action}</option>)}
+        </select>
+      </label>)}
+    </div>}
     <label className="field">카디널리티
       <select value={relation.cardinality} onChange={event => onChange({ ...relation, cardinality: event.target.value as ModelRelation["cardinality"] })}>
         {Object.entries(cardinalities).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

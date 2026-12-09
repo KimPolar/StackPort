@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
 import { diagramCard, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
+import { SchemaModelImportDialog } from "./SchemaModelImportDialog";
+import { SchemaModelImportContext } from "./schemaModelNavigation";
+import type { ModelEngine } from "./schemaModel";
 import "./schemaDiagram.css";
 
 type DiagramState<T> = { status: "loading" } | { status: "ready"; tables: T[] } | { status: "failed"; message: string };
@@ -101,11 +104,11 @@ export function SqlSchemaDiagramDialog({ profileId, connection, initialTable, on
 }) {
   const load = useCallback(() => invoke<DiagramTable[]>("sqlite_schema_diagram", { profileId }), [profileId]);
   return <SchemaDiagramDialog title="SQLite 관계도" connection={connection} initialTable={initialTable}
-    load={load} onOpen={table => onOpen(table.name)} onExport={onExport} onCompare={onCompare} onClose={onClose} />;
+    load={load} onOpen={table => onOpen(table.name)} onExport={onExport} onCompare={onCompare} onClose={onClose} modelEngine="sqlite" />;
 }
 
 export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection, initialTable, load, onOpen, onExport, onCompare, onClose,
-  identifierKey = sqliteNameKey, scopeNote }: {
+  identifierKey = sqliteNameKey, scopeNote, modelEngine }: {
   title: string;
   connection: string;
   initialTable: string | null;
@@ -116,6 +119,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   onClose: () => void;
   identifierKey?: IdentifierKey;
   scopeNote?: string;
+  modelEngine?: ModelEngine;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -127,6 +131,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   const [filter, setFilter] = useState<DiagramFilter>("all");
   const [zoom, setZoom] = useState(1);
   const [relationshipPage, setRelationshipPage] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const modelImport = useContext(SchemaModelImportContext);
   const index = useMemo(() => state.status === "ready" ? indexSchemaDiagram(state.tables, identifierKey) : null, [state, identifierKey]);
   const labelFor = useCallback((name: string) => displayName(index?.byName.get(identifierKey(name))?.label ?? name), [index, identifierKey]);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -170,11 +176,15 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
       <button type="button" className="icon-button" aria-label="관계도 닫기" onClick={() => dialog.current?.close()}><X size={17} aria-hidden /></button>
     </div>
     <div className="erd-context"><span>{connection}</span>
-      <button className="secondary small" type="button" disabled={state.status === "loading"} onClick={() => {
-        setState({ status: "loading" });
-        setRelationshipPage(0);
-        setRefresh(value => value + 1);
-      }}><RefreshCw size={14} aria-hidden /> 스키마 새로고침</button>
+      <div className="erd-context-actions">
+        <button className="secondary small" type="button" disabled={state.status === "loading"} onClick={() => {
+          setState({ status: "loading" });
+          setRelationshipPage(0);
+          setRefresh(value => value + 1);
+        }}><RefreshCw size={14} aria-hidden /> 스키마 새로고침</button>
+        {modelImport && modelEngine && <button type="button" className="secondary small" aria-haspopup="dialog"
+          disabled={!shown.length} onClick={() => setImportOpen(true)}>모델로 가져오기</button>}
+      </div>
     </div>
     {state.status === "loading" && <p className="erd-message" role="status">테이블 관계를 불러오는 중…</p>}
     {state.status === "failed" && <p className="erd-message form-error" role="alert">{state.message}</p>}
@@ -233,5 +243,13 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
         </section>
       </div>}
     </div>
+    {importOpen && modelImport && modelEngine && state.status === "ready" && index &&
+      <SchemaModelImportDialog project={modelImport.project} engine={modelEngine} connection={connection}
+        tables={state.tables} relations={index.relationships} initialSelection={shown.map(table => table.name)}
+        onClose={() => setImportOpen(false)} onCreated={id => {
+          setImportOpen(false);
+          dialog.current?.close();
+          modelImport.onCreated({ id, projectId: modelImport.project.id, projectName: modelImport.project.name });
+        }} />}
   </dialog>;
 }

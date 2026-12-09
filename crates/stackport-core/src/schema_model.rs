@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_SIZE: usize = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_SQL_LIMIT: usize = 4096;
 pub(crate) const SCHEMA: &str = "CREATE TABLE schema_models (
     id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -36,6 +37,13 @@ pub enum ModelKind {
     Hybrid,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelEngine {
+    Sqlite,
+    Postgres,
+}
+
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelColumn {
@@ -44,6 +52,10 @@ pub struct ModelColumn {
     pub data_type: String,
     pub required: bool,
     pub primary_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_sql: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -52,6 +64,8 @@ pub struct ModelEntity {
     pub id: Uuid,
     pub name: String,
     pub columns: Vec<ModelColumn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -60,6 +74,7 @@ pub enum ModelCardinality {
     OneToOne,
     OneToMany,
     ManyToMany,
+    ManyToOne,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -79,6 +94,10 @@ pub struct ModelRelation {
     pub identifying: bool,
     pub optional: bool,
     pub fields: Vec<ModelFieldPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_delete: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_update: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -89,6 +108,8 @@ pub struct ModelDefinition {
     pub kind: ModelKind,
     pub entities: Vec<ModelEntity>,
     pub relationships: Vec<ModelRelation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<ModelEngine>,
 }
 
 #[derive(Serialize)]
@@ -128,8 +149,16 @@ fn identifier(value: &str) -> Result<()> {
 }
 
 impl ModelDefinition {
+    fn identifier_key(&self, value: &str) -> String {
+        match self.engine {
+            Some(ModelEngine::Postgres) => value.to_owned(),
+            Some(ModelEngine::Sqlite) => value.to_ascii_lowercase(),
+            None => value.to_lowercase(),
+        }
+    }
+
     fn encode(&self, draft: bool) -> Result<String> {
-        if self.format != 1 {
+        if !matches!(self.format, 1 | 2) {
             return Err("이 모델 문서 형식을 지원하지 않습니다.".into());
         }
         if self.entities.len() > 512 || self.relationships.len() > 4096 {
@@ -152,7 +181,17 @@ impl ModelDefinition {
         let mut names = HashSet::new();
         for entity in &self.entities {
             identifier(&entity.name)?;
-            if !names.insert(entity.name.to_lowercase()) || entities.contains_key(&entity.id) {
+            if let Some(schema) = &entity.schema {
+                identifier(schema)?;
+            }
+            let key = (
+                entity
+                    .schema
+                    .as_deref()
+                    .map(|schema| self.identifier_key(schema)),
+                self.identifier_key(&entity.name),
+            );
+            if !names.insert(key) || entities.contains_key(&entity.id) {
                 return Err(format!(
                     "엔터티 이름 또는 식별자가 중복되었습니다. {}",
                     entity.name
@@ -160,9 +199,12 @@ impl ModelDefinition {
             }
             let mut columns = HashSet::new();
             let mut column_names = HashSet::new();
+            let mut primary_positions = HashSet::new();
             for column in &entity.columns {
                 identifier(&column.name)?;
-                if !columns.insert(column.id) || !column_names.insert(column.name.to_lowercase()) {
+                if !columns.insert(column.id)
+                    || !column_names.insert(self.identifier_key(&column.name))
+                {
                     return Err(format!(
                         "{}에 중복된 속성이 있습니다. {}",
                         entity.name, column.name
@@ -173,6 +215,16 @@ impl ModelDefinition {
                 {
                     return Err("속성 자료형은 256자 이하의 한 줄로 입력하세요.".into());
                 }
+                if let Some(position) = column.primary_key_position {
+                    if position == 0 || !column.primary_key || !primary_positions.insert(position) {
+                        return Err(format!("{}의 기본 키 순서를 확인하세요.", entity.name));
+                    }
+                }
+                if column.default_sql.as_ref().is_some_and(|sql| {
+                    sql.chars().count() > DEFAULT_SQL_LIMIT || sql.contains('\0')
+                }) {
+                    return Err("기본값 표현식은 4,096자 이하여야 합니다.".into());
+                }
             }
             entities.insert(entity.id, columns);
         }
@@ -180,6 +232,17 @@ impl ModelDefinition {
         for relationship in &self.relationships {
             if !relations.insert(relationship.id) {
                 return Err("관계 식별자가 중복되었습니다.".into());
+            }
+            for action in [&relationship.on_delete, &relationship.on_update]
+                .into_iter()
+                .flatten()
+            {
+                if !matches!(
+                    action.as_str(),
+                    "NO ACTION" | "RESTRICT" | "CASCADE" | "SET NULL" | "SET DEFAULT"
+                ) {
+                    return Err("외래 키의 갱신·삭제 동작을 확인하세요.".into());
+                }
             }
             let source = entities
                 .get(&relationship.source)
@@ -206,7 +269,7 @@ impl ModelDefinition {
 fn decode(document: &str) -> Result<ModelDefinition> {
     let model: ModelDefinition =
         serde_json::from_str(document).map_err(|_| "모델 문서를 읽을 수 없습니다.")?;
-    if model.format != 1 {
+    if !matches!(model.format, 1 | 2) {
         return Err("이 모델 문서 형식을 지원하지 않습니다.".into());
     }
     Ok(model)

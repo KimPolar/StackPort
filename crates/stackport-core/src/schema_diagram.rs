@@ -10,6 +10,8 @@ pub struct DiagramColumn {
     pub name: String,
     pub declared_type: String,
     pub primary_key_position: i64,
+    pub not_null: bool,
+    pub default_sql: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,7 +34,7 @@ impl Store {
 
         let mut fields = db
             .prepare(
-                "SELECT name, type, pk FROM pragma_table_xinfo(?1, 'main')
+                "SELECT name, type, pk, \"notnull\", substr(dflt_value, 1, ?3) FROM pragma_table_xinfo(?1, 'main')
              WHERE hidden <> 1 ORDER BY cid LIMIT ?2",
             )
             .map_err(db_error)?;
@@ -40,13 +42,22 @@ impl Store {
         let mut tables = Vec::with_capacity(names.len());
         for name in names {
             let columns = fields
-                .query_map(rusqlite::params![name, remaining + 1], |row| {
-                    Ok(DiagramColumn {
-                        name: row.get(0)?,
-                        declared_type: row.get(1)?,
-                        primary_key_position: row.get(2)?,
-                    })
-                })
+                .query_map(
+                    rusqlite::params![
+                        name,
+                        remaining + 1,
+                        crate::schema_model::DEFAULT_SQL_LIMIT + 1
+                    ],
+                    |row| {
+                        Ok(DiagramColumn {
+                            name: row.get(0)?,
+                            declared_type: row.get(1)?,
+                            primary_key_position: row.get(2)?,
+                            not_null: row.get(3)?,
+                            default_sql: row.get(4)?,
+                        })
+                    },
+                )
                 .map_err(db_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(db_error)?;

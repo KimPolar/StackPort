@@ -1,11 +1,18 @@
 import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
-export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_many: "N:M" } as const;
+export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
+export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL" } as const;
+export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export type ModelKind = keyof typeof modelKinds;
-export type ModelColumn = { id: string; name: string; data_type: string; required: boolean; primary_key: boolean };
-export type ModelEntity = { id: string; name: string; columns: ModelColumn[] };
+export type ModelEngine = keyof typeof modelEngines;
+export type ModelReferenceAction = typeof modelReferenceActions[number];
+export type ModelColumn = {
+  id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
+  primary_key_position?: number; default_sql?: string;
+};
+export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string };
 export type ModelRelation = {
   id: string;
   source: string;
@@ -14,11 +21,14 @@ export type ModelRelation = {
   identifying: boolean;
   optional: boolean;
   fields: { source: string; target: string }[];
+  on_delete?: ModelReferenceAction;
+  on_update?: ModelReferenceAction;
 };
 export type ModelDocument = {
-  format: 1;
+  format: 1 | 2;
   name: string;
   kind: ModelKind;
+  engine?: ModelEngine;
   entities: ModelEntity[];
   relationships: ModelRelation[];
 };
@@ -30,16 +40,23 @@ export type OpenSchemaModel = {
   draft: { stamp: string; document: ModelDocument } | null;
 };
 
+export function modelEntityLabel(entity: ModelEntity | undefined) {
+  const name = entity?.name || "이름 없는 엔터티";
+  return entity?.schema ? [entity.schema, name].map(identifier => /^[a-z_][a-z0-9_$]*$/.test(identifier)
+    ? identifier : `"${identifier.replaceAll('"', '""')}"`).join(".") : name;
+}
+
 export function modelDiagram(document: ModelDocument) {
   const tables = new Map<string, DiagramTable>();
   const fields = new Map<string, ModelColumn>();
   for (const entity of document.entities) {
-    let primaryKeyPosition = 0;
+    let primaryKeyPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
     tables.set(entity.id, {
       name: entity.id,
-      label: entity.name || "이름 없는 엔터티",
+      label: modelEntityLabel(entity),
       columns: entity.columns.map(column => ({
-        name: column.name, declared_type: column.data_type, primary_key_position: column.primary_key ? ++primaryKeyPosition : 0,
+        name: column.name, declared_type: column.data_type,
+        primary_key_position: column.primary_key ? column.primary_key_position ?? ++primaryKeyPosition : 0,
       })),
       foreign_keys: [],
     });
@@ -55,9 +72,11 @@ export function modelDiagram(document: ModelDocument) {
       return source && target ? [{ source: source.name, target: target.name }] : [];
     });
     table.foreign_keys.push(...pairs.map((pair, sequence) => ({
-      id, sequence, target_table: relation.target, from_column: pair.source, to_column: pair.target, on_delete: "", on_update: "",
+      id, sequence, target_table: relation.target, from_column: pair.source, to_column: pair.target,
+      on_delete: relation.on_delete ?? "", on_update: relation.on_update ?? "",
     })));
-    relationships.push({ id, source: relation.source, target: relation.target, issue: null, fields: pairs, onDelete: "", onUpdate: "" });
+    relationships.push({ id, source: relation.source, target: relation.target, issue: null, fields: pairs,
+      onDelete: relation.on_delete ?? "", onUpdate: relation.on_update ?? "" });
   }
   return { tables, relationships };
 }

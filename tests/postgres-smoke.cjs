@@ -2851,6 +2851,60 @@ async function verifyPostgresPaletteOnly(browser, fixture) {
   await page.keyboard.press('Escape');
 }
 
+async function verifyPostgresModelImport(browser, fixture) {
+  const page = browser.contexts()[0].pages()[0];
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const { id: projectId } = await command('create_project', { name: 'PostgreSQL 모델 가져오기 검증' });
+  await command('create_postgres_profile', { projectId, input: {
+    name: 'PG 모델 원본', host: 'localhost', port: fixture.port, database: 'postgres',
+    username: 'fixture_reader', environment: 'PROD', ca_path: fixture.ca,
+  } });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+  await page.getByRole('button', { name: 'PostgreSQL PG 모델 원본 열기', exact: true }).click();
+  await page.getByRole('button', { name: 'PostgreSQL 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'PostgreSQL 연결', exact: true });
+  await login.getByLabel('PostgreSQL 암호').fill(password);
+  await login.getByLabel('운영 환경 확인').fill('PROD');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
+  await page.getByRole('button', { name: 'report', exact: true }).click();
+  await page.getByRole('button', { name: '관계도', exact: true }).click();
+  const diagram = page.getByRole('dialog', { name: 'PostgreSQL 관계도', exact: true });
+  await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
+  const importer = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await importer.getByRole('button', { name: '전체 선택 해제', exact: true }).click();
+  assert.equal(await importer.getByRole('checkbox', { name: 'restricted.hidden_object', exact: true }).count(), 0);
+  for (const name of ['archive.meta_child', 'report.meta_child', 'report.meta_parent', 'report."diagram.Case"']) {
+    await importer.getByRole('checkbox', { name, exact: true }).check();
+  }
+  await importer.getByRole('status').getByText('테이블 4개 · 관계 3개', { exact: true }).waitFor();
+  await importer.getByLabel('모델 이름', { exact: true }).fill('PG 물리 모델');
+  await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  const modelPane = page.getByRole('region', { name: '모델 문서 편집', exact: true });
+  await modelPane.getByRole('heading', { name: 'PG 물리 모델', exact: true }).waitFor();
+
+  const [item] = await command('list_schema_models', { projectId });
+  const { document } = await command('open_schema_model', { projectId, id: item.id });
+  assert.equal(document.engine, 'postgres');
+  assert.equal(document.format, 2);
+  assert.deepEqual(document.entities.filter(entity => entity.name === 'meta_child').map(entity => entity.schema).sort(), ['archive', 'report']);
+  const caseTable = document.entities.find(entity => entity.name === 'diagram.Case');
+  const selfRelation = document.relationships.find(relation => relation.source === caseTable.id);
+  assert.equal(selfRelation.target, caseTable.id);
+  assert.equal(selfRelation.fields[0].source, caseTable.columns.find(column => column.name === 'key').id);
+  assert.equal(selfRelation.fields[0].target, caseTable.columns.find(column => column.name === 'Key').id);
+  const archive = document.entities.find(entity => entity.schema === 'archive');
+  const crossSchema = document.relationships.find(relation => relation.source === archive.id);
+  assert.equal(crossSchema.on_update, 'CASCADE');
+  assert.equal(crossSchema.fields.length, 2);
+  await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'archive.meta_child' });
+  assert.equal(await modelPane.getByLabel('스키마', { exact: true }).inputValue(), 'archive');
+  assert.deepEqual(errors, []);
+}
+
 async function main() {
   const fixture = await startPostgres();
   let withoutPreload;
@@ -2872,6 +2926,12 @@ async function main() {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresPaletteOnly(browser, fixture);
       console.log('PostgreSQL Windows palette passed (explicit search, catalog permissions, paging, keyboard opening and disconnect).');
+      return;
+    }
+    if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await verifyPostgresModelImport(browser, fixture);
+      console.log('PostgreSQL model import passed (cross-schema FKs, exact identifier case, and read permissions).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

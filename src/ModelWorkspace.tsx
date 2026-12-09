@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
@@ -8,8 +8,10 @@ import "./modelWorkspace.css";
 
 type Project = { id: string; name: string };
 
-export function ModelWorkspace({ project, onExitGuard }: {
+export function ModelWorkspace({ project, request, onRequestHandled, onExitGuard }: {
   project: Project | undefined;
+  request: ModelTarget | null;
+  onRequestHandled: () => void;
   onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
 }) {
   const [list, setList] = useState<{ project: string; entries: ModelListEntry[] } | null>(null);
@@ -63,6 +65,16 @@ export function ModelWorkspace({ project, onExitGuard }: {
       setBusy(false);
     }
   }
+
+  const openImported = useEffectEvent((target: ModelTarget) => {
+    onRequestHandled();
+    updated();
+    switchDocument(() => void openModel(target));
+  });
+
+  useEffect(() => {
+    if (request && !busy) openImported(request);
+  }, [request, busy]);
 
   const entries = list?.project === projectId ? list?.entries ?? [] : [];
   return <section className="network-workspace model-workspace" aria-label="데이터 모델">

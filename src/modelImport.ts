@@ -1,0 +1,71 @@
+import { modelReferenceActions, type ModelColumn, type ModelDocument, type ModelEngine, type ModelReferenceAction } from "./schemaModel";
+import type { DiagramTable, DiagramRelationship } from "./sqlSchemaDiagram";
+
+const defaultLimit = 4096;
+
+function action(value: string): ModelReferenceAction | undefined {
+  return modelReferenceActions.find(item => item === value);
+}
+
+export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, DiagramRelationship[]>, selection: ReadonlySet<string>) {
+  const included = tables.filter(table => selection.has(table.name));
+  const links: DiagramRelationship[] = [];
+  let excluded = 0;
+  let unresolved = 0;
+  let longDefaults = 0;
+  for (const table of included) {
+    for (const column of table.columns) {
+      if (column.default_sql && Array.from(column.default_sql).length > defaultLimit) longDefaults++;
+    }
+    for (const link of indexed.get(table.name) ?? []) {
+      if (link.source !== table.name) continue;
+      if (link.issue) unresolved++;
+      else if (!selection.has(link.target)) excluded++;
+      else links.push(link);
+    }
+  }
+  return { tables: included, links, excluded, unresolved, longDefaults };
+}
+
+export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, name: string, engine: ModelEngine): ModelDocument {
+  const stores = new Map<string, { id: string; columns: Map<string, ModelColumn>; primary: number }>();
+  const entities = preview.tables.map(table => {
+    const id = crypto.randomUUID();
+    const columns: ModelColumn[] = table.columns.map(column => ({
+      id: crypto.randomUUID(),
+      name: column.name,
+      data_type: column.declared_type,
+      required: column.not_null ?? false,
+      primary_key: column.primary_key_position > 0,
+      ...(column.primary_key_position > 0 ? { primary_key_position: column.primary_key_position } : {}),
+      ...(column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
+    }));
+    stores.set(table.name, { id, columns: new Map(columns.map(column => [column.name, column])),
+      primary: columns.filter(column => column.primary_key).length });
+    return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns };
+  });
+  const relationships = preview.links.map(link => {
+    const source = stores.get(link.source);
+    const target = stores.get(link.target);
+    if (!source || !target) throw new Error("스키마에서 참조한 테이블을 찾을 수 없습니다.");
+    const mapped = link.fields.map(field => {
+      const from = source.columns.get(field.source);
+      const to = field.target === null ? undefined : target.columns.get(field.target);
+      if (!from || !to) throw new Error("스키마에서 참조한 열을 찾을 수 없습니다.");
+      return { from, to };
+    });
+    const identifying = mapped.every(({ from }) => from.primary_key);
+    return {
+      id: crypto.randomUUID(),
+      source: source.id,
+      target: target.id,
+      fields: mapped.map(({ from, to }) => ({ source: from.id, target: to.id })),
+      cardinality: identifying && mapped.length === source.primary ? "one_to_one" as const : "many_to_one" as const,
+      identifying,
+      optional: mapped.some(({ from }) => !from.required),
+      on_delete: action(link.onDelete),
+      on_update: action(link.onUpdate),
+    };
+  });
+  return { format: 2, name, kind: "physical", engine, entities, relationships };
+}
