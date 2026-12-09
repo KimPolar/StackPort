@@ -438,24 +438,25 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = library.getByRole('heading', { name: '저장된 템플릿이 없습니다', exact: true });
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const [frame, title, emptyTitle, importAction, closeAction] = await Promise.all([
+  const emptyCopy = library.getByText('JSON 파일을 가져오거나 백업 배치에서 템플릿을 저장하세요.', { exact: true });
+  const [frame, title, emptyTitle, importAction, closeAction, copy] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), empty.boundingBox(),
-    importTemplate.boundingBox(), closeLibrary.boundingBox(),
+    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(),
   ]);
-  assert.ok(frame && title && emptyTitle && importAction && closeAction && title.x >= frame.x + 16 &&
-    importAction.y >= emptyTitle.y + emptyTitle.height &&
-    Math.abs(importAction.x + importAction.width / 2 - (frame.x + frame.width / 2)) <= 1 &&
+  assert.ok(frame && title && emptyTitle && importAction && closeAction && copy && frame.height <= 200 &&
+    title.x >= frame.x + 16 && emptyTitle.x > title.x &&
+    importAction.y >= copy.y + copy.height &&
+    Math.abs(importAction.x + importAction.width - (closeAction.x + closeAction.width)) <= 1 &&
     closeAction.y + closeAction.height <= emptyTitle.y && closeAction.x >= title.x + title.width &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    importAction.y + importAction.height <= frame.y + frame.height - 16,
-  'The empty template library groups the import action with the empty state and keeps close in the header.');
+    importAction.y + importAction.height <= frame.y + frame.height - 10,
+  'The compact empty library keeps its title and close control in the header and import at the right of the footer.');
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
   if (process.env.STACKPORT_TEST_SCREENSHOT) {
     await library.screenshot({ path: path.join(root, 'backup-template-empty.png') });
   }
-  await closeLibrary.focus();
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });
   assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
@@ -472,7 +473,12 @@ async function verifyBackupFavorites(page, command, define) {
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
   const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
   assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision} · 최신`);
-  await preview.getByRole('list', { name: '백업 계획 2개', exact: true }).waitFor();
+  const plans = preview.getByRole('list', { name: '백업 계획 2개', exact: true });
+  const tools = preview.getByRole('group', { name: '선택한 템플릿 작업', exact: true });
+  await plans.waitFor();
+  const [planList, toolGroup] = await Promise.all([plans.boundingBox(), tools.boundingBox()]);
+  assert.ok(planList && toolGroup && planList.y + planList.height <= toolGroup.y,
+    'The selected version shows its backup plans before utility actions.');
   const recordedAt = preview.locator('time');
   assert.equal(await recordedAt.getAttribute('datetime'), new Date(template.recorded_at * 1000).toISOString());
   assert.equal(await recordedAt.isVisible(), true);
@@ -490,16 +496,25 @@ async function verifyBackupFavorites(page, command, define) {
     assert.ok(list && details && action && importing && details.y >= list.y + list.height &&
       action.y + action.height <= 450 && importing.y + importing.height <= 450,
       'The narrow template library stacks panes and keeps the footer action visible.');
+    assert.equal(await catalog.evaluate(list => getComputedStyle(list).overflowY), 'visible',
+      'The narrow catalog scrolls with the preview.');
     const selectedRow = await weekly.boundingBox();
     assert.ok(selectedRow && selectedRow.y + selectedRow.height <= list.y + list.height,
       'The selected template row fits inside the narrow catalog.');
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+      await library.screenshot({ path: path.join(root, 'backup-template-narrow.png') });
+    }
   } finally {
+    await page.emulateMedia({ colorScheme: null });
     await client.send('Emulation.clearDeviceMetricsOverride');
     await client.detach();
   }
   await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true }).click();
   await library.getByRole('button', { name: '주간 백업 배치 프로젝트 즐겨찾기', exact: true, pressed: true }).waitFor();
   await closeLibrary.click();
+  await library.waitFor({ state: 'hidden' });
   assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
   await personal.click();
   await openLibrary.click();

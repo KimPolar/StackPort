@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, CircleAlert, Copy, Download, Upload, X } from "lucide-react";
+import { Archive, CircleAlert, Copy, Download, Upload } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
+import { Dialog } from "./Dialog";
 import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { formatBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
 import "./backupBatchTemplate.css";
@@ -30,7 +31,6 @@ function readTemplate(id: string, revision: number | null) {
 export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }: {
   onApply: (template: BackupBatchTemplate) => void; onClose: () => void; initialTemplate?: BackupBatchTemplateLocation;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [catalog, setCatalog] = useState<Summary[] | null>(null);
   const [versions, setVersions] = useState<Summary[]>([]);
   const [preview, setPreview] = useState<BackupBatchTemplate | null>(null);
@@ -39,7 +39,6 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    dialog.current?.showModal();
     let live = true;
     async function load() {
       try {
@@ -106,21 +105,9 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
     });
   }
 
-  function close() {
-    dialog.current?.close();
-    onClose();
-  }
-
   const empty = catalog?.length === 0;
-  const importAction = <button type="button" className={empty ? "primary small" : "secondary small"} disabled={busy} onClick={importFile}>
-    <Upload size={14} aria-hidden /> JSON 가져오기
-  </button>;
-  return <dialog ref={dialog} className="dialog backup-template-dialog" aria-labelledby="batch-template-title"
-    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
-    <header className="dialog-heading">
-      <h2 id="batch-template-title">백업 배치 템플릿</h2>
-      <button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={close}><X size={18} aria-hidden /></button>
-    </header>
+  const hasTemplates = !!catalog?.length;
+  return <Dialog title="백업 배치 템플릿" className="backup-template-dialog" onClose={onClose} busy={busy}>
     <div className="backup-template-shell">
       {(error || notice) && <div className="backup-template-message">
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -128,16 +115,17 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
       </div>}
       {!catalog && !error && <p className="backup-template-loading" role="status">템플릿을 불러오는 중…</p>}
       {empty && <div className="backup-template-empty">
-        <span className="backup-template-empty-icon"><Archive size={20} aria-hidden /></span>
-        <h3>저장된 템플릿이 없습니다</h3>
-        <p>기존 JSON 파일을 가져오거나 새 배치를 템플릿으로 저장하세요.</p>
-        {importAction}
+        <span className="backup-template-empty-icon"><Archive size={18} aria-hidden /></span>
+        <div>
+          <h3>저장된 템플릿이 없습니다</h3>
+          <p>JSON 파일을 가져오거나 백업 배치에서 템플릿을 저장하세요.</p>
+        </div>
       </div>}
-      {!!catalog?.length && <div className="backup-template-browser">
+      {hasTemplates && <div className="backup-template-browser">
         <section className="backup-template-catalog" aria-labelledby="batch-template-catalog">
           <h3 id="batch-template-catalog">템플릿 목록</h3>
           <ul>
-            {catalog.map(entry => <li key={entry.id}>
+            {catalog?.map(entry => <li key={entry.id}>
               <button type="button" aria-pressed={entry.id === preview?.id} disabled={busy}
                 onClick={() => void act(() => read(entry.id, null))}>
                 <strong>{entry.name}</strong>
@@ -170,15 +158,6 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
             {!preview.reviewed && <p className="backup-template-review-state">
               <CircleAlert size={14} aria-hidden /> 검토 대기 · 배치에서 백업 계획을 확인하세요.
             </p>}
-            <div className="backup-batch-toolbar backup-template-tools">
-              <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
-              <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>
-                <Copy size={13} aria-hidden /> 이 버전 복제
-              </button>
-              <button type="button" className="secondary small" disabled={busy} onClick={() => exportFile(preview)}>
-                <Download size={13} aria-hidden /> JSON 내보내기
-              </button>
-            </div>
             {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
             {preview.definition.retry_failed_steps && <p className="form-note">계획의 재시도 설정 사용</p>}
             <h4 className="backup-template-plan-heading" id="batch-template-plans">백업 계획 <span>{preview.definition.items.length}개</span></h4>
@@ -202,16 +181,26 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
             {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
               <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
             </details>}
+            <div className="backup-batch-toolbar backup-template-tools" role="group" aria-label="선택한 템플릿 작업">
+              <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
+              <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>
+                <Copy size={13} aria-hidden /> 이 버전 복제
+              </button>
+              <button type="button" className="secondary small" disabled={busy} onClick={() => exportFile(preview)}>
+                <Download size={13} aria-hidden /> JSON 내보내기
+              </button>
+            </div>
           </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
         </section>
       </div>}
-      {!empty && (catalog || error) && <footer className="backup-template-footer">
-        {importAction}
-        {preview && <button type="button" className="primary small" disabled={busy} onClick={() => {
-          dialog.current?.close();
-          onApply(preview);
+      <footer className="backup-template-footer">
+        <button type="button" className={hasTemplates ? "secondary small" : "primary small"} disabled={busy} onClick={importFile}>
+          <Upload size={14} aria-hidden /> JSON 가져오기
+        </button>
+        {hasTemplates && <button type="button" className="primary small" disabled={busy || !preview} onClick={() => {
+          if (preview) onApply(preview);
         }}>배치에 불러오기</button>}
-      </footer>}
+      </footer>
     </div>
-  </dialog>;
+  </Dialog>;
 }
