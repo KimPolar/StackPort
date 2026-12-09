@@ -164,8 +164,8 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL 관계도의 읽기 스냅샷에서 테이블 선택·필터 후 복합 외래 키를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL 모델의 생성 DDL과 참조 의존 관계 미리보기, 선택한 NULL 허용 열 추가 및 PostgreSQL 기본값 변경 DDL 저장",
-    "SP-MD-009": "현재 모델과 같은 프로젝트의 SQLite·PostgreSQL 읽기 스냅샷 비교, PostgreSQL 전체·개별 스키마 범위와 접근 권한 반영, 선택한 변경 SQL 저장",
-    "SP-MD-010": "현재 편집본과 같은 프로젝트의 저장 모델 버전 비교, 엔터티·열·기본 키·외래 키와 관계 옵션 및 동일 모델 이름 변경 표시",
+    "SP-MD-009": "SQLite·PostgreSQL 읽기 스냅샷을 같은 프로젝트 모델과 양방향으로 사용, 선택 구조의 초안 병합과 변경 SQL 저장, PostgreSQL 스키마 범위 및 접근 권한 반영",
+    "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 열, 기본값·키·인덱스·트리거·외래 키와 제약을 담은 구조 문서 자동 생성",
     "SP-MD-017": "모델에서 미리 본 SQLite·PostgreSQL 생성·변경 DDL을 UTF-8 SQL 파일로 저장",
@@ -455,7 +455,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-MD-009", "SP-MD-010"}:
-                evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
+                evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":
                     evidence += "; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/src/postgres/session.rs; src/postgresDiagram.ts"
             elif requirement_id in {"SP-MD-002", "SP-MD-006", "SP-MD-015", "SP-MD-019"}:

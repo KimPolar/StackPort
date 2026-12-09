@@ -2990,7 +2990,17 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(verify, 'model_output');
-  await comparison.getByRole('button', { name: '닫기', exact: true }).click();
+  await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
+  await comparison.getByRole('checkbox', { name: 'report.meta_child status 병합에 포함', exact: true }).check();
+  await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+  await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
+  await modelPane.getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
+  const merged = (await command('open_schema_model', { projectId, id: item.id })).draft.document;
+  const mergedTable = merged.entities.find(entity => entity.schema === 'report' && entity.name === 'meta_child');
+  const originalTable = document.entities.find(entity => entity.schema === 'report' && entity.name === 'meta_child');
+  assert.equal(mergedTable.columns.find(column => column.name === 'status').default_sql,
+    originalTable.columns.find(column => column.name === 'status').default_sql);
+  assert.equal(mergedTable.columns.find(column => column.name === 'normalized').default_sql, "'고정값'");
   await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
   await page.getByRole('button', { name: 'PostgreSQL 연결 끊기', exact: true }).click();
   await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor({ state: 'hidden' });
@@ -3028,7 +3038,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL model round trip and live comparison passed (permissions, schema scope, generated-column exclusion and default migration).');
+      console.log('PostgreSQL live model comparison and merge passed (permissions, schema scope, selected default changes and draft merge).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

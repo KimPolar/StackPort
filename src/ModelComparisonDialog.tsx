@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { compareSchemaModels, type ModelDdlChange, type ModelDifference } from "./modelComparison";
+import { compareSchemaModels, type ModelDdlChange, type ModelDifference, type ModelMergeChange } from "./modelComparison";
 import { prepareModelImport, toImportedModel } from "./modelImport";
+import { mergeSchemaModel } from "./modelMerge";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
@@ -17,18 +18,26 @@ type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type Source = "model" | "sqlite" | "postgres";
 type Profile = { id: string; name: string; environment: string };
-type Result = ReturnType<typeof compareSchemaModels> & { unresolved: number; longDefaults: number; postgresSession?: string; postgresScope?: string };
+type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number; postgresSession?: string; postgresScope?: string };
+type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const pageSize = 100;
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : sqliteNameKey);
   const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
-  return { model: toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine), unresolved: prepared.unresolved, longDefaults: prepared.longDefaults };
+  const model = toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine);
+  const omittedDefaults = new Map<string, Set<string>>();
+  for (const [index, entity] of model.entities.entries()) {
+    const omitted = entity.columns.filter((column, position) => column.default_sql === undefined && tables[index].columns[position].default_sql != null);
+    if (omitted.length) omittedDefaults.set(entity.id, new Set(omitted.map(column => column.name)));
+  }
+  return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults };
 }
 
-export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, onClose }: {
-  document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[]; onClose: () => void;
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, onMerge, onClose }: {
+  document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
+  onMerge: (document: ModelDocument) => Promise<void>; onClose: () => void;
 }) {
   const [source, setSource] = useState<Source>("model");
   const [models, setModels] = useState<ModelListEntry[]>([]);
@@ -47,6 +56,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [filter, setFilter] = useState("");
   const [selectedChanges, setSelectedChanges] = useState<Map<string, ModelDdlChange>>(new Map());
   const [sql, setSql] = useState("");
+  const [mode, setMode] = useState<"sql" | "merge">("sql");
+  const [selectedMerge, setSelectedMerge] = useState<Set<string>>(new Set());
+  const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
   const pending = useRef(false);
   const field = useId();
   const postgres = postgresConnections.find(item => item.id === connection) ?? postgresConnections[0];
@@ -104,6 +116,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setFilter("");
     setSelectedChanges(new Map());
     setSql("");
+    setMode("sql");
+    setSelectedMerge(new Set());
+    setMergePreview(null);
     setError("");
   }
 
@@ -124,28 +139,28 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void run(async () => {
       if (source === "model") {
         const baseline = await invoke<ModelDocument>("read_schema_model_version", { projectId, id: model, revision: version });
-        setResult({ ...compareSchemaModels(baseline, document, { sameModel: model === id }), unresolved: 0, longDefaults: 0 });
+        setResult({ ...compareSchemaModels(baseline, document, { sameModel: model === id }), baseline, unresolved: 0, longDefaults: 0 });
       } else if (source === "sqlite") {
         const baseline = await invoke<SqliteBaseline>("sqlite_model_baseline", { projectId, profileId: profile });
-        const { model, ...warnings } = diagramModel(baseline.tables, "sqlite");
+        const { model, omittedDefaults, ...warnings } = diagramModel(baseline.tables, "sqlite");
         const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
         const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
-        setResult({ ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds } }), ...warnings });
+        setResult({ ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds, omittedDefaults } }), baseline: model, ...warnings });
       } else if (postgresId) {
         const baseline = await invoke<PostgresBaseline>("postgres_model_baseline", { projectId, id: postgresId, schema: postgresSchema });
         const tables = postgresDiagramTables(baseline.diagram);
-        const { model, ...warnings } = diagramModel(tables, "postgres");
+        const { model, omittedDefaults, ...warnings } = diagramModel(tables, "postgres");
         const blockedAdds = new Set<string>();
         const blockedDefaults = new Map<string, Set<string>>();
         for (const [index, entity] of model.entities.entries()) {
           const table = tables[index];
           if (!table.displayTable.can_add_columns) blockedAdds.add(entity.id);
-          const skippedDefaults = new Set(entity.columns.filter(column => column.default_sql === undefined).map(column => column.name));
           blockedDefaults.set(entity.id, new Set(table.columns.filter(column => !column.can_change_default
-            || (column.default_sql != null && skippedDefaults.has(column.name))).map(column => column.name)));
+            || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name)));
         }
-        setResult({ ...compareSchemaModels(model, document, { sameModel: false, live: { blockedAdds, blockedDefaults, schema: baseline.schema ?? undefined } }),
-          ...warnings, postgresSession: postgresId, postgresScope: baseline.schema ?? "조회 가능한 전체 스키마" });
+        setResult({ ...compareSchemaModels(model, document, { sameModel: false,
+          live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined } }), baseline: model, ...warnings,
+          postgresSession: postgresId, postgresScope: baseline.schema ?? "조회 가능한 전체 스키마" });
       }
     });
   }
@@ -160,8 +175,46 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     });
   }
 
+  function toggleMerge(change: ModelMergeChange, enabled: boolean) {
+    setMergePreview(null);
+    setError("");
+    setSelectedMerge(previous => {
+      const next = new Set(previous);
+      if (enabled) next.add(mergeKey(change));
+      else next.delete(mergeKey(change));
+      return next;
+    });
+  }
+
+  const mergeItems = useMemo(() => {
+    if (!result) return [];
+    const items: MergeItem[] = [];
+    if (result.kindChange) items.push({ change: { kind: "model_kind" }, label: "모델 유형", before: result.kindChange[0], after: result.kindChange[1] });
+    for (const difference of result.differences) {
+      if (difference.merge) items.push({ change: difference.merge, label: difference.name,
+        before: difference.status === "removed" ? `엔터티와 열 ${difference.members.filter(member => member.category === "열").length}개` : null,
+        after: difference.status === "added" ? "엔터티 제거" : null });
+      for (const member of difference.members) if (member.merge) {
+        items.push({ change: member.merge, label: `${difference.name} · ${member.category} · ${member.name}`, before: member.before, after: member.after });
+      }
+    }
+    return items;
+  }, [result]);
+
+  function prepareMerge() {
+    if (!result || !selectedMerge.size) return;
+    setMergePreview(null);
+    void run(async () => {
+      const items = mergeItems.filter(item => selectedMerge.has(mergeKey(item.change)));
+      const next = mergeSchemaModel(document, result.baseline, result.matches, items.map(item => item.change));
+      await invoke("validate_schema_model_merge", { document: next.document });
+      setMergePreview({ ...next, items });
+    });
+  }
+
   const engine = result?.engine;
   const eligible = result?.differences.flatMap(item => item.members.flatMap(member => member.change ? [member.change] : [])) ?? [];
+  const mergeMode = mergeItems.length > 0 && (mode === "merge" || eligible.length === 0);
   const items = result?.differences.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
   const selected = items.find(item => item.id === selection) ?? items[0];
   return <Dialog title="모델 비교" busy={busy} onClose={onClose} className="schema-comparison-dialog">
@@ -218,17 +271,38 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}</p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
-        {!!result.differences.length && <div className="schema-compare-grid">
+        {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
+          <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
+          <button type="button" className="secondary small" aria-pressed={mergeMode} disabled={busy} onClick={() => setMode("merge")}>모델 병합</button>
+        </div>}
+        {(result.differences.length > 0 || mergeMode) && <div className={result.differences.length ? "schema-compare-grid" : undefined}>
+          {!!result.differences.length &&
           <aside className="schema-compare-list" aria-label="차이가 있는 엔터티">
             <label className="field">엔터티 검색<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label>
             <ul>{items.map(item => <li key={item.id}><button type="button" aria-pressed={item.id === selected?.id} onClick={() => setSelection(item.id)}>
               <strong>{item.name}</strong><small>{status[item.status]}</small>
             </button></li>)}</ul>
             {!items.length && <p className="form-note">검색 결과가 없습니다.</p>}
-          </aside>
+          </aside>}
           <div className="model-compare-review">
-            {selected && <Difference key={selected.id} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle} />}
-            {engine && eligible.length > 0 && <div className="model-compare-export">
+            {selected && <Difference key={selected.id} item={selected} busy={busy} selected={selectedChanges} onSelect={toggle}
+              mergeMode={mergeMode} selectedMerge={selectedMerge} onSelectMerge={toggleMerge} />}
+            {mergeMode && <div className="model-compare-export">
+              {result.kindChange && <label className="files-check"><input type="checkbox" disabled={busy}
+                checked={selectedMerge.has(mergeKey({ kind: "model_kind" }))}
+                onChange={event => toggleMerge({ kind: "model_kind" }, event.target.checked)} /> 기준 모델 유형 {result.kindChange[0]} 병합</label>}
+              <p className="form-note">선택한 기준 값 {selectedMerge.size}개를 현재 초안에 병합합니다.</p>
+              <button type="button" className="secondary small" disabled={busy || !selectedMerge.size} onClick={prepareMerge}>병합 미리보기</button>
+              {mergePreview && <section className="model-merge-preview" aria-label="초안에 반영할 항목">
+                <h3>초안에 반영할 항목</h3>
+                <ul>{mergePreview.items.map(item => <li key={mergeKey(item.change)}>
+                  <strong>{item.label}</strong> · {item.before ?? "제거"}
+                </li>)}</ul>
+                {mergePreview.warnings.length > 0 && <ul className="model-import-warnings">{mergePreview.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
+                <button type="button" className="primary small" disabled={busy} onClick={() => void run(() => onMerge(mergePreview.document))}>초안에 반영</button>
+              </section>}
+            </div>}
+            {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
               <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.{engine === "postgres" && " 기존 열의 기본값도 변경할 수 있습니다."}</p>
               <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
                 const changes = eligible.filter(change => selectedChanges.has(changeKey(change)));
@@ -244,23 +318,34 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
 }
 
 const changeKey = (change: ModelDdlChange) => JSON.stringify([change.entity, change.column, change.operation]);
+const mergeKey = (change: ModelMergeChange) => JSON.stringify(change);
 
-function Difference({ item, busy, selected, onSelect }: {
+function Difference({ item, busy, selected, onSelect, mergeMode, selectedMerge, onSelectMerge }: {
   item: ModelDifference; busy: boolean; selected: ReadonlyMap<string, ModelDdlChange>;
   onSelect: (change: ModelDdlChange, enabled: boolean) => void;
+  mergeMode: boolean; selectedMerge: ReadonlySet<string>; onSelectMerge: (change: ModelMergeChange, enabled: boolean) => void;
 }) {
   const [page, setPage] = useState(0);
   const pages = Math.ceil(item.members.length / pageSize);
+  const entityMerge = item.merge;
   return <section className="schema-compare-details" aria-label="선택한 엔터티의 차이">
     <h3>{item.name}</h3>
     <p className="form-note">{status[item.status]}</p>
+    {mergeMode && entityMerge && <label className="files-check"><input type="checkbox" disabled={busy}
+      checked={selectedMerge.has(mergeKey(entityMerge))} aria-label={`${item.name} 엔터티 병합에 포함`}
+      onChange={event => onSelectMerge(entityMerge, event.target.checked)} />
+      {item.status === "added" ? "현재 초안에서 엔터티 제거" : "기준의 엔터티와 열 가져오기"}</label>}
     <div className="table-wrap sql-result-differences" role="region" tabIndex={0} aria-label="엔터티 속성 차이 스크롤 영역">
       <table aria-label="엔터티 속성 차이"><thead><tr><th scope="col">속성</th><th scope="col">기준</th><th scope="col">현재 모델</th></tr></thead>
         <tbody>{item.members.slice(page * pageSize, (page + 1) * pageSize).map((member, index) => {
           const change = member.change;
+          const merge = member.merge;
           return <tr key={index}>
-            <th scope="row">{member.category} · {member.name}</th><td><code>{member.before ?? "—"}</code></td>
-            <td><code>{member.after ?? "—"}</code>{change && <label className="files-check">
+            <th scope="row">{member.category} · {member.name}</th><td><code>{member.before ?? "—"}</code>
+              {mergeMode && merge && <label className="files-check"><input type="checkbox" disabled={busy}
+                checked={selectedMerge.has(mergeKey(merge))} aria-label={`${item.name} ${member.name} 병합에 포함`}
+                onChange={event => onSelectMerge(merge, event.target.checked)} /> {member.before === null ? "현재 초안에서 제거" : "병합에 포함"}</label>}</td>
+            <td><code>{member.after ?? "—"}</code>{!mergeMode && change && <label className="files-check">
               <input type="checkbox" checked={selected.has(changeKey(change))} disabled={busy}
                 aria-label={`${item.name} ${member.name} 변경 SQL에 포함`} onChange={event => onSelect(change, event.target.checked)} /> SQL에 포함
             </label>}</td>

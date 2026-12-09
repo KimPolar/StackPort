@@ -1,0 +1,148 @@
+import { primaryPositions, type ModelMatch, type ModelMergeChange } from "./modelComparison";
+import { modelEntityLabel, type ModelColumn, type ModelDocument, type ModelEntity, type ModelRelation } from "./schemaModel";
+
+type EntityMapping = { entity: string; columns: Map<string, string> };
+
+function primaryKeys(entities: Iterable<ModelEntity>) {
+  return new Map(Array.from(entities, entity => [entity.id, new Set(entity.columns.filter(column => column.primary_key).map(column => column.id))]));
+}
+
+function usesPrimaryKey(relation: ModelRelation, keys: ReadonlyMap<string, ReadonlySet<string>>) {
+  const target = keys.get(relation.target);
+  return !!target?.size && relation.fields.length === target.size && relation.fields.every(pair => target.has(pair.target));
+}
+
+export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument, matches: ModelMatch[], changes: ModelMergeChange[]) {
+  if (!changes.length) throw new Error("초안에 병합할 항목을 선택하세요.");
+  if (current.engine && baseline.engine && current.engine !== baseline.engine) throw new Error("같은 DB 엔진의 모델을 선택하세요.");
+
+  const entities = new Map(current.entities.map(entity => [entity.id, { ...entity, columns: [...entity.columns] }]));
+  const references = new Map<string, EntityMapping>(matches.map(match => [match.baseline, { entity: match.current, columns: new Map(match.columns) }]));
+  const donors = new Map(baseline.entities.map(entity => [entity.id, entity]));
+  const donorRelations = new Map(baseline.relationships.map(relation => [relation.id, relation]));
+  const relations = new Map(current.relationships.map(relation => [relation.id, relation]));
+  const originalNames = new Map(current.entities.map(entity => [entity.id, modelEntityLabel(entity)]));
+  const primaryChanges = new Set(changes.flatMap(change => change.kind === "primary_key" ? [change.current] : []));
+  const originalKeys = primaryKeys(current.entities);
+  const donorKeys = primaryKeys(baseline.entities);
+  const keyedRelations = new Set(current.relationships.filter(relation => usesPrimaryKey(relation, originalKeys)).map(relation => relation.id));
+
+  function entityAt(id: string) {
+    const entity = entities.get(id);
+    if (!entity) throw new Error("현재 초안의 엔터티를 찾을 수 없습니다. 다시 비교하세요.");
+    return entity;
+  }
+
+  function sourceEntity(id: string) {
+    const entity = donors.get(id);
+    if (!entity) throw new Error("기준의 엔터티를 찾을 수 없습니다. 다시 비교하세요.");
+    return entity;
+  }
+
+  for (const change of changes) {
+    if (change.kind !== "entity") continue;
+    if (change.current) entities.delete(change.current);
+    else if (change.baseline) {
+      const donor = sourceEntity(change.baseline);
+      const id = crypto.randomUUID();
+      const columns = donor.columns.map(column => ({ ...column, id: crypto.randomUUID() }));
+      entities.set(id, { ...donor, id, columns });
+      references.set(donor.id, { entity: id, columns: new Map(donor.columns.map((column, index) => [column.id, columns[index].id])) });
+    }
+  }
+
+  for (const change of changes) {
+    if (change.kind === "identity") {
+      const entity = entityAt(change.current);
+      const donor = sourceEntity(change.baseline);
+      entity.name = donor.name;
+      entity.schema = donor.schema;
+    }
+    if (change.kind !== "column") continue;
+    const entity = entityAt(change.currentEntity);
+    const fields = references.get(change.baselineEntity)?.columns;
+    if (!fields) throw new Error("병합할 열의 기준 엔터티를 다시 확인하세요.");
+    const index = change.current ? entity.columns.findIndex(column => column.id === change.current) : -1;
+    const prior = entity.columns[index];
+    if (change.current && !prior) throw new Error("현재 초안의 열을 찾을 수 없습니다. 다시 비교하세요.");
+    if (!change.baseline) {
+      if (prior?.primary_key && !primaryChanges.has(entity.id)) {
+        throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 기본 키 구성 변경도 선택하세요.`);
+      }
+      if (prior) entity.columns.splice(index, 1);
+      continue;
+    }
+    const donor = sourceEntity(change.baselineEntity).columns.find(column => column.id === change.baseline);
+    if (!donor) throw new Error("기준의 열을 찾을 수 없습니다. 다시 비교하세요.");
+    const column: ModelColumn = { ...donor, id: prior?.id ?? crypto.randomUUID(),
+      primary_key: prior?.primary_key ?? false, primary_key_position: prior?.primary_key_position };
+    if (prior) entity.columns[index] = column;
+    else entity.columns.push(column);
+    fields.set(donor.id, column.id);
+  }
+
+  function translatedColumn(entity: ModelEntity, original: string) {
+    const mapping = references.get(entity.id);
+    const columnId = mapping?.columns.get(original);
+    const column = mapping && columnId && entities.get(mapping.entity)?.columns.find(item => item.id === columnId);
+    if (!column) {
+      const name = entity.columns.find(item => item.id === original)?.name ?? original;
+      throw new Error(`${modelEntityLabel(entity)} · ${name} 열을 함께 병합해야 합니다.`);
+    }
+    return column.id;
+  }
+
+  for (const change of changes) {
+    if (change.kind === "primary_key") {
+      const entity = entityAt(change.current);
+      const donor = sourceEntity(change.baseline);
+      const positions = new Map([...primaryPositions(donor.columns)].map(([id, position]) => [translatedColumn(donor, id), position]));
+      entity.columns = entity.columns.map(column => ({ ...column, primary_key: positions.has(column.id), primary_key_position: positions.get(column.id) }));
+    }
+    if (change.kind !== "relation") continue;
+    if (!change.baseline) {
+      if (change.current) relations.delete(change.current);
+      continue;
+    }
+    const donor = donorRelations.get(change.baseline);
+    if (!donor) throw new Error("기준의 관계를 찾을 수 없습니다. 다시 비교하세요.");
+    const from = sourceEntity(donor.source);
+    const to = sourceEntity(donor.target);
+    const source = references.get(from.id)?.entity;
+    const target = references.get(to.id)?.entity;
+    if (!source || !target || !entities.has(source) || !entities.has(target)) {
+      throw new Error(`${modelEntityLabel(from)} → ${modelEntityLabel(to)} 관계에 필요한 엔터티를 함께 병합하세요.`);
+    }
+    const fields = donor.fields.map(pair => ({ source: translatedColumn(from, pair.source), target: translatedColumn(to, pair.target) }));
+    const id = change.current ?? crypto.randomUUID();
+    const previous = relations.get(id);
+    const options = change.physicalOnly && previous ? {
+      optional: previous.optional, identifying: previous.identifying, cardinality: previous.cardinality,
+    } : {};
+    relations.set(id, { ...donor, ...options, id, source, target, fields });
+    if (usesPrimaryKey(donor, donorKeys)) keyedRelations.add(id);
+    else keyedRelations.delete(id);
+  }
+
+  const names = new Map([...entities.values()].map(entity => [entity.id, modelEntityLabel(entity)]));
+  const columns = new Map([...entities.values()].map(entity => [entity.id, new Set(entity.columns.map(column => column.id))]));
+  const keys = primaryKeys(entities.values());
+  const physical = current.engine || current.kind === "physical";
+  const warnings = new Set<string>();
+  for (const relation of relations.values()) {
+    const source = columns.get(relation.source);
+    const target = columns.get(relation.target);
+    if (!source || !target || relation.fields.some(pair => !source.has(pair.source) || !target.has(pair.target))) {
+      const label = (id: string) => names.get(id) ?? originalNames.get(id) ?? id;
+      throw new Error(`${label(relation.source)} → ${label(relation.target)} 관계가 삭제할 엔터티나 열을 사용합니다. 관계 변경을 함께 선택하세요.`);
+    }
+    if (physical && keyedRelations.has(relation.id) && !usesPrimaryKey(relation, keys)) {
+      warnings.add(`${names.get(relation.source)} → ${names.get(relation.target)} 관계의 참조 열이 변경된 기본 키와 다릅니다.`);
+    }
+  }
+
+  const document: ModelDocument = { ...current, format: current.format === 2 || baseline.format === 2 ? 2 : 1,
+    kind: changes.some(change => change.kind === "model_kind") ? baseline.kind : current.kind,
+    entities: [...entities.values()], relationships: [...relations.values()] };
+  return { document, warnings: [...warnings] };
+}

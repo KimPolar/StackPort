@@ -891,9 +891,11 @@ SQLite·PostgreSQL **관계도 → 모델로 가져오기**에서 테이블을 �
 
 모델 편집기의 **DDL 미리보기**에서 현재 편집 중인 초안 또는 저장본으로 새 테이블을 만드는 SQL을 확인하고 UTF-8 `.sql` 파일로 저장할 수 있습니다. 모델의 자료형, 필수 여부, 기본값, 기본 키 순서 및 복합 외래 키의 열 대응과 삭제·갱신 동작을 사용합니다. PostgreSQL은 스키마와 테이블을 만든 뒤 외래 키를 추가하고, SQLite는 테이블 정의에 외래 키를 포함합니다. 미리보기에서 생성 범위, 참조 방향과 카디널리티 경고를 확인합니다. 출력은 모델에 기록된 열과 키를 대상으로 합니다. 사용자 정의 자료형이나 기본값의 참조 객체는 대상 DB에 필요합니다. [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html) · [PostgreSQL 제약 조건](https://www.postgresql.org/docs/current/ddl-constraints.html)
 
-모델 편집기의 **모델 비교**에서 현재 편집본과 같은 프로젝트의 저장 모델 버전 또는 SQLite·PostgreSQL 읽기 스냅샷을 비교합니다. 엔터티·열·기본 키·관계의 차이를 표시하며 같은 모델의 버전을 비교할 때는 식별자가 유지된 이름 변경을 알아봅니다. 일반 테이블에서는 키 제약과 기본값 없이 NULL을 허용하는 열 추가를 선택해 변경 SQL로 저장할 수 있습니다. PostgreSQL은 기존 열의 기본값 변경도 지원합니다. SQLite의 가상 테이블과 STRICT 테이블은 차이 검토에 포함됩니다. 앱은 비교 과정에서 DB를 읽고 선택한 SQL을 새 파일로 내보냅니다. 변경 적용과 모델 병합은 남아 있습니다. [SQLite ALTER TABLE](https://www.sqlite.org/lang_altertable.html) · [PostgreSQL 테이블 수정](https://www.postgresql.org/docs/current/ddl-alter.html)
+모델 편집기의 **모델 비교**에서 현재 편집본과 같은 프로젝트의 저장 모델 버전 또는 SQLite·PostgreSQL 읽기 스냅샷을 비교합니다. 엔터티·열·기본 키·관계의 차이를 표시하며 같은 모델의 버전을 비교할 때는 식별자가 유지된 이름 변경을 알아봅니다. 일반 테이블에서는 키 제약과 기본값 없이 NULL을 허용하는 열 추가를 선택해 변경 SQL로 저장할 수 있습니다. PostgreSQL은 기존 열의 기본값 변경도 지원합니다. SQLite의 가상 테이블과 STRICT 테이블은 차이 검토에 포함됩니다. 앱은 비교 과정에서 DB를 읽고 선택한 SQL을 새 파일로 내보냅니다. 앱에서 대상 DB에 변경을 적용하는 흐름은 남아 있습니다. [SQLite ALTER TABLE](https://www.sqlite.org/lang_altertable.html) · [PostgreSQL 테이블 수정](https://www.postgresql.org/docs/current/ddl-alter.html)
 
 PostgreSQL 비교에서는 같은 프로젝트에 열려 있는 연결을 고른 뒤 전체 또는 개별 스키마를 선택합니다. 서버가 현재 역할에 `USAGE`와 `SELECT`를 허용한 최대 512개 테이블 및 그 사이의 외래 키를 하나의 읽기 전용 스냅샷에서 읽습니다. 개별 스키마를 선택하면 모델 쪽도 같은 스키마로 맞춥니다. 생성 열과 IDENTITY 열은 기본값 변경 SQL 선택에서 제외하고, 파티션·상속·타입 테이블은 열 추가 SQL 선택에서 제외합니다. [PostgreSQL 트랜잭션 격리](https://www.postgresql.org/docs/current/transaction-iso.html) · [PostgreSQL 접근 권한 함수](https://www.postgresql.org/docs/current/functions-info.html)
+
+비교 화면의 **모델 병합**에서 기준의 엔터티·열·기본 키·관계 또는 저장 모델의 유형을 선택합니다. 기본 키는 속성별 편집과 따로 구성 전체를 선택합니다. 참조를 유지하려면 필요한 엔터티와 열도 함께 선택해야 합니다. 관계가 사용 중인 엔터티나 열을 제거하려면 관계 변경이 필요합니다. 저장된 모델 버전과 비교할 때는 현재 초안의 항목 제거도 선택할 수 있습니다. SQLite·PostgreSQL의 읽기 스냅샷에서는 관측한 구조를 가져옵니다. 미리보기에서 참조와 모델 형식을 검증하고, 확인 후 현재 초안에 보관합니다. 새 버전은 편집기의 **새 버전 저장**으로 만듭니다.
 
 **새 버전 저장**은 작업 공간 데이터베이스에 버전 하나를 추가합니다. 이전 버전을 편집기로 가져온 뒤 다시 저장하면 새 버전이 생깁니다. 모델과 버전 이력은 프로젝트 복제에 포함되며 복제본에서 독립적으로 편집할 수 있습니다. 연결된 데이터베이스에 변경을 적용하는 단계는 별도 기능입니다.
 

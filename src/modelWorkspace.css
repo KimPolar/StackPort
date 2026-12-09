@@ -101,6 +101,10 @@
 .model-compare-export > .form-note { margin: 8px 0; }
 .model-compare-export > .mysql-definition { margin-top: 10px; }
 .model-compare-export .mysql-inspection-expression { max-height: 24dvh; }
+.model-compare-modes { margin: 0 0 12px; }
+.model-compare-modes button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--surface-selected); color: var(--text-accent); }
+.model-merge-preview { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 6px; }
+.model-merge-preview ul { margin: 8px 0 12px; padding-inline-start: 18px; max-height: 22dvh; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
 
 .model-definition {
   min-width: 0;

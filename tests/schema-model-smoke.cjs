@@ -1,6 +1,7 @@
 /* Use an isolated desktop data folder and WebView2 CDP endpoint. */
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -140,10 +141,73 @@ async function verifySqliteImport(command, projectId, oldId) {
     assert.deepEqual(fs.readFileSync(database), original);
     await comparison.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
+    await inspector(page).locator('fieldset').filter({ has: page.locator('input[value="code"]') }).locator('textarea').fill("'Other'");
+    await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
+    await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
+    await compare.click();
+    await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
+    await comparison.getByRole('button', { name: /^Parent 정의가 다름/ }).click();
+    await comparison.getByRole('checkbox', { name: 'Parent code 병합에 포함', exact: true }).check();
+    await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+    await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
+    await editor(page).getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
+    const liveMerged = (await invoke('open_schema_model', { projectId, id: imported.id })).draft.document;
+    assert.equal(liveMerged.entities.find(entity => entity.name === 'Parent').columns.find(column => column.name === 'code').default_sql, "'New'");
+    assert.ok(liveMerged.entities.find(entity => entity.name === 'Child').columns.some(column => column.name === '메모'));
     await entityName(page).fill('Parent renamed');
     await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
     await editor(page).getByRole('status').getByText(/버전 2/).waitFor();
     assert.deepEqual(fs.readFileSync(database), original);
+  });
+}
+
+async function verifyModelMerge(command, projectId) {
+  const field = (name, primary_key = false) => ({ id: randomUUID(), name, data_type: 'INTEGER', required: false, primary_key });
+  const entity = (name, ...columns) => ({ id: randomUUID(), name, columns });
+  const child = entity('Child', field('parent'), field('메모'));
+  const donorChild = entity('Child', field('parent'));
+  const donorParent = entity('Parent', field('id', true));
+  const relation = { id: randomUUID(), source: donorChild.id, target: donorParent.id, cardinality: 'many_to_one',
+    identifying: false, optional: true, on_delete: 'CASCADE', fields: [{ source: donorChild.columns[0].id, target: donorParent.columns[0].id }] };
+  const current = { format: 2, name: '병합할 모델', kind: 'physical', engine: 'sqlite', entities: [child], relationships: [] };
+  const donor = { ...current, name: '병합 기준 모델', entities: [donorChild, donorParent], relationships: [relation] };
+  const id = await command('create_schema_model', { projectId, document: current });
+  const baseline = await command('create_schema_model', { projectId, document: donor });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^병합할 모델 / }).click();
+    await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
+    const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+    await comparison.getByLabel('기준 모델', { exact: true }).selectOption(baseline);
+    await comparison.getByRole('button', { name: '비교', exact: true }).click();
+    await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
+    await comparison.getByRole('checkbox', { name: 'Child → Parent (parent → id) 병합에 포함', exact: true }).check();
+    const preview = comparison.getByRole('button', { name: '병합 미리보기', exact: true });
+    await preview.click();
+    await comparison.getByRole('alert').getByText(/Child → Parent 관계에 필요한 엔터티/).waitFor();
+    await comparison.getByRole('button', { name: /^Parent 기준에만 있음/ }).click();
+    await comparison.getByRole('checkbox', { name: 'Parent 엔터티 병합에 포함', exact: true }).check();
+    await preview.click();
+    const review = comparison.getByRole('region', { name: '초안에 반영할 항목', exact: true });
+    await review.waitFor();
+    assert.equal(await review.getByRole('listitem').count(), 2);
+    assert.equal((await invoke('open_schema_model', { projectId, id })).draft, null);
+    if (process.env.STACKPORT_TEST_MODEL_MERGE_SCREENSHOT) {
+      await comparison.screenshot({ path: process.env.STACKPORT_TEST_MODEL_MERGE_SCREENSHOT });
+    }
+    await review.getByRole('button', { name: '초안에 반영', exact: true }).click();
+    await editor(page).getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
+    const merged = await invoke('open_schema_model', { projectId, id });
+    assert.deepEqual(merged.document, current);
+    const [keptChild, copiedParent] = merged.draft.document.entities;
+    assert.deepEqual(keptChild, child);
+    assert.notEqual(copiedParent.id, donorParent.id);
+    assert.deepEqual(merged.draft.document.relationships[0].fields, [{ source: child.columns[0].id, target: copiedParent.columns[0].id }]);
+    assert.equal(merged.draft.document.relationships[0].on_delete, 'CASCADE');
+    await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await editor(page).getByRole('status').getByText(/버전 2/).waitFor();
+    assert.deepEqual(await invoke('read_schema_model_version', { projectId, id, revision: 1 }), current);
+    assert.deepEqual((await invoke('open_schema_model', { projectId, id: baseline })).document, donor);
   });
 }
 
@@ -254,8 +318,9 @@ async function main() {
     });
     await verifySqliteImport(command, projectId, id);
     await verifyDdlImport(projectId);
+    await verifyModelMerge(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (editing, draft recovery, SQLite DDL round trip and change export, and offline PostgreSQL DDL import).');
+    console.log('Windows schema models passed (draft recovery, live and saved model merges, dependency conflicts, DDL round trips and change export).');
   } finally {
     await browser.close();
   }

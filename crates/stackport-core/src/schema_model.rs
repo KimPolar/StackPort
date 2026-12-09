@@ -149,6 +149,10 @@ fn identifier(value: &str) -> Result<()> {
 }
 
 impl ModelDefinition {
+    pub fn validate_for_save(&self) -> Result<()> {
+        self.encode(false).map(drop)
+    }
+
     fn identifier_key(&self, value: &str) -> String {
         match self.engine {
             Some(ModelEngine::Postgres) => value.to_owned(),

@@ -3,13 +3,14 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(["./schemaModel", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
-    /\/src\/(modelComparison|modelImport|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
+  return next(["./schemaModel", "./modelComparison", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
+    /\/src\/(modelComparison|modelImport|modelMerge|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
 const { indexSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
 const { prepareModelImport, toImportedModel } = await import("../src/modelImport.ts");
 const { modelEntityLabel } = await import("../src/schemaModel.ts");
 const { compareSchemaModels } = await import("../src/modelComparison.ts");
+const { mergeSchemaModel } = await import("../src/modelMerge.ts");
 hooks.deregister();
 
 const column = (name, primary_key_position = 0, not_null = false, default_sql = null) => ({
@@ -33,7 +34,48 @@ test("compares independently imported models by SQLite names and preserves store
   const renamed = structuredClone(baseline);
   renamed.entities[0].name = "EntryArchive";
   const [change] = compareSchemaModels(baseline, renamed, { sameModel: true }).differences;
-  assert.deepEqual(change.members, [{ category: "엔터티", name: "이름", before: "Entry", after: "EntryArchive" }]);
+  assert.deepEqual(change.members, [{ category: "엔터티", name: "이름", before: "Entry", after: "EntryArchive",
+    merge: { kind: "identity", baseline: baseline.entities[0].id, current: renamed.entities[0].id } }]);
+});
+
+test("merges related entities from another document and remaps references without replacing the current draft", () => {
+  const baselineTables = [{ name: "Parent", columns: [column("id", 1)], foreign_keys: [] },
+    { name: "Child", columns: [column("parent_ref")], foreign_keys: [foreignKey(0, 0, "Parent", "parent_ref", "id")] }];
+  const make = tables => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(tables.map(table => table.name))), "Fixture", "sqlite");
+  const baseline = make(baselineTables);
+  const current = make([{ name: "Child", columns: [column("parent_ref"), column("memo")], foreign_keys: [] }]);
+  const compare = compareSchemaModels(baseline, current, { sameModel: false });
+  const parent = compare.differences.find(item => item.name === "Parent").merge;
+  const relation = compare.differences.find(item => item.name === "Child").members.find(item => item.category === "관계").merge;
+  assert.throws(() => mergeSchemaModel(current, baseline, compare.matches, [relation]), /엔터티를 함께/);
+  const { document } = mergeSchemaModel(current, baseline, compare.matches, [relation, parent]);
+  const [child, copied] = document.entities;
+  assert.equal(child.id, current.entities[0].id);
+  assert.deepEqual(child.columns.map(column => column.name), ["parent_ref", "memo"]);
+  assert.notEqual(copied.id, baseline.entities[0].id);
+  assert.deepEqual(document.relationships[0].fields, [{ source: child.columns[0].id, target: copied.columns[0].id }]);
+  assert.equal(document.relationships[0].on_delete, "CASCADE");
+  assert.equal(current.relationships.length, 0);
+});
+
+test("keeps key membership atomic and requires the removal of relationships that use deleted fields", () => {
+  const tables = [{ name: "Parent", columns: [column("id", 1), column("scope")], foreign_keys: [] },
+    { name: "Child", columns: [column("parent_ref")], foreign_keys: [foreignKey(0, 0, "Parent", "parent_ref", "id")] }];
+  const current = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Parent", "Child"])), "Fixture", "sqlite");
+  const baseline = structuredClone(current);
+  baseline.entities[0].columns[1].primary_key = true;
+  baseline.entities[0].columns[1].primary_key_position = 1;
+  baseline.entities[0].columns.shift();
+  baseline.relationships = [];
+  const compare = compareSchemaModels(baseline, current, { sameModel: true });
+  const choices = compare.differences.flatMap(item => item.members.flatMap(member => member.merge ? [member.merge] : []));
+  const remove = choices.find(change => change.kind === "column");
+  const primary = choices.find(change => change.kind === "primary_key");
+  assert.throws(() => mergeSchemaModel(current, baseline, compare.matches, [remove]), /기본 키 구성/);
+  assert.throws(() => mergeSchemaModel(current, baseline, compare.matches, [remove, primary]), /관계 변경/);
+  const { document } = mergeSchemaModel(current, baseline, compare.matches, choices);
+  assert.deepEqual(document.entities[0].columns.map(column => [column.name, column.primary_key_position]), [["scope", 1]]);
+  assert.deepEqual(document.relationships, []);
 });
 
 test("scopes the PostgreSQL comparison and disables DDL for restricted columns and tables", () => {

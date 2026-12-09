@@ -132,6 +132,20 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     else void run(() => writeDraft(null, null), onClose);
   }
 
+  async function applyMergedDraft(next: ModelDocument) {
+    if (running.current) throw new Error("진행 중인 모델 작업이 끝난 뒤 다시 시도하세요.");
+    running.current = true;
+    try {
+      const nextKey = JSON.stringify(next);
+      const changed = nextKey !== JSON.stringify(base.document);
+      await enqueue(() => writeDraft(changed ? next : null, changed ? nextKey : null, true));
+      setDocument(next);
+      setCheckpointError("");
+      setNotice("선택한 항목을 모델 초안에 병합했습니다.");
+      setShowComparison(false);
+    } finally { running.current = false; }
+  }
+
   return <section className="model-editor" aria-label="모델 문서 편집">
     <header className="model-editor-bar">
       <div>
@@ -176,7 +190,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       </div>
     </section>
     {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
-      revision={selectedVersion} onClose={() => setShowComparison(false)} />}
+      revision={selectedVersion} onMerge={applyMergedDraft} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {closeRequest && createPortal(<Dialog title="모델 변경 내용" className="workspace-exit" busy={busy} onClose={() => setCloseRequest(null)}>
       <div className="workspace-exit-body">
