@@ -121,7 +121,7 @@ fn migration_from_nine_preserves_saved_tunnels_and_the_pre_migration_backup() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=9;",
+            "DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=9;",
         )
         .unwrap();
 
@@ -166,7 +166,7 @@ fn version_ten_backup_preserves_existing_profiles_after_success_or_failure() {
             .unwrap();
         let db = Connection::open(&path).unwrap();
         let current_version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=10;")
+        db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=10;")
             .unwrap();
         if conflict {
             db.execute_batch("CREATE VIEW table_query_presets AS SELECT 1;")

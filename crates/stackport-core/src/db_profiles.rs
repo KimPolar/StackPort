@@ -302,7 +302,7 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
     for (source_id, engine, name, settings) in profiles {
         let id = Uuid::new_v4().to_string();
         insert(db, &id, destination, &engine, &name, &settings)?;
-        count += crate::workspace_favorites::copy_project_favorites(
+        count += crate::workspace_favorites::copy_project_target_references(
             db, crate::workspace_favorites::FavoriteReference::Native, source, destination, &source_id, &id,
         )?;
     }

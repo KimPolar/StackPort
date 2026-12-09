@@ -4,7 +4,7 @@ use super::{
     db_error, insert_audit, require_changed, sql_templates::copy_project_templates, ssh_profiles, valid_name, AuditRecord, Project,
     Result, Store,
 };
-use crate::workspace_favorites::{copy_project_favorites, FavoriteReference};
+use crate::workspace_favorites::{copy_project_target_references, FavoriteReference};
 use rusqlite::{params, TransactionBehavior};
 use serde::Serialize;
 use uuid::Uuid;
@@ -91,6 +91,7 @@ impl Store {
         let db_profiles = Self::list_profiles_on(&tx, source)?;
         let mut ssh_profiles = Self::list_ssh_profiles_on(&tx, source)?;
         let mut copied_total = db_profiles.len() + ssh_profiles.len() + copy_project_templates(&tx, source, &duplicate.id)?;
+        copied_total += crate::workspace_favorites::groups::copy_group_names(&tx, source, &duplicate.id)?;
         copied_total += crate::mongo::copy_project_pipelines(&tx, source, &duplicate.id)?;
         copied_total += crate::sql_parameter_sets::copy_project_sets(&tx, source, &duplicate.id)?;
         copied_total += crate::postgres::copy_profiles(&tx, source, &duplicate.id)?;
@@ -105,7 +106,7 @@ impl Store {
                 params![new_id, duplicate.id, profile.name, profile.path, profile.environment],
             ).map_err(db_error)?;
             require_changed(changed, "SQLite 연결 정의를 복제할 수 없습니다.")?;
-            copied_total += copy_project_favorites(&tx, FavoriteReference::Sqlite, source, &duplicate.id, &profile.id, &new_id)?;
+            copied_total += copy_project_target_references(&tx, FavoriteReference::Sqlite, source, &duplicate.id, &profile.id, &new_id)?;
             sqlite_mapping.push((profile.id, new_id));
         }
         copied_total += crate::database_folders::copy_database_folders(&tx, source, &duplicate.id, &sqlite_mapping)?;
@@ -118,7 +119,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
                 params![profile.id, profile.project_id, profile.name, profile.host, profile.port, profile.username, profile.environment],
             ).map_err(db_error)?;
-            copied_total += copy_project_favorites(&tx, FavoriteReference::Ssh, source, &duplicate.id, &source_id, &profile.id)?;
+            copied_total += copy_project_target_references(&tx, FavoriteReference::Ssh, source, &duplicate.id, &source_id, &profile.id)?;
             copied_total += crate::ssh_tunnel::copy_tunnels_for_profile(&tx, &source_id, &duplicate.id, &profile.id)?;
         }
         for profile in &ssh_profiles {

@@ -3,7 +3,7 @@ use stackport_core::backup_schedule::BackupScope;
 use stackport_core::{ResumeLayout, ResumeTool, Store, WorkspaceResume};
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 61;
+const CURRENT_WORKSPACE_VERSION: i64 = 62;
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {
@@ -479,7 +479,7 @@ fn version_five_migration_preserves_workspace_resume_and_creates_sftp_profiles()
         layout: ResumeLayout::Tool { tool: ResumeTool::Files },
     }).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; DROP TABLE ssh_tunnels; DROP TABLE sql_templates; DROP TABLE sftp_sync_profiles; PRAGMA user_version=5;").unwrap();
+    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; DROP TABLE ssh_tunnels; DROP TABLE sql_templates; DROP TABLE sftp_sync_profiles; PRAGMA user_version=5;").unwrap();
     drop(db);
 
     let migrated = Store::open(&path).unwrap();
@@ -502,7 +502,7 @@ fn version_six_migration_preserves_existing_tables_before_adding_templates() {
     let store = Store::open(&path).unwrap();
     let project = store.create_project("기존 프로젝트").unwrap();
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; DROP TABLE ssh_tunnels; DROP TABLE sql_templates; PRAGMA user_version=6;").unwrap();
+    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE table_query_presets; DROP TABLE workspace_favorites; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; DROP TABLE redis_profiles; DROP TABLE postgres_sqlite_transfer_profiles; DROP TABLE postgres_profiles; DROP TABLE ssh_tunnels; DROP TABLE sql_templates; PRAGMA user_version=6;").unwrap();
     drop(db);
     let migrated = Store::open(&path).unwrap();
     assert_eq!(migrated.list_projects().unwrap(), vec![project.clone()]);

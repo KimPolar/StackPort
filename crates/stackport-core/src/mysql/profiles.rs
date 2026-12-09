@@ -121,7 +121,7 @@ pub(crate) fn copy_profiles(db: &Connection, source: &str, destination: &str) ->
         profile.project_id = destination.into();
         profile.revision = 1;
         insert(db, &profile)?;
-        count += crate::workspace_favorites::copy_project_favorites(
+        count += crate::workspace_favorites::copy_project_target_references(
             db, crate::workspace_favorites::FavoriteReference::Mysql, source, destination, &source_id, &profile.id,
         )?;
     }

@@ -186,6 +186,11 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 .explorer-favorite-scopes button[aria-pressed="true"] { background: var(--surface-selected); color: var(--text-accent); font-weight: 700; }
 .explorer-favorite-error { padding: 5px; color: var(--danger-text); font-size: 11px; }
 .explorer-favorite-error p { margin: 0 0 5px; overflow-wrap: anywhere; }
+.explorer-virtual-group { margin-inline-start: 6px; padding-inline-start: 5px; border-inline-start: 1px solid var(--border); }
+.explorer-virtual-group > .explorer-group { margin: 0; padding-block: 4px; border: 0; }
+.workspace-group-membership { margin: 12px 0 0; padding: 7px 12px; max-height: 42vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.workspace-group-membership legend { color: var(--text-muted); font-size: 12px; }
+.workspace-group-membership .files-check { overflow-wrap: anywhere; }
 .explorer-postgres-search { width: 100%; justify-content: flex-start; margin-bottom: 7px; text-align: left; }
 .explorer-postgres-search svg { flex-shrink: 0; }
 .explorer-postgres-search span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

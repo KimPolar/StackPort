@@ -33,6 +33,7 @@ import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } fr
 import { usePostgresRead as useRead } from "./usePostgresRead";
 import type { QueryActivity } from "./WorkspaceStatus";
 import { favoriteKey, favoriteScopeNames, type FavoriteScope, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
+import { WorkspaceGroupButton } from "./WorkspaceGroups";
 import "./postgresWorkspace.css";
 
 export type PostgresSettings = { name: string; host: string; port: number; database: string; username: string; environment: "DEV" | "STAGING" | "PROD"; ca_path: string | null };
@@ -685,6 +686,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             onClick={() => { if (!favorites.busy) void favorites.change(favoriteScope, pinnedObject, !isPinned, id); }}>
             <Star size={15} aria-hidden />
           </button>}
+          {pinnedObject && <WorkspaceGroupButton target={pinnedObject} name={`${schema.name}.${object.name}`} sessionId={id} />}
         </div>
         {!unavailable && <PostgresObjectStructure key={`${object.id}-${structureStart.version}`} id={id} object={object.id}
           relation={schema.name + "." + object.name} kind={object.kind} initialSection={structureStart.section}

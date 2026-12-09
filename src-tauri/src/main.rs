@@ -83,40 +83,76 @@ async fn resolve_workspace_task_favorite(store: State<'_, Store>, project_id: St
     worker(move || store.resolve_workspace_task_favorite(&project_id, scope, &target)).await
 }
 
+async fn verify_workspace_object(app: &tauri::AppHandle, target: &FavoriteTarget, session_id: Option<&str>) -> Result<(), String> {
+    match target {
+        FavoriteTarget::PostgresObject { profile_id, schema_name, object_name } => {
+            let session = session_id.ok_or("PostgreSQL에 연결한 뒤 객체를 고정하세요.")?;
+            app.state::<PostgresManager>().resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
+        }
+        FavoriteTarget::MysqlObject { profile_id, schema_name, object_name } => {
+            let session = session_id.ok_or("MySQL 또는 MariaDB에 연결한 뒤 객체를 고정하세요.")?;
+            app.state::<stackport_core::MysqlManager>().resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
+        }
+        FavoriteTarget::MongodbObject { profile_id, schema_name, object_name } => {
+            let session = session_id.ok_or("MongoDB에 연결한 뒤 컬렉션을 고정하세요.")?;
+            app.state::<stackport_core::MongoManager>().resolve_catalog_collection(session, profile_id, schema_name, object_name).await?;
+        }
+        FavoriteTarget::NativeRelationalObject { engine, profile_id, schema_name, object_name } => {
+            let session = session_id.ok_or("데이터베이스에 연결한 뒤 객체를 고정하세요.")?;
+            match engine {
+                NativeRelationalEngine::SqlServer => { app.state::<sql_server::Manager>().resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+                NativeRelationalEngine::Oracle => { app.state::<oracle::Manager>().resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+                NativeRelationalEngine::Snowflake => { app.state::<snowflake::Manager>().resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_workspace_favorite(
-    store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, stackport_core::MysqlManager>,
-    mongo: State<'_, stackport_core::MongoManager>, sql_server: State<'_, sql_server::Manager>,
-    oracle: State<'_, oracle::Manager>, snowflake: State<'_, snowflake::Manager>, project_id: String,
+    app: tauri::AppHandle, store: State<'_, Store>, project_id: String,
     scope: FavoriteScope, target: FavoriteTarget, present: bool, session_id: Option<String>,
 ) -> Result<(), String> {
     if present {
-        match &target {
-            FavoriteTarget::PostgresObject { profile_id, schema_name, object_name } => {
-                let session = session_id.as_deref().ok_or("PostgreSQL에 연결한 뒤 객체를 고정하세요.")?;
-                postgres.resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
-            }
-            FavoriteTarget::MysqlObject { profile_id, schema_name, object_name } => {
-                let session = session_id.as_deref().ok_or("MySQL 또는 MariaDB에 연결한 뒤 객체를 고정하세요.")?;
-                mysql.resolve_catalog_object(session, profile_id, schema_name, object_name).await?;
-            }
-            FavoriteTarget::MongodbObject { profile_id, schema_name, object_name } => {
-                let session = session_id.as_deref().ok_or("MongoDB에 연결한 뒤 컬렉션을 고정하세요.")?;
-                mongo.resolve_catalog_collection(session, profile_id, schema_name, object_name).await?;
-            }
-            FavoriteTarget::NativeRelationalObject { engine, profile_id, schema_name, object_name } => {
-                let session = session_id.as_deref().ok_or("데이터베이스에 연결한 뒤 객체를 고정하세요.")?;
-                match engine {
-                    NativeRelationalEngine::SqlServer => { sql_server.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
-                    NativeRelationalEngine::Oracle => { oracle.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
-                    NativeRelationalEngine::Snowflake => { snowflake.resolve_catalog_object(session, profile_id, schema_name, object_name).await?; }
-                }
-            }
-            _ => {}
-        }
+        verify_workspace_object(&app, &target, session_id.as_deref()).await?;
     }
     let store = store.inner().clone();
     worker(move || store.set_workspace_favorite(&project_id, scope, &target, present)).await
+}
+
+#[tauri::command]
+async fn list_workspace_groups(store: State<'_, Store>, project_id: String) -> Result<Vec<stackport_core::WorkspaceGroup>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_workspace_groups(&project_id)).await
+}
+
+#[tauri::command]
+async fn write_workspace_group(store: State<'_, Store>, project_id: String, write: stackport_core::WorkspaceGroupWrite) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.write_workspace_group(&project_id, write)).await
+}
+
+#[tauri::command]
+async fn change_workspace_group_memberships(app: tauri::AppHandle, store: State<'_, Store>, project_id: String,
+    target: FavoriteTarget, add_to: Vec<String>, remove_from: Vec<String>, session_id: Option<String>,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    let remote_object = matches!(target, FavoriteTarget::PostgresObject { .. } | FavoriteTarget::MysqlObject { .. }
+        | FavoriteTarget::MongodbObject { .. } | FavoriteTarget::NativeRelationalObject { .. });
+    let known_object = if !add_to.is_empty() && remote_object && session_id.is_none() {
+        let store = store.clone();
+        let project = project_id.clone();
+        let target = target.clone();
+        worker(move || Ok(store.list_workspace_groups(&project)?.iter().any(|group| group.members.contains(&target)))).await?
+    } else {
+        false
+    };
+    if !add_to.is_empty() && !known_object {
+        verify_workspace_object(&app, &target, session_id.as_deref()).await?;
+    }
+    worker(move || store.change_workspace_group_memberships(&project_id, &target, &add_to, &remove_from)).await
 }
 
 #[tauri::command]
@@ -3566,6 +3602,9 @@ fn main() {
             database_folders::move_database_connection,
             database_folders::delete_database_folder,
             set_workspace_favorite,
+            list_workspace_groups,
+            write_workspace_group,
+            change_workspace_group_memberships,
             save_workspace_resume,
             preview_workspace_copy,
             copy_workspace,

@@ -283,7 +283,7 @@ pub(crate) fn copy_database_folders(
             })
             .transpose()?;
         let copy = insert_folder(db, destination, parent, &folder.name)?;
-        copied += crate::workspace_favorites::copy_project_favorites(db,
+        copied += crate::workspace_favorites::copy_project_target_references(db,
             crate::workspace_favorites::FavoriteReference::Folder, source, destination, &folder.id, &copy.id,
         )?;
         mapping.insert(folder.id, copy.id);

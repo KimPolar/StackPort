@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod tasks;
+pub(crate) mod groups;
 pub use tasks::TaskFavoriteDetails;
 mod sql_scripts;
 pub use sql_scripts::{OpenedSqlScript, SqlScriptFavoriteDetails};
@@ -551,7 +552,7 @@ impl Store {
     }
 }
 
-pub(crate) fn copy_project_favorites(
+pub(crate) fn copy_project_target_references(
     db: &Connection,
     reference: FavoriteReference,
     source: &str,
@@ -560,10 +561,12 @@ pub(crate) fn copy_project_favorites(
     to_id: &str,
 ) -> Result<usize> {
     let column = reference.column();
-    db.execute(
+    let favorites = db.execute(
         &format!("INSERT INTO workspace_favorites(project_id, scope, kind, {column}, schema_name, object_name)
          SELECT ?2, scope, kind, ?4, schema_name, object_name
          FROM workspace_favorites WHERE project_id = ?1 AND scope = 'project' AND {column} = ?3 ORDER BY rowid"),
         params![source, destination, from_id, to_id],
-    ).map_err(db_error)
+    ).map_err(db_error)?;
+    let members = groups::copy_group_members(db, reference, source, destination, from_id, to_id)?;
+    Ok(favorites + members)
 }

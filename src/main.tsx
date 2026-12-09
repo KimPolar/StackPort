@@ -78,6 +78,7 @@ import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
+import { WorkspaceGroups } from "./WorkspaceGroups";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
@@ -2264,7 +2265,7 @@ function App() {
     </div>,
   };
 
-  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><QueryPresetRequestContext
+  return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><QueryPresetRequestContext
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
     <div className="app-shell" data-density={density}>
     <div className="workspace">
@@ -2561,7 +2562,7 @@ function App() {
     {databaseExchange && project && <DatabaseProfileExchange mode={databaseExchange} projectId={project.id}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></QueryPresetRequestContext></WorkspaceFavoriteContext>;
+  </div></QueryPresetRequestContext></WorkspaceGroups></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {

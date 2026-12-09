@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
-  KeyRound, Pencil, Plus, RefreshCw, RotateCcw, Search, Star, Table2, TerminalSquare, Trash2, X, type LucideIcon,
+  KeyRound, Pencil, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import type { DatabaseObject } from "./SqlSchemaDetails";
 import { DatabaseFolderDialog, databaseFolderPaths, folderEngines, type DatabaseFolder, type DatabaseFolderState, type FolderAction } from "./DatabaseFolderDialog";
@@ -27,6 +27,7 @@ import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId
 import { queryPresetDescription } from "./tableQueryShortcuts";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { CommandPalette, type WorkspaceCommand } from "./CommandPalette";
+import { useWorkspaceGroups, WorkspaceGroupButton, type GroupTarget } from "./WorkspaceGroups";
 import "./workspaceExplorer.css";
 
 type Project = { id: string; name: string };
@@ -90,12 +91,13 @@ function ExplorerButton({ label, Icon, onClick, disabled, pressed, busy }: {
   </button>;
 }
 
-function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false, disclosure }: {
+function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false, disclosure, defaultExpanded = true }: {
   id: string; name: string; label?: string; Icon: LucideIcon; count: number; filtering: boolean; actions: ReactNode; children: ReactNode; unit?: string;
   showEmpty?: boolean;
   disclosure?: { expanded: boolean; change: (expanded: boolean) => void };
+  defaultExpanded?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const open = filtering || (disclosure?.expanded ?? expanded);
   return <section className="explorer-group" hidden={filtering && !count && !showEmpty}>
     <div className="explorer-group-heading">
@@ -257,6 +259,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const hasSavedDatabase = [sqlite.profiles, postgres.profiles, redis.profiles, mysql.profiles, mongo.profiles,
     sqlServer.profiles, oracle.profiles, snowflake.profiles].some(items => items.some(item => item.project_id === projectId));
   const pinned = new Set(favorites.items.filter(item => item.scope === favoriteScope).map(item => favoriteKey(item.target)));
+  const groups = useWorkspaceGroups();
 
   function serverFavorite<T extends { id: string; project_id: string; settings: { name: string; environment: string } }>(
     section: { profiles: T[]; open: (id: string) => void }, id: string, engine: string,
@@ -293,6 +296,10 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       return folder && { name: folder.name, detail: `연결 폴더 · ${paths.get(folder.id) ?? folder.name}`, environment: undefined,
         Icon: Folder, open: () => openFavoriteFolder(folder.id) };
     }
+    return explorerTarget(target);
+  }
+
+  function explorerTarget(target: GroupTarget) {
     if (target.kind === "ssh") {
       const profile = sshProfiles.find(item => item.id === target.profile_id);
       return profile && { name: profile.name, detail: `SSH · ${networkAddressText(profile)}`, environment: profile.environment,
@@ -367,11 +374,24 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     return entry && matchesWorkspaceSearch(terms, entry.name, entry.detail, entry.environment, scopeNames[item.scope], "즐겨찾기")
       ? [{ ...item, ...entry, id: `${item.scope}:${favoriteKey(item.target)}` }] : [];
   });
+  const groupedEntries = groups?.groups.map(group => {
+    const matchesName = matchesWorkspaceSearch(terms, group.name, "가상 그룹");
+    const entries = group.members.flatMap(target => {
+      const entry = explorerTarget(target);
+      return entry && (matchesName || matchesWorkspaceSearch(terms, group.name, entry.name, entry.environment))
+        ? [{ ...entry, target }] : [];
+    });
+    return { group, entries, visible: matchesName || entries.length > 0 };
+  }) ?? [];
+  const visibleGroupCount = groupedEntries.filter(entry => entry.visible).length;
 
   function favoriteButton(target: FavoriteTarget, name: string, sessionId?: string) {
     const current = pinned.has(favoriteKey(target));
-    return desktop && <ExplorerButton Icon={Star} label={`${name} ${scopeNames[favoriteScope]} 즐겨찾기`} pressed={current}
-      disabled={!favorites.ready} busy={favorites.busy} onClick={() => void favorites.change(favoriteScope, target, !current, sessionId)} />;
+    return desktop && <>
+      <ExplorerButton Icon={Star} label={`${name} ${scopeNames[favoriteScope]} 즐겨찾기`} pressed={current}
+        disabled={!favorites.ready} busy={favorites.busy} onClick={() => void favorites.change(favoriteScope, target, !current, sessionId)} />
+      {"profile_id" in target && target.kind !== "backup_plan" && <WorkspaceGroupButton target={target} name={name} sessionId={sessionId} />}
+    </>;
   }
 
   function clearSearch() {
@@ -632,7 +652,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       {project && <div className="object-search explorer-search" role="search" aria-label="프로젝트 탐색기 필터">
         <Search size={15} aria-hidden />
         <input ref={input} type="search" aria-label="탐색기 검색" value={query} onChange={event => { setQuery(event.target.value); setRemoteSearch(null); }}
-          placeholder="폴더, 연결, 객체 찾기" autoComplete="off" spellCheck={false}
+          placeholder="폴더, 그룹, 연결, 객체 찾기" autoComplete="off" spellCheck={false}
           onKeyDown={event => {
             if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
             event.preventDefault(); event.stopPropagation(); clearSearch();
@@ -643,7 +663,10 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     <div className="explorer-scroll">
       {!project ? <p className="sidebar-empty">프로젝트를 선택하거나 새 프로젝트를 만드세요.</p> : <>
         {filtering && <p className="explorer-search-status" role="status">
-          {connections || objects.length || visibleFavorites.length || matchingFolders ? `연결 ${connections}개 · 객체 ${objects.length}개${matchingFolders ? ` · 폴더 ${matchingFolders}개` : ""}${visibleFavorites.length ? ` · 즐겨찾기 ${visibleFavorites.length}개` : ""}` :
+          {connections || objects.length || visibleFavorites.length || matchingFolders || visibleGroupCount ? [
+            `연결 ${connections}개`, `객체 ${objects.length}개`, matchingFolders ? `폴더 ${matchingFolders}개` : "",
+            visibleGroupCount ? `가상 그룹 ${visibleGroupCount}개` : "", visibleFavorites.length ? `즐겨찾기 ${visibleFavorites.length}개` : "",
+          ].filter(Boolean).join(" · ") :
             sqlite.loading && loaded ? "SQLite 객체를 불러오는 중…" : submitted ? "로컬 탐색기 결과 0개" : "일치하는 연결이나 객체가 없습니다."}
         </p>}
         {filtering && activePostgres && pg && <button type="button" className="secondary small explorer-postgres-search"
@@ -673,6 +696,28 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
                 void favorites.change(entry.scope, entry.target, false);
               }} />
           </ExplorerProfile>)}
+        </ExplorerGroup>}
+        {groups && desktop && <ExplorerGroup id="explorer-virtual-groups" name="가상 그룹" unit="그룹" Icon={Tags}
+          count={visibleGroupCount} filtering={filtering} showEmpty={Boolean(groups.error)}
+          actions={<ExplorerButton label="가상 그룹 만들기" Icon={Plus} onClick={() => groups.open({ kind: "create" })} />}>
+          {groups.error && <div className="explorer-favorite-error">
+            <p role="alert">{groups.error}</p>
+            <button type="button" className="secondary small" onClick={groups.refresh}>그룹 다시 읽기</button>
+          </div>}
+          {groups.loading && !visibleGroupCount && <p className="sidebar-empty" role="status">그룹을 불러오는 중…</p>}
+          {groupedEntries.map(({ group, entries, visible }) => <div key={group.id} className="explorer-virtual-group" hidden={!visible}>
+            <ExplorerGroup id={`workspace-group-${group.id}`} name={group.name} Icon={Tags} count={entries.length}
+              unit="항목" filtering={filtering} defaultExpanded={false} showEmpty actions={<>
+                <ExplorerButton Icon={Pencil} label={`${group.name} 그룹 이름 변경`} onClick={() => groups.open({ kind: "rename", group })} />
+                <ExplorerButton Icon={Trash2} label={`${group.name} 그룹 삭제`} onClick={() => groups.open({ kind: "delete", group })} />
+              </>}>
+              {!entries.length && <p className="sidebar-empty">연결이나 객체의 가상 그룹 설정에서 추가하세요.</p>}
+              {entries.map(entry => <ExplorerProfile key={favoriteKey(entry.target)} name={entry.name} environment={entry.environment}
+                detail={entry.detail} label={`${group.name} 그룹의 ${entry.name} 열기`} Icon={entry.Icon} onOpen={entry.open}>
+                <WorkspaceGroupButton target={entry.target} name={`${group.name} 그룹의 ${entry.name}`} />
+              </ExplorerProfile>)}
+            </ExplorerGroup>
+          </div>)}
         </ExplorerGroup>}
         <ExplorerGroup id="explorer-databases" name="데이터베이스" label="데이터베이스 연결 목록" Icon={Database} count={databaseItems.length} filtering={filtering}
           disclosure={{ expanded: databasesExpanded, change: setDatabasesExpanded }} showEmpty={folders.length > 0} actions={<>
