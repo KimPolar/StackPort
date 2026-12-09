@@ -49,7 +49,8 @@ import type { WorkspaceCommand } from "./CommandPalette";
 import type { CatalogObject, CatalogObjectRequest, CatalogSource, PublishCatalogSource } from "./catalogPalette";
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
-import { matchesNetworkAddress, networkAddressText, type NetworkAddress, type QuickTarget } from "./quickConnect";
+import { matchesMongoAddress, matchesNetworkAddress, networkAddressText,
+  type NetworkAddress, type QuickDatabaseTarget, type QuickTarget } from "./quickConnect";
 import { CodeTextarea } from "./CodeTextarea";
 import { sqlAliasRenameTarget, sqlCompletionContext, sqlCompletionSuggestions, sqlDefinitionReference, sqliteNameKey, type SqlAliasRenameTarget, type SqlCompletionCatalog, type SqlDefinitionReference, type SqlReferenceRange } from "./sqlCompletion";
 import { SqlDiagnostics } from "./SqlDiagnostics";
@@ -1722,16 +1723,35 @@ function App() {
       case "ssh":
         return sshProfiles.filter(item => item.project_id === projectId && matchesNetworkAddress(target, item))
           .map(item => match(item.id, item.name, item.environment, () => openSavedSsh(item)));
-      case "postgres":
-        return postgresProfiles.filter(item => item.project_id === projectId && matchesNetworkAddress(target, item.settings)
-          && (!target.database || target.database === item.settings.database))
-          .map(item => match(item.id, item.settings.name, item.settings.environment, () => selectPostgresProfile(item.id)));
       case "sqlite":
         return profiles.filter(item => item.project_id === projectId && displayPath(item.path) === target.path)
           .map(item => match(item.id, item.name, item.environment, () => selectSqliteProfile(item.id)));
       case "rdp":
         return [];
+      default:
+        return Array.from(networkDatabases.values()).filter(item => matchesQuickDatabase(target, item))
+          .map(({ engine, profile }) => match(profile.id, profile.settings.name, profile.settings.environment,
+            () => selectNetworkProfile(engine, profile.id)));
     }
+  }
+
+  function matchesQuickDatabase(target: QuickDatabaseTarget, saved: NetworkDatabase) {
+    if (target.kind !== saved.engine) return false;
+    const { settings } = saved.profile;
+    if (target.kind === "mongo") return "uri" in settings && matchesMongoAddress(target, settings);
+    if (target.kind === "snowflake") {
+      return "warehouse" in settings && target.host === settings.host && (!target.database || target.database === settings.database);
+    }
+    if (!("port" in settings) || !matchesNetworkAddress(target, settings)) return false;
+    if (target.kind === "oracle") {
+      return "service" in settings && (!target.transport || target.transport === settings.transport)
+        && (!target.service || (settings.target === "service_name" && target.service === settings.service));
+    }
+    if (target.kind === "redis") {
+      return "tls" in settings && (target.tls === undefined || target.tls === settings.tls)
+        && (target.database === null || target.database === settings.database);
+    }
+    return "database" in settings && (!target.database || target.database === settings.database);
   }
 
   function openQuickTarget(target: QuickTarget, saveSsh: boolean) {
@@ -1745,13 +1765,49 @@ function App() {
     } else if (target.kind === "rdp") {
       setRdpTarget(target);
       showTool("rdp");
-    } else if (target.kind === "postgres") {
-      const { host, port, username, database } = target;
-      setPostgresAction({ kind: "create", initial: { host, port, username, database, name: (database || host).slice(0, 80) } });
-    } else {
+    } else if (target.kind === "sqlite") {
       openModal("profile");
       setName(target.name);
       setPath(target.path);
+    } else {
+      openQuickDatabaseDraft(target);
+    }
+  }
+
+  function openQuickDatabaseDraft(target: QuickDatabaseTarget) {
+    if (target.kind === "mongo") {
+      const name = mongoAddress(target.uri).split(",")[0].slice(0, 80);
+      setMongoAction({ kind: "create", initial: { name, uri: target.uri, username: target.username || null } });
+      return;
+    }
+    const { host } = target;
+    const location = "service" in target ? target.service : target.database;
+    const name = (typeof location === "string" && location ? location : host).slice(0, 80);
+    if (target.kind === "snowflake") {
+      setSnowflakeAction({ kind: "create", initial: { name, host, database: target.database } });
+      return;
+    }
+    const { port, username } = target;
+    const initial = { name, host, port, username };
+    switch (target.kind) {
+      case "postgres":
+        setPostgresAction({ kind: "create", initial: { ...initial, database: target.database } });
+        break;
+      case "mysql":
+        setMysqlAction({ kind: "create", initial: { ...initial, database: target.database || null } });
+        break;
+      case "sqlServer":
+        setSqlServerAction({ kind: "create", initial: { ...initial, username: username || null,
+          ...(target.database ? { database: target.database } : {}) } });
+        break;
+      case "oracle":
+        setOracleAction({ kind: "create", initial: { ...initial, service: target.service,
+          ...(target.transport ? { transport: target.transport } : {}) } });
+        break;
+      case "redis":
+        setRedisAction({ kind: "create", initial: { ...initial, database: target.database ?? 0,
+          ...(target.tls === undefined ? {} : { tls: target.tls }) } });
+        break;
     }
   }
 
@@ -1825,7 +1881,7 @@ function App() {
     });
     if (desktop) {
       commands.push(
-        { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh rdp postgres sqlite", Icon: Plug, run: () => setQuickConnectOpen(true) },
+        { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
@@ -2495,7 +2551,7 @@ function App() {
         openTerminal={() => showTool("terminal")} openRdp={() => showTool("rdp")} openTunnels={openTunnels} openPostgres={() => showTool("workspace")} />
     </div>
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
-      onCreateProject={() => { setQuickConnectOpen(false); openModal("project"); }} onClose={() => setQuickConnectOpen(false)} />}
+      onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
     {appearanceOpen && <Dialog title="화면 설정" onClose={() => setAppearanceOpen(false)} busy={false}>
       <div className="appearance-settings">
         <label className="field">테마<select value={theme} onChange={event => {

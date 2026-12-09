@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchesNetworkAddress, networkAddressText, parseQuickTarget } from "../src/quickConnect.ts";
+import { matchesMongoAddress, matchesNetworkAddress, networkAddressText, parseQuickTarget } from "../src/quickConnect.ts";
 
 test("infers host protocols and keeps explicit schemes authoritative", () => {
   assert.deepEqual(parseQuickTarget("Staging_Box.example:2200"), { kind: "ssh", host: "staging_box.example", port: 2200, username: "" });
@@ -29,13 +29,59 @@ test("reads SQLite paths with literal or escaped spaces", () => {
   assert.deepEqual(parseQuickTarget("/data/local.db"), { kind: "sqlite", path: "/data/local.db", name: "local.db" });
 });
 
+test("identifies each registered database engine by scheme or known port and preserves its destination", () => {
+  assert.deepEqual(parseQuickTarget("mariadb://reader@db.example:3307/orders"), {
+    kind: "mysql", host: "db.example", port: 3307, username: "reader", database: "orders",
+  });
+  assert.equal(parseQuickTarget("db.example:3306/reports").kind, "mysql");
+  assert.deepEqual(parseQuickTarget("mssql://reader@db.example/reporting"), {
+    kind: "sqlServer", host: "db.example", port: 1433, username: "reader", database: "reporting",
+  });
+  assert.equal(parseQuickTarget("db.example:1433").kind, "sqlServer");
+  assert.deepEqual(parseQuickTarget("oracle+tcp://reader@db.example/FREEPDB1"), {
+    kind: "oracle", host: "db.example", port: 1521, username: "reader", service: "FREEPDB1", transport: "tcp",
+  });
+  assert.equal(parseQuickTarget("db.example:2484/service").kind, "oracle");
+  assert.deepEqual(parseQuickTarget("rediss://reader@cache.example/0"), {
+    kind: "redis", host: "cache.example", port: 6379, username: "reader", database: 0, tls: true,
+  });
+  assert.equal(parseQuickTarget("redis://cache.example/4294967295").database, 4294967295);
+  assert.equal(parseQuickTarget("cache.example:6379").database, null);
+  assert.deepEqual(parseQuickTarget("snowflake://Example_Team/WAREHOUSE_DB"), {
+    kind: "snowflake", host: "example-team.snowflakecomputing.com", database: "WAREHOUSE_DB",
+  });
+  assert.equal(parseQuickTarget("example-team.snowflakecomputing.com").kind, "snowflake");
+  assert.equal(parseQuickTarget("db.example:27017").kind, "mongo");
+});
+
+test("keeps MongoDB authentication separate and matches single, replica and SRV endpoints", () => {
+  const target = parseQuickTarget("mongodb://fixture%40example@DB.example,[2001:db8::1]:27018/metrics");
+  assert.deepEqual(target, { kind: "mongo", username: "fixture@example", uri: "mongodb://db.example:27017,[2001:db8::1]:27018/metrics" });
+  assert.equal(matchesMongoAddress(target, {
+    username: "fixture@example", uri: "mongodb://db.example,[2001:0db8::1]:27018/metrics?replicaSet=rs0",
+  }), true);
+  assert.equal(matchesMongoAddress(target, {
+    username: "fixture@example", uri: "mongodb://db.example,[2001:db8::1]:27018/admin",
+  }), false);
+  assert.deepEqual(parseQuickTarget("mongodb+srv://db.example/metrics"), {
+    kind: "mongo", username: "", uri: "mongodb+srv://db.example/metrics",
+  });
+  for (const input of [
+    "mongodb+srv://db.example:27017", "mongodb+srv://127.0.0.1", "mongodb+srv://db.example,other.example",
+    "mongodb://db.example/metrics%2Fother", "mongodb://reader:discard-me@db.example",
+  ]) {
+    assert.throws(() => parseQuickTarget(input), error => !error.message.includes("discard-me"), input);
+  }
+});
+
 test("rejects credential strings, unsupported options and malformed coordinates", () => {
   for (const input of ["postgres://user:secret@db.test/base", "ssh://user%3Asecret@host", "user:secret@host"]) {
     assert.throws(() => parseQuickTarget(input), error => /암호/.test(error.message) && !error.message.includes("secret"));
   }
   for (const input of ["https://host", "host:0", "host:65536", "127.1", "256.0.0.1", "[host]:22", "ssh://2001:db8::1",
     "rdp://host/path", "postgres://host/a/b", "postgres://host/base?sslmode=disable", "postgres://host/x%00",
-    "sqlite://server/local.sqlite", "host\nother", "-user@host", "%20user@host"]) {
+    "sqlite://server/local.sqlite", "host\nother", "-user@host", "%20user@host", "redis://cache/-1", "redis://cache/4294967296",
+    "snowflake://token@account", "snowflake://account:444", "oracle://host/service?password=discard-me"]) {
     assert.throws(() => parseQuickTarget(input), Error, input);
   }
 });

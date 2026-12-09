@@ -37,21 +37,32 @@ async function main() {
     return;
   }
 
-  if (process.env.STACKPORT_EXPECT_PROJECT) {
-    await page.getByRole('option', { name: process.env.STACKPORT_EXPECT_PROJECT, exact: true }).waitFor({ state: 'attached' });
+  const expectedProject = process.env.STACKPORT_EXPECT_PROJECT;
+  const quickButton = page.getByRole('button', { name: '빠른 연결', exact: true });
+  const quick = page.getByRole('dialog', { name: '빠른 연결', exact: true });
+  const address = quick.getByLabel('연결 주소');
+  const initialAddress = 'mysql://operator@fixture.example/catalog';
+  if (expectedProject) {
+    await page.getByRole('option', { name: expectedProject, exact: true }).waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: '새 프로젝트' }).click();
+  } else {
+    await quickButton.click();
+    await address.fill(initialAddress);
+    await quick.getByRole('button', { name: '새 프로젝트', exact: true }).click();
   }
-
-  await page.getByRole('button', { name: '새 프로젝트' }).click();
-  await page.getByLabel('이름', { exact: true }).fill('E2E 테스트');
-  await page.getByRole('button', { name: '저장' }).click();
+  const newProject = page.getByRole('dialog', { name: '새 프로젝트', exact: true });
+  await newProject.getByLabel('이름', { exact: true }).fill('E2E 테스트');
+  await newProject.getByRole('button', { name: '저장', exact: true }).click();
+  if (!expectedProject) {
+    await quick.getByRole('button', { name: 'MySQL 계열 연결 등록', exact: true }).waitFor();
+    assert.equal(await address.inputValue(), initialAddress);
+    await quick.getByRole('button', { name: '취소', exact: true }).click();
+  }
   await chooseDatabase(page, 'SQLite');
   await page.getByLabel('이름', { exact: true }).fill('테스트 DB');
   await page.getByLabel('SQLite 파일 경로').fill(database);
   await page.getByRole('button', { name: '저장' }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
-  const quickButton = page.getByRole('button', { name: '빠른 연결', exact: true });
-  const quick = page.getByRole('dialog', { name: '빠른 연결', exact: true });
-  const address = quick.getByLabel('연결 주소');
   async function quickAddress(value) {
     await quickButton.click();
     await address.fill(value);
@@ -85,6 +96,38 @@ async function main() {
   assert.equal(await postgresDraft.getByLabel('사용자 이름').inputValue(), 'fixture_reader');
   assert.equal(await postgresDraft.getByLabel('포트').inputValue(), '6432');
   await postgresDraft.getByRole('button', { name: '취소', exact: true }).click();
+
+  for (const [uri, engine, fields] of [
+    ['mariadb://analyst@db.example:3307/orders', 'MySQL 계열', {
+      '호스트 이름 또는 IP': 'db.example', '포트': '3307', '사용자 이름': 'analyst',
+      '시작 데이터베이스 (선택)': 'orders', '전송 방식': 'tls',
+    }],
+    ['sqlserver://analyst@db.example', 'SQL Server', {
+      '호스트 이름 또는 IP': 'db.example', '포트': '1433', '로그인 이름': 'analyst', '데이터베이스 이름': 'master',
+    }],
+    ['oracle+tcp://analyst@db.example/FREEPDB1', 'Oracle Database', {
+      '호스트 이름 또는 IP': 'db.example', '포트': '1521', '서비스 이름': 'FREEPDB1', '전송 방식': 'tcp',
+    }],
+    ['rediss://analyst@cache.example:6381/4', 'Redis', {
+      '호스트 이름 또는 IP': 'cache.example', '포트': '6381', 'DB 번호': '4', 'ACL 사용자 이름': 'analyst', '전송 방식': 'tls',
+    }],
+    ['mongodb+srv://analyst@cluster.example/metrics', 'MongoDB', {
+      'MongoDB 연결 주소': 'mongodb+srv://cluster.example/metrics', '사용자 이름 (선택)': 'analyst', '전송 방식': 'tls',
+    }],
+    ['snowflake://Team_Example/REPORTING', 'Snowflake', {
+      '계정 식별자 또는 호스트': 'team-example.snowflakecomputing.com', '데이터베이스 이름': 'REPORTING', '인증 방식': 'pat',
+    }],
+  ]) {
+    await quickAddress(uri);
+    await quick.getByRole('button', { name: `${engine} 연결 등록`, exact: true }).click();
+    const draft = page.getByRole('dialog', { name: `${engine} 연결 추가`, exact: true });
+    for (const [label, expected] of Object.entries(fields)) {
+      const field = label === '전송 방식' ? draft.getByRole('combobox', { name: /^전송 방식/ }) :
+        draft.getByLabel(label, { exact: true });
+      assert.equal(await field.inputValue(), expected);
+    }
+    await draft.getByRole('button', { name: '취소', exact: true }).click();
+  }
 
   const sshAddress = 'ssh://operator@127.0.0.1:2222';
   await quickAddress(sshAddress);

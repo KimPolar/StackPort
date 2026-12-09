@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Database, Monitor, TerminalSquare } from "lucide-react";
 import { Dialog } from "./Dialog";
-import { networkAddressText, parseQuickTarget, type QuickTarget } from "./quickConnect";
+import { parseQuickTarget, quickTargetAddress, type QuickTarget } from "./quickConnect";
 
 type SavedTarget = { id: string; name: string; environment: string; open: () => void };
 const tools = {
@@ -9,6 +9,12 @@ const tools = {
   rdp: { label: "원격 데스크톱", Icon: Monitor, action: "원격 화면에서 열기" },
   postgres: { label: "PostgreSQL", Icon: Database, action: "PostgreSQL 연결 등록" },
   sqlite: { label: "SQLite", Icon: Database, action: "SQLite 연결 등록" },
+  mysql: { label: "MySQL · MariaDB", Icon: Database, action: "MySQL 계열 연결 등록" },
+  redis: { label: "Redis", Icon: Database, action: "Redis 연결 등록" },
+  mongo: { label: "MongoDB", Icon: Database, action: "MongoDB 연결 등록" },
+  sqlServer: { label: "SQL Server", Icon: Database, action: "SQL Server 연결 등록" },
+  oracle: { label: "Oracle Database", Icon: Database, action: "Oracle Database 연결 등록" },
+  snowflake: { label: "Snowflake", Icon: Database, action: "Snowflake 연결 등록" },
 };
 
 export function QuickConnectDialog({ project, findSaved, onProceed, onCreateProject, onClose }: {
@@ -33,7 +39,7 @@ export function QuickConnectDialog({ project, findSaved, onProceed, onCreateProj
   }
   const saved = target ? findSaved(target) : [];
   const tool = target && tools[target.kind];
-  const needsProject = target && (target.kind === "sqlite" || target.kind === "postgres") && !project;
+  const needsProject = target && target.kind !== "ssh" && target.kind !== "rdp" && !project;
   const error = submitted && validation;
 
   function submit(event: FormEvent) {
@@ -50,12 +56,20 @@ export function QuickConnectDialog({ project, findSaved, onProceed, onCreateProj
         aria-invalid={error ? true : undefined} aria-describedby={error ? `${hint} ${issue}` : hint}
         value={address} onChange={event => { setAddress(event.target.value); setSubmitted(false); }}
         placeholder="예: ssh://user@server.example.com" /></label>
-      <p className="form-note" id={hint}>호스트와 포트, SSH·PostgreSQL·RDP URL 또는 SQLite 파일의 절대 경로를 입력하세요. 암호는 연결 화면에서 입력합니다.</p>
+      <p className="form-note" id={hint}>연결 URL이나 호스트와 포트를 입력하세요. SQLite는 절대 경로를 사용할 수 있습니다. 암호와 토큰은 연결 창에서 입력하세요.</p>
+      <details className="quick-connect-formats form-note">
+        <summary>지원 주소 형식</summary>
+        <ul>
+          <li>원격 접속 <code>ssh://</code> <code>rdp://</code></li>
+          <li>관계형 DB <code>postgresql://</code> <code>mysql://</code> <code>mariadb://</code> <code>sqlserver://</code>{" "}
+            <code>oracle://</code> <code>snowflake://</code> <code>sqlite:///</code></li>
+          <li>NoSQL <code>redis://</code> <code>rediss://</code> <code>mongodb://</code> <code>mongodb+srv://</code></li>
+        </ul>
+      </details>
       {error && <p className="form-error" role="alert" id={issue}>{error}</p>}
       {target && tool && <div className="quick-connect-target">
         <span className="quick-connect-icon"><tool.Icon size={18} aria-hidden /></span>
-        <div><strong>{tool.label}</strong><p>{target.kind === "sqlite" ? target.path :
-          [target.username && `${target.username}@`, networkAddressText(target), target.kind === "postgres" && target.database && `/${target.database}`].filter(Boolean).join("")}</p></div>
+        <div><strong>{tool.label}</strong><p>{quickTargetAddress(target)}</p></div>
       </div>}
       {saved.length > 0 && <div className="quick-connect-saved">
         <p className="form-note">현재 프로젝트의 저장된 연결</p>

@@ -32,7 +32,7 @@ PARTIAL = {
     "SP-UI-004": "두 도구의 좌우·상하 분할, 2×2 프리셋과 최대 네 영역의 개별 분할·크기 조절, 작업 상태를 유지하는 도구 교체·이동",
     "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
-    "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP·PostgreSQL 주소와 SQLite 파일 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
+    "SP-UI-008": "Windows 상단·단축키에서 SSH·RDP 및 등록된 9종 DBMS의 주소·SQLite 경로 판별, 현재 프로젝트 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록",
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
@@ -438,7 +438,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-SEC-004":
                 evidence = "crates/stackport-core/src/ssh.rs; crates/stackport-core/src/web_check/windows.rs; crates/stackport-core/src/rdp.rs; tests/ssh-smoke.cjs; tests/ports-smoke.cjs; tests/rdp-smoke.cjs"
             elif requirement_id == "SP-UI-008":
-                evidence = "src/quickConnect.ts; src/QuickConnectDialog.tsx; src/main.tsx; src/TerminalWorkspace.tsx; src/RdpWorkspace.tsx; src/PostgresProfileDialog.tsx; tests/quick-connect.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs"
+                evidence = "src/quickConnect.ts; src/QuickConnectDialog.tsx; src/main.tsx; src/TerminalWorkspace.tsx; src/RdpWorkspace.tsx; tests/quick-connect.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs; tests/database-group-smoke.cjs"
             elif requirement_id in {"SP-CN-007", "SP-CN-009", "SP-CN-010", "SP-CN-024", "SP-SEC-008", "SP-AT-001"}:
                 evidence = "crates/stackport-core/src/ssh.rs; tests/ssh-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
             elif requirement_id == "SP-TM-005":

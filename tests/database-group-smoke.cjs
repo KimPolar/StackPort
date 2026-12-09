@@ -137,6 +137,18 @@ async function verify(page, dev, prod) {
   assert.equal(await redis.count(), 0);
   assert.equal(dev.admitted(), 1);
 
+  const quick = page.getByRole('dialog', named('빠른 연결'));
+  const quickButton = page.getByRole('button', named('빠른 연결'));
+  await quickButton.click();
+  await quick.getByLabel('연결 주소').fill(`redis://127.0.0.1:${dev.port}/0`);
+  await quick.getByRole('button', named('검증 개발 DEV')).click();
+  await page.getByRole('button', named('fixture-development')).waitFor();
+  assert.equal(dev.admitted(), 1);
+  await quickButton.click();
+  await quick.getByLabel('연결 주소').fill(`rediss://127.0.0.1:${dev.port}/0`);
+  assert.equal(await quick.getByRole('button', named('검증 개발 DEV')).count(), 0);
+  await quick.getByRole('button', named('취소')).click();
+
   await tab('Redis 검증 운영').press('Shift+F10');
   await managerButton('탭 고정').click();
   assert.equal(await managerButton('오른쪽으로 이동').isDisabled(), true);

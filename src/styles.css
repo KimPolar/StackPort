@@ -757,6 +757,8 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .quick-connect-target { display: flex; align-items: center; gap: 12px; margin: 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-inset); }
 .quick-connect-icon { display: grid; place-items: center; flex: 0 0 34px; height: 34px; border-radius: 6px; color: var(--text-accent); background: var(--surface-selected); }
 .quick-connect-target > div { min-width: 0; }
+.quick-connect-formats summary { cursor: pointer; width: fit-content; }
+.quick-connect-formats ul { margin: 6px 0 0; padding-inline-start: 18px; }
 .quick-connect-target strong { color: var(--text-strong); font-size: 13px; }
 .quick-connect-target p { margin: 3px 0 0; overflow-wrap: anywhere; color: var(--text-muted); font-size: 12px; }
 .quick-connect-saved ul { display: grid; gap: 5px; max-height: 180px; overflow-y: auto; margin: 7px 0 0; padding: 2px; list-style: none; }

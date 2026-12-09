@@ -1,12 +1,29 @@
-type NetworkKind = "ssh" | "rdp" | "postgres";
+type SqlKind = "postgres" | "mysql" | "sqlServer";
+type NetworkKind = "ssh" | "rdp" | SqlKind | "redis" | "mongo" | "oracle" | "snowflake";
 export type NetworkAddress = { host: string; port: number; username: string };
 export type QuickTarget = (NetworkAddress & { kind: "ssh" }) | (NetworkAddress & { kind: "rdp" })
-  | (NetworkAddress & { kind: "postgres"; database: string })
+  | (NetworkAddress & { kind: SqlKind; database: string })
+  | (NetworkAddress & { kind: "oracle"; service: string; transport?: "tcp" | "tcps" })
+  | (NetworkAddress & { kind: "redis"; database: number | null; tls?: boolean })
+  | { kind: "mongo"; uri: string; username: string }
+  | { kind: "snowflake"; host: string; database: string }
   | { kind: "sqlite"; path: string; name: string };
+export type QuickDatabaseTarget = Exclude<QuickTarget, { kind: "ssh" | "rdp" | "sqlite" }>;
 
-const schemes = new Map<string, NetworkKind>([["ssh", "ssh"], ["rdp", "rdp"], ["postgres", "postgres"], ["postgresql", "postgres"]]);
-const defaultPorts = { ssh: 22, rdp: 3389, postgres: 5432 };
+const schemes = new Map<string, NetworkKind>([
+  ["ssh", "ssh"], ["rdp", "rdp"], ["postgres", "postgres"], ["postgresql", "postgres"],
+  ["mysql", "mysql"], ["mariadb", "mysql"], ["sqlserver", "sqlServer"], ["mssql", "sqlServer"],
+  ["redis", "redis"], ["rediss", "redis"], ["mongodb", "mongo"], ["mongodb+srv", "mongo"],
+  ["oracle", "oracle"], ["oracle+tcp", "oracle"], ["oracle+tcps", "oracle"], ["snowflake", "snowflake"],
+]);
+const defaultPorts = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, sqlServer: 1433,
+  redis: 6379, mongo: 27017, oracle: 2484, snowflake: 443 };
+const inferredPorts = new Map<number, NetworkKind>([
+  [3389, "rdp"], [5432, "postgres"], [3306, "mysql"], [1433, "sqlServer"], [6379, "redis"],
+  [27017, "mongo"], [1521, "oracle"], [2484, "oracle"],
+]);
 const controls = /[\u0000-\u001f\u007f]/;
+const snowflakeSuffix = ".snowflakecomputing.com";
 
 function component(value: string) {
   try {
@@ -36,6 +53,33 @@ function networkHost(value: string) {
   return value.toLowerCase();
 }
 
+function parseEndpoint(endpoint: string, allowBareIpv6: boolean) {
+  const hostPort = /^(?:\[([^\]]+)\]|([^:[\]]+))(?::(\d+))?$/.exec(endpoint);
+  const bareIpv6 = allowBareIpv6 && !endpoint.startsWith("[") && endpoint.split(":").length > 2;
+  if (!hostPort && !bareIpv6) throw new Error("호스트와 포트를 확인하세요. IPv6에 포트를 붙일 때는 [주소]:포트를 사용하세요.");
+  if (hostPort?.[1] && !hostPort[1].includes(":")) throw new Error("대괄호 안에는 IPv6 주소를 입력하세요.");
+  const host = networkHost(hostPort?.[1] ?? hostPort?.[2] ?? endpoint);
+  const port = hostPort?.[3] === undefined ? null : Number(hostPort[3]);
+  if (port !== null && (port < 1 || port > 65535)) throw new Error("포트는 1부터 65535까지 입력하세요.");
+  return { host, port };
+}
+
+function mongoTarget(protocol: "mongodb" | "mongodb+srv", endpoints: string, database: string, username: string): QuickTarget {
+  if (new TextEncoder().encode(database).length > 63 || /[/\\. "$*<>:|?]/.test(database)) {
+    throw new Error("MongoDB 데이터베이스 이름을 확인하세요.");
+  }
+  const hosts = endpoints.split(",").map(endpoint => parseEndpoint(endpoint, false));
+  if (protocol === "mongodb+srv") {
+    const first = hosts[0];
+    if (hosts.length !== 1 || first.port !== null || !first.host.includes(".") || /^[\d.]+$/.test(first.host)) {
+      throw new Error("MongoDB SRV 주소에는 포트 없이 DNS 호스트 이름 하나를 입력하세요.");
+    }
+  }
+  const authority = protocol === "mongodb+srv" ? hosts[0].host :
+    hosts.map(({ host, port }) => networkAddressText({ host, port: port ?? defaultPorts.mongo })).join(",");
+  return { kind: "mongo", username, uri: `${protocol}://${authority}${database ? "/" + encodeURIComponent(database) : ""}` };
+}
+
 export function parseQuickTarget(input: string): QuickTarget {
   const text = input.trim();
   if (!text || controls.test(text)) throw new Error("연결 주소를 한 줄로 입력하세요.");
@@ -54,7 +98,7 @@ export function parseQuickTarget(input: string): QuickTarget {
     return { kind: "sqlite", path, name };
   }
   const explicit = protocol ? schemes.get(protocol) : undefined;
-  if (protocol && !explicit) throw new Error("SSH, PostgreSQL, RDP 또는 SQLite 주소를 입력하세요.");
+  if (protocol && !explicit) throw new Error("지원 주소 형식에서 연결 방식과 주소를 확인하세요.");
   const address = scheme ? text.slice(scheme[0].length) : text;
   if (/[?#\\\s]/.test(address)) throw new Error("주소에서 공백, URL 옵션 또는 조각을 제거하세요.");
   const slash = address.indexOf("/");
@@ -68,27 +112,77 @@ export function parseQuickTarget(input: string): QuickTarget {
   }
   const username = component(user);
   if (username.includes(":")) throw new Error("암호 없이 사용자 이름만 입력하세요.");
-  const hostPort = /^(?:\[([^\]]+)\]|([^:[\]]+))(?::(\d+))?$/.exec(endpoint);
-  const bareIpv6 = !scheme && !endpoint.startsWith("[") && endpoint.split(":").length > 2;
-  if (!hostPort && !bareIpv6) throw new Error("호스트와 포트를 확인하세요. IPv6에 포트를 붙일 때는 [주소]:포트를 사용하세요.");
-  if (hostPort?.[1] && !hostPort[1].includes(":")) throw new Error("대괄호 안에는 IPv6 주소를 입력하세요.");
-  const host = networkHost(hostPort?.[1] ?? hostPort?.[2] ?? endpoint);
-  const port = hostPort?.[3] === undefined ? null : Number(hostPort[3]);
-  if (port !== null && (port < 1 || port > 65535)) throw new Error("포트는 1부터 65535까지 입력하세요.");
-  const kind = explicit ?? (port === 3389 ? "rdp" : port === 5432 ? "postgres" : "ssh");
-  if (path && (kind !== "postgres" || path.includes("/"))) throw new Error("PostgreSQL 주소의 경로에만 데이터베이스 이름을 입력할 수 있습니다.");
-  if (kind === "ssh" && username && !/^[a-z0-9_.][a-z0-9._-]{0,127}$/i.test(username)) {
-    throw new Error("SSH 사용자 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.");
-  }
+  if (path.includes("/")) throw new Error("주소 경로에는 데이터베이스 이름 또는 서비스 하나를 입력하세요.");
+  const database = component(path);
+  if (protocol === "mongodb" || protocol === "mongodb+srv") return mongoTarget(protocol, endpoint, database, username);
+  const { host, port } = parseEndpoint(endpoint, !scheme);
+  const snowflakeHost = (port === null || port === 443) && host.replace(/\.$/, "").endsWith(snowflakeSuffix);
+  const kind = explicit ?? (snowflakeHost ? "snowflake" : inferredPorts.get(port ?? 0) ?? "ssh");
   const target = { host, port: port ?? defaultPorts[kind], username };
-  return kind === "postgres" ? { ...target, kind, database: component(path) } : { ...target, kind };
+
+  switch (kind) {
+    case "ssh":
+    case "rdp":
+      if (database) throw new Error("SSH·RDP 주소에는 호스트와 포트만 입력하세요.");
+      if (kind === "ssh" && username && !/^[a-z0-9_.][a-z0-9._-]{0,127}$/i.test(username)) {
+        throw new Error("SSH 사용자 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.");
+      }
+      return { kind, ...target };
+    case "redis":
+      if (database && (!/^\d+$/.test(database) || Number(database) > 0xffffffff)) {
+        throw new Error("Redis 데이터베이스 번호는 0부터 4294967295까지 입력하세요.");
+      }
+      return { kind, ...target, database: database ? Number(database) : null,
+        tls: protocol === "rediss" ? true : protocol === "redis" ? false : undefined };
+    case "oracle": {
+      const transport = protocol === "oracle+tcp" ? "tcp" : protocol === "oracle+tcps" ? "tcps" : undefined;
+      return { kind, ...target, port: port ?? (transport === "tcp" ? 1521 : defaultPorts.oracle), service: database, transport };
+    }
+    case "mongo":
+      return mongoTarget("mongodb", networkAddressText(target), database, username);
+    case "snowflake": {
+      if (username || target.port !== 443 || host.includes(":") || /^[\d.]+$/.test(host)) {
+        throw new Error("Snowflake 계정 주소와 선택적 데이터베이스 이름을 입력하세요. 토큰은 연결 창에서 입력합니다.");
+      }
+      const account = host.replace(/\.$/, "").replaceAll("_", "-");
+      const accountHost = account.endsWith(snowflakeSuffix) ? account : account + snowflakeSuffix;
+      networkHost(accountHost);
+      return { kind, host: accountHost, database };
+    }
+    default:
+      return { kind, ...target, database };
+  }
 }
 
 export function networkAddressText({ host, port }: Pick<NetworkAddress, "host" | "port">) {
   return `${host.includes(":") ? `[${host}]` : host}:${port}`;
 }
 
-export function matchesNetworkAddress(target: NetworkAddress, saved: NetworkAddress) {
+export function matchesNetworkAddress(target: NetworkAddress, saved: Omit<NetworkAddress, "username"> & { username: string | null }) {
   return target.port === saved.port && (!target.username || target.username === saved.username)
     && target.host === (saved.host.includes(":") ? networkHost(saved.host) : saved.host.toLowerCase());
+}
+
+export function matchesMongoAddress(target: Extract<QuickTarget, { kind: "mongo" }>, saved: { uri: string; username: string | null }) {
+  if (target.username && target.username !== saved.username) return false;
+  try {
+    const parsed = parseQuickTarget(saved.uri.split("?", 1)[0]);
+    if (parsed.kind !== "mongo") return false;
+    const [protocol, address] = target.uri.split("://");
+    const [savedProtocol, savedAddress] = parsed.uri.split("://");
+    const [hosts, database] = address.split("/");
+    const [savedHosts, savedDatabase] = savedAddress.split("/");
+    return protocol === savedProtocol && hosts === savedHosts && (!database || database === savedDatabase);
+  } catch {
+    return false;
+  }
+}
+
+export function quickTargetAddress(target: QuickTarget) {
+  if (target.kind === "sqlite") return target.path;
+  if (target.kind === "mongo") return target.uri + (target.username ? ` · ${target.username}` : "");
+  if (target.kind === "snowflake") return target.host + (target.database ? `/${target.database}` : "");
+  const address = (target.username ? `${target.username}@` : "") + networkAddressText(target);
+  const location = "service" in target ? target.service : "database" in target ? target.database : "";
+  return address + (location !== null && location !== "" ? `/${location}` : "");
 }
