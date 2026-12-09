@@ -443,12 +443,17 @@ async function verifyBackupFavorites(page, command, define) {
     importTemplate.boundingBox(), closeLibrary.boundingBox(),
   ]);
   assert.ok(frame && title && emptyTitle && importAction && closeAction && title.x >= frame.x + 16 &&
-    importAction.y >= emptyTitle.y + emptyTitle.height && closeAction.y > importAction.y &&
+    importAction.y >= emptyTitle.y + emptyTitle.height && importAction.x >= frame.x + 16 &&
+    Math.abs(closeAction.y - importAction.y) <= 1 && closeAction.x > importAction.x + importAction.width &&
+    closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
     closeAction.y + closeAction.height <= frame.y + frame.height - 8,
-  'The empty template library keeps an inset title, a visible import action, and an inset close action.');
+  'The empty template library keeps the heading inset, with import and close aligned in the footer.');
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await library.screenshot({ path: path.join(root, 'backup-template-empty.png') });
+  }
   await closeLibrary.focus();
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });
@@ -464,13 +469,19 @@ async function verifyBackupFavorites(page, command, define) {
   await weekly.press('Enter');
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await library.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  }
   const client = await page.context().newCDPSession(page);
   try {
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 540, height: 450, deviceScaleFactor: 1, mobile: false,
     });
-    const [list, details, action] = await Promise.all([catalog.boundingBox(), preview.boundingBox(), applyTemplate.boundingBox()]);
-    assert.ok(list && details && action && details.y >= list.y + list.height && action.y + action.height <= 450,
+    const [list, details, action, importing] = await Promise.all([
+      catalog.boundingBox(), preview.boundingBox(), applyTemplate.boundingBox(), importTemplate.boundingBox(),
+    ]);
+    assert.ok(list && details && action && importing && details.y >= list.y + list.height &&
+      action.y + action.height <= 450 && importing.y + importing.height <= 450,
       'The narrow template library stacks panes and keeps the footer action visible.');
     const selectedRow = await weekly.boundingBox();
     assert.ok(selectedRow && selectedRow.y + selectedRow.height <= list.y + list.height,

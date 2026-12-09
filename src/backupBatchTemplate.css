@@ -1,5 +1,6 @@
 .dialog.backup-template-dialog {
-  width: min(520px, calc(100vw - 32px));
+  --template-inset: 20px;
+  width: min(460px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -18,10 +19,7 @@
 
 .dialog-heading.backup-template-heading {
   flex: none;
-  min-height: 58px;
-  gap: 8px 16px;
-  flex-wrap: wrap;
-  padding: 12px 20px;
+  padding: 16px var(--template-inset);
   border-bottom: 1px solid var(--divider);
 }
 
@@ -36,24 +34,30 @@
 }
 
 .backup-template-message {
-  padding: 0 20px;
+  padding: 0 var(--template-inset);
   max-height: 25dvh;
   overflow: auto;
 }
 
+.backup-template-loading,
 .backup-template-empty {
   margin: 0;
-  padding: 22px 20px;
+  padding: 24px var(--template-inset);
   overflow: auto;
-  text-align: center;
   color: var(--text-muted);
+}
+
+.backup-template-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
 }
 
 .backup-template-empty-icon {
   display: inline-grid;
-  width: 42px;
-  height: 42px;
-  margin-bottom: 12px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   place-items: center;
   border-radius: 9px;
   background: var(--surface-selected);
@@ -66,8 +70,7 @@
 }
 
 .backup-template-empty p {
-  max-width: 28em;
-  margin: 6px auto 16px;
+  margin: 4px 0 0;
   line-height: 1.55;
   word-break: keep-all;
 }
@@ -135,7 +138,7 @@
 }
 
 .backup-template-preview {
-  padding: 16px 20px;
+  padding: 16px var(--template-inset);
 }
 
 .backup-template-preview-heading {
@@ -213,21 +216,25 @@
 .backup-template-footer {
   flex: none;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 20px;
+  padding: 10px var(--template-inset);
   border-top: 1px solid var(--divider);
   background: var(--surface-inset);
 }
 
+.backup-template-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
 @media (max-width: 600px) {
-  .dialog-heading.backup-template-heading,
-  .backup-template-empty,
-  .backup-template-footer,
-  .backup-template-message,
-  .backup-template-preview {
-    padding-inline: 16px;
+  .dialog.backup-template-dialog {
+    --template-inset: 16px;
   }
 
   .backup-template-browser {
