@@ -7,6 +7,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
     /\/src\/(sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
 const { indexSchemaDiagram, layoutSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
+const { analyzeDiagram } = await import("../src/diagramAnalysis.ts");
 hooks.deregister();
 
 const column = (name, primary_key_position = 0) => ({ name, primary_key_position, declared_type: "TEXT" });
@@ -50,4 +51,24 @@ test("places outgoing, incoming, reciprocal and self relationships", () => {
   assert.equal(dangling.missing, true);
   assert.ok(layout.loop);
   assert.equal(layoutSchemaDiagram("isolated", []).neighbors.length, 0);
+});
+
+test("finds isolated tables, name candidates and actionable reference issues", () => {
+  const t1 = { name: "t1", label: "report.order_item", source: { schema: "report", name: "order_item" },
+    columns: [{ ...column("order_id"), not_null: true }, column("OrderId")], foreign_keys: [
+      { ...key(0, 0, "t3", "order_id", "id"), name: "pending_fk", validated: false, on_delete: "SET NULL" },
+      key(1, 0, "missing", "order_id", "id"),
+    ] };
+  const t2 = { name: "t2", label: "report.OrderItem", source: { schema: "report", name: "OrderItem" }, columns: [column("id")], foreign_keys: [] };
+  const t3 = { name: "t3", label: "archive.order_item", source: { schema: "archive", name: "order_item" }, columns: [column("id", 1)], foreign_keys: [] };
+  const tables = [t1, t2, t3];
+  const index = indexSchemaDiagram(tables, name => name);
+  const links = index.relationships.get("t1");
+  const findings = analyzeDiagram(tables, links);
+  assert.deepEqual(findings.filter(item => item.category === "isolated").map(item => item.tables[0].id), ["t2"]);
+  assert.deepEqual(findings.filter(item => item.category === "naming").map(item => item.tables.map(table => table.id)), [["t1", "t2"], ["t1", "t3"], ["t1"]]);
+  assert.ok(findings.some(item => item.title === "PostgreSQL 미검증 외래 키"));
+  assert.ok(findings.some(item => item.title === "참조 대상 테이블을 확인할 수 없음"));
+  assert.ok(findings.some(item => item.title === "필수 열과 삭제 SET NULL 충돌"));
+  assert.equal(analyzeDiagram(tables, links, { postgresCatalog: true }).some(item => item.title.includes("SET NULL 충돌")), false);
 });

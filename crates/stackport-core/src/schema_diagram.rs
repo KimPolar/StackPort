@@ -5,6 +5,7 @@ use std::path::Path;
 
 const TABLE_LIMIT: usize = 512;
 const FIELD_LIMIT: usize = 30_000;
+const VIOLATION_LIMIT: usize = 100;
 
 #[derive(Debug, Serialize)]
 pub struct DiagramColumn {
@@ -31,11 +32,55 @@ pub struct SqliteModelBaseline {
     pub review_token: String,
 }
 
+#[derive(Serialize)]
+pub struct SqliteForeignKeyCheck {
+    table: String,
+    violations: Vec<ForeignKeyViolation>,
+    limited: bool,
+    timed_out: bool,
+}
+
+#[derive(Serialize)]
+struct ForeignKeyViolation {
+    row_id: Option<String>,
+    parent: String,
+    key_id: i64,
+}
+
 impl Store {
     pub fn schema_diagram(&self, profile_id: &str) -> Result<Vec<DiagramTable>> {
         let profile = self.profile(profile_id)?;
         let db = open_schema_db(Path::new(&profile.path))?;
         Self::schema_diagram_on(&db)
+    }
+
+    pub fn check_table_foreign_keys(&self, profile_id: &str, table: &str) -> Result<SqliteForeignKeyCheck> {
+        let profile = self.profile(profile_id)?;
+        let db = open_schema_db(Path::new(&profile.path))?;
+        if Self::schema_object_names(&db, false, Some(table), 1)?.is_empty() {
+            return Err("외래 키를 검사할 테이블을 찾을 수 없습니다.".into());
+        }
+        let mut query = db.prepare("SELECT rowid, parent, fkid FROM pragma_foreign_key_check(?1, 'main') LIMIT ?2").map_err(db_error)?;
+        let mut rows = query.query(rusqlite::params![table, VIOLATION_LIMIT + 1]).map_err(db_error)?;
+        let mut report = SqliteForeignKeyCheck { table: table.into(), violations: Vec::new(), limited: false, timed_out: false };
+        loop {
+            let row = match rows.next() {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) => {
+                    report.timed_out = true;
+                    break;
+                }
+                Err(error) => return Err(db_error(error)),
+            };
+            if report.violations.len() == VIOLATION_LIMIT {
+                report.limited = true;
+                break;
+            }
+            let row_id: Option<i64> = row.get(0).map_err(db_error)?;
+            report.violations.push(ForeignKeyViolation { row_id: row_id.map(|id| id.to_string()), parent: row.get(1).map_err(db_error)?, key_id: row.get(2).map_err(db_error)? });
+        }
+        Ok(report)
     }
 
     pub fn sqlite_model_baseline(

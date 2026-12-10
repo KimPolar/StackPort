@@ -614,6 +614,58 @@ async function verifyDiagramExport(command, projectId) {
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
     assert.ok(pdf.length > 3000);
     await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor(page).getByRole('button', { name: '스키마 분석', exact: true }).click();
+    const analysis = page.getByRole('dialog', { name: '스키마 분석', exact: true });
+    await analysis.getByRole('button', { name: '고립 테이블 3', exact: true }).waitFor();
+    await analysis.getByRole('button', { name: '기록 관계도에서 보기', exact: true }).click();
+    await analysis.waitFor({ state: 'hidden' });
+    assert.equal(await editor(page).getByLabel('편집할 엔터티', { exact: true }).inputValue(), entities[5].id);
+  });
+}
+
+async function verifySqliteAnalysis(command, projectId) {
+  const database = path.join(root, 'sqlite-analysis.sqlite');
+  const sqlite = new DatabaseSync(database);
+  sqlite.exec(`PRAGMA foreign_keys=OFF;
+    CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id) ON DELETE SET NULL,
+      "item_id" INTEGER, "ItemId" INTEGER);
+    CREATE TABLE orphan_table (note TEXT);
+    CREATE TABLE missing_ref (id INTEGER REFERENCES missing_table(id));
+    INSERT INTO child (id, parent_id) VALUES (9007199254740993, 7);`);
+  sqlite.close();
+  const original = fs.readFileSync(database);
+  await command('create_sqlite_profile', { projectId, name: 'SQLite 분석 원본', path: database, environment: 'DEV' });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
+    await page.getByRole('button', { name: 'SQLite 분석 원본 DEV', exact: true }).click();
+    await page.getByRole('button', { name: '관계도', exact: true }).click();
+    const diagram = page.getByRole('dialog', { name: 'SQLite 관계도', exact: true });
+    const open = diagram.getByRole('button', { name: '스키마 분석', exact: true });
+    await open.click();
+    const analysis = page.getByRole('dialog', { name: '스키마 분석', exact: true });
+    await analysis.getByText('필수 열과 삭제 SET NULL 충돌', { exact: true }).waitFor();
+    await analysis.getByText('참조 대상 테이블을 확인할 수 없음', { exact: true }).waitFor();
+    if (process.env.STACKPORT_TEST_ANALYSIS_SCREENSHOT) await analysis.screenshot({ path: process.env.STACKPORT_TEST_ANALYSIS_SCREENSHOT });
+    await analysis.getByRole('button', { name: /^중복 이름 / }).click();
+    await analysis.getByText('한 테이블의 유사 열 이름', { exact: true }).waitFor();
+    await analysis.getByLabel('분석 결과 검색', { exact: true }).fill('ItemId');
+    await analysis.getByRole('status').getByText('1건', { exact: true }).waitFor();
+    await analysis.getByLabel('분석 결과 검색', { exact: true }).clear();
+    await analysis.getByRole('button', { name: /^고립 테이블 / }).click();
+    await analysis.getByRole('button', { name: 'orphan_table 관계도에서 보기', exact: true }).click();
+    await analysis.waitFor({ state: 'hidden' });
+    await diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true })
+      .getByRole('button', { name: 'orphan_table', exact: true, pressed: true }).waitFor();
+    await open.click();
+    await analysis.getByRole('button', { name: '외래 키 데이터 검사', exact: true }).click();
+    await analysis.getByLabel('검사할 테이블', { exact: true }).selectOption('child');
+    await analysis.getByRole('button', { name: '외래 키 검사 실행', exact: true }).click();
+    await analysis.getByRole('status').getByText('child · 외래 키 위반 1건', { exact: true }).waitFor();
+    const errors = analysis.getByRole('table', { name: '외래 키 위반 행', exact: true });
+    await errors.getByRole('cell', { name: '9007199254740993', exact: true }).waitFor();
+    await errors.getByRole('cell', { name: 'parent', exact: true }).waitFor();
+    assert.deepEqual(fs.readFileSync(database), original);
   });
 }
 
@@ -837,9 +889,10 @@ async function main() {
     await verifyModelBulkEdit(command, projectId);
     await verifyDiagramExport(command, projectId);
     await verifyModelGlossary(command, projectId);
+    await verifySqliteAnalysis(command, projectId);
     await verifyModelArchive(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (model files, ERD export, data dictionaries, bulk edits, glossary, naming, conversion, merge and SQLite application).');
+    console.log('Windows schema models passed (schema analysis, model files, ERD export, data dictionaries, editing and SQLite application).');
   } finally {
     await browser.close();
   }

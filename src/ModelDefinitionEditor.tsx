@@ -1,4 +1,6 @@
 import { useCallback, useId, useMemo, useState } from "react";
+import { DiagramAnalysisDialog } from "./DiagramAnalysisDialog";
+import { analyzeDiagram } from "./diagramAnalysis";
 import { Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { cardinalities, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, type ModelColumn, type ModelDocument,
@@ -20,9 +22,12 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   selection: string; onSelect: (entity: string) => void;
 }) {
   const [zoom, setZoom] = useState(.8);
+  const [showAnalysis, setShowAnalysis] = useState(false);
   const entitySelect = useId();
   const entity = document.entities.find(item => item.id === selection) ?? document.entities[0];
   const diagram = useMemo(() => modelDiagram(document), [document]);
+  const analysis = useMemo(() => showAnalysis ? analyzeDiagram([...diagram.tables.values()], diagram.relationships,
+    { physicalModel: document.kind === "physical" || !!document.engine }) : [], [showAnalysis, diagram, document.kind, document.engine]);
   const lines = useMemo(() => diagram.relationships.filter(line => line.source === entity?.id || line.target === entity?.id), [diagram, entity?.id]);
   const label = useCallback((id: string) => diagram.tables.get(id)?.label ?? id, [diagram]);
 
@@ -74,6 +79,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
               {[.6, .8, 1, 1.25, 1.5].map(step => <option value={step} key={step}>{step * 100}%</option>)}
             </select>
           </label>}
+          {entity && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setShowAnalysis(true)}>스키마 분석</button>}
         </div>
         {entity ? <>
           <div className="field">
@@ -107,6 +113,9 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
         </section>
       </aside>}
     </div>
+    {showAnalysis && entity && <DiagramAnalysisDialog title={document.name || "이름 없는 모델"} findings={analysis}
+      tables={document.entities.map(item => ({ id: item.id, label: modelEntityLabel(item) }))} current={entity.id}
+      onClose={() => setShowAnalysis(false)} onLocate={id => { onSelect(id); setShowAnalysis(false); }} />}
   </fieldset>;
 }
 

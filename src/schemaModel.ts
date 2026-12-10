@@ -55,9 +55,12 @@ export function modelDiagram(document: ModelDocument) {
     tables.set(entity.id, {
       name: entity.id,
       label: modelEntityLabel(entity),
+      source: { schema: entity.schema, name: entity.name },
       columns: entity.columns.map(column => ({
         name: column.name, declared_type: column.data_type,
         primary_key_position: column.primary_key ? column.primary_key_position ?? ++primaryKeyPosition : 0,
+        not_null: column.required,
+        default_sql: column.default_sql ?? null,
       })),
       foreign_keys: [],
     });

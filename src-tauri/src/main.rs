@@ -461,6 +461,12 @@ async fn sqlite_schema_diagram(store: State<'_, Store>, profile_id: String) -> R
 }
 
 #[tauri::command]
+async fn check_sqlite_table_foreign_keys(store: State<'_, Store>, profile_id: String, table: String) -> Result<stackport_core::SqliteForeignKeyCheck, String> {
+    let store = store.inner().clone();
+    worker(move || store.check_table_foreign_keys(&profile_id, &table)).await
+}
+
+#[tauri::command]
 async fn list_schema_models(store: State<'_, Store>, project_id: String) -> Result<Vec<stackport_core::ModelListEntry>, String> {
     let store = store.inner().clone();
     worker(move || store.list_schema_models(&project_id)).await
@@ -4045,6 +4051,7 @@ fn main() {
             list_objects,
             describe_object,
             sqlite_schema_diagram,
+            check_sqlite_table_foreign_keys,
             list_schema_models,
             read_schema_model_ddl,
             preview_schema_model_ddl,

@@ -19,6 +19,7 @@ export type DiagramRelationship = {
   onDelete: string;
   onUpdate: string;
   name?: string;
+  validated?: boolean;
 };
 
 export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifierKey = sqliteNameKey) {
@@ -42,11 +43,12 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
       const targetKey = target && primaryKeys.get(target.name);
       let unresolved = false;
       const fields = group.sort((a, b) => a.sequence - b.sequence).map(key => {
+        const source = columns.get(table.name)?.get(identifierKey(key.from_column));
         const resolved = key.to_column === null
           ? targetKey?.size === group.length ? targetKey.get(key.sequence + 1) : undefined
           : targetColumns?.get(identifierKey(key.to_column));
-        unresolved ||= resolved === undefined;
-        return { source: columns.get(table.name)?.get(identifierKey(key.from_column)) ?? key.from_column,
+        unresolved ||= resolved === undefined || source === undefined;
+        return { source: source ?? key.from_column,
           target: resolved ?? key.to_column };
       });
       const relationship: DiagramRelationship = {
@@ -54,6 +56,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
         issue: !target ? "missing_table" : unresolved ? "missing_columns" : null,
         fields, onDelete: first.on_delete, onUpdate: first.on_update,
         ...(first.name && { name: first.name }),
+        ...(first.validated !== undefined && { validated: first.validated }),
       };
       relationships.get(table.name)?.push(relationship);
       if (target && target.name !== table.name) relationships.get(target.name)?.push(relationship);

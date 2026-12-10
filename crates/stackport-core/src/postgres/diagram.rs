@@ -60,6 +60,7 @@ struct KeyPair {
     on_delete: String,
     on_update: String,
     name: String,
+    validated: bool,
 }
 
 async fn accessible_schema(tx: &Transaction<'_>, schema: i64) -> Result<(u32, String)> {
@@ -156,6 +157,7 @@ pub(super) async fn read_diagram(
             on_delete: action(field(row, 6)?),
             on_update: action(field(row, 7)?),
             name: field(row, 8)?,
+            validated: field(row, 9)?,
         };
         ids.extend([key.source, key.target]);
         foreign_keys.push(key);
@@ -247,7 +249,7 @@ fn action(code: i8) -> String {
 
 const FOREIGN_KEYS: &str = "
     SELECT k.oid, src.oid, dst.oid, (cols.position - 1)::integer,
-           a.attname::text, b.attname::text, k.confdeltype, k.confupdtype, k.conname::text
+           a.attname::text, b.attname::text, k.confdeltype, k.confupdtype, k.conname::text, k.convalidated
     FROM pg_catalog.pg_constraint k
     JOIN pg_catalog.pg_class src ON src.oid = k.conrelid
     JOIN pg_catalog.pg_class dst ON dst.oid = k.confrelid

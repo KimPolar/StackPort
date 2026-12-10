@@ -101,7 +101,7 @@ pub use table_query_presets::shortcuts::QueryPresetShortcut;
 pub use workspace_favorites::{OpenedSqlScript, SqlScriptFavoriteDetails};
 pub use workspace_favorites::groups::{WorkspaceGroup, WorkspaceGroupWrite};
 mod schema_diagram;
-pub use schema_diagram::{DiagramColumn, DiagramTable, SqliteModelBaseline};
+pub use schema_diagram::{DiagramColumn, DiagramTable, SqliteForeignKeyCheck, SqliteModelBaseline};
 mod schema_compare;
 pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDifferenceStatus, SchemaMemberDifference, SchemaObjectDifference};
 mod schema_sync;
@@ -1502,6 +1502,7 @@ fn set_read_authorizer(db: &Connection, allow_schema_pragmas: bool) {
                         | "index_list"
                         | "index_xinfo"
                         | "foreign_key_list"
+                        | "foreign_key_check"
                         | "table_list"
                         | "schema_version"
                 ) =>

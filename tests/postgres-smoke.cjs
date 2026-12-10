@@ -145,7 +145,7 @@ async function startPostgres(preloadStats = true) {
     'GRANT SELECT, DELETE ON report.row_cascade TO fixture_reader;',
     'CREATE TABLE report.meta_parent (parent_id integer, tenant integer, CONSTRAINT meta_parent_pk PRIMARY KEY (parent_id, tenant));',
     'ALTER TABLE archive.meta_child ADD COLUMN tenant integer, ADD CONSTRAINT diagram_cross_schema ' +
-      'FOREIGN KEY (archive_only, tenant) REFERENCES report.meta_parent (parent_id, tenant) ON UPDATE CASCADE;',
+      'FOREIGN KEY (archive_only, tenant) REFERENCES report.meta_parent (parent_id, tenant) ON UPDATE CASCADE NOT VALID;',
     'ALTER TABLE restricted.hidden_object ADD COLUMN hidden_fk integer REFERENCES report.row_guard(id);',
     'CREATE TABLE report."diagram.Case" ("Key" integer PRIMARY KEY, "key" integer REFERENCES report."diagram.Case" ("Key"));',
     'GRANT SELECT ON report."diagram.Case" TO fixture_reader;',
@@ -2877,6 +2877,15 @@ async function verifyPostgresModelImport(browser, fixture) {
   await page.getByRole('button', { name: 'report', exact: true }).click();
   await page.getByRole('button', { name: '관계도', exact: true }).click();
   const diagram = page.getByRole('dialog', { name: 'PostgreSQL 관계도', exact: true });
+  await diagram.getByRole('button', { name: '스키마 분석', exact: true }).click();
+  const analysis = page.getByRole('dialog', { name: '스키마 분석', exact: true });
+  await analysis.getByText('PostgreSQL 미검증 외래 키', { exact: true }).waitFor();
+  await analysis.getByRole('button', { name: /^중복 이름 / }).click();
+  const duplicate = analysis.getByRole('listitem').filter({ hasText: '스키마가 다른 동명 테이블' });
+  await duplicate.getByRole('button', { name: 'archive.meta_child 관계도에서 보기', exact: true }).click();
+  await analysis.waitFor({ state: 'hidden' });
+  await diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true })
+    .getByRole('button', { name: 'archive.meta_child', exact: true, pressed: true }).waitFor();
   await diagram.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
   const diagramExport = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
   await diagramExport.getByRole('status').getByText(/테이블 \d+개 · 관계 \d+개/).waitFor();

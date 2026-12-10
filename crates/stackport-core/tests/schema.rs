@@ -2,6 +2,41 @@ use rusqlite::Connection;
 use stackport_core::{SchemaDocumentFormat, Store};
 
 #[test]
+fn checks_foreign_key_rows_read_only_with_exact_identifiers_and_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("fk-check.sqlite");
+    let db = Connection::open(&source).unwrap();
+    db.execute_batch(r#"
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE parent (id INTEGER PRIMARY KEY);
+        CREATE TABLE "child''table" (id INTEGER PRIMARY KEY, ref INTEGER REFERENCES parent (id));
+        INSERT INTO "child''table" VALUES (9007199254740993, 9);
+        CREATE TABLE no_rowid (id TEXT PRIMARY KEY, ref INTEGER REFERENCES parent (id)) WITHOUT ROWID;
+        INSERT INTO no_rowid VALUES ('broken', 9);
+        CREATE TABLE many (ref INTEGER REFERENCES parent (id));
+        WITH RECURSIVE range(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM range WHERE x < 101)
+        INSERT INTO many SELECT x FROM range;
+    "#).unwrap();
+    drop(db);
+    let original = std::fs::read(&source).unwrap();
+    let store = Store::open(directory.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("schema").unwrap();
+    let profile = store.create_sqlite_profile(&project.id, "fixture", source.to_str().unwrap(), "DEV").unwrap();
+    let report = |table| serde_json::to_value(store.check_table_foreign_keys(&profile.id, table).unwrap()).unwrap();
+    let result = report("child''table");
+    assert_eq!(result["violations"][0]["row_id"], "9007199254740993");
+    assert_eq!(result["violations"][0]["parent"], "parent");
+    assert_eq!(result["violations"][0]["key_id"], 0);
+    assert!(report("no_rowid")["violations"][0]["row_id"].is_null());
+    let many = report("many");
+    assert_eq!(many["violations"].as_array().unwrap().len(), 100);
+    assert_eq!(many["limited"], true);
+    assert_eq!(many["timed_out"], false);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(store.check_table_foreign_keys(&profile.id, "does not exist").is_err());
+}
+
+#[test]
 fn reports_columns_composite_keys_indexes_foreign_keys_and_ddl() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("schema.sqlite");

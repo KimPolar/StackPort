@@ -4,6 +4,8 @@ import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-r
 import { sqliteNameKey } from "./sqlCompletion";
 import { diagramCard, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
 import { DiagramExportDialog } from "./DiagramExportDialog";
+import { DiagramAnalysisDialog, type ForeignKeyCheck } from "./DiagramAnalysisDialog";
+import { analyzeDiagram } from "./diagramAnalysis";
 import { diagramExportData } from "./diagramExport";
 import { SchemaModelImportDialog } from "./SchemaModelImportDialog";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
@@ -105,12 +107,13 @@ export function SqlSchemaDiagramDialog({ profileId, connection, initialTable, on
   onClose: () => void;
 }) {
   const load = useCallback(() => invoke<DiagramTable[]>("sqlite_schema_diagram", { profileId }), [profileId]);
+  const checkRows = useCallback((table: string) => invoke<ForeignKeyCheck>("check_sqlite_table_foreign_keys", { profileId, table }), [profileId]);
   return <SchemaDiagramDialog title="SQLite 관계도" connection={connection} initialTable={initialTable}
-    load={load} onOpen={table => onOpen(table.name)} onExport={onExport} onCompare={onCompare} onClose={onClose} modelEngine="sqlite" />;
+    load={load} onOpen={table => onOpen(table.name)} onExport={onExport} onCompare={onCompare} onClose={onClose} modelEngine="sqlite" checkRows={checkRows} />;
 }
 
 export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection, initialTable, load, onOpen, onExport, onCompare, onClose,
-  identifierKey = sqliteNameKey, scopeNote, modelEngine }: {
+  identifierKey = sqliteNameKey, scopeNote, modelEngine, checkRows }: {
   title: string;
   connection: string;
   initialTable: string | null;
@@ -122,6 +125,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   identifierKey?: IdentifierKey;
   scopeNote?: string;
   modelEngine?: ModelEngine;
+  checkRows?: (table: string) => Promise<ForeignKeyCheck>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -135,12 +139,15 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   const [relationshipPage, setRelationshipPage] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const modelImport = useContext(SchemaModelImportContext);
   const index = useMemo(() => state.status === "ready" ? indexSchemaDiagram(state.tables, identifierKey) : null, [state, identifierKey]);
-  const exportData = useMemo(() => exportOpen && state.status === "ready" && index ? diagramExportData(
-    `${connection} · ${title}`, state.tables,
-    state.tables.flatMap(table => index.relationships.get(table.name)?.filter(link => link.source === table.name) ?? []),
-  ) : null, [exportOpen, state, index, connection, title]);
+  const links = useMemo(() => state.status === "ready" && index ?
+    state.tables.flatMap(table => index.relationships.get(table.name)?.filter(link => link.source === table.name) ?? []) : [], [state, index]);
+  const findings = useMemo(() => state.status === "ready" ? analyzeDiagram(state.tables, links, { postgresCatalog: modelEngine === "postgres" }) : [], [state, links, modelEngine]);
+  const referenceTables = useMemo(() => new Set(findings.filter(item => item.category === "reference").flatMap(item => item.tables.map(table => table.id))), [findings]);
+  const exportData = useMemo(() => exportOpen && state.status === "ready" ? diagramExportData(`${connection} · ${title}`, state.tables, links)
+    : null, [exportOpen, state, links, connection, title]);
   const labelFor = useCallback((name: string) => displayName(index?.byName.get(identifierKey(name))?.label ?? name), [index, identifierKey]);
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -165,7 +172,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
     const links = index?.relationships.get(table.name) ?? [];
     if (filter === "related") return links.length > 0;
     if (filter === "isolated") return links.length === 0;
-    if (filter === "issue") return links.some(link => link.issue);
+    if (filter === "issue") return referenceTables.has(table.name);
     return true;
   }) : [];
   useLayoutEffect(() => {
@@ -194,6 +201,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
           disabled={!shown.length} onClick={() => setImportOpen(true)}>모델로 가져오기</button>}
         <button type="button" className="secondary small" aria-haspopup="dialog" disabled={!current}
           onClick={() => setExportOpen(true)}>관계도 내보내기</button>
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={!current}
+          onClick={() => setAnalysisOpen(true)}>스키마 분석</button>
       </div>
     </div>
     {state.status === "loading" && <p className="erd-message" role="status">테이블 관계를 불러오는 중…</p>}
@@ -246,6 +255,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
           {pageRelations.map(link => <details key={JSON.stringify([link.source, link.id])}>
             <summary><strong>{labelFor(link.source)} → {labelFor(link.target)}</strong>
               {link.issue && <span className="erd-issue">{issueLabel[link.issue]}</span>}
+              {link.validated === false && <span className="erd-issue">미검증</span>}
             </summary>
             <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {field.target === null ? "기본 키 확인 필요" : displayName(field.target)}</li>)}</ul>
             <p className="form-note">삭제 {link.onDelete} · 수정 {link.onUpdate}</p>
@@ -254,6 +264,9 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
       </div>}
     </div>
     {exportData && <DiagramExportDialog data={exportData} current={current?.name} onClose={() => setExportOpen(false)} />}
+    {analysisOpen && current && state.status === "ready" && <DiagramAnalysisDialog title={connection} findings={findings}
+      tables={state.tables.map(table => ({ id: table.name, label: labelFor(table.name) }))} current={current.name} scopeNote={scopeNote} checkRows={checkRows}
+      onClose={() => setAnalysisOpen(false)} onLocate={name => { setSearch(""); setFilter("all"); selectTable(name); setAnalysisOpen(false); }} />}
     {importOpen && modelImport && modelEngine && state.status === "ready" && index &&
       <SchemaModelImportDialog project={modelImport.project} engine={modelEngine} connection={connection}
         tables={state.tables} relations={index.relationships} initialSelection={shown.map(table => table.name)}
