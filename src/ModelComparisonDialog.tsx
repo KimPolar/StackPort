@@ -113,7 +113,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void invoke<ModelListEntry[]>("list_schema_models", { projectId }).then(items => {
       if (live) setModels(items);
     }).catch(reportError);
-    if (document.engine !== "postgres") void invoke<Profile[]>("list_profiles", { projectId }).then(items => {
+    if (!document.engine || document.engine === "sqlite") void invoke<Profile[]>("list_profiles", { projectId }).then(items => {
       if (!live) return;
       setProfiles(items);
       setProfile(items[0]?.id ?? "");
@@ -311,8 +311,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           clear(); setSource(event.target.value as Source);
         }}>
           <option value="model">저장된 모델 버전</option>
-          {document.engine !== "postgres" && <option value="sqlite">SQLite 연결</option>}
-          {document.engine !== "sqlite" && <option value="postgres">PostgreSQL 연결</option>}
+          {(!document.engine || document.engine === "sqlite") && <option value="sqlite">SQLite 연결</option>}
+          {(!document.engine || document.engine === "postgres") && <option value="postgres">PostgreSQL 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>

@@ -3,7 +3,7 @@ use crate::{
     result_export::formula_prefix,
     schema_document::{Document, DocumentText, TOO_LARGE},
     schema_model::{ModelCardinality, ModelEntity, ModelKind},
-    ModelDefinition, ModelEngine, Result, SchemaDocumentFormat,
+    ModelDefinition, Result, SchemaDocumentFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Write};
@@ -122,11 +122,7 @@ pub fn render_model_dictionary(
         ModelKind::Physical => "물리 모델",
         ModelKind::Hybrid => "하이브리드 모델",
     };
-    let engine = match model.engine {
-        Some(ModelEngine::Sqlite) => " · SQLite",
-        Some(ModelEngine::Postgres) => " · PostgreSQL",
-        None => "",
-    };
+    let engine = model.engine.map(|engine| format!(" · {}", engine.label())).unwrap_or_default();
     let columns = entities.iter().map(|entity| entity.columns.len()).sum();
     let mut references: HashMap<_, Vec<String>> = HashMap::new();
     let relationship_rows = relationships

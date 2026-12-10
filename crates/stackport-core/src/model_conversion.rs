@@ -171,9 +171,9 @@ fn family(declared: &str, source: Option<ModelEngine>) -> Option<Family> {
     Some(known)
 }
 
-fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> &'static str {
+fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> Option<&'static str> {
     use Family::*;
-    match engine {
+    Some(match engine {
         ModelEngine::Sqlite => match family {
             Integer | Boolean if single_primary => "BIGINT",
             Integer | Serial | Boolean => "INTEGER",
@@ -198,7 +198,8 @@ fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> &'s
             Uuid => "UUID",
             Json => "JSONB",
         },
-    }
+        ModelEngine::Mysql | ModelEngine::MariaDb => return None,
+    })
 }
 
 fn logical_postgres_type(declared: &str) -> Option<String> {
@@ -390,6 +391,7 @@ pub fn preview_schema_model_conversion(
     let target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
+        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("변환 대상 엔진은 SQLite와 PostgreSQL에서 선택하세요.".into()),
     };
     let mut choices = HashMap::new();
     for entry in overrides {
@@ -460,7 +462,7 @@ pub fn preview_schema_model_conversion(
                     .to_ascii_lowercase(),
                 entity.name.to_ascii_lowercase(),
             ),
-            ModelEngine::Postgres => (
+            _ => (
                 entity.schema.as_deref().unwrap_or("public").to_owned(),
                 entity.name.clone(),
             ),
@@ -496,7 +498,7 @@ pub fn preview_schema_model_conversion(
                     }
                 })
                 .or_else(|| {
-                    family.map(|family| mapped_type(family, engine, single_primary).into())
+                    family.and_then(|family| mapped_type(family, engine, single_primary)).map(str::to_owned)
                 });
             let proposed = choices
                 .remove(&(entity.id, column.id))

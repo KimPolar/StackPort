@@ -5,6 +5,7 @@ use super::{
 use crate::{DiagramColumn, DiagramTable, ForeignKeyInfo, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 const TABLE_LIMIT: usize = 150;
 const KEY_LIMIT: usize = 4_000;
@@ -52,8 +53,9 @@ impl MysqlManager {
         database: String,
     ) -> Result<Vec<MysqlDiagramTable>> {
         require_identifier(&database)?;
+        let maria = self.session(id)?.engine == "MariaDB";
         self.read(id, |connection| {
-            Box::pin(async move { read_diagram(connection, &database).await })
+            Box::pin(async move { read_diagram(connection, &database, maria).await })
         })
         .await
     }
@@ -73,7 +75,11 @@ fn canonical_column(table: &MysqlDiagramTable, name: &str) -> String {
         .map_or_else(|| name.to_owned(), |column| column.name.clone())
 }
 
-async fn read_diagram(connection: &mut Conn, database: &str) -> ReadResult<Vec<MysqlDiagramTable>> {
+async fn read_diagram(
+    connection: &mut Conn,
+    database: &str,
+    maria: bool,
+) -> ReadResult<Vec<MysqlDiagramTable>> {
     let roots: Vec<(String, String, Option<String>)> = query(
         connection,
         "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES
@@ -112,7 +118,7 @@ async fn read_diagram(connection: &mut Conn, database: &str) -> ReadResult<Vec<M
             "다른 데이터베이스의 참조 대상을 포함하면 관계도의 테이블이 150개를 넘습니다.".into(),
         ));
     }
-    read_columns(connection, &endpoints, &mut tables).await?;
+    read_columns(connection, &endpoints, &mut tables, maria).await?;
 
     let mut groups = BTreeMap::new();
     for key in keys {
@@ -215,6 +221,7 @@ async fn read_columns(
     connection: &mut Conn,
     endpoints: &BTreeSet<TableKey>,
     tables: &mut BTreeMap<TableKey, MysqlDiagramTable>,
+    maria: bool,
 ) -> ReadResult<()> {
     let pairs = vec!["(CAST(? AS BINARY), CAST(? AS BINARY))"; endpoints.len()].join(", ");
     let parameters: Vec<Value> = endpoints
@@ -223,7 +230,8 @@ async fn read_columns(
         .chain([Value::from(COLUMN_LIMIT as u64 + 1)])
         .collect();
     let sql = format!("SELECT c.TABLE_SCHEMA, c.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, c.COLUMN_NAME, c.COLUMN_TYPE,
-                c.IS_NULLABLE = 'NO', c.COLUMN_DEFAULT, COALESCE(p.ORDINAL_POSITION, 0)
+                c.IS_NULLABLE = 'NO', c.COLUMN_DEFAULT, COALESCE(p.ORDINAL_POSITION, 0),
+                c.DATA_TYPE, c.EXTRA, c.COLUMN_COMMENT
          FROM information_schema.COLUMNS c
          JOIN information_schema.TABLES t
            ON CAST(t.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY)
@@ -246,6 +254,9 @@ async fn read_columns(
         bool,
         Option<String>,
         i64,
+        String,
+        String,
+        String,
     );
     let columns: Vec<Row> = query(connection, &sql, Params::Positional(parameters)).await?;
     if columns.len() > COLUMN_LIMIT {
@@ -263,6 +274,9 @@ async fn read_columns(
         not_null,
         default_sql,
         primary_key_position,
+        data_type,
+        extra,
+        comment,
     ) in columns
     {
         let entry = tables
@@ -273,7 +287,19 @@ async fn read_columns(
             declared_type,
             primary_key_position,
             not_null,
-            default_sql,
+            default_sql: default_sql.map(|value| catalog_default(value, &data_type, &extra, maria)),
+            comment: (!comment.is_empty()).then_some(comment),
+            has_unmodeled_options: [
+                "AUTO_INCREMENT",
+                "VIRTUAL GENERATED",
+                "STORED GENERATED",
+                "PERSISTENT",
+                "ON UPDATE",
+                "INVISIBLE",
+            ]
+            .iter()
+            .any(|option| extra.to_ascii_uppercase().contains(option))
+            .then_some(true),
         });
         if primary_key_position > 0 {
             entry
@@ -283,4 +309,46 @@ async fn read_columns(
         }
     }
     Ok(())
+}
+
+fn catalog_default(value: String, data_type: &str, extra: &str, maria: bool) -> String {
+    // MariaDB distinguishes literals and expressions in COLUMN_DEFAULT itself.
+    if maria
+        || extra.contains("DEFAULT_GENERATED")
+        || matches!(
+            data_type,
+            "tinyint"
+                | "smallint"
+                | "mediumint"
+                | "int"
+                | "bigint"
+                | "decimal"
+                | "float"
+                | "double"
+                | "bit"
+        )
+        || matches!(data_type, "timestamp" | "datetime")
+            && value.to_ascii_uppercase().starts_with("CURRENT_TIMESTAMP")
+    {
+        return value;
+    }
+    let binary = matches!(
+        data_type,
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob"
+    );
+    if binary || value.contains('\\') || value.chars().any(char::is_control) {
+        // A hex literal has the same value with either setting of NO_BACKSLASH_ESCAPES.
+        let mut literal = if binary {
+            "X'".to_owned()
+        } else {
+            "_utf8mb4 X'".to_owned()
+        };
+        for byte in value.bytes() {
+            let _ = write!(literal, "{byte:02X}");
+        }
+        literal.push('\'');
+        literal
+    } else {
+        format!("'{}'", value.replace('\'', "''"))
+    }
 }

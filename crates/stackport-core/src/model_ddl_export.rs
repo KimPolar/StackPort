@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sqlparser::{
-    dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
     tokenizer::Token,
 };
@@ -166,6 +166,7 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
                 ))
             }
         },
+        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
     };
     Ok((
         schema,
@@ -233,6 +234,7 @@ pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
     match engine {
         ModelEngine::Sqlite => &SQLiteDialect {},
         ModelEngine::Postgres => &PostgreSqlDialect {},
+        ModelEngine::Mysql | ModelEngine::MariaDb => &MySqlDialect {},
     }
 }
 
@@ -243,6 +245,7 @@ fn transaction_sql(
     let begin = match engine {
         ModelEngine::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN;",
         ModelEngine::Postgres => "BEGIN;",
+        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
     };
     let sql = std::iter::once(begin.to_owned())
         .chain(statements)
@@ -268,7 +271,7 @@ pub(crate) fn model_ddl_steps(
     changes: &[ModelDdlChange],
 ) -> Result<Vec<ModelDdlStep>> {
     document.encode(false)?;
-    if document.engine.is_some_and(|source| source != engine)
+    if engine.mysql_family() || document.engine.is_some_and(|source| source != engine)
         || changes.is_empty()
         || changes.len() > 30_000
     {
@@ -378,6 +381,9 @@ pub fn preview_schema_model_ddl(
     document: &ModelDefinition,
     engine: ModelEngine,
 ) -> Result<ModelDdlPreview> {
+    if engine.mysql_family() {
+        return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into());
+    }
     document.encode(false)?;
     if document.engine.is_some_and(|source| source != engine) {
         return Err("모델의 원본 DB 엔진을 선택하세요.".into());
@@ -397,7 +403,7 @@ pub fn preview_schema_model_ddl(
     for (entity, table) in document.entities.iter().zip(&tables) {
         let name = match engine {
             ModelEngine::Sqlite => entity.name.to_ascii_lowercase(),
-            ModelEngine::Postgres => entity.name.clone(),
+            _ => entity.name.clone(),
         };
         if !seen.insert((table.schema, name)) {
             return Err(format!("출력 스키마에서 {} 이름이 중복됩니다.", table.name));
@@ -505,11 +511,10 @@ pub fn preview_schema_model_ddl(
             source_columns: from.iter().map(|column| column.name.clone()).collect(),
             target_columns: to.iter().map(|column| column.name.clone()).collect(),
         });
-        match engine {
-            ModelEngine::Postgres => {
-                alter.push(format!("ALTER TABLE {} ADD {definition};", source.name))
-            }
-            ModelEngine::Sqlite => tables[source_index].definitions.push(definition),
+        if engine == ModelEngine::Postgres {
+            alter.push(format!("ALTER TABLE {} ADD {definition};", source.name));
+        } else {
+            tables[source_index].definitions.push(definition);
         }
     }
 
@@ -546,7 +551,7 @@ pub fn preview_schema_model_ddl(
                     let literal = comment.replace('\\', "\\\\").replace('\'', "''");
                     statements.push(format!("COMMENT ON COLUMN {name} IS E'{literal}';"));
                 }
-                ModelEngine::Sqlite => {
+                _ => {
                     let text = comment.replace("\r\n", "\n").replace('\r', "\n");
                     let lines = text.split('\n').map(|line| format!("-- {line}")).collect::<Vec<_>>();
                     statements.push(format!("-- {name}\n{}", lines.join("\n")));

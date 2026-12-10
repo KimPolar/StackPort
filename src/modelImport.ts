@@ -13,9 +13,11 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
   let excluded = 0;
   let unresolved = 0;
   let longDefaults = 0;
+  let unmodeledColumns = 0;
   for (const table of included) {
     for (const column of table.columns) {
       if (column.default_sql && Array.from(column.default_sql).length > defaultLimit) longDefaults++;
+      if (column.has_unmodeled_options) unmodeledColumns++;
     }
     for (const link of indexed.get(table.name) ?? []) {
       if (link.source !== table.name) continue;
@@ -24,7 +26,7 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
       else links.push(link);
     }
   }
-  return { tables: included, links, excluded, unresolved, longDefaults };
+  return { tables: included, links, excluded, unresolved, longDefaults, unmodeledColumns };
 }
 
 export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, name: string, engine: ModelEngine): ModelDocument {
@@ -39,6 +41,7 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       primary_key: column.primary_key_position > 0,
       ...(column.primary_key_position > 0 ? { primary_key_position: column.primary_key_position } : {}),
       ...(column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
+      ...(column.comment ? { comment: column.comment } : {}),
     }));
     stores.set(table.name, { id, columns: new Map(columns.map(column => [column.name, column])),
       primary: columns.filter(column => column.primary_key).length });

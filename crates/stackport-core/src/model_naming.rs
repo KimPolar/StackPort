@@ -242,6 +242,7 @@ fn keyword(name: &str, engine: ModelEngine) -> bool {
         ModelEngine::Postgres => POSTGRES_KEYWORDS
             .binary_search(&name.to_ascii_lowercase().as_str())
             .is_ok(),
+        ModelEngine::Mysql | ModelEngine::MariaDb => false,
     }
 }
 
@@ -288,11 +289,14 @@ fn name_messages(
             name.len()
         ));
     }
+    if engine.mysql_family() && length > 64 {
+        messages.push(format!("{} 이름 한도 64자 · 현재 {length}자", engine.label()));
+    }
     if check_keywords && keyword(name, engine) {
         messages.push(
             match engine {
                 ModelEngine::Sqlite => "SQLite 키워드입니다.",
-                ModelEngine::Postgres => "PostgreSQL 예약어입니다.",
+                _ => "PostgreSQL 예약어입니다.",
             }
             .into(),
         );

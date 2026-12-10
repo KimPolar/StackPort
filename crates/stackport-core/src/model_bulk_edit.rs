@@ -88,8 +88,9 @@ impl Store {
             return Err("변경한 열이 없습니다.".into());
         }
         document.validate_for_save()?;
+        let naming_engine = document.engine.filter(|engine| engine.mysql_family()).unwrap_or(ModelEngine::Postgres);
         let naming =
-            self.check_model_names(project, &document, ModelEngine::Postgres)?
+            self.check_model_names(project, &document, naming_engine)?
                 .into_iter()
                 .filter(|issue| {
                     issue.is_column()

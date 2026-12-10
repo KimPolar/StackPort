@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { modelEntityLabel, type ModelColumn, type ModelDocument } from "./schemaModel";
+import { modelEntityLabel, modelTypeLimit, type ModelColumn, type ModelDocument } from "./schemaModel";
 
 const pageSize = 30;
 const operations = { names: "명명 규칙 적용", type: "자료형 설정", comment: "주석 설정", required: "필수로 설정", nullable: "NULL 허용" } as const;
@@ -151,7 +151,7 @@ export function ModelBulkEditDialog({ document, projectId, onApply, onClose }: {
           {Object.entries(operations).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
         {operation === "type" && <label className="field">일괄 자료형
-          <input value={value} maxLength={256} disabled={busy} onChange={event => setValue(event.target.value)} />
+          <input value={value} maxLength={modelTypeLimit(document.engine)} disabled={busy} onChange={event => setValue(event.target.value)} />
         </label>}
         {operation === "comment" && <label className="field">일괄 주석
           <textarea value={value} rows={1} maxLength={4096} disabled={busy} placeholder="비워 두면 주석을 지웁니다"
@@ -182,7 +182,7 @@ export function ModelBulkEditDialog({ document, projectId, onApply, onClose }: {
               <th scope="row">{row.table}{row.column.primary_key && <small>기본 키</small>}</th>
               <td><input aria-label={`${label} 열 이름`} value={column.name} maxLength={256} disabled={busy}
                 onChange={event => { const name = event.target.value; patch([row], (_, current) => ({ ...current, name })); }} /></td>
-              <td><input aria-label={`${label} 자료형`} value={column.data_type} maxLength={256} disabled={busy}
+              <td><input aria-label={`${label} 자료형`} value={column.data_type} maxLength={modelTypeLimit(document.engine)} disabled={busy}
                 onChange={event => { const data_type = event.target.value; patch([row], (_, current) => ({ ...current, data_type })); }} /></td>
               <td><input type="checkbox" aria-label={`${label} 필수`} checked={column.required} disabled={busy}
                 onChange={event => { const required = event.target.checked; patch([row], (_, current) => ({ ...current, required })); }} /></td>

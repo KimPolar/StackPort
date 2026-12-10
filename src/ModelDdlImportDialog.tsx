@@ -2,7 +2,7 @@ import { useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { SchemaModelImportDialog } from "./SchemaModelImportDialog";
-import { modelEngines, type ModelEngine } from "./schemaModel";
+import { modelSqlEngines, type ModelSqlEngine } from "./schemaModel";
 import type { ModelProject } from "./schemaModelNavigation";
 import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { fileEncodings, type FileEncoding } from "./structuredFilePreview";
@@ -16,7 +16,7 @@ export function ModelDdlImportDialog({ project, onClose, onCreated }: {
   onCreated: (id: string) => void;
 }) {
   const [path, setPath] = useState("");
-  const [engine, setEngine] = useState<ModelEngine>("sqlite");
+  const [engine, setEngine] = useState<ModelSqlEngine>("sqlite");
   const [encoding, setEncoding] = useState<FileEncoding | "auto">("auto");
   const [snapshot, setSnapshot] = useState<DdlSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,8 +66,8 @@ export function ModelDdlImportDialog({ project, onClose, onCreated }: {
       </div>
       <div className="field">
         <label htmlFor={field + "-engine"}>SQL 방언</label>
-        <select id={field + "-engine"} value={engine} disabled={busy} onChange={event => setEngine(event.target.value as ModelEngine)}>
-          {Object.entries(modelEngines).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+        <select id={field + "-engine"} value={engine} disabled={busy} onChange={event => setEngine(event.target.value as ModelSqlEngine)}>
+          {Object.entries(modelSqlEngines).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select>
       </div>
       <div className="field">

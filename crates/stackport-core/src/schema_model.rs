@@ -47,6 +47,23 @@ pub enum ModelKind {
 pub enum ModelEngine {
     Sqlite,
     Postgres,
+    Mysql,
+    MariaDb,
+}
+
+impl ModelEngine {
+    pub(crate) fn mysql_family(self) -> bool {
+        matches!(self, Self::Mysql | Self::MariaDb)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SQLite",
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::MariaDb => "MariaDB",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -170,7 +187,15 @@ impl ModelDefinition {
         match self.engine {
             Some(ModelEngine::Postgres) => value.to_owned(),
             Some(ModelEngine::Sqlite) => value.to_ascii_lowercase(),
-            None => value.to_lowercase(),
+            Some(ModelEngine::Mysql | ModelEngine::MariaDb) | None => value.to_lowercase(),
+        }
+    }
+
+    fn table_identifier_key(&self, value: &str) -> String {
+        if self.engine.is_some_and(ModelEngine::mysql_family) {
+            value.to_owned()
+        } else {
+            self.identifier_key(value)
         }
     }
 
@@ -209,8 +234,8 @@ impl ModelDefinition {
                 entity
                     .schema
                     .as_deref()
-                    .map(|schema| self.identifier_key(schema)),
-                self.identifier_key(&entity.name),
+                    .map(|schema| self.table_identifier_key(schema)),
+                self.table_identifier_key(&entity.name),
             );
             if !names.insert(key) || entities.contains_key(&entity.id) {
                 return Err(format!(
@@ -244,10 +269,17 @@ impl ModelDefinition {
                         entity.name, column.name
                     ));
                 }
-                if column.data_type.chars().count() > 256
+                let type_limit = if self.engine.is_some_and(ModelEngine::mysql_family) {
+                    65_536
+                } else {
+                    256
+                };
+                if column.data_type.chars().count() > type_limit
                     || column.data_type.chars().any(char::is_control)
                 {
-                    return Err("속성 자료형은 256자 이하의 한 줄로 입력하세요.".into());
+                    return Err(format!(
+                        "속성 자료형은 {type_limit}자 이하의 한 줄로 입력하세요."
+                    ));
                 }
                 if let Some(position) = column.primary_key_position {
                     if position == 0 || !column.primary_key || !primary_positions.insert(position) {

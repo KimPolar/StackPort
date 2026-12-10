@@ -14,7 +14,7 @@ import { ModelLayoutDialog } from "./ModelLayoutDialog";
 import { withoutRemovedEntities } from "./modelDiagramLayout";
 import { ModelDictionaryDialog } from "./ModelDictionaryDialog";
 import { ModelNameCheckDialog } from "./ModelNamingDialogs";
-import { modelEngines } from "./schemaModel";
+import { isMysqlModel, modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
 import type { ModelPostgresConnection } from "./schemaModelNavigation";
 
@@ -217,7 +217,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
           onClick={() => setShowNameCheck(true)}>이름 검사</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.some(entity => entity.columns.length)}
           onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
-        <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
+        {!isMysqlModel(document.engine) && <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          onClick={() => setShowDdl(true)}>DDL 미리보기</button>}
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDictionary(true)}>데이터 사전</button>
         <button type="button" className="secondary small" disabled={busy || (!document.entities.length && !document.diagram)}
           aria-haspopup="dialog" onClick={() => setShowDiagramExport(true)}>관계도 내보내기</button>

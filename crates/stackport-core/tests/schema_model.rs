@@ -17,6 +17,52 @@ fn document(name: &str) -> ModelDefinition {
 }
 
 #[test]
+fn mysql_family_models_preserve_case_sensitive_tables_and_round_trip_through_archives() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().join("workspace.sqlite");
+    let store = Store::open(&workspace).unwrap();
+    let project = store.create_project("Physical models").unwrap().id;
+    let existing = store.create_schema_model(&project, document("Existing")).unwrap();
+    drop(store);
+    rusqlite::Connection::open(&workspace).unwrap().pragma_update(None, "user_version", 72).unwrap();
+    let store = Store::open(&workspace).unwrap();
+    assert_eq!(store.open_schema_model(&project, &existing).unwrap().document, document("Existing"));
+    let connection = rusqlite::Connection::open(&workspace).unwrap();
+    assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 73);
+    assert!(std::fs::read_dir(directory.path()).unwrap().flatten()
+        .any(|entry| entry.file_name().to_string_lossy().starts_with("workspace.sqlite.v72-")));
+
+    for (name, engine) in [("MySQL", ModelEngine::Mysql), ("MariaDB", ModelEngine::MariaDb)] {
+        let mut model = document(name);
+        model.engine = Some(engine);
+        let entity = &mut model.entities[0];
+        entity.schema = Some("sales".into());
+        entity.columns[0].data_type = format!("ENUM('{}')", "x".repeat(300));
+        let mut distinct = serde_json::to_value(&*entity).unwrap();
+        distinct["id"] = json!(uuid::Uuid::new_v4());
+        distinct["name"] = json!("Orders");
+        distinct["columns"][0]["id"] = json!(uuid::Uuid::new_v4());
+        model.entities.push(serde_json::from_value(distinct).unwrap());
+        let mut duplicate = serde_json::to_value(&model.entities[1].columns[0]).unwrap();
+        duplicate["id"] = json!(uuid::Uuid::new_v4());
+        duplicate["name"] = json!("ORDER_ID");
+        model.entities[1].columns.push(serde_json::from_value(duplicate).unwrap());
+        assert!(model.validate_for_save().unwrap_err().contains("중복된 속성"));
+        model.entities[1].columns.pop();
+        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("SQLite와 PostgreSQL"));
+
+        let expected = serde_json::to_string(&model).unwrap();
+        let id = store.create_schema_model(&project, model).unwrap();
+        let path = directory.path().join(format!("{name}.spmodel.json"));
+        let path = path.to_str().unwrap();
+        store.export_model_archive(&project, &id, 1, None, None, path).unwrap();
+        let preview = serde_json::to_value(stackport_core::preview_model_archive(path).unwrap()).unwrap();
+        let copy = store.import_model_archive(&project, path, preview["fingerprint"].as_str().unwrap(), false).unwrap();
+        assert_eq!(serde_json::to_string(&store.open_schema_model(&project, &copy).unwrap().document).unwrap(), expected);
+    }
+}
+
+#[test]
 fn persists_diagram_pages_groups_layers_and_draft_and_rejects_invalid_placements() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(&folder.path().join("workspace.sqlite")).unwrap();

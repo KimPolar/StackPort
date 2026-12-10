@@ -161,7 +161,7 @@ PARTIAL = {
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
     "SP-MD-005": "SQLite·PostgreSQL 물리 모델의 선언 자료형, 필수 여부, 기본값, 기본 키 순서와 외래 키 동작 보존",
-    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB의 스키마 관계도 생성과 테이블 선택·필터, SQLite·PostgreSQL의 편집 가능한 물리 모델 생성",
+    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL 모델의 생성 DDL과 참조 의존 관계 미리보기, 선택한 NULL 허용 열 추가 및 PostgreSQL 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL과 저장 버전의 3자 비교로 열·기본 키·외래 키 동작의 충돌 검토, 선택 병합·변경 SQL 저장, SQLite 열 추가와 PostgreSQL 소유 테이블의 열 추가·기본값 변경 적용 및 재비교",
@@ -488,7 +488,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 if requirement_id == "SP-MD-015":
                     evidence += "; src/ModelLayoutDialog.tsx; src/ModelLayoutCanvas.tsx; src/modelDiagramLayout.ts; crates/stackport-core/src/schema_model/diagram_layout.rs; crates/stackport-core/tests/schema_model.rs"
                 if requirement_id == "SP-MD-006":
-                    evidence += "; src/SchemaModelImportDialog.tsx; src/modelImport.ts; tests/model-import.test.mjs; tests/schema-model-smoke.cjs"
+                    evidence += "; src/SchemaModelImportDialog.tsx; src/modelImport.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-SQ-010", "SP-SQ-014", "SP-SQ-015", "SP-AT-011"}:
                 evidence = "crates/stackport-core/tests/query_parameters.rs; crates/stackport-core/tests/query_cancel.rs; tests/desktop-smoke.cjs; src/SqlParameterFields.tsx; src/SqliteQueryPlan.tsx; src-tauri/"
             elif requirement_id == "SP-CN-008":

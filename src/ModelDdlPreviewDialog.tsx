@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
-import { modelEngines, type ModelDocument, type ModelEngine } from "./schemaModel";
+import { modelSqlEngines, type ModelDocument, type ModelSqlEngine } from "./schemaModel";
 
 type Preview = {
   sql: string;
@@ -11,7 +11,7 @@ type Preview = {
   foreign_keys: { source: string; target: string; source_columns: string[]; target_columns: string[] }[];
   warnings: string[];
 };
-type Result = { engine: ModelEngine } & ({ preview: Preview } | { error: string });
+type Result = { engine: ModelSqlEngine } & ({ preview: Preview } | { error: string });
 
 export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
   document: ModelDocument;
@@ -19,11 +19,11 @@ export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
   dirty: boolean;
   onClose: () => void;
 }) {
-  const [engine, setEngine] = useState<ModelEngine>(document.engine ?? "sqlite");
+  const [engine, setEngine] = useState<ModelSqlEngine>(document.engine === "postgres" ? "postgres" : "sqlite");
   const [result, setResult] = useState<Result | null>(null);
   const current = result?.engine === engine ? result : null;
   const preview = current && "preview" in current ? current.preview : null;
-  const engineName = modelEngines[engine];
+  const engineName = modelSqlEngines[engine];
 
   useEffect(() => {
     let live = true;
@@ -39,8 +39,8 @@ export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
     <div className="model-ddl-content" aria-busy={!current}>
       <p className="form-note"><strong>{document.name}</strong> · {dirty ? "편집 중인 초안" : `버전 ${revision}`}{document.engine && ` · ${engineName}`}</p>
       {!document.engine && <label className="field">대상 DB 엔진
-        <select value={engine} onChange={event => { setResult(null); setEngine(event.target.value as ModelEngine); }}>
-          {Object.entries(modelEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <select value={engine} onChange={event => { setResult(null); setEngine(event.target.value as ModelSqlEngine); }}>
+          {Object.entries(modelSqlEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>}
       {!current && <p className="form-note" role="status">생성 SQL을 준비하는 중…</p>}

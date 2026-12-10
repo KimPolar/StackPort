@@ -14,6 +14,10 @@ pub struct DiagramColumn {
     pub primary_key_position: i64,
     pub not_null: bool,
     pub default_sql: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_unmodeled_options: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +148,8 @@ impl Store {
                             primary_key_position: row.get(2)?,
                             not_null: row.get(3)?,
                             default_sql: row.get(4)?,
+                            comment: None,
+                            has_unmodeled_options: None,
                         })
                     },
                 )

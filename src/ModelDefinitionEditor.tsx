@@ -5,7 +5,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
 import { modelDiagramLayout } from "./modelDiagramLayout";
-import { cardinalities, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, type ModelColumn, type ModelDocument,
+import { cardinalities, isMysqlModel, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, type ModelColumn, type ModelDocument,
   type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation } from "./schemaModel";
 
 const identity = (id: string) => id;
@@ -107,7 +107,8 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
         <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine}
-          qualified={document.engine === "postgres"} onChange={updateEntity} onDelete={() => onChange({
+          scopeLabel={isMysqlModel(document.engine) ? "데이터베이스" : document.engine === "postgres" ? "스키마" : undefined}
+          typeLimit={modelTypeLimit(document.engine)} onChange={updateEntity} onDelete={() => onChange({
           ...document,
           entities: document.entities.filter(item => item.id !== entity.id),
           relationships: document.relationships.filter(item => item.source !== entity.id && item.target !== entity.id),
@@ -132,10 +133,11 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   </fieldset>;
 }
 
-function EntityEditor({ entity, physical, qualified, onChange, onDelete }: {
+function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDelete }: {
   entity: ModelEntity;
   physical: boolean;
-  qualified: boolean;
+  scopeLabel?: string;
+  typeLimit: number;
   onChange: (entity: ModelEntity, removeColumn?: string) => void;
   onDelete: () => void;
 }) {
@@ -149,7 +151,7 @@ function EntityEditor({ entity, physical, qualified, onChange, onDelete }: {
     <label className="field">엔터티 이름
       <input value={entity.name} maxLength={256} onChange={event => onChange({ ...entity, name: event.target.value })} />
     </label>
-    {(qualified || entity.schema !== undefined) && <label className="field">스키마
+    {(scopeLabel || entity.schema !== undefined) && <label className="field">{scopeLabel ?? "스키마"}
       <input value={entity.schema ?? ""} maxLength={256}
         onChange={event => onChange({ ...entity, schema: event.target.value || undefined })} />
     </label>}
@@ -164,7 +166,7 @@ function EntityEditor({ entity, physical, qualified, onChange, onDelete }: {
           <input value={column.name} maxLength={256} onChange={event => updateColumn({ ...column, name: event.target.value })} />
         </label>
         <label className="field">자료형
-          <input value={column.data_type} maxLength={256} onChange={event => updateColumn({ ...column, data_type: event.target.value })} />
+          <input value={column.data_type} maxLength={typeLimit} onChange={event => updateColumn({ ...column, data_type: event.target.value })} />
         </label>
       </div>
       {(physical || column.default_sql !== undefined) && <label className="field">기본값 표현식

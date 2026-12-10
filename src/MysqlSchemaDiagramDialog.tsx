@@ -26,5 +26,6 @@ export function MysqlSchemaDiagramDialog({ id, engine, database, connection, ini
   return <SchemaDiagramDialog title={`${engine} 관계도`} connection={`${connection} · ${database}`} load={load}
     initialTable={initialObject === null ? null : `${quoteIdentifier(database)}.${quoteIdentifier(initialObject)}`}
     identifierKey={exactIdentifier} onOpen={table => onOpen(table.schema, table.object)} onClose={onClose}
+    modelEngine={engine === "MariaDB" ? "maria_db" : "mysql"}
     scopeNote="다른 데이터베이스의 직접 연결도 표시합니다." />;
 }

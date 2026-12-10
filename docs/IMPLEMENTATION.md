@@ -198,6 +198,8 @@ MySQL 작업 공간은 계정이 볼 수 있는 데이터베이스와 테이블�
 
 테이블 목록의 **관계도**는 선택한 데이터베이스의 테이블과 다른 데이터베이스에서 직접 참조하거나 참조되는 테이블을 표시합니다. 현재 계정에 공개된 `information_schema`를 읽어 복합 기본 키 순서, 외래 키의 열 대응, 자기 참조와 갱신·삭제 규칙을 표시합니다. 접근할 수 없는 참조 대상은 확인이 필요한 항목으로 표시하며, 조회 가능한 테이블은 관계도에서 열 구조로 바로 이동할 수 있습니다. 연결 대상을 포함해 테이블 150개, 열 16,000개, 외래 키 열 대응 4,000개까지 검사합니다. 관계도에서 스키마 분석과 SVG·PNG·PDF 출력을 사용할 수 있습니다. [MySQL 키 열 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html) · [MariaDB 참조 규칙 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-referential_constraints-table)
 
+**모델로 가져오기**에서 보관할 테이블을 선택하면 현재 프로젝트에 MySQL 또는 MariaDB 물리 모델이 생성됩니다. 데이터베이스명, 선언 자료형, NULL 허용 여부, 기본값과 열 주석, 복합 기본 키 순서와 선택한 테이블 간 외래 키를 보존합니다. 현재 계정이 조회할 수 없는 참조와 선택 범위 밖의 참조는 가져오기 전에 표시합니다. 자동 증가, 생성식, 자동 갱신, 숨김 옵션과 인덱스·별도 제약 조건의 세부 설정은 모델에 포함되지 않습니다. 저장한 모델은 편집·버전 관리·교환 파일 저장이 가능하며 작업 공간 v73에 보관됩니다. [MySQL 식별자 대소문자](https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html) · [MariaDB 열 기본값](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-columns-table)
+
 MariaDB의 SELECT 전용 계정에는 키 열과 CHECK를 별도 카탈로그에서 읽습니다. 서버가 해당 계정에 갱신·삭제 규칙을 공개하지 않으면 그 상태를 표시합니다. [MariaDB 키 열 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-key_column_usage-table) · [MariaDB CHECK 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-check_constraints-table)
 
 **생성 SQL**은 테이블 또는 뷰의 `SHOW CREATE` 결과를 표시합니다. 정의 전체를 읽은 경우 복사하거나 새 UTF-8 SQL 파일로 저장할 수 있습니다. 표시 한도는 262,144자입니다. 뷰의 정의를 읽는 데 필요한 권한이 없으면 해당 구역에 사유를 표시합니다. [MySQL SHOW CREATE VIEW](https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html)
@@ -1134,7 +1136,7 @@ MySQL 계열 E2E는 `tests/mysql-smoke.cjs`를 사용합니다. `STACKPORT_TEST_
 
 구조 검사는 인덱스 순서·접두 길이·가시성, 권한별 제약조건 조회, 전체 101개 제약조건의 두 페이지, 교차 데이터베이스 복합 외래 키와 자기 참조, 공개되지 않은 참조 대상, 뷰 정의 권한과 SQL 파일 저장을 다룹니다.
 
-`STACKPORT_MYSQL_DIAGRAM_ONLY=1`을 지정하면 관계도 흐름만 검증합니다. 교차 데이터베이스의 복합 키와 자기 참조, 계정에 공개되지 않은 참조, 스키마 분석, 선택 범위 SVG 저장과 연결된 테이블 열기를 확인합니다.
+`STACKPORT_MYSQL_DIAGRAM_ONLY=1`을 지정하면 관계도와 물리 모델 가져오기를 검증합니다. 교차 데이터베이스의 복합 키와 자기 참조, 계정에 공개되지 않은 참조, 스키마 분석, 선택 범위 SVG 저장과 연결된 테이블 열기를 확인합니다. 선택한 테이블에서 물리 모델을 만들고 긴 ENUM 자료형, 기본값, 열 주석, 복합 키를 확인한 뒤 수정 내용을 새 버전으로 저장합니다.
 
 모니터 검사는 두 엔진에서 실제 행 잠금 대기를 만들고 차단 ID, 실행 시간 필터, SQL 표시 한도 및 권한 제한을 확인합니다. MySQL에서는 잠금 테이블을 읽을 수 있지만 다른 계정의 세션이 보이지 않는 계정도 검증합니다. Windows 화면은 SQL 표시 옵션, 자동 갱신, 모니터를 나간 뒤 객체 화면 복귀를 확인합니다.
 

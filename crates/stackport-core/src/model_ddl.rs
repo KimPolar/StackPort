@@ -307,6 +307,8 @@ fn add_column(
         primary_key_position: 0,
         not_null,
         default_sql: None,
+        comment: None,
+        has_unmodeled_options: None,
     });
     let mut omitted = 0;
     for option in column.options {
@@ -572,11 +574,12 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
-    let document = open_sql_file_with_encoding(source, encoding)?;
     let dialect: &dyn Dialect = match engine {
         ModelEngine::Sqlite => &SQLiteDialect {},
         ModelEngine::Postgres => &PostgreSqlDialect {},
+        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("SQL DDL 파일 가져오기는 SQLite와 PostgreSQL에서 지원합니다.".into()),
     };
+    let document = open_sql_file_with_encoding(source, encoding)?;
     let tokens = Tokenizer::new(dialect, &document.text)
         .tokenize_with_location()
         .map_err(|error| {

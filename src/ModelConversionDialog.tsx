@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { modelEngines, modelKinds, type ModelDocument, type ModelEngine } from "./schemaModel";
+import { modelEngines, modelKinds, modelSqlEngines, type ModelDocument, type ModelSqlEngine } from "./schemaModel";
 
 type Mapping = { entity: string; column: string; table: string; name: string; source: string; automatic: string | null };
 type Issue = { object: string; message: string; blocked: boolean };
@@ -14,7 +14,7 @@ const mappingKey = ({ entity, column }: Mapping) => `${entity}/${column}`;
 export function ModelConversionDialog({ document, dirty, onSave, onClose }: {
   document: ModelDocument; dirty: boolean; onSave: (converted: ModelDocument) => Promise<void>; onClose: () => void;
 }) {
-  const [engine, setEngine] = useState<ModelEngine>(document.engine === "postgres" ? "sqlite" : "postgres");
+  const [engine, setEngine] = useState<ModelSqlEngine>(document.engine === "postgres" ? "sqlite" : "postgres");
   const [name, setName] = useState(`${Array.from(document.name).slice(0, 62).join("")} 변환`);
   const [overrides, setOverrides] = useState<Record<string, Override>>({});
   const [result, setResult] = useState<{ key: string; preview: Preview } | null>(null);
@@ -62,9 +62,9 @@ export function ModelConversionDialog({ document, dirty, onSave, onClose }: {
       <p className="form-note"><strong>{document.name}</strong> · {document.engine ? modelEngines[document.engine] : modelKinds[document.kind]}{dirty && " · 편집 중인 초안"}</p>
       <div className="model-conversion-inputs">
         <label className="field">대상 DB 엔진<select value={engine} disabled={busy} onChange={event => {
-          setEngine(event.target.value as ModelEngine); setResult(null); setOverrides({}); setPage(0); setReviewed(false); setError("");
+          setEngine(event.target.value as ModelSqlEngine); setResult(null); setOverrides({}); setPage(0); setReviewed(false); setError("");
         }}>
-          {Object.entries(modelEngines).filter(([value]) => value !== document.engine)
+          {Object.entries(modelSqlEngines).filter(([value]) => value !== document.engine)
             .map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select></label>
         <label className="field">변환 모델 이름<input value={name} maxLength={80} required disabled={busy}

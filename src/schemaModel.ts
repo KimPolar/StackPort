@@ -3,11 +3,15 @@ import type { ModelDiagramLayout } from "./modelDiagramLayout";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
 export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
-export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL" } as const;
+export const modelSqlEngines = { sqlite: "SQLite", postgres: "PostgreSQL" } as const;
+export const modelEngines = { ...modelSqlEngines, mysql: "MySQL", maria_db: "MariaDB" } as const;
 export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export type ModelKind = keyof typeof modelKinds;
 export type ModelEngine = keyof typeof modelEngines;
+export type ModelSqlEngine = keyof typeof modelSqlEngines;
+export const isMysqlModel = (engine?: ModelEngine) => engine === "mysql" || engine === "maria_db";
+export const modelTypeLimit = (engine?: ModelEngine) => isMysqlModel(engine) ? 65_536 : 256;
 export type ModelReferenceAction = typeof modelReferenceActions[number];
 export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
