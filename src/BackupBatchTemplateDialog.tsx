@@ -128,6 +128,13 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
       {hasTemplates && <div className="backup-template-browser">
         <section className="backup-template-catalog" aria-labelledby="batch-template-catalog">
           <h3 id="batch-template-catalog">템플릿 목록</h3>
+          <select className="backup-template-picker" aria-labelledby="batch-template-catalog" value={preview?.id ?? ""}
+            disabled={busy} onChange={event => { const id = event.target.value; void act(() => read(id, null)); }}>
+            {!preview && <option value="" disabled>템플릿 선택</option>}
+            {catalog?.map(entry => <option key={entry.id} value={entry.id}>
+              {entry.name}{entry.reviewed ? "" : " · 검토 대기"}
+            </option>)}
+          </select>
           <ul>
             {catalog?.map(entry => <li key={entry.id}>
               <button type="button" aria-pressed={entry.id === preview?.id} disabled={busy}

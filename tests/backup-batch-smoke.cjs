@@ -482,6 +482,8 @@ async function verifyBackupFavorites(page, command, define) {
   const [planList, toolGroup] = await Promise.all([plans.boundingBox(), tools.boundingBox()]);
   assert.ok(planList && toolGroup && planList.y + planList.height <= toolGroup.y,
     'The selected version shows its backup plans before utility actions.');
+  const picker = catalog.getByRole('combobox', { name: '템플릿 목록', exact: true });
+  assert.equal(await picker.isVisible(), false);
   const recordedAt = preview.locator('time');
   assert.equal(await recordedAt.getAttribute('datetime'), new Date(template.recorded_at * 1000).toISOString());
   assert.equal(await recordedAt.isVisible(), true);
@@ -501,12 +503,16 @@ async function verifyBackupFavorites(page, command, define) {
       'The narrow template library stacks panes and keeps the footer action visible.');
     assert.equal(await catalog.evaluate(list => getComputedStyle(list).overflowY), 'visible',
       'The narrow catalog scrolls with the preview.');
-    const [selectedRow, otherRow] = await Promise.all([
-      weekly.boundingBox(), catalog.getByRole('button', { name: /^개발 백업 배치 / }).boundingBox(),
-    ]);
-    assert.ok(selectedRow && otherRow && selectedRow.y === otherRow.y &&
-      selectedRow.x >= otherRow.x + otherRow.width && selectedRow.y + selectedRow.height <= list.y + list.height,
-      'The narrow catalog puts template choices on one row to leave room for the preview.');
+    assert.equal(await weekly.isVisible(), false);
+    assert.equal(await picker.inputValue(), template.id);
+    await picker.selectOption({ label: '개발 백업 배치' });
+    await preview.getByRole('heading', { name: '개발 백업 배치', exact: true }).waitFor();
+    await picker.selectOption(template.id);
+    await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
+    const [label, select] = await Promise.all([catalog.getByRole('heading').boundingBox(), picker.boundingBox()]);
+    assert.ok(label && select && select.x >= label.x + label.width && select.y <= label.y &&
+      select.y + select.height >= label.y + label.height && list.height <= 60,
+      'The narrow catalog leaves space for the template preview.');
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
