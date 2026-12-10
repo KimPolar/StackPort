@@ -1056,6 +1056,12 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_OVERWRITE_ONLY === '1') {
+      await verifyOverwriteQueue(page, command, profile, authentication, remote, local, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP reviewed overwrite passed (both directions, PROD approval, skipping, hashes, changed files, and one-time approval).');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_QUEUE_ONLY === '1') {
       await verifyTransferQueue(page, remote, local, server.uploads);
       assert.deepEqual(errors, []);
@@ -1450,6 +1456,138 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.deepEqual(fs.readFileSync(slowPath), downloadFixtures.get(slow).data);
   assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
   await close(cancelledHash);
+}
+
+async function verifyOverwriteQueue(page, command, profile, authentication, remote, folder, uploads) {
+  const name = '덮어쓰기 검증.txt';
+  const remotePath = '/home/stackport/' + name;
+  const localPath = path.join(folder, name);
+  const original = Buffer.from('original remote version');
+  const approved = Buffer.from('approved local version');
+  fs.writeFileSync(localPath, approved);
+  uploads.files.set(remotePath, { data: original, attrs: { ...file('').attrs, size: original.length } });
+  const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+  await local.getByLabel('로컬 파일 경로').fill(folder);
+  await local.getByRole('button', { name: '이동', exact: true }).click();
+  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+
+  const review = page.getByRole('alertdialog', { name: '파일 덮어쓰기 확인', exact: true });
+  const replace = review.getByRole('button', { name: '덮어쓰기', exact: true });
+  const confirmation = review.getByLabel('운영 환경 덮어쓰기 확인', { exact: true });
+  const skip = review.getByRole('button', { name: '이 파일 건너뛰기', exact: true });
+  const item = (dialog, filename = name) => dialog.getByRole('listitem').filter({ has: page.getByText(filename, { exact: true }) });
+  const close = dialog => dialog.getByRole('button', { name: '닫기', exact: true }).click();
+
+  async function openQueue(pane, action, names = [name]) {
+    await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+    for (const filename of names) await pane.getByRole('checkbox', { name: `${filename} 선택`, exact: true }).check();
+    await pane.getByRole('button', { name: `선택 ${names.length}개 ${action}`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    await dialog.getByLabel('이름 충돌 시', { exact: true }).selectOption('overwrite');
+    await dialog.getByRole('button', { name: `${action} 시작`, exact: true }).click();
+    return dialog;
+  }
+
+  const skipped = await openQueue(local, '업로드', [name, 'sort-2.txt']);
+  await review.getByText(remotePath, { exact: true }).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath).data, original);
+  assert.equal(await skip.evaluate(button => document.activeElement === button), true);
+  assert.equal(await replace.isDisabled(), true);
+  await confirmation.fill('DEV');
+  assert.equal(await replace.isDisabled(), true);
+  await skip.click();
+  await item(skipped).getByText('덮어쓰기를 건너뛰었습니다.', { exact: true }).waitFor();
+  await item(skipped, 'sort-2.txt').getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath).data, original);
+  assert.equal(uploads.files.get('/home/stackport/sort-2.txt').data.toString(), '22');
+  await close(skipped);
+
+  const stopped = await openQueue(local, '업로드', [name, 'sort-10.txt']);
+  await review.getByRole('button', { name: '대기열 중지', exact: true }).click();
+  await item(stopped).getByText('중단', { exact: true }).waitFor();
+  await item(stopped, 'sort-10.txt').getByText('대기', { exact: true }).waitFor();
+  assert.equal(uploads.files.has('/home/stackport/sort-10.txt'), false);
+  assert.deepEqual(uploads.files.get(remotePath).data, original);
+  await close(stopped);
+
+  const staleSource = await openQueue(local, '업로드');
+  await review.getByText(localPath, { exact: true }).waitFor();
+  const before = fs.statSync(localPath);
+  const unexpected = Buffer.alloc(approved.length, 120);
+  fs.writeFileSync(localPath, unexpected);
+  fs.utimesSync(localPath, before.atime, before.mtime);
+  await confirmation.fill('PROD');
+  await replace.click();
+  await item(staleSource).getByText(/비교 후 원본 파일의 SHA-256이 바뀌었습니다/).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath).data, original);
+  await close(staleSource);
+
+  fs.writeFileSync(localPath, approved);
+  const staleTarget = await openQueue(local, '업로드');
+  await review.getByText(remotePath, { exact: true }).waitFor();
+  const external = Buffer.alloc(original.length, 121);
+  uploads.files.get(remotePath).data = external;
+  await confirmation.fill('PROD');
+  await replace.click();
+  await item(staleTarget).getByText(/비교 후 대상 파일이 바뀌었습니다/).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath).data, external);
+  await close(staleTarget);
+
+  const uploaded = await openQueue(local, '업로드');
+  await review.getByText(remotePath, { exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) await review.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  await confirmation.fill('PROD');
+  await replace.click();
+  await item(uploaded).getByText('완료', { exact: true }).waitFor();
+  const updatedRemote = uploads.files.get(remotePath);
+  assert.deepEqual(updatedRemote.data, approved);
+  assert.equal(updatedRemote.attrs.mode & 0o777, 0o640);
+  assert.equal(updatedRemote.attrs.uid, 42);
+  assert.equal(updatedRemote.attrs.gid, 9);
+  await close(uploaded);
+
+  const identical = await openQueue(remote, '다운로드');
+  await item(identical).getByText('SHA-256이 같습니다.', { exact: true }).waitFor();
+  assert.equal(await review.count(), 0);
+  await close(identical);
+
+  const approvedDownload = Buffer.from('approved remote version');
+  updatedRemote.data = approvedDownload;
+  updatedRemote.attrs.size = approvedDownload.length;
+  const downloaded = await openQueue(remote, '다운로드');
+  await review.getByText(localPath, { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(localPath), approved);
+  await confirmation.fill('PROD');
+  await replace.click();
+  await item(downloaded).getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(localPath), approvedDownload);
+  assert.equal(fs.readdirSync(folder).some(filename => /^\.stackport-(download|sync)-/.test(filename)), false);
+  await close(downloaded);
+
+  const opened = await command('open_sftp', { profile, confirmation: 'PROD', authentication });
+  try {
+    fs.writeFileSync(localPath, approved);
+    const comparison = await command('preview_sftp_overwrite', {
+      id: opened.id, input: { kind: 'upload', source: localPath, directory: { kind: 'token', value: opened.directory.location }, filename: name },
+    });
+    assert.equal(comparison.status, 'review');
+    const overwrite = confirmation => page.evaluate(({ id, token, confirmation }) => {
+      const native = window.__TAURI_INTERNALS__;
+      const progress = native.transformCallback(() => {});
+      return native.invoke('overwrite_sftp_file', { id, token, confirmation, progress: `__CHANNEL__:${progress}` });
+    }, { id: opened.id, token: comparison.token, confirmation });
+    await assert.rejects(overwrite(''), /PROD/);
+    assert.deepEqual(uploads.files.get(remotePath).data, approvedDownload);
+    assert.equal((await overwrite('PROD')).status, 'saved');
+    await assert.rejects(overwrite('PROD'), /만료|이미 사용/);
+    assert.deepEqual(uploads.files.get(remotePath).data, approved);
+    const audit = await command('list_audit_events', { before: null });
+    const overwrites = audit.events.filter(event => event.operation === 'sftp.overwrite' && event.profile_id === profile.id);
+    assert.ok(overwrites.some(event => event.environment === 'PROD' && event.outcome === 'succeeded'));
+    assert.ok(overwrites.some(event => event.environment === 'PROD' && event.outcome === 'failed'));
+  } finally {
+    await command('close_sftp', { id: opened.id });
+  }
 }
 
 async function verifySftpDraftRecovery(command, server, profile) {

@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string };
+type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string; warning?: string };
 type Outcome = Saved
   | { status: "skipped"; reason: string; audit_warning: string | null }
   | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
+export type TransferRunOutcome = Outcome | { status: "failed"; error: string };
 type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean };
 type ActiveTransfer = { progress: Progress | null; stopping: boolean };
 const integer = new Intl.NumberFormat("ko-KR");
@@ -22,7 +23,7 @@ export function useSftpTransfer(id: string, action: string) {
     setError("");
   }
 
-  async function runOutcome(command: string, args: Record<string, unknown>): Promise<Outcome | { status: "failed"; error: string }> {
+  async function runOutcome(command: string, args: Record<string, unknown>): Promise<TransferRunOutcome> {
     if (active.current) return { status: "failed", error: "진행 중인 파일 전송이 있습니다." };
     const request: ActiveTransfer = { progress: null, stopping: false };
     active.current = request;

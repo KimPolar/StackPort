@@ -615,6 +615,18 @@ textarea:focus { outline-offset: -2px; }
 .sftp-queue-footer .files-transfer { margin: 4px 0; }
 .sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .sftp-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
+.dialog.sftp-overwrite-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.sftp-overwrite-dialog .dialog-heading { padding: 8px 18px; border-bottom: 1px solid var(--divider); }
+.sftp-overwrite-dialog form { padding: 10px 18px 16px; }
+.sftp-overwrite-dialog form > .form-note { margin: 0 0 10px; }
+.sftp-overwrite-dialog dl { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: 12px; }
+.sftp-overwrite-dialog dt { color: var(--text-muted); }
+.sftp-overwrite-dialog dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.sftp-overwrite-dialog .backup-history-detail { font-size: 12px; }
+.sftp-overwrite-dialog .backup-history-detail dl { margin-top: 8px; }
+.sftp-overwrite-facts p { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.sftp-overwrite-confirm { margin: 12px 0 0; }
+.sftp-overwrite-dialog .dialog-actions { flex-wrap: wrap; margin-top: 14px; }
 .files-entry { display: flex; align-items: center; gap: 6px; text-align: start; color: var(--text); font-size: inherit; }
 .files-entry[draggable="true"] { cursor: grab; }
 button.files-entry { background: transparent; padding: 0; border: 0; text-decoration: underline; }

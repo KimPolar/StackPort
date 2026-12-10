@@ -1,11 +1,14 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { SftpOverwriteDialog, type OverwriteDecision, type OverwriteReview } from "./SftpOverwriteDialog";
 import { isLocalFilename, localFilePath, type FileSelection, type TransferDestination } from "./SftpTransferDialog";
-import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
+import { SftpTransferStatus, useSftpTransfer, type TransferRunOutcome } from "./SftpTransferStatus";
 
 type ItemState = "pending" | "running" | "saved" | "skipped" | "failed" | "cancelled";
-type CollisionPolicy = "error" | "skip" | "rename" | "match_metadata" | "match_sha256";
+type CollisionPolicy = "error" | "skip" | "rename" | "match_metadata" | "match_sha256" | "overwrite";
+type OverwritePreview = { status: "vacant" } | { status: "identical" } | OverwriteReview;
+type QueueRun = { stop: boolean };
 type QueueItem = FileSelection & { status: ItemState; message?: string };
 export type TransferQueueSelection = TransferDestination & { id: string; target: string; files: FileSelection[] };
 const stateText: Record<ItemState, string> = {
@@ -27,9 +30,12 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
   const [running, setRunning] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [review, setReview] = useState<OverwriteReview | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const run = useRef<{ stop: boolean } | null>(null);
+  const run = useRef<QueueRun | null>(null);
+  const reviewResponse = useRef<((decision: OverwriteDecision) => void) | null>(null);
   const transfer = useSftpTransfer(queue.id, action);
   const completed = items.filter(item => item.status === "saved").length;
   const skipped = items.filter(item => item.status === "skipped").length;
@@ -42,6 +48,12 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
     onExitGuard(() => setNotice("전송을 마치거나 중지한 뒤 창을 닫으세요."));
     return () => onExitGuard(null);
   }, [running, onExitGuard]);
+
+  useLayoutEffect(() => () => {
+    if (run.current) run.current.stop = true;
+    reviewResponse.current?.({ kind: "stop" });
+    reviewResponse.current = null;
+  }, []);
 
   function update(location: string, status: ItemState, message?: string) {
     setItems(previous => previous.map(item => item.location === location ? { ...item, status, message } : item));
@@ -58,6 +70,49 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
     } finally {
       setChoosing(false);
     }
+  }
+
+  function decideOverwrite(decision: OverwriteDecision) {
+    const respond = reviewResponse.current;
+    reviewResponse.current = null;
+    setReview(null);
+    respond?.(decision);
+  }
+
+  async function runItem(item: FileSelection, request: QueueRun): Promise<TransferRunOutcome> {
+    const input = queue.kind === "download"
+      ? { kind: "download", source: { kind: "token", value: item.location }, destination: localFilePath(folder.trim(), item.name) } as const
+      : { kind: "upload", source: item.location, directory: { kind: "token", value: queue.remoteDirectory }, filename: item.name } as const;
+    const { kind, ...args } = input;
+    const command = kind === "download" ? "download_sftp_file" : "upload_sftp_file";
+    if (collision !== "overwrite") return transfer.runOutcome(command, { ...args, collision });
+
+    let preview: OverwritePreview;
+    setChecking(true);
+    try {
+      preview = await invoke<OverwritePreview>("preview_sftp_overwrite", { id: queue.id, input });
+    } catch (cause) {
+      return { status: "failed", error: String(cause) };
+    } finally {
+      setChecking(false);
+    }
+    const cancelled = { status: "cancelled", cleanup_warning: null, audit_warning: null } as const;
+    if (preview.status !== "review" && request.stop) return cancelled;
+    if (preview.status === "vacant") return transfer.runOutcome(command, args);
+    if (preview.status === "identical") return { status: "skipped", reason: "SHA-256이 같습니다.", audit_warning: null };
+    const decision = request.stop ? { kind: "stop" } as const : await new Promise<OverwriteDecision>(resolve => {
+      reviewResponse.current = resolve;
+      setReview(preview);
+    });
+    if (decision.kind === "replace" && !request.stop) {
+      return transfer.runOutcome("overwrite_sftp_file", { token: preview.token, confirmation: decision.confirmation });
+    }
+    await invoke("discard_sftp_overwrite", { id: queue.id, token: preview.token }).catch(() => {});
+    if (decision.kind === "stop" || request.stop) {
+      request.stop = true;
+      return cancelled;
+    }
+    return { status: "skipped", reason: "덮어쓰기를 건너뛰었습니다.", audit_warning: null };
   }
 
   async function start(event: FormEvent) {
@@ -77,17 +132,11 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
           continue;
         }
         update(item.location, "running");
-        const outcome = queue.kind === "download"
-          ? await transfer.runOutcome("download_sftp_file", {
-            source: { kind: "token", value: item.location }, destination: localFilePath(folder.trim(), item.name), collision,
-          })
-          : await transfer.runOutcome("upload_sftp_file", {
-            source: item.location, directory: { kind: "token", value: queue.remoteDirectory }, filename: item.name, collision,
-          });
+        const outcome = await runItem(item, request);
         transfer.clearFeedback();
         if (outcome.status === "saved") {
           saved++;
-          update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`, outcome.audit_warning].filter(Boolean).join(" "));
+          update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`, outcome.warning, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "skipped") {
           update(item.location, "skipped", [outcome.reason, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "cancelled") {
@@ -112,7 +161,7 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
     if (transfer.canCancel) void transfer.cancel();
   }
 
-  return <Dialog title={`파일 일괄 ${action}`} className="sftp-queue-dialog" busy={running || choosing} onClose={onClose}>
+  return <><Dialog title={`파일 일괄 ${action}`} className="sftp-queue-dialog" busy={running || choosing} onClose={onClose}>
     <form onSubmit={event => void start(event)}>
       <div className="sftp-queue-location">
         <p className="form-note">{queue.target}</p>
@@ -130,6 +179,7 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
             <option value="rename">새 이름으로 저장</option>
             <option value="match_metadata">크기·수정 시각이 같으면 건너뛰기</option>
             <option value="match_sha256">SHA-256이 같으면 건너뛰기</option>
+            <option value="overwrite">검토 후 덮어쓰기</option>
           </select>
         </div>
       </div>
@@ -142,6 +192,7 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
       </ul>
       <div className="sftp-queue-footer">
         {current && <p className="sftp-queue-current">{current.name}</p>}
+        {checking && <p className="form-note" role="status">덮어쓸 파일의 SHA-256을 확인하는 중…</p>}
         <SftpTransferStatus transfer={transfer} />
         {stopping && <p className="form-note" role="status">현재 항목을 정리한 뒤 대기 중인 전송을 멈춥니다.</p>}
         {notice && <p className="form-note" role="status">{notice}</p>}
@@ -155,5 +206,7 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
         </div>
       </div>
     </form>
-  </Dialog>;
+  </Dialog>
+    {review && <SftpOverwriteDialog key={review.token} review={review} direction={queue.kind} onDecide={decideOverwrite} />}
+  </>;
 }

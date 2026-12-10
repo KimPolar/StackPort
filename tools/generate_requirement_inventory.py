@@ -79,7 +79,7 @@ PARTIAL = {
     "SP-FL-004": "확인한 호스트 키로 SFTP v3 연결, 암호와 암호화된 개인 키 인증",
     "SP-FL-006": "SFTP 업·다운로드의 다중 선택·순차 대기열, 진행 바이트·평균 속도·예상 잔여 시간, 파일별 결과 및 중단",
     "SP-FL-007": "SFTP 전송 실패·중단 시 임시 파일 정리, 완료 파일 게시와 미완료 대기 항목 수동 재시도",
-    "SP-FL-008": "전송·복사·원격 이름 변경·이동에서 기존 대상 보존, SFTP 전송 대기열별 충돌 실패·건너뛰기·다른 이름 저장, 크기·수정 시각 또는 SHA-256 일치 시 건너뛰기와 파일별 결과",
+    "SP-FL-008": "전송·복사·원격 이름 변경·이동에서 기존 대상 보존, SFTP 대기열에서 충돌 실패·건너뛰기·다른 이름 저장·일치 확인·파일별 검토 후 덮어쓰기, 파일별 결과",
     "SP-FL-009": "로컬·SFTP 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
     "SP-FL-011": "로컬·SFTP 파일의 UTF-8 원문, HEX 및 정적 PNG 미리보기, 전체를 읽은 JSON 들여쓰기·XML 구조·CSV 표와 원문 전환",
@@ -415,7 +415,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-FL-019":
                 evidence = "crates/stackport-core/src/sftp/delete.rs; tests/sftp-smoke.cjs; src/SftpDeleteDialog.tsx"
             elif requirement_id == "SP-FL-008":
-                evidence = "crates/stackport-core/src/sftp/collision.rs; crates/stackport-core/src/sftp/compare.rs; crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpTransferQueueDialog.tsx; tests/sftp-smoke.cjs"
+                evidence = "crates/stackport-core/src/sftp/collision.rs; crates/stackport-core/src/sftp/compare.rs; crates/stackport-core/src/sftp/overwrite.rs; crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpTransferQueueDialog.tsx; src/SftpOverwriteDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id.startswith("SP-FL-"):
                 evidence = "crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-RG-001", "SP-RG-002", "SP-RG-003", "SP-RG-004", "SP-RG-018"}:

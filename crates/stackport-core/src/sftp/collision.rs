@@ -102,20 +102,20 @@ pub(super) async fn resolve_existing(
 }
 
 #[derive(PartialEq, Eq)]
-struct LocalSnapshot {
-    size: u64,
+pub(super) struct LocalSnapshot {
+    pub(super) size: u64,
     modified: Option<SystemTime>,
 }
 
 impl LocalSnapshot {
-    fn seconds(&self) -> Option<u64> {
+    pub(super) fn seconds(&self) -> Option<u64> {
         self.modified
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|time| time.as_secs())
     }
 }
 
-fn local_snapshot(path: &str) -> Result<LocalSnapshot> {
+pub(super) fn local_snapshot(path: &str) -> Result<LocalSnapshot> {
     let metadata = open_local_file(path)?
         .metadata()
         .map_err(|_| "로컬 파일 속성을 읽을 수 없습니다.")?;

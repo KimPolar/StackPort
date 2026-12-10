@@ -9,6 +9,7 @@ mod download;
 mod editor;
 mod folder_tree;
 mod mutation;
+mod overwrite;
 mod permissions;
 mod preview;
 mod remote_stage;
@@ -25,6 +26,7 @@ pub use delete::SftpDeletePreview;
 pub use editor::{SftpEditDocument, SftpEditSave, SftpRecoveredEdit};
 pub use folder_tree::{list_local_tree, FolderTree};
 pub use mutation::{SftpEntrySource, SftpMutationReport};
+pub use overwrite::{SftpOverwriteInput, SftpOverwritePreview};
 pub use permissions::SftpPermissionChange;
 pub use preview::{preview_local_file, FilePreview};
 pub use sync::{SyncPlan, SyncProgress, SyncReport};
@@ -172,6 +174,7 @@ struct FilesSession {
     files: RawSftpSession,
     operation: AsyncMutex<()>,
     pending_delete: Mutex<Option<delete::PendingDelete>>,
+    pending_overwrite: Mutex<Option<overwrite::PendingOverwrite>>,
     pending_sync_delete: Mutex<Option<sync_delete::PendingSyncDelete>>,
     active_sync: Mutex<Option<sync::SyncRun>>,
     pending_edit: Mutex<Option<editor::PendingEdit>>,
@@ -423,6 +426,7 @@ async fn start_session(
             files,
             operation: AsyncMutex::new(()),
             pending_delete: Mutex::new(None),
+            pending_overwrite: Mutex::new(None),
             pending_sync_delete: Mutex::new(None),
             active_sync: Mutex::new(None),
             pending_edit: Mutex::new(None),

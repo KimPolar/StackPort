@@ -236,7 +236,7 @@ fn prepare_destination(
     Ok((destination, temporary))
 }
 
-fn destination_path(destination: &str, strict_parent: bool) -> Result<PathBuf> {
+pub(super) fn destination_path(destination: &str, strict_parent: bool) -> Result<PathBuf> {
     let path = Path::new(destination);
     let name = path
         .file_name()

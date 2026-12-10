@@ -31,7 +31,7 @@ use stackport_core::{
     RowChange, RowChangePreview, RowChangeResult, RowChangeSession, RowInsertField, RowPastePreview, RowPasteResult,
     SshCredentialReview, SshCredentialStatus, SshHostInfo, SshManager, SshPasswordChoice, SshPasswordSave, SshProfile, SshProfileExportReport, SshProfileImportPreview,
     save_terminal_output, save_text_draft, SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpMutationReport, SftpTransferReport, SftpTransferProgress, SftpManager,
-    open_sql_file_with_encoding, save_sql_definition, save_sql_file, sqlite_statement_at, SftpPermissionChange, SqlDocument, SqlFileEncoding, SqlTemplate, SqlTemplateSummary, SqlTemplateWrite,
+    open_sql_file_with_encoding, save_sql_definition, save_sql_file, sqlite_statement_at, SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SqlDocument, SqlFileEncoding, SqlTemplate, SqlTemplateSummary, SqlTemplateWrite,
     SftpOpened, SshCredentials, SshProfileInput, SshRouteHop, SshRouteResult, SshTrustPage, Store, TableQuery, TableQueryClauses, TableQueryPreset, TableQueryPresetWrite, TableQueryTarget, TerminalInfo, MAX_SSH_HOPS,
     SavedSshTunnel, SshTunnelInput, SshTunnelManager, SshTunnelStatus,
     LocalTunnelEndpoint, PostgresExportOptions, PostgresManager, PostgresObjectPage, PostgresPage, PostgresPassword, PostgresProfile, PostgresProfileInput, PostgresSchemaPage, PostgresSessionInfo, PostgresSqlBindings, PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome, PostgresSqlScope, PostgresStructure, PostgresStructureSection,
@@ -3584,6 +3584,31 @@ async fn upload_sftp_file(
 }
 
 #[tauri::command]
+async fn preview_sftp_overwrite(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    input: SftpOverwriteInput,
+) -> Result<SftpOverwritePreview, String> {
+    sftp.preview_overwrite(&id, input).await
+}
+
+#[tauri::command]
+fn discard_sftp_overwrite(sftp: State<'_, SftpManager>, id: String, token: String) {
+    sftp.discard_overwrite(&id, &token);
+}
+
+#[tauri::command]
+async fn overwrite_sftp_file(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    token: String,
+    confirmation: String,
+    progress: Channel<SftpTransferProgress>,
+) -> Result<SftpTransferReport, String> {
+    sftp.overwrite(&id, token, confirmation, |update| { let _ = progress.send(update); }).await
+}
+
+#[tauri::command]
 fn cancel_sftp_transfer(sftp: State<'_, SftpManager>, id: String, transfer_id: String) -> bool {
     sftp.cancel_transfer(&id, &transfer_id)
 }
@@ -4570,6 +4595,9 @@ fn main() {
             preview_local_browse_file,
             download_sftp_file,
             upload_sftp_file,
+            preview_sftp_overwrite,
+            discard_sftp_overwrite,
+            overwrite_sftp_file,
             cancel_sftp_transfer,
             close_sftp,
             browse_local_directory,

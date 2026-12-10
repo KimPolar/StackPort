@@ -137,7 +137,7 @@ pub use sftp::{
     list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, FileContentComparison, FilePreview, FolderTree, RemotePath,
     SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource,
     RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
-    SftpPermissionChange, SftpRecoveredEdit,
+    SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SftpRecoveredEdit,
     SftpTransferProgress, SftpTransferReport,
     SavedSyncProfile, SyncPlan, SyncProfileInput, SyncProgress, SyncReport,
     SyncDeleteInput, SyncDeletePreview,

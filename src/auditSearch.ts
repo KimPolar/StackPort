@@ -160,6 +160,7 @@ export const auditOperationNames: Record<string, string> = {
   "database_profile.import": "데이터베이스 연결 가져오기", "database_profile.export": "데이터베이스 연결 내보내기",
   "sftp.download": "SFTP 다운로드", "sftp.download.cancel": "SFTP 다운로드",
   "sftp.upload": "SFTP 업로드", "sftp.upload.cancel": "SFTP 업로드",
+  "sftp.overwrite": "SFTP 파일 덮어쓰기", "sftp.overwrite.cancel": "SFTP 파일 덮어쓰기",
   "sftp.mkdir": "SFTP 폴더 생성",
   "sftp.sync": "SFTP 폴더 동기화",
   "sftp.sync.cancel": "SFTP 폴더 동기화",

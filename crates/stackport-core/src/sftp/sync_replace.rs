@@ -21,13 +21,13 @@ const TARGET_CHANGED: &str = "비교 후 대상 파일이 바뀌었습니다. �
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplacementInput {
-    source_sha256: String,
-    target_sha256: String,
-    target_size: String,
-    target_modified: Option<u64>,
-    target_mode: Option<u32>,
-    target_uid: Option<u32>,
-    target_gid: Option<u32>,
+    pub(super) source_sha256: String,
+    pub(super) target_sha256: String,
+    pub(super) target_size: String,
+    pub(super) target_modified: Option<u64>,
+    pub(super) target_mode: Option<u32>,
+    pub(super) target_uid: Option<u32>,
+    pub(super) target_gid: Option<u32>,
 }
 
 #[derive(Clone, Copy)]

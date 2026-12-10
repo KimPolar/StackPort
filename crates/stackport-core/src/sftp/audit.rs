@@ -13,6 +13,7 @@ pub struct SftpTransferReport {
 pub(super) enum FileOperation {
     Download,
     Upload,
+    Overwrite,
     CreateFolder,
     Rename,
     Chmod,
@@ -33,6 +34,8 @@ impl FileOperation {
             (Self::Download, true) => "sftp.download.cancel",
             (Self::Upload, false) => "sftp.upload",
             (Self::Upload, true) => "sftp.upload.cancel",
+            (Self::Overwrite, false) => "sftp.overwrite",
+            (Self::Overwrite, true) => "sftp.overwrite.cancel",
             (Self::CreateFolder, _) => "sftp.mkdir",
             (Self::Rename, _) => "sftp.rename",
             (Self::Chmod, _) => "sftp.chmod",
