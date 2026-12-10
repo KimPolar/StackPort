@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity, Archive, ArchiveRestore, Code2, Database, Download, Plug, RefreshCw, ShieldCheck, Table2 } from "lucide-react";
 import { BackupPlanDialog } from "./BackupPlanDialog";
@@ -24,6 +24,8 @@ import { emptyTableQueryClauses, TableQueryControls } from "./TableQueryControls
 import { useNativeRead } from "./usePostgresRead";
 import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mysqlWorkspace.css";
+
+const MysqlSchemaDiagramDialog = lazy(() => import("./MysqlSchemaDiagramDialog").then(module => ({ default: module.MysqlSchemaDiagramDialog })));
 
 type Route = { id: string; name: string; port: number };
 type Session = { id: string; version: string; engine: "MySQL" | "MariaDB"; database: string | null; tunnel: Route | null;
@@ -69,6 +71,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [routeRevision, setRouteRevision] = useState(0);
   const [database, setDatabase] = useState<string | null>(null);
   const [object, setObject] = useState<MysqlObjectInfo | null>(null);
+  const [diagram, setDiagram] = useState<{ database: string; initialObject: string | null } | null>(null);
   const [view, setView] = useState<ObjectView>("columns");
   const [structurePage, setStructurePage] = useState(0);
   const [mode, setMode] = useState<"objects" | "sql" | "monitor">("objects");
@@ -137,7 +140,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
 
   const loseConnection = useCallback((id: string, message: string) => {
     if (active.current !== id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setError(message);
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setError(message);
     onStatusChange("error");
     void invoke("close_mysql", { id }).catch(() => {});
   }, [onStatusChange]);
@@ -232,7 +235,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   async function disconnect() {
     const id = active.current;
     if (!id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); chooseDatabase(null); setError("");
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); chooseDatabase(null); setError("");
     setMode("objects");
     onStatusChange(null);
     try { await invoke("close_mysql", { id }); }
@@ -312,9 +315,13 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
           <Pager page={schemaPage} loading={schemas.loading} hasNext={schemas.data?.has_next === true} onPage={setSchemaPage} />
         </section>
         {database && <section className="results-card" aria-label="MySQL 테이블과 뷰">
-          <div className="panel-heading"><h2 title={database}>{database}</h2>
-            <button type="button" className="secondary small" title={nativeToolsUnavailable} disabled={Boolean(nativeToolsUnavailable)}
-              onClick={() => setBackupTarget({ database, table: null })}><Archive size={14} aria-hidden /> DB 백업</button>
+          <div className="panel-heading mysql-catalog-heading"><h2 title={database}>{database}</h2>
+            <div>
+              <button type="button" className="secondary small" aria-haspopup="dialog"
+                onClick={() => setDiagram({ database, initialObject: object?.kind.endsWith("VIEW") ? null : object?.name ?? null })}>관계도</button>
+              <button type="button" className="secondary small" title={nativeToolsUnavailable} disabled={Boolean(nativeToolsUnavailable)}
+                onClick={() => setBackupTarget({ database, table: null })}><Archive size={14} aria-hidden /> DB 백업</button>
+            </div>
           </div>
           <Search key={database} label="테이블 및 뷰 검색" onSearch={value => { setObjectSearch(value); setObjectPage(0); }} />
           <ReadNotice loading={objects.loading} error={objects.error} empty={objects.data?.items.length === 0} />
@@ -379,6 +386,10 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       </div>
     </div></div>}
     {session && monitorOpen && <MysqlServerMonitor key={session.id} id={session.id} />}
+    {session && diagram && <Suspense fallback={null}>
+      <MysqlSchemaDiagramDialog id={session.id} engine={session.engine} database={diagram.database} connection={settings.name}
+        initialObject={diagram.initialObject} onOpen={openSelectedObject} onClose={() => setDiagram(null)} />
+    </Suspense>}
     {session && backupTarget && <MysqlBackupDialog id={session.id} engine={session.engine} target={backupTarget}
       connection={settings.name} environment={settings.environment} onClose={() => setBackupTarget(null)} />}
     {backupPlanOpen && <BackupPlanDialog mysql={profile} profile={{ id: profile.id, name: settings.name,

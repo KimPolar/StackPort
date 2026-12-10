@@ -1,0 +1,286 @@
+use super::{
+    query, quoted, require_identifier, Conn, MysqlManager, MysqlObject, Params, ReadError,
+    ReadResult, Value,
+};
+use crate::{DiagramColumn, DiagramTable, ForeignKeyInfo, Result};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+const TABLE_LIMIT: usize = 150;
+const KEY_LIMIT: usize = 4_000;
+const COLUMN_LIMIT: usize = 16_000;
+type TableKey = (String, String);
+
+#[derive(Serialize)]
+pub struct MysqlDiagramTable {
+    schema: String,
+    object: MysqlObject,
+    #[serde(flatten)]
+    diagram: DiagramTable,
+}
+
+impl MysqlDiagramTable {
+    fn new(schema: String, name: String, kind: String, engine: Option<String>) -> Self {
+        Self {
+            diagram: DiagramTable {
+                name: qualified(&schema, &name),
+                columns: Vec::new(),
+                foreign_keys: Vec::new(),
+                primary_key_name: None,
+            },
+            schema,
+            object: MysqlObject { name, kind, engine },
+        }
+    }
+}
+
+struct KeyColumn {
+    source: TableKey,
+    target: TableKey,
+    constraint: String,
+    ordinal: i64,
+    column: String,
+    target_column: Option<String>,
+    update: Option<String>,
+    delete: Option<String>,
+}
+
+impl MysqlManager {
+    pub async fn schema_diagram(
+        &self,
+        id: &str,
+        database: String,
+    ) -> Result<Vec<MysqlDiagramTable>> {
+        require_identifier(&database)?;
+        self.read(id, |connection| {
+            Box::pin(async move { read_diagram(connection, &database).await })
+        })
+        .await
+    }
+}
+
+fn qualified(schema: &str, name: &str) -> String {
+    format!("{}.{}", quoted(schema), quoted(name))
+}
+
+fn canonical_column(table: &MysqlDiagramTable, name: &str) -> String {
+    let folded = name.to_lowercase();
+    table
+        .diagram
+        .columns
+        .iter()
+        .find(|column| column.name.to_lowercase() == folded)
+        .map_or_else(|| name.to_owned(), |column| column.name.clone())
+}
+
+async fn read_diagram(connection: &mut Conn, database: &str) -> ReadResult<Vec<MysqlDiagramTable>> {
+    let roots: Vec<(String, String, Option<String>)> = query(
+        connection,
+        "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES
+         WHERE TABLE_SCHEMA = ? AND CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
+         LIMIT ?",
+        (database, database, TABLE_LIMIT as u64 + 1),
+    )
+    .await?;
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    if roots.len() > TABLE_LIMIT {
+        return Err(ReadError::InvalidQuery(
+            "관계도의 테이블이 150개를 넘습니다.".into(),
+        ));
+    }
+    let mut tables: BTreeMap<_, _> = roots
+        .into_iter()
+        .map(|(name, kind, engine)| {
+            (
+                (database.to_owned(), name.clone()),
+                MysqlDiagramTable::new(database.to_owned(), name, kind, engine),
+            )
+        })
+        .collect();
+    let mut keys = key_columns(connection, database).await?;
+    keys.retain(|key| tables.contains_key(&key.source) || tables.contains_key(&key.target));
+    let endpoints: BTreeSet<_> = tables
+        .keys()
+        .chain(keys.iter().flat_map(|key| [&key.source, &key.target]))
+        .cloned()
+        .collect();
+    if endpoints.len() > TABLE_LIMIT {
+        return Err(ReadError::InvalidQuery(
+            "다른 데이터베이스의 참조 대상을 포함하면 관계도의 테이블이 150개를 넘습니다.".into(),
+        ));
+    }
+    read_columns(connection, &endpoints, &mut tables).await?;
+
+    let mut groups = BTreeMap::new();
+    for key in keys {
+        let target_column = key.target_column.map(|column| {
+            tables
+                .get(&key.target)
+                .map_or_else(|| column.clone(), |table| canonical_column(table, &column))
+        });
+        let Some(source) = tables.get_mut(&key.source) else {
+            continue;
+        };
+        let next = groups.len() as i64;
+        let id = *groups
+            .entry((key.source, key.constraint.clone()))
+            .or_insert(next);
+        let from_column = canonical_column(source, &key.column);
+        source.diagram.foreign_keys.push(ForeignKeyInfo {
+            id,
+            sequence: key.ordinal - 1,
+            target_table: qualified(&key.target.0, &key.target.1),
+            from_column,
+            to_column: target_column,
+            on_update: key.update.unwrap_or_default(),
+            on_delete: key.delete.unwrap_or_default(),
+            name: Some(key.constraint),
+        });
+    }
+    let mut result: Vec<_> = tables.into_values().collect();
+    result.sort_by_key(|table| table.schema != database);
+    Ok(result)
+}
+
+async fn key_columns(connection: &mut Conn, database: &str) -> ReadResult<Vec<KeyColumn>> {
+    let rules = super::structure::RULE_JOIN;
+    let sql = format!("SELECT k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION, k.COLUMN_NAME,
+                k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE
+         FROM information_schema.KEY_COLUMN_USAGE k
+         JOIN information_schema.TABLES source_table
+           ON CAST(source_table.TABLE_SCHEMA AS BINARY) = CAST(k.TABLE_SCHEMA AS BINARY)
+          AND CAST(source_table.TABLE_NAME AS BINARY) = CAST(k.TABLE_NAME AS BINARY)
+          AND source_table.TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
+         {rules}
+         WHERE k.REFERENCED_TABLE_SCHEMA IS NOT NULL AND k.REFERENCED_TABLE_NAME IS NOT NULL
+           AND ((k.TABLE_SCHEMA = ? AND CAST(k.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY))
+                OR (k.REFERENCED_TABLE_SCHEMA = ? AND CAST(k.REFERENCED_TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)))
+         ORDER BY CAST(k.TABLE_SCHEMA AS BINARY), CAST(k.TABLE_NAME AS BINARY),
+                  CAST(k.CONSTRAINT_NAME AS BINARY), k.ORDINAL_POSITION LIMIT ?");
+    type Row = (
+        String,
+        String,
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = query(
+        connection,
+        &sql,
+        (database, database, database, database, KEY_LIMIT as u64 + 1),
+    )
+    .await?;
+    if rows.len() > KEY_LIMIT {
+        return Err(ReadError::InvalidQuery(
+            "관계도의 외래 키 열 연결이 4,000개를 넘습니다.".into(),
+        ));
+    }
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                schema,
+                table,
+                constraint,
+                ordinal,
+                column,
+                target_schema,
+                target_table,
+                target_column,
+                update,
+                delete,
+            )| KeyColumn {
+                source: (schema, table),
+                target: (target_schema, target_table),
+                constraint,
+                ordinal,
+                column,
+                target_column,
+                update,
+                delete,
+            },
+        )
+        .collect())
+}
+
+async fn read_columns(
+    connection: &mut Conn,
+    endpoints: &BTreeSet<TableKey>,
+    tables: &mut BTreeMap<TableKey, MysqlDiagramTable>,
+) -> ReadResult<()> {
+    let pairs = vec!["(CAST(? AS BINARY), CAST(? AS BINARY))"; endpoints.len()].join(", ");
+    let parameters: Vec<Value> = endpoints
+        .iter()
+        .flat_map(|(schema, name)| [Value::from(schema.as_str()), Value::from(name.as_str())])
+        .chain([Value::from(COLUMN_LIMIT as u64 + 1)])
+        .collect();
+    let sql = format!("SELECT c.TABLE_SCHEMA, c.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, c.COLUMN_NAME, c.COLUMN_TYPE,
+                c.IS_NULLABLE = 'NO', c.COLUMN_DEFAULT, COALESCE(p.ORDINAL_POSITION, 0)
+         FROM information_schema.COLUMNS c
+         JOIN information_schema.TABLES t
+           ON CAST(t.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY)
+          AND CAST(t.TABLE_NAME AS BINARY) = CAST(c.TABLE_NAME AS BINARY)
+          AND t.TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
+         LEFT JOIN information_schema.KEY_COLUMN_USAGE p
+           ON CAST(p.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY)
+          AND CAST(p.TABLE_NAME AS BINARY) = CAST(c.TABLE_NAME AS BINARY)
+          AND CAST(p.COLUMN_NAME AS BINARY) = CAST(c.COLUMN_NAME AS BINARY)
+          AND p.CONSTRAINT_NAME = 'PRIMARY' AND p.REFERENCED_TABLE_NAME IS NULL
+         WHERE (CAST(c.TABLE_SCHEMA AS BINARY), CAST(c.TABLE_NAME AS BINARY)) IN ({pairs})
+         ORDER BY CAST(c.TABLE_SCHEMA AS BINARY), CAST(c.TABLE_NAME AS BINARY), c.ORDINAL_POSITION LIMIT ?");
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        bool,
+        Option<String>,
+        i64,
+    );
+    let columns: Vec<Row> = query(connection, &sql, Params::Positional(parameters)).await?;
+    if columns.len() > COLUMN_LIMIT {
+        return Err(ReadError::InvalidQuery(
+            "관계도에 표시할 테이블의 열이 16,000개를 넘습니다.".into(),
+        ));
+    }
+    for (
+        schema,
+        table,
+        kind,
+        engine,
+        name,
+        declared_type,
+        not_null,
+        default_sql,
+        primary_key_position,
+    ) in columns
+    {
+        let entry = tables
+            .entry((schema.clone(), table.clone()))
+            .or_insert_with(|| MysqlDiagramTable::new(schema, table, kind, engine));
+        entry.diagram.columns.push(DiagramColumn {
+            name,
+            declared_type,
+            primary_key_position,
+            not_null,
+            default_sql,
+        });
+        if primary_key_position > 0 {
+            entry
+                .diagram
+                .primary_key_name
+                .get_or_insert_with(|| "PRIMARY".into());
+        }
+    }
+    Ok(())
+}

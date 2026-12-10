@@ -1,5 +1,6 @@
 mod backup;
 mod credentials;
+mod diagram;
 mod edit;
 mod export;
 mod grid;
@@ -14,6 +15,7 @@ mod tls;
 
 pub use backup::{MysqlBackupInput, MysqlBackupReport};
 pub use credentials::MysqlCredentialStatus;
+pub use diagram::MysqlDiagramTable;
 pub use edit::{MysqlEditChange, MysqlEditOutcome, MysqlEditPreview, MysqlRowStamp};
 pub use export::{MysqlExportOptions, MysqlExportOutcome, MysqlExportSource};
 pub use monitor::{MysqlActivityInput, MysqlActivitySnapshot};

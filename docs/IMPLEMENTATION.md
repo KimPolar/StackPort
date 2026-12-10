@@ -196,6 +196,8 @@ MySQL 작업 공간은 계정이 볼 수 있는 데이터베이스와 테이블�
 
 객체 상세는 **인덱스**, **제약조건**, **들어오는 외래 키**를 열 때 각각 조회합니다. 인덱스는 방식, 고유 여부, 열 또는 함수 식, 순서, 접두 길이와 고유값 추정치를 표시합니다. 서버가 제공하면 MySQL 인덱스 가시성 또는 MariaDB의 무시 상태를 표시합니다. 제약조건은 기본 키·고유 키·외래 키·CHECK를 표시하며, 복합 외래 키의 열 대응과 갱신·삭제 규칙을 선언 순서로 읽습니다. 양방향으로 참조 관계를 확인하고, 계정 메타데이터에 표시되는 참조 객체의 구조로 이동할 수 있습니다. 구역마다 최대 100개 항목씩 표시합니다. [MySQL 키 열 대응](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html) · [MariaDB 인덱스 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-statistics-table)
 
+테이블 목록의 **관계도**는 선택한 데이터베이스의 테이블과 다른 데이터베이스에서 직접 참조하거나 참조되는 테이블을 표시합니다. 현재 계정에 공개된 `information_schema`를 읽어 복합 기본 키 순서, 외래 키의 열 대응, 자기 참조와 갱신·삭제 규칙을 표시합니다. 접근할 수 없는 참조 대상은 확인이 필요한 항목으로 표시하며, 조회 가능한 테이블은 관계도에서 열 구조로 바로 이동할 수 있습니다. 연결 대상을 포함해 테이블 150개, 열 16,000개, 외래 키 열 대응 4,000개까지 검사합니다. 관계도에서 스키마 분석과 SVG·PNG·PDF 출력을 사용할 수 있습니다. [MySQL 키 열 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html) · [MariaDB 참조 규칙 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-referential_constraints-table)
+
 MariaDB의 SELECT 전용 계정에는 키 열과 CHECK를 별도 카탈로그에서 읽습니다. 서버가 해당 계정에 갱신·삭제 규칙을 공개하지 않으면 그 상태를 표시합니다. [MariaDB 키 열 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-key_column_usage-table) · [MariaDB CHECK 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-check_constraints-table)
 
 **생성 SQL**은 테이블 또는 뷰의 `SHOW CREATE` 결과를 표시합니다. 정의 전체를 읽은 경우 복사하거나 새 UTF-8 SQL 파일로 저장할 수 있습니다. 표시 한도는 262,144자입니다. 뷰의 정의를 읽는 데 필요한 권한이 없으면 해당 구역에 사유를 표시합니다. [MySQL SHOW CREATE VIEW](https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html)
@@ -917,11 +919,11 @@ SQLite·PostgreSQL 연결과 비교할 때 DB와 모델의 구조가 같았던 *
 
 모델 편집기의 **데이터 사전**에서 현재 편집본 또는 저장 버전을 선택합니다. 전체 엔터티나 한 엔터티의 열, 자료형, 기본값, 필수 여부, 기본 키 순서와 주석을 미리 볼 수 있습니다. 관계 표에는 관련 엔터티와 연결 열, 카디널리티, 식별·선택 여부와 참조 동작을 표시합니다. 문서는 독립 HTML, Markdown, Windows PDF로 저장하고, CSV는 열과 참조 열을 스프레드시트에서 사용할 수 있는 표로 저장합니다. 파일은 새 경로에 저장합니다. [WebView2 PDF 출력](https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/print)
 
-모델 편집기와 SQLite·PostgreSQL의 관계도에서 **관계도 내보내기**를 엽니다. **자동 배치**에서는 전체 또는 선택한 테이블과 직접 연결된 관계를 미리 보고, 스키마를 포함한 이름과 전체 열, 기본 키 순서, 외래 키 및 참조 열 대응을 저장합니다. SVG는 벡터로, PNG는 1~4배율 이미지로 저장합니다. 자동 배치의 Windows PDF는 두 열로 배치하고 A4 가로 페이지로 나누어 벡터로 출력합니다. 모델 생성·변경 SQL은 **DDL 미리보기**에서 저장합니다.
+모델 편집기와 SQLite·PostgreSQL·MySQL·MariaDB의 관계도에서 **관계도 내보내기**를 엽니다. **자동 배치**에서는 전체 또는 선택한 테이블과 직접 연결된 관계를 미리 보고, 스키마를 포함한 이름과 전체 열, 기본 키 순서, 외래 키 및 참조 열 대응을 저장합니다. SVG는 벡터로, PNG는 1~4배율 이미지로 저장합니다. 자동 배치의 Windows PDF는 두 열로 배치하고 A4 가로 페이지로 나누어 벡터로 출력합니다. 모델 생성·변경 SQL은 **DDL 미리보기**에서 저장합니다.
 
 모델 편집기의 버전 이력에서 **모델 파일 내보내기**를 선택합니다. 전체 이력이나 저장 버전 하나를 JSON으로 저장하고 최신 버전을 포함할 때 현재 초안을 함께 내보낼 수 있습니다. 대상 프로젝트의 **모델 파일 가져오기**에서 모델 이름과 버전별 저장 시각·엔터티·관계 수를 확인한 후 새 모델로 추가합니다. 새 문서에서 원래 버전 번호와 저장 시각, 모델 내부 식별자와 연결 관계를 이어 쓸 수 있습니다. 파일 사양 v1은 모델 문서 v1·v2를 읽으며, 최대 64 MiB와 저장 버전 1,024개를 지원합니다. 미리보기와 가져오기에서 파일 내용이 같은지 확인하고, 버전 이력과 선택한 초안을 한 트랜잭션으로 저장합니다.
 
-모델 편집기와 SQLite·PostgreSQL 관계도의 **스키마 분석**은 현재 스냅샷의 고립 테이블, 같은 스키마 또는 테이블 안의 유사 이름, 참조 대상이나 열 대응을 확인해야 하는 외래 키를 표시합니다. 스키마가 다른 동명 테이블은 별도 이름 목록에 표시하며, 결과에서 양쪽 테이블로 이동할 수 있습니다. PostgreSQL은 카탈로그의 외래 키 검증 상태를 보여 줍니다. SQLite의 **외래 키 데이터 검사**는 선택한 테이블을 읽기 전용으로 검사하고 참조 대상, 외래 키 번호, 가능한 경우 행 ID를 표시합니다. 결과는 처음 100건을 보여 주며 시간 제한에 이르면 그때까지 확인한 결과를 표시합니다. [SQLite 외래 키 검사](https://www.sqlite.org/pragma.html#pragma_foreign_key_check) · [PostgreSQL 제약 카탈로그](https://www.postgresql.org/docs/18/catalog-pg-constraint.html)
+모델 편집기와 SQLite·PostgreSQL·MySQL·MariaDB 관계도의 **스키마 분석**은 불러온 메타데이터에서 고립 테이블, 같은 스키마 또는 테이블 안의 유사 이름, 참조 대상이나 열 대응을 확인해야 하는 외래 키를 표시합니다. 스키마가 다른 동명 테이블은 별도 이름 목록에 표시하며, 결과에서 표시된 테이블로 이동할 수 있습니다. PostgreSQL은 카탈로그의 외래 키 검증 상태를 보여 줍니다. SQLite의 **외래 키 데이터 검사**는 선택한 테이블을 읽기 전용으로 검사하고 참조 대상, 외래 키 번호, 가능한 경우 행 ID를 표시합니다. 결과는 처음 100건을 보여 주며 시간 제한에 이르면 그때까지 확인한 결과를 표시합니다. [SQLite 외래 키 검사](https://www.sqlite.org/pragma.html#pragma_foreign_key_check) · [PostgreSQL 제약 카탈로그](https://www.postgresql.org/docs/18/catalog-pg-constraint.html)
 
 **관계도 배치 편집**에서 모델 엔터티와 주석을 드래그하거나 방향키·좌표 입력으로 배치합니다. 정렬 가이드는 카드의 시작 위치가 가까워지면 표시하고 위치를 맞춥니다. 현재 페이지에 자동 배치를 적용하고 50~200%로 확대할 수 있습니다. 엔터티를 그룹으로 묶어 함께 이동하거나 레이어에 넣어 표시 여부를 바꿀 수 있고, 주석과 항목 색상도 지정합니다. 페이지를 새로 만들고 항목을 옮겨 모델을 나눕니다. 배치는 작업 공간 v72에서 모델 초안·저장 버전·모델 교환 파일에 포함됩니다. 배치를 반영한 모델을 다시 열면 선택한 엔터티가 속한 페이지를 보여 줍니다.
 
@@ -1131,6 +1133,8 @@ MySQL 계열 E2E는 `tests/mysql-smoke.cjs`를 사용합니다. `STACKPORT_TEST_
 같은 테스트에서 복합 기본 키 행의 여러 셀을 미리 보고 적용하거나 취소합니다. 조회 미리보기 범위를 벗어난 값 변경, 테이블 구조 변경, 제약·길이 오류가 적용을 막는지 확인합니다.
 
 구조 검사는 인덱스 순서·접두 길이·가시성, 권한별 제약조건 조회, 전체 101개 제약조건의 두 페이지, 교차 데이터베이스 복합 외래 키와 자기 참조, 공개되지 않은 참조 대상, 뷰 정의 권한과 SQL 파일 저장을 다룹니다.
+
+`STACKPORT_MYSQL_DIAGRAM_ONLY=1`을 지정하면 관계도 흐름만 검증합니다. 교차 데이터베이스의 복합 키와 자기 참조, 계정에 공개되지 않은 참조, 스키마 분석, 선택 범위 SVG 저장과 연결된 테이블 열기를 확인합니다.
 
 모니터 검사는 두 엔진에서 실제 행 잠금 대기를 만들고 차단 ID, 실행 시간 필터, SQL 표시 한도 및 권한 제한을 확인합니다. MySQL에서는 잠금 테이블을 읽을 수 있지만 다른 계정의 세션이 보이지 않는 계정도 검증합니다. Windows 화면은 SQL 표시 옵션, 자동 갱신, 모니터를 나간 뒤 객체 화면 복귀를 확인합니다.
 

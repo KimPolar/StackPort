@@ -198,7 +198,7 @@ async function verifyCatalogPalette(page, workspace) {
   await page.waitForFunction(() => document.activeElement?.textContent === 'order_view');
 }
 
-async function verify(page, server, paletteOnly = false) {
+async function verify(page, server, scope = 'full') {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.setDefaultTimeout(15_000);
@@ -229,7 +229,28 @@ async function verify(page, server, paletteOnly = false) {
     await connect.click();
     await login.waitFor({ state: 'detached' });
   }
-  if (paletteOnly) {
+  if (scope === 'diagram') {
+    const [profile] = await command('list_mysql_profiles', { projectId: project.id });
+    const session = await command('open_mysql', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
+    try { await verifyDiagramCatalog(command, session.id); }
+    finally { await command('close_mysql', { id: session.id }); }
+    if (maria) {
+      const metadata = await command('create_mysql_profile', { projectId: project.id, input: {
+        ...profile.settings, name: '참조 규칙 권한 검증', username: 'metadata_reader',
+      } });
+      const authorized = await command('open_mysql', { profileId: metadata.id, revision: metadata.revision, password: secret, confirmation: 'PROD' });
+      try {
+        const tables = await command('mysql_schema_diagram', { id: authorized.id, database: 'visible_db' });
+        const key = tables.find(table => table.object.name === 'catalog_child').foreign_keys.find(key => key.name === 'fk_catalog_parent');
+        assert.deepEqual([key.on_update, key.on_delete], ['CASCADE', 'SET NULL']);
+      } finally { await command('close_mysql', { id: authorized.id }); }
+    }
+    await connectWorkspace();
+    await verifyDiagramControls(page, workspace);
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (scope === 'palette') {
     const [targetProfile] = await command('list_mysql_profiles', { projectId: project.id });
     await assert.rejects(command('set_workspace_favorite', { projectId: project.id, scope: 'personal', present: true, sessionId: null,
       target: { kind: 'mysql_object', profile_id: targetProfile.id, schema_name: 'visible_db', object_name: 'order_view' } }), /연결한 뒤/);
@@ -288,6 +309,7 @@ async function verify(page, server, paletteOnly = false) {
   assert.equal(capped.more_rows, true);
   await assert.rejects(read('hidden_db', 'hidden_table', true), /권한/);
   await verifyStructure(command, id);
+  await verifyDiagramCatalog(command, id);
   if (maria) {
     const metadata = await open(await alternate('제약조건 메타데이터 권한', { username: 'metadata_reader' }));
     const rules = await command('mysql_structure', { id: metadata.id, database: 'visible_db', table: 'catalog_child', section: 'constraints', page: 0 });
@@ -316,6 +338,7 @@ async function verify(page, server, paletteOnly = false) {
   await grid.getByText('00ff21', { exact: true }).waitFor();
   await grid.getByText('NULL', { exact: true }).waitFor();
   await verifyStructureControls(page, workspace, list);
+  await verifyDiagramControls(page, workspace);
   await verifyMonitorControls(page, workspace);
   await verifySqlEditor(page, workspace);
   await verifyGridControls(page, workspace, list);
@@ -325,6 +348,86 @@ async function verify(page, server, paletteOnly = false) {
   await verifyTunnel(page, command, workspace, project, profile, server, alternate);
   await verifyClientIdentity(page, command, project, server, alternate);
   assert.deepEqual(errors, []);
+}
+
+async function verifyDiagramCatalog(command, id) {
+  const read = database => command('mysql_schema_diagram', { id, database });
+  const tables = await read('visible_db');
+  const table = name => tables.find(item => item.object.name === name);
+  assert.ok(tables.every(item => !item.object.kind.endsWith('VIEW') && item.schema !== 'hidden_db'));
+  assert.equal(table('orders`daily').name, '`visible_db`.`orders``daily`');
+  assert.match(table('orders`daily').columns[0].declared_type, /^bigint(?:\(20\))? unsigned$/i);
+  const parent = table('catalog_parent');
+  assert.equal(parent.schema, 'linked_db');
+  assert.deepEqual(parent.columns.map(column => [column.name, column.primary_key_position]), [['tenant_id', 2], ['part_id', 1]]);
+  const child = table('catalog_child');
+  const composite = child.foreign_keys.filter(key => key.name === 'fk_catalog_parent');
+  assert.deepEqual(composite.map(key => [key.sequence, key.from_column, key.to_column]), [
+    [0, 'parent_part', 'part_id'], [1, 'parent_tenant', 'tenant_id'],
+  ]);
+  assert.equal(new Set(composite.map(key => key.id)).size, 1);
+  assert.deepEqual([composite[0].on_update, composite[0].on_delete], maria ? ['', ''] : ['CASCADE', 'SET NULL']);
+  const self = child.foreign_keys.find(key => key.name === 'fk_catalog_self');
+  assert.equal(self.target_table, child.name);
+  assert.notEqual(self.id, composite[0].id);
+  assert.equal(child.foreign_keys.find(key => key.name === 'fk_catalog_hidden').target_table, '`hidden_db`.`hidden_parent`');
+  assert.deepEqual(await read('hidden_db'), []);
+  const linked = await read('linked_db');
+  assert.deepEqual(linked.map(item => item.name), [parent.name, child.name]);
+  assert.deepEqual(linked[1].foreign_keys.map(key => key.target_table), [parent.name, parent.name]);
+}
+
+async function verifyDiagramControls(page, workspace) {
+  const objects = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰', exact: true });
+  const launch = objects.getByRole('button', { name: '관계도', exact: true });
+  const diagram = page.getByRole('dialog', { name: `${engine} 관계도`, exact: true });
+  const index = diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true });
+  const links = diagram.getByRole('region', { name: '선택한 테이블의 외래 키', exact: true });
+  await objects.getByRole('button', { name: /orders`daily/ }).click();
+  await launch.click();
+  const escaped = index.getByRole('button', { name: 'visible_db.orders`daily', exact: true, pressed: true });
+  await escaped.waitFor();
+  assert.equal(await index.getByRole('button', { name: /\.order_view$|hidden_parent/ }).count(), 0);
+  const child = index.getByRole('button', { name: 'visible_db.catalog_child', exact: true });
+  await child.click();
+  await links.getByRole('heading', { name: '외래 키 3개', exact: true }).waitFor();
+  const composite = links.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'linked_db.catalog_parent' }) });
+  await composite.locator('summary').click();
+  await composite.getByText('parent_part → part_id', { exact: true }).waitFor();
+  await composite.getByText('parent_tenant → tenant_id', { exact: true }).waitFor();
+  await composite.getByText(maria ? '삭제 확인 필요 · 수정 확인 필요' : '삭제 SET NULL · 수정 CASCADE', { exact: true }).waitFor();
+
+  await diagram.getByRole('button', { name: '스키마 분석', exact: true }).click();
+  const analysis = page.getByRole('dialog', { name: '스키마 분석', exact: true });
+  await analysis.getByText('참조 대상 테이블을 확인할 수 없음', { exact: true }).waitFor();
+  await analysis.getByRole('button', { name: 'visible_db.catalog_child 관계도에서 보기', exact: true }).click();
+  await analysis.waitFor({ state: 'hidden' });
+  await diagram.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+  const output = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+  await output.getByLabel('관계도 범위', { exact: true }).selectOption('selected');
+  const destination = path.join(root, `${engine}-catalog-diagram.svg`);
+  await output.getByLabel('새 파일 경로', { exact: true }).fill(destination);
+  await output.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await output.getByText('관계도를 저장했습니다.', { exact: true }).waitFor();
+  const svg = fs.readFileSync(destination, 'utf8');
+  assert.match(svg, /fk_catalog_parent/);
+  assert.match(svg, /parent_part → part_id, parent_tenant → tenant_id/);
+  assert.doesNotMatch(svg, /orders/);
+  await output.getByRole('button', { name: '닫기', exact: true }).click();
+  const parent = index.getByRole('button', { name: 'linked_db.catalog_parent', exact: true });
+  await parent.click();
+  await links.getByRole('heading', { name: '외래 키 1개', exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
+    const title = await diagram.getByRole('heading', { level: 2 }).boundingBox();
+    if (title) await page.mouse.move(title.x, title.y);
+    await diagram.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-diagram.png`) });
+  }
+  await diagram.getByRole('button', { name: '테이블 열기', exact: true }).click();
+  await diagram.waitFor({ state: 'hidden' });
+  const opened = workspace.getByRole('heading', { name: 'catalog_parent', exact: true });
+  await opened.waitFor();
+  assert.equal(await opened.evaluate(heading => heading === document.activeElement), true);
+  await workspace.getByRole('region', { name: 'MySQL 데이터베이스 목록' }).getByRole('button', { name: 'visible_db', exact: true }).click();
 }
 
 async function verifyBackup(page, server) {
@@ -1911,8 +2014,13 @@ async function main() {
       return;
     }
     if (process.env.STACKPORT_MYSQL_PALETTE_ONLY === '1') {
-      await verify(page, server, true);
+      await verify(page, server, 'palette');
       console.log(engine + ' Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');
+      return;
+    }
+    if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
+      await verify(page, server, 'diagram');
+      console.log(`${engine} diagram passed (composite and cross-database FK, hidden catalog, SVG and table navigation).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

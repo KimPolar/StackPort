@@ -3,6 +3,8 @@
 .mysql-workspace .header-actions { min-width: 0; flex-shrink: 1; }
 .mysql-layout { display: grid; grid-template-columns: minmax(205px, 1fr) minmax(0, 2.7fr); gap: 14px; align-items: start; }
 .mysql-catalog { display: grid; gap: 12px; min-width: 0; }
+.mysql-catalog-heading { height: auto; min-height: 54px; flex-wrap: wrap; padding-block: 6px; gap: 6px 10px; }
+.mysql-catalog-heading > div { flex-wrap: wrap; gap: 5px; }
 .mysql-detail { min-width: 0; }
 .mysql-workspace .panel-heading h2 { margin: 0; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
 .mysql-workspace .panel-heading > span, .mysql-catalog-items small { color: var(--text-muted); font-size: 12px; }

@@ -16,7 +16,7 @@ type DiagramState<T> = { status: "loading" } | { status: "ready"; tables: T[] } 
 type DiagramFilter = "all" | "related" | "isolated" | "issue";
 type IdentifierKey = (name: string) => string;
 const displayName = (name: string) => name || "(빈 이름)";
-const issueLabel = { missing_table: "참조 테이블 없음", missing_columns: "참조 열 확인 필요" };
+const issueLabel = { missing_table: "참조 테이블 확인 필요", missing_columns: "참조 열 확인 필요" };
 const relationsPerPage = 16;
 
 export function TableCard({ name, table, selected, x, y, onSelect, identifierKey, color, move }: {
@@ -260,7 +260,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
               {link.validated === false && <span className="erd-issue">미검증</span>}
             </summary>
             <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {field.target === null ? "기본 키 확인 필요" : displayName(field.target)}</li>)}</ul>
-            <p className="form-note">삭제 {link.onDelete} · 수정 {link.onUpdate}</p>
+            <p className="form-note">삭제 {link.onDelete || "확인 필요"} · 수정 {link.onUpdate || "확인 필요"}</p>
           </details>)}
         </section>
       </div>}
