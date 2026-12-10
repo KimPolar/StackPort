@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Dialog } from "./Dialog";
 
 type Settings = {
   revision: number; endpoint: string; enabled: boolean;
@@ -7,7 +8,6 @@ type Settings = {
 };
 
 export function BackupWebhookDialog({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [endpoint, setEndpoint] = useState("");
   const [enabled, setEnabled] = useState(false);
@@ -35,7 +35,6 @@ export function BackupWebhookDialog({ onClose }: { onClose: () => void }) {
   }
 
   useEffect(() => {
-    dialog.current?.showModal();
     void load();
   }, []);
 
@@ -55,9 +54,7 @@ export function BackupWebhookDialog({ onClose }: { onClose: () => void }) {
     finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} className="dialog" aria-labelledby="backup-webhook-title"
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <h2 id="backup-webhook-title">백업 결과 Webhook</h2>
+  return <Dialog title="백업 결과 Webhook" className="backup-settings-dialog" busy={busy} onClose={onClose}>
     <form onSubmit={event => void save(event)}>
       <p className="form-note">이 작업 공간의 배치가 끝날 때 상태, 시각, 항목 수를 전송합니다.</p>
       <fieldset disabled={busy || !settings}>
@@ -79,9 +76,8 @@ export function BackupWebhookDialog({ onClose }: { onClose: () => void }) {
       {notice && <p className="form-note" role="status">{notice}</p>}
       <div className="dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>다시 불러오기</button>
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>닫기</button>
         <button type="submit" className="primary" disabled={busy || !settings}>저장</button>
       </div>
     </form>
-  </dialog>;
+  </Dialog>;
 }

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Dialog } from "./Dialog";
 
 export type BackupVariables = Record<string, string>;
 type Snapshot = { revision: number; variables: BackupVariables };
@@ -30,7 +31,6 @@ export function parseBackupVariables(text: string): { variables: BackupVariables
 }
 
 export function BackupWorkspaceVariablesDialog({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(true);
@@ -51,7 +51,6 @@ export function BackupWorkspaceVariablesDialog({ onClose }: { onClose: () => voi
   }
 
   useEffect(() => {
-    dialog.current?.showModal();
     void load();
   }, []);
 
@@ -70,9 +69,7 @@ export function BackupWorkspaceVariablesDialog({ onClose }: { onClose: () => voi
     finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} className="dialog" aria-labelledby="workspace-variable-title"
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <h2 id="workspace-variable-title">작업 공간 일반 변수</h2>
+  return <Dialog title="작업 공간 일반 변수" className="backup-settings-dialog" busy={busy} onClose={onClose}>
     <form onSubmit={event => void save(event)}>
       <p className="form-note">한 줄에 NAME=value로 입력합니다. 이 값은 저장되며, 사용한 값은 실행 이력에서 볼 수 있습니다.</p>
       <label className="field">변수 목록<textarea rows={8} spellCheck={false} disabled={busy || !snapshot}
@@ -81,9 +78,8 @@ export function BackupWorkspaceVariablesDialog({ onClose }: { onClose: () => voi
       {saved && <p className="form-note" role="status">작업 공간 변수를 저장했습니다.</p>}
       <div className="dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>다시 불러오기</button>
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>닫기</button>
         <button type="submit" className="primary" disabled={busy || !snapshot || Boolean(draft.error)}>저장</button>
       </div>
     </form>
-  </dialog>;
+  </Dialog>;
 }

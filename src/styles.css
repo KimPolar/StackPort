@@ -881,6 +881,17 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .app-shell[data-density="compact"] .terminal-tab [role="tab"] { min-height: 28px; padding-block: 4px; }
 .app-shell[data-density="compact"] .terminal-screen { padding: 8px; }
 .dialog.sqlite-backup-plan { width: min(620px, calc(100vw - 32px)); }
+.dialog.backup-settings-dialog { max-height: calc(100dvh - 32px); }
+.backup-settings-dialog .dialog-heading { position: sticky; inset-block-start: 0; z-index: 1; padding: 8px 18px; border-bottom: 1px solid var(--divider); background: var(--surface); }
+.backup-settings-dialog form { padding: 12px 18px 16px; }
+.backup-settings-dialog form > .form-note:first-child { margin: 0 0 12px; text-wrap: pretty; }
+.backup-settings-dialog fieldset { display: grid; gap: 10px; min-inline-size: 0; margin: 0; padding: 0; border: 0; font-size: 12px; }
+.backup-settings-dialog fieldset > .form-note { margin: 0; }
+.backup-settings-dialog .field { gap: 4px; margin-bottom: 0; }
+.backup-settings-dialog .backup-plan-fields, .backup-settings-dialog .backup-plan-fields + .field { margin-top: 0; }
+.backup-settings-dialog .field :is(input, select) { height: 32px; }
+.backup-settings-dialog .field textarea { min-height: 96px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 5px; }
+.backup-settings-dialog .dialog-actions { flex-wrap: wrap; margin-top: 16px; }
 .backup-plan-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
 .backup-plan-fields .field { margin-bottom: 0; }
 .backup-plan-fields + .field { margin-top: 12px; }

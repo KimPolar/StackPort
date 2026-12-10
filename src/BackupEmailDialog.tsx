@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Dialog } from "./Dialog";
 
 type Configuration = {
   host: string; port: string; security: "tls" | "starttls";
@@ -15,7 +16,6 @@ const defaultConfiguration: Configuration = {
 };
 
 export function BackupEmailDialog({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [configuration, setConfiguration] = useState<Configuration>(defaultConfiguration);
   const [enabled, setEnabled] = useState(false);
@@ -44,7 +44,6 @@ export function BackupEmailDialog({ onClose }: { onClose: () => void }) {
   }
 
   useEffect(() => {
-    dialog.current?.showModal();
     void load();
   }, []);
 
@@ -69,9 +68,7 @@ export function BackupEmailDialog({ onClose }: { onClose: () => void }) {
     setConfiguration(current => ({ ...current, [key]: value }));
   }
 
-  return <dialog ref={dialog} className="dialog" aria-labelledby="backup-email-title"
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <div className="dialog-heading"><h2 id="backup-email-title">백업 결과 이메일</h2></div>
+  return <Dialog title="백업 결과 이메일" className="backup-settings-dialog" busy={busy} onClose={onClose}>
     <form onSubmit={event => void save(event)}>
       <p className="form-note">이 작업 공간에서 백업 배치가 끝나면 배치 ID, 결과, 시각, 항목 수를 보냅니다.</p>
       <fieldset disabled={busy || !settings}>
@@ -110,9 +107,8 @@ export function BackupEmailDialog({ onClose }: { onClose: () => void }) {
       {notice && <p className="form-note" role="status">{notice}</p>}
       <div className="dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>다시 불러오기</button>
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>닫기</button>
         <button type="submit" className="primary" disabled={busy || !settings}>저장</button>
       </div>
     </form>
-  </dialog>;
+  </Dialog>;
 }
