@@ -137,7 +137,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
           </select>
           <ul>
             {catalog?.map(entry => <li key={entry.id}>
-              <button type="button" aria-pressed={entry.id === preview?.id} disabled={busy}
+              <button type="button" aria-pressed={entry.id === preview?.id} aria-disabled={busy}
                 onClick={() => void act(() => read(entry.id, null))}>
                 <strong>{entry.name}</strong>
                 <small>v{entry.revision} · 계획 {entry.item_count}개{entry.reviewed ? "" : " · 검토 대기"}</small>
@@ -147,7 +147,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
         </section>
         <section className="backup-template-preview" aria-label="템플릿 미리보기" aria-busy={busy}>
           {preview ? <>
-            <div className="backup-template-preview-heading">
+            <header className="backup-template-preview-heading">
               <div>
                 <h3>{preview.definition.name}</h3>
                 <p>
@@ -165,44 +165,46 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
                   {version.reviewed ? "" : " · 검토 대기"}
                 </option>)}
               </select></label>
-            </div>
-            {!preview.reviewed && <p className="backup-template-review-state">
-              <CircleAlert size={14} aria-hidden /> 검토 대기 · 배치에서 백업 계획을 확인하세요.
-            </p>}
-            {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
-            {preview.definition.retry_failed_steps && <p className="form-note">계획의 재시도 설정 사용</p>}
-            <h4 className="backup-template-plan-heading" id="batch-template-plans">백업 계획 <span>{preview.definition.items.length}개</span></h4>
-            <ol className="backup-template-items" aria-labelledby="batch-template-plans">
-              {preview.definition.items.map(item => {
-                const prefix = item.prefix;
-                const prefixSource = prefix?.source === "previous_run" ? prefix.profile_id : null;
-                const prefixLabel = prefixSource ? `선행 실행 ID (${preview.definition.items.find(plan => plan.profile_id === prefixSource)?.profile_name ?? prefixSource})`
-                  : prefix?.source === "literal" ? prefix.value : prefix?.source === "variable" ? `일반 변수 ${prefix.name}` : "";
-                return <li key={item.profile_id}>
-                  <div className="backup-template-item-heading">
-                    <strong>{item.profile_name}</strong>
-                    <span className={`environment ${item.environment.toLowerCase()}`}>{item.environment}</span>
-                  </div>
-                  <p>{item.project_name} · {item.engine} · 계획 버전 {item.revision}</p>
-                  {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
-                    preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
-                  {item.on_failure_of?.length ? <p>실패 시 실행 · {item.on_failure_of.map(id =>
-                    preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
-                  {prefixLabel && <p>파일 이름 접두어 · {prefixLabel}</p>}
-                </li>;
-              })}
-            </ol>
-            {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
-              <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
-            </details>}
-            <div className="backup-template-tools" role="group" aria-label="선택한 템플릿 작업">
-              <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
-              <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>
-                <Copy size={13} aria-hidden /> 이 버전 복제
-              </button>
-              <button type="button" className="secondary small" disabled={busy} onClick={() => exportFile(preview)}>
-                <Download size={13} aria-hidden /> JSON 내보내기
-              </button>
+            </header>
+            <div className="backup-template-preview-content">
+              {!preview.reviewed && <p className="backup-template-review-state">
+                <CircleAlert size={14} aria-hidden /> 검토 대기 · 배치에서 백업 계획을 확인하세요.
+              </p>}
+              {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
+              {preview.definition.retry_failed_steps && <p className="form-note">계획의 재시도 설정 사용</p>}
+              <h4 className="backup-template-plan-heading" id="batch-template-plans">백업 계획 <span>{preview.definition.items.length}개</span></h4>
+              <ol className="backup-template-items" aria-labelledby="batch-template-plans">
+                {preview.definition.items.map(item => {
+                  const prefix = item.prefix;
+                  const prefixSource = prefix?.source === "previous_run" ? prefix.profile_id : null;
+                  const prefixLabel = prefixSource ? `선행 실행 ID (${preview.definition.items.find(plan => plan.profile_id === prefixSource)?.profile_name ?? prefixSource})`
+                    : prefix?.source === "literal" ? prefix.value : prefix?.source === "variable" ? `일반 변수 ${prefix.name}` : "";
+                  return <li key={item.profile_id}>
+                    <div className="backup-template-item-heading">
+                      <strong>{item.profile_name}</strong>
+                      <span className={`environment ${item.environment.toLowerCase()}`}>{item.environment}</span>
+                    </div>
+                    <p>{item.project_name} · {item.engine} · 계획 버전 {item.revision}</p>
+                    {item.depends_on?.length ? <p>선행 계획 · {item.depends_on.map(id =>
+                      preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
+                    {item.on_failure_of?.length ? <p>실패 시 실행 · {item.on_failure_of.map(id =>
+                      preview.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id).join(", ")}</p> : null}
+                    {prefixLabel && <p>파일 이름 접두어 · {prefixLabel}</p>}
+                  </li>;
+                })}
+              </ol>
+              {Object.keys(preview.definition.variables ?? {}).length > 0 && <details className="backup-history-detail">
+                <summary>배치 일반 변수</summary><pre>{formatBackupVariables(preview.definition.variables)}</pre>
+              </details>}
+              <div className="backup-template-tools" role="group" aria-label="선택한 템플릿 작업">
+                <ScopedFavoriteButton target={{ kind: "backup_batch_template", template_id: preview.id }} name={preview.definition.name} />
+                <button type="button" className="secondary small" disabled={busy} onClick={() => duplicate(preview)}>
+                  <Copy size={13} aria-hidden /> 이 버전 복제
+                </button>
+                <button type="button" className="secondary small" disabled={busy} onClick={() => exportFile(preview)}>
+                  <Download size={13} aria-hidden /> JSON 내보내기
+                </button>
+              </div>
             </div>
           </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
         </section>

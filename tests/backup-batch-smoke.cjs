@@ -492,6 +492,19 @@ async function verifyBackupFavorites(page, command, define) {
   }
   const client = await page.context().newCDPSession(page);
   try {
+    const previewContent = preview.locator('.backup-template-preview-content');
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 840, height: 300, deviceScaleFactor: 1, mobile: false,
+    });
+    const [versionBefore, applyBefore] = await Promise.all([versionSelect.boundingBox(), applyTemplate.boundingBox()]);
+    const desktopScroll = await previewContent.evaluate(pane => {
+      pane.scrollTop = pane.scrollHeight;
+      return pane.scrollTop;
+    });
+    assert.ok(desktopScroll > 0, 'Only the selected template content needs to scroll in a short desktop window.');
+    assert.deepEqual(await versionSelect.boundingBox(), versionBefore);
+    assert.deepEqual(await applyTemplate.boundingBox(), applyBefore);
+
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 540, height: 450, deviceScaleFactor: 1, mobile: false,
     });
@@ -513,6 +526,14 @@ async function verifyBackupFavorites(page, command, define) {
     assert.ok(label && select && select.x >= label.x + label.width && select.y <= label.y &&
       select.y + select.height >= label.y + label.height && list.height <= 60,
       'The narrow catalog leaves space for the template preview.');
+    const narrowScroll = await catalog.evaluate(pane => {
+      pane.parentElement.scrollTop = pane.parentElement.scrollHeight;
+      return pane.parentElement.scrollTop;
+    });
+    assert.ok(narrowScroll > 0, 'The narrow template preview can scroll.');
+    assert.deepEqual(await picker.boundingBox(), select, 'The template picker stays visible while scrolling.');
+    assert.deepEqual(await applyTemplate.boundingBox(), action, 'The apply button stays visible while scrolling.');
+    await catalog.evaluate(pane => { pane.parentElement.scrollTop = 0; });
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
