@@ -445,6 +445,7 @@ textarea:focus { outline-offset: -2px; }
 .files-pane-switch button[aria-pressed="true"] { color: var(--text-accent); background: var(--surface-selected); border-color: var(--border-accent); }
 .files-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 320px; gap: 12px; }
 .files-pane { display: flex; flex-direction: column; min-height: 0; margin: 0; }
+.files-pane[data-transfer-drop], .files-pane-switch button[data-transfer-drop] { outline: 2px solid var(--focus); outline-offset: -2px; }
 .files-pane .panel-heading { flex-shrink: 0; height: 44px; padding: 0 12px; }
 .files-pane .panel-heading span { color: var(--text-muted); font-size: 11px; }
 .files-empty { display: grid; flex: 1; place-items: center; padding: 14px; color: var(--text-muted); font-size: 12px; text-align: center; }
@@ -613,7 +614,9 @@ textarea:focus { outline-offset: -2px; }
 .sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .sftp-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
 .files-entry { display: flex; align-items: center; gap: 6px; text-align: start; color: var(--text); font-size: inherit; }
+.files-entry[draggable="true"] { cursor: grab; }
 button.files-entry { background: transparent; padding: 0; border: 0; text-decoration: underline; }
+button.files-entry[data-transfer-drop] { border-radius: 4px; outline: 2px solid var(--focus); outline-offset: 2px; }
 @container (max-width: 920px) {
   .files-pane-switch { display: flex; }
   .files-panes { grid-template-columns: minmax(0, 1fr); min-height: 250px; }

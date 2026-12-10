@@ -1062,6 +1062,12 @@ async function main() {
       console.log('Windows SFTP multi-file upload and download passed (collision preservation, cancellation, and retry of remaining files).');
       return;
     }
+    if (process.env.STACKPORT_SFTP_DRAG_ONLY === '1') {
+      await verifyFileDrag(page, remote, local, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP drag and drop passed (single and selected files, folder targets, compact panes, and review before transfer).');
+      return;
+    }
     assert.equal(await page.getByRole('button', { name: '폴더 비교', exact: true }).isDisabled(), true);
     const remotePath = remote.getByLabel('원격 파일 경로', { exact: true });
     const remoteBack = remote.getByRole('button', { name: '원격 파일 뒤로', exact: true });
@@ -1232,6 +1238,67 @@ async function main() {
     await browser.close();
     await server.close();
   }
+}
+
+async function verifyFileDrag(page, remote, folder, uploads) {
+  const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+  const queue = action => page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+  const dragged = (pane, name) => pane.locator('.files-entry[draggable="true"]').filter({ hasText: name });
+  const fileItem = (dialog, name) => dialog.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+  const remotePath = remote.getByLabel('원격 파일 경로', { exact: true });
+
+  assert.equal(await dragged(remote, '보고서.html').count(), 0, 'A local destination is needed for a drag.');
+  await local.getByLabel('로컬 파일 경로').fill(folder);
+  await local.getByRole('button', { name: '이동', exact: true }).click();
+  await dragged(local, '로컬 파일.txt').waitFor();
+  assert.equal(await remotePath.evaluate(target => {
+    const foreign = new DataTransfer();
+    foreign.setData('application/x-stackport-sftp-files', 'foreign-marker');
+    return target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: foreign }));
+  }), true);
+  await dragged(local, '로컬 파일.txt').dragTo(local.getByLabel('로컬 파일 경로'));
+  assert.equal(await queue('업로드').count(), 0, 'A drop on the source pane does not open a transfer.');
+
+  const upload = queue('업로드');
+  await dragged(local, '로컬 파일.txt').dragTo(remote.getByRole('button', { name: '문서', exact: true }));
+  await upload.getByText('/home/stackport/문서', { exact: true }).waitFor();
+  await fileItem(upload, '로컬 파일.txt').getByText('대기', { exact: true }).waitFor();
+  assert.equal(uploads.files.has('/home/stackport/문서/로컬 파일.txt'), false);
+  await upload.getByRole('button', { name: '업로드 시작', exact: true }).click();
+  await fileItem(upload, '로컬 파일.txt').getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(uploads.files.get('/home/stackport/문서/로컬 파일.txt')?.data, fs.readFileSync(path.join(folder, '로컬 파일.txt')));
+  await upload.getByRole('button', { name: '닫기', exact: true }).click();
+
+  await local.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+  for (const name of ['로컬 문서.json', 'sort-10.txt']) {
+    await local.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+  }
+  await dragged(local, 'sort-10.txt').dragTo(remotePath);
+  await upload.getByText('/home/stackport', { exact: true }).waitFor();
+  assert.deepEqual(await upload.getByRole('listitem').locator('strong').allTextContents(), ['로컬 문서.json', 'sort-10.txt']);
+  assert.equal(uploads.files.has('/home/stackport/sort-10.txt'), false);
+  await upload.getByRole('button', { name: '업로드 시작', exact: true }).click();
+  await upload.getByText('2개 · 완료 2개', { exact: true }).waitFor();
+  assert.equal(uploads.files.get('/home/stackport/sort-10.txt')?.data.toString(), '1234567890');
+  await upload.getByRole('button', { name: '닫기', exact: true }).click();
+
+  const download = queue('다운로드');
+  await dragged(remote, '보고서.html').dragTo(local.getByRole('button', { name: '하위 폴더', exact: true }));
+  assert.equal(await download.getByLabel('로컬 저장 폴더').inputValue(), path.join(folder, '하위 폴더'));
+  assert.equal(fs.existsSync(path.join(folder, '하위 폴더', '보고서.html')), false);
+  await download.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+  await download.getByText('1개 · 완료 1개', { exact: true }).waitFor();
+  assert.equal(fs.readFileSync(path.join(folder, '하위 폴더', '보고서.html'), 'utf8'), htmlSource);
+  await download.getByRole('button', { name: '닫기', exact: true }).click();
+
+  await page.setViewportSize({ width: 820, height: 760 });
+  const remoteSwitch = page.getByRole('button', { name: '원격 파일 보기', exact: true });
+  await remoteSwitch.waitFor();
+  await dragged(local, 'sort-2.txt').dragTo(remoteSwitch);
+  await upload.getByText('/home/stackport', { exact: true }).waitFor();
+  await fileItem(upload, 'sort-2.txt').getByText('대기', { exact: true }).waitFor();
+  await upload.getByRole('button', { name: '닫기', exact: true }).click();
+  assert.equal(uploads.files.has('/home/stackport/sort-2.txt'), false, 'Dismissing the review never uploads.');
 }
 
 async function verifyTransferQueue(page, remote, folder, uploads) {
