@@ -172,7 +172,7 @@ PARTIAL = {
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 구조 문서 및 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·외래 키·관계 데이터 사전 생성",
-    "SP-MD-017": "모델에서 미리 본 SQLite·PostgreSQL 생성·변경 DDL을 UTF-8 SQL 파일로 저장",
+    "SP-MD-017": "모델·SQLite·PostgreSQL 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF 출력과 생성·변경 DDL의 SQL 파일 저장",
     "SP-MD-018": "작업 공간 포맷 v68의 모델·버전 이력·초안 복구, 프로젝트 복제, 모델 문서 v1·v2 호환과 스키마 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL 외래 키를 따라 탐색하고 관계 없는 테이블 표시, SQLite의 미확인 참조 표시, PostgreSQL의 다른 스키마 직접 참조와 데이터 그리드 이동",
     "SP-MD-020": "SQLite 테이블·뷰 데이터 사전의 Markdown·HTML 저장, 모델 초안·버전 및 선택 엔터티 사전의 PDF·HTML·Markdown·CSV 저장",
@@ -460,6 +460,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/model_ddl.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlImportDialog.tsx; src/SchemaModelImportDialog.tsx; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
+                if requirement_id == "SP-MD-017":
+                    evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
             elif requirement_id in {"SP-MD-009", "SP-MD-010"}:
                 evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":

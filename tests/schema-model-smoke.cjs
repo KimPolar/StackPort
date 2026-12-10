@@ -62,6 +62,17 @@ async function verifySqliteImport(command, projectId, oldId) {
     await page.getByRole('button', { name: 'SQLite 모델 원본 DEV', exact: true }).click();
     await page.getByRole('button', { name: '관계도', exact: true }).click();
     const diagram = page.getByRole('dialog', { name: 'SQLite 관계도', exact: true });
+    await diagram.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+    const liveExport = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+    await liveExport.getByRole('status').getByText(/테이블 2개 · 관계 1개/).waitFor();
+    const livePath = path.join(root, 'live-sqlite.svg');
+    await liveExport.getByLabel('새 파일 경로', { exact: true }).fill(livePath);
+    await liveExport.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await liveExport.getByText('관계도를 저장했습니다.', { exact: true }).waitFor();
+    assert.match(fs.readFileSync(livePath, 'utf8'), /Child → Parent/);
+    await liveExport.getByRole('button', { name: '닫기', exact: true }).click();
+    await liveExport.waitFor({ state: 'hidden' });
+    await diagram.waitFor();
     await diagram.getByLabel('관계도 테이블 검색', { exact: true }).fill('Child');
     await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
     const importDialog = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
@@ -521,7 +532,7 @@ async function verifyModelDictionary(page, entityId) {
     const destination = path.join(root, `model-dictionary.${extension}`);
     await selectPath.fill(destination);
     await save.click();
-    await status.or(dictionary.locator('.model-dictionary-settings').getByRole('alert')).waitFor({ timeout: 70000 });
+    await status.or(dictionary.getByRole('form', { name: '데이터 사전 저장' }).getByRole('alert')).waitFor({ timeout: 70000 });
     assert.equal(await status.isVisible(), true, await dictionary.ariaSnapshot());
     const bytes = fs.readFileSync(destination);
     const text = bytes.toString('utf8');
@@ -543,6 +554,67 @@ async function verifyModelDictionary(page, entityId) {
   await dictionary.getByRole('alert').getByText(/같은 이름의 파일/).waitFor();
   assert.deepEqual(fs.readFileSync(exportPath), contents);
   await dictionary.getByRole('button', { name: '닫기', exact: true }).click();
+}
+
+async function verifyDiagramExport(command, projectId) {
+  const names = ['계정', '주문', '상품', '결제', '주소', '기록'];
+  const entities = names.map(name => ({ id: randomUUID(), name, columns: ['id', 'tenant', 'parent_id', 'name', 'email', 'created_at', 'updated_at']
+    .map((name, index) => ({ id: randomUUID(), name, data_type: index < 3 ? 'BIGINT' : 'VARCHAR(128)',
+      required: index < 2, primary_key: index < 2, ...(index < 2 && { primary_key_position: index + 1 }) })) }));
+  const connect = (source, target, name, cardinality = 'many_to_one') => ({ id: randomUUID(), source: entities[source].id, target: entities[target].id,
+    name, cardinality, identifying: false, optional: false, on_delete: 'CASCADE', fields: [
+      { source: entities[source].columns[2].id, target: entities[target].columns[0].id },
+      { source: entities[source].columns[1].id, target: entities[target].columns[1].id },
+    ] });
+  await command('create_schema_model', { projectId, document: { format: 2, kind: 'logical', name: '거래 & 정산 ERD', entities,
+    relationships: [connect(1, 0, 'fk_account'), connect(1, 1, 'fk_previous_order'), connect(3, 1, 'fk_order')] } });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^거래 & 정산 ERD / }).click();
+    await editor(page).getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+    const format = dialog.getByLabel('파일 형식', { exact: true });
+    const pathField = dialog.getByLabel('새 파일 경로', { exact: true });
+    const preview = dialog.getByRole('img', { name: '거래 & 정산 ERD 관계도', exact: true });
+    const all = dialog.getByRole('status').getByText(/테이블 6개 · 관계 3개/);
+    await all.waitFor();
+    const scope = dialog.getByLabel('관계도 범위', { exact: true });
+    await scope.selectOption('selected');
+    await dialog.getByRole('status').getByText(/테이블 2개 · 관계 1개/).waitFor();
+    await scope.selectOption('all');
+    await all.waitFor();
+    const size = await preview.evaluate(async image => { await image.decode(); return [image.naturalWidth, image.naturalHeight]; });
+    assert.ok(size[0] > 400 && size[1] > 300);
+    await dialog.getByRole('button', { name: '실제 크기', exact: true }).click();
+    await dialog.getByRole('button', { name: '실제 크기', exact: true, pressed: true }).waitFor();
+    await dialog.getByRole('button', { name: '실제 크기', exact: true }).click();
+    if (process.env.STACKPORT_TEST_ERD_DIR) await dialog.screenshot({ path: path.join(process.env.STACKPORT_TEST_ERD_DIR, 'stackport-erd-export.png') });
+
+    const save = async extension => {
+      await format.selectOption(extension);
+      if (extension === 'png') await dialog.getByLabel('PNG 배율', { exact: true }).selectOption('3');
+      const destination = path.join(root, `model-erd.${extension}`);
+      await pathField.fill(destination);
+      await dialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+      const saved = dialog.getByText('관계도를 저장했습니다.', { exact: true });
+      await saved.or(dialog.getByRole('alert')).waitFor({ timeout: 70000 });
+      assert.equal(await saved.isVisible(), true, await dialog.ariaSnapshot());
+      if (process.env.STACKPORT_TEST_ERD_DIR) fs.copyFileSync(destination, path.join(process.env.STACKPORT_TEST_ERD_DIR, `stackport-model-erd.${extension}`));
+      return fs.readFileSync(destination);
+    };
+    const svg = (await save('svg')).toString('utf8');
+    assert.match(svg, /거래 &amp; 정산 ERD/);
+    assert.match(svg, /fk_previous_order/);
+    assert.match(svg, /parent_id → id, tenant → tenant/);
+    assert.match(svg, /기록/);
+    assert.equal(await page.evaluate(svg => new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('parsererror') === null, svg), true);
+    const png = await save('png');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], size.map(dimension => dimension * 3));
+    const pdf = await save('pdf');
+    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+    assert.ok(pdf.length > 3000);
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  });
 }
 
 async function verifyModelGlossary(command, projectId) {
@@ -686,9 +758,10 @@ async function main() {
     await verifyModelConversion(command, projectId);
     await verifyModelNaming(command, projectId);
     await verifyModelBulkEdit(command, projectId);
+    await verifyDiagramExport(command, projectId);
     await verifyModelGlossary(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (data dictionaries, bulk edits, glossary overrides, naming rules, conversion, reviewed merge, DDL and SQLite application).');
+    console.log('Windows schema models passed (ERD export, data dictionaries, bulk edits, glossary, naming, conversion, merge and SQLite application).');
   } finally {
     await browser.close();
   }

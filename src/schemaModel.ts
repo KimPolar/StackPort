@@ -49,7 +49,7 @@ export function modelEntityLabel(entity: ModelEntity | undefined) {
 
 export function modelDiagram(document: ModelDocument) {
   const tables = new Map<string, DiagramTable>();
-  const fields = new Map<string, ModelColumn>();
+  const fields = new Map<string, Map<string, ModelColumn>>();
   for (const entity of document.entities) {
     let primaryKeyPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
     tables.set(entity.id, {
@@ -61,23 +61,24 @@ export function modelDiagram(document: ModelDocument) {
       })),
       foreign_keys: [],
     });
-    for (const column of entity.columns) fields.set(column.id, column);
+    fields.set(entity.id, new Map(entity.columns.map(column => [column.id, column])));
   }
   const relationships: DiagramRelationship[] = [];
   for (const [id, relation] of document.relationships.entries()) {
     const table = tables.get(relation.source);
     if (!table || !tables.has(relation.target)) continue;
     const pairs = relation.fields.flatMap(pair => {
-      const source = fields.get(pair.source);
-      const target = fields.get(pair.target);
+      const source = fields.get(relation.source)?.get(pair.source);
+      const target = fields.get(relation.target)?.get(pair.target);
       return source && target ? [{ source: source.name, target: target.name }] : [];
     });
     table.foreign_keys.push(...pairs.map((pair, sequence) => ({
       id, sequence, target_table: relation.target, from_column: pair.source, to_column: pair.target,
       on_delete: relation.on_delete ?? "", on_update: relation.on_update ?? "",
     })));
-    relationships.push({ id, source: relation.source, target: relation.target, issue: null, fields: pairs,
-      onDelete: relation.on_delete ?? "", onUpdate: relation.on_update ?? "" });
+    relationships.push({ id, source: relation.source, target: relation.target,
+      issue: pairs.length !== relation.fields.length ? "missing_columns" : null, fields: pairs,
+      onDelete: relation.on_delete ?? "", onUpdate: relation.on_update ?? "", name: relation.name });
   }
   return { tables, relationships };
 }

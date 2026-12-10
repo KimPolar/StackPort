@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { DiagramExportDialog } from "./DiagramExportDialog";
+import { modelDiagramExport } from "./diagramExport";
 import { ModelBulkEditDialog } from "./ModelBulkEditDialog";
 import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
@@ -45,6 +47,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showNameCheck, setShowNameCheck] = useState(false);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [showDictionary, setShowDictionary] = useState(false);
+  const [showDiagramExport, setShowDiagramExport] = useState(false);
+  const exportData = useMemo(() => showDiagramExport ? modelDiagramExport(document) : null, [showDiagramExport, document]);
   const [selection, setSelection] = useState("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const running = useRef(false);
@@ -210,6 +214,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
           onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDictionary(true)}>데이터 사전</button>
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          aria-haspopup="dialog" onClick={() => setShowDiagramExport(true)}>관계도 내보내기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>
       </div>
@@ -243,6 +249,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {showDictionary && <ModelDictionaryDialog document={document} revision={base.revision} dirty={dirty} versions={versions}
       projectId={projectId} modelId={id} onClose={() => setShowDictionary(false)} />}
+    {exportData && <DiagramExportDialog data={exportData} current={document.entities.find(entity => entity.id === selection)?.id ?? document.entities[0]?.id}
+      onClose={() => setShowDiagramExport(false)} />}
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}
     {showNameCheck && <ModelNameCheckDialog document={document} projectId={projectId} onClose={() => setShowNameCheck(false)}
       onInspect={entity => { setSelection(entity); setShowNameCheck(false); }} />}

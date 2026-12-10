@@ -1,7 +1,13 @@
 use tauri::AppHandle;
 
+#[derive(Clone, Copy)]
+pub enum PdfPaper {
+    Default,
+    LandscapeA4,
+}
+
 #[cfg(windows)]
-pub async fn render_pdf(app: AppHandle, html: String) -> Result<Vec<u8>, String> {
+pub async fn render_pdf(app: AppHandle, html: String, paper: PdfPaper) -> Result<Vec<u8>, String> {
     use std::{
         os::windows::ffi::OsStrExt,
         sync::{Arc, Mutex},
@@ -9,7 +15,9 @@ pub async fn render_pdf(app: AppHandle, html: String) -> Result<Vec<u8>, String>
     };
     use tauri::{webview::PageLoadEvent, WebviewUrl, WebviewWindowBuilder};
     use webview2_com::{
-        Microsoft::Web::WebView2::Win32::{ICoreWebView2PrintSettings, ICoreWebView2_7},
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Environment6, ICoreWebView2_7, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE,
+        },
         PrintToPdfCompletedHandler,
     };
     use windows_core::{Interface, PCWSTR};
@@ -63,19 +71,26 @@ pub async fn render_pdf(app: AppHandle, html: String) -> Result<Vec<u8>, String>
                 Ok(())
             }));
             // Both the controller and WebView2 are accessed on their owning UI thread.
-            let started = unsafe {
-                platform
+            let started = (|| unsafe {
+                let printer = platform
                     .controller()
-                    .CoreWebView2()
-                    .and_then(|webview| webview.cast::<ICoreWebView2_7>())
-                    .and_then(|printer| {
-                        printer.PrintToPdf(
-                            PCWSTR(path.as_ptr()),
-                            None::<&ICoreWebView2PrintSettings>,
-                            &callback,
-                        )
-                    })
-            };
+                    .CoreWebView2()?
+                    .cast::<ICoreWebView2_7>()?;
+                let settings = match paper {
+                    PdfPaper::Default => None,
+                    PdfPaper::LandscapeA4 => {
+                        let settings = platform
+                            .environment()
+                            .cast::<ICoreWebView2Environment6>()?
+                            .CreatePrintSettings()?;
+                        settings.SetOrientation(COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE)?;
+                        settings.SetPageWidth(210.0 / 25.4)?;
+                        settings.SetPageHeight(297.0 / 25.4)?;
+                        Some(settings)
+                    }
+                };
+                printer.PrintToPdf(PCWSTR(path.as_ptr()), settings.as_ref(), &callback)
+            })();
             if let Err(error) = started {
                 if let Some(sender) = for_webview.lock().ok().and_then(|mut slot| slot.take()) {
                     let _ = sender.send(Err(error.to_string()));
@@ -103,6 +118,6 @@ pub async fn render_pdf(app: AppHandle, html: String) -> Result<Vec<u8>, String>
 }
 
 #[cfg(not(windows))]
-pub async fn render_pdf(_: AppHandle, _: String) -> Result<Vec<u8>, String> {
+pub async fn render_pdf(_: AppHandle, _: String, _: PdfPaper) -> Result<Vec<u8>, String> {
     Err("PDF 저장은 Windows에서 사용할 수 있습니다.".into())
 }

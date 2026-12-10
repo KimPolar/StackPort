@@ -10,6 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
+use stackport_core::{render_diagram, save_diagram, save_diagram_png, DiagramArtwork, DiagramExportData, DiagramExportFormat};
 use stackport_core::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
 use stackport_core::{
     SqliteDataComparison, SqliteDataComparisonInput, SqliteDataDifferencePage, SqliteDataDifferencePageInput,
@@ -539,11 +540,47 @@ async fn export_model_dictionary(app: tauri::AppHandle, document: ModelDefinitio
     format: ModelDictionaryFormat, destination: String) -> Result<usize, String> {
     let report = worker(move || render_model_dictionary(&document, revision, scope, format)).await?;
     let bytes = if matches!(format, ModelDictionaryFormat::Pdf) {
-        pdf_export::render_pdf(app, report.text).await?
+        pdf_export::render_pdf(app, report.text, pdf_export::PdfPaper::Default).await?
     } else {
         report.text.into_bytes()
     };
     worker(move || save_model_dictionary(&destination, format, &bytes)).await
+}
+
+#[tauri::command]
+async fn preview_diagram_export(data: DiagramExportData, scope: Option<String>) -> Result<DiagramArtwork, String> {
+    worker(move || render_diagram(data, scope.as_deref())).await
+}
+
+#[tauri::command]
+async fn choose_diagram_export_path(format: DiagramExportFormat) -> Result<Option<String>, String> {
+    worker(move || {
+        let extension = format.extension();
+        Ok(rfd::FileDialog::new().set_title("관계도를 새 파일로 저장")
+            .set_file_name(format!("StackPort-ERD.{extension}"))
+            .add_filter(extension.to_ascii_uppercase(), &[extension])
+            .save_file().map(|path| path.to_string_lossy().into_owned()))
+    }).await
+}
+
+#[tauri::command]
+async fn export_diagram(app: tauri::AppHandle, data: DiagramExportData, scope: Option<String>, format: DiagramExportFormat,
+    destination: String) -> Result<usize, String> {
+    if matches!(format, DiagramExportFormat::Png) {
+        return Err("PNG는 관계도 미리보기에서 이미지로 저장하세요.".into());
+    }
+    let artwork = worker(move || render_diagram(data, scope.as_deref())).await?;
+    let bytes = if matches!(format, DiagramExportFormat::Pdf) {
+        pdf_export::render_pdf(app, artwork.print_html, pdf_export::PdfPaper::LandscapeA4).await?
+    } else {
+        artwork.svg.into_bytes()
+    };
+    worker(move || save_diagram(&destination, format, &bytes)).await
+}
+
+#[tauri::command]
+async fn export_diagram_png(destination: String, png: String) -> Result<usize, String> {
+    worker(move || save_diagram_png(&destination, &png)).await
 }
 
 #[tauri::command]
@@ -3987,6 +4024,10 @@ fn main() {
             model_dictionary_preview,
             choose_model_dictionary_path,
             export_model_dictionary,
+            preview_diagram_export,
+            choose_diagram_export_path,
+            export_diagram,
+            export_diagram_png,
             list_model_glossary,
             save_model_glossary_term,
             delete_model_glossary_term,

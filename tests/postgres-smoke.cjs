@@ -2877,6 +2877,18 @@ async function verifyPostgresModelImport(browser, fixture) {
   await page.getByRole('button', { name: 'report', exact: true }).click();
   await page.getByRole('button', { name: '관계도', exact: true }).click();
   const diagram = page.getByRole('dialog', { name: 'PostgreSQL 관계도', exact: true });
+  await diagram.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+  const diagramExport = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+  await diagramExport.getByRole('status').getByText(/테이블 \d+개 · 관계 \d+개/).waitFor();
+  const diagramFile = path.join(root, 'postgres-live.svg');
+  await diagramExport.getByLabel('새 파일 경로', { exact: true }).fill(diagramFile);
+  await diagramExport.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await diagramExport.getByText('관계도를 저장했습니다.', { exact: true }).waitFor();
+  const liveSvg = fs.readFileSync(diagramFile, 'utf8');
+  assert.match(liveSvg, /report\.meta_child/);
+  assert.match(liveSvg, /archive\.meta_child/);
+  await diagramExport.getByRole('button', { name: '닫기', exact: true }).click();
+  await diagram.waitFor();
   await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
   const importer = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
   await importer.getByRole('button', { name: '전체 선택 해제', exact: true }).click();

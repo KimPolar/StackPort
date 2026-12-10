@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
 import { diagramCard, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
+import { DiagramExportDialog } from "./DiagramExportDialog";
+import { diagramExportData } from "./diagramExport";
 import { SchemaModelImportDialog } from "./SchemaModelImportDialog";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
 import type { ModelEngine } from "./schemaModel";
@@ -132,8 +134,13 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   const [zoom, setZoom] = useState(1);
   const [relationshipPage, setRelationshipPage] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const modelImport = useContext(SchemaModelImportContext);
   const index = useMemo(() => state.status === "ready" ? indexSchemaDiagram(state.tables, identifierKey) : null, [state, identifierKey]);
+  const exportData = useMemo(() => exportOpen && state.status === "ready" && index ? diagramExportData(
+    `${connection} · ${title}`, state.tables,
+    state.tables.flatMap(table => index.relationships.get(table.name)?.filter(link => link.source === table.name) ?? []),
+  ) : null, [exportOpen, state, index, connection, title]);
   const labelFor = useCallback((name: string) => displayName(index?.byName.get(identifierKey(name))?.label ?? name), [index, identifierKey]);
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -171,7 +178,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
     setRelationshipPage(0);
   }
 
-  return <dialog ref={dialog} className="dialog erd-dialog" aria-labelledby={titleId} onClose={onClose}>
+  return <dialog ref={dialog} className="dialog erd-dialog" aria-labelledby={titleId}
+    onClose={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="dialog-heading"><h2 id={titleId}>{title}</h2>
       <button type="button" className="icon-button" aria-label="관계도 닫기" onClick={() => dialog.current?.close()}><X size={17} aria-hidden /></button>
     </div>
@@ -184,6 +192,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
         }}><RefreshCw size={14} aria-hidden /> 스키마 새로고침</button>
         {modelImport && modelEngine && <button type="button" className="secondary small" aria-haspopup="dialog"
           disabled={!shown.length} onClick={() => setImportOpen(true)}>모델로 가져오기</button>}
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={!current}
+          onClick={() => setExportOpen(true)}>관계도 내보내기</button>
       </div>
     </div>
     {state.status === "loading" && <p className="erd-message" role="status">테이블 관계를 불러오는 중…</p>}
@@ -243,6 +253,7 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
         </section>
       </div>}
     </div>
+    {exportData && <DiagramExportDialog data={exportData} current={current?.name} onClose={() => setExportOpen(false)} />}
     {importOpen && modelImport && modelEngine && state.status === "ready" && index &&
       <SchemaModelImportDialog project={modelImport.project} engine={modelEngine} connection={connection}
         tables={state.tables} relations={index.relationships} initialSelection={shown.map(table => table.name)}

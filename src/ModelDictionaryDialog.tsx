@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { modelEntityLabel, type ModelDocument, type ModelVersion } from "./schemaModel";
+import "./documentExport.css";
 
 const formats = { pdf: "PDF", html: "HTML", markdown: "Markdown", csv: "CSV" } as const;
 type Format = keyof typeof formats;
@@ -70,9 +71,9 @@ export function ModelDictionaryDialog({ document, revision, versions, dirty, pro
   }
 
   const loading = !preview && !previewError;
-  return <Dialog title="모델 데이터 사전" className="model-dictionary-dialog" onClose={onClose} busy={busy}>
-    <div className="model-dictionary-browser">
-      <form className="model-dictionary-settings" aria-label="데이터 사전 저장" onSubmit={event => {
+  return <Dialog title="모델 데이터 사전" className="document-export-dialog" onClose={onClose} busy={busy}>
+    <div className="document-export-browser">
+      <form className="document-export-settings" aria-label="데이터 사전 저장" onSubmit={event => {
         event.preventDefault();
         if (selected && preview && destination.trim()) void run(async () => {
           setSaved(await invoke<number>("export_model_dictionary", {
@@ -134,7 +135,7 @@ export function ModelDictionaryDialog({ document, revision, versions, dirty, pro
           {busy ? "처리 중…" : "새 파일에 저장"}
         </button>
       </form>
-      <section className="model-dictionary-preview" aria-label="데이터 사전 미리보기" aria-busy={loading}>
+      <section className="document-export-preview" aria-label="데이터 사전 미리보기" aria-busy={loading}>
         {loading && <p className="form-note" role="status">데이터 사전을 준비하는 중…</p>}
         {previewError && <p className="form-error" role="alert">{previewError}</p>}
         {preview && <>
