@@ -1056,6 +1056,12 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_QUEUE_ONLY === '1') {
+      await verifyTransferQueue(page, remote, local, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP multi-file upload and download passed (collision preservation, cancellation, and retry of remaining files).');
+      return;
+    }
     assert.equal(await page.getByRole('button', { name: '폴더 비교', exact: true }).isDisabled(), true);
     const remotePath = remote.getByLabel('원격 파일 경로', { exact: true });
     const remoteBack = remote.getByRole('button', { name: '원격 파일 뒤로', exact: true });
@@ -1226,6 +1232,61 @@ async function main() {
     await browser.close();
     await server.close();
   }
+}
+
+async function verifyTransferQueue(page, remote, folder, uploads) {
+  const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+  const localConflict = path.join(folder, '대시보드.txt');
+  fs.writeFileSync(localConflict, 'keep existing local file');
+  await local.getByLabel('로컬 파일 경로').fill(folder);
+  await local.getByRole('button', { name: '이동', exact: true }).click();
+
+  async function openQueue(pane, action, files) {
+    await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+    for (const name of files) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+    await pane.getByRole('button', { name: `선택 ${files.length}개 ${action}`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    await dialog.getByRole('button', { name: `${action} 시작`, exact: true }).click();
+    return dialog;
+  }
+
+  const row = (dialog, name) => dialog.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+  const close = dialog => dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  const upload = await openQueue(local, '업로드', ['로컬 파일.txt', '대시보드.txt', '로컬 문서.json']);
+  await row(upload, '로컬 문서.json').getByText('완료', { exact: true }).waitFor();
+  await row(upload, '대시보드.txt').getByText('실패', { exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await upload.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  }
+  for (const name of ['로컬 파일.txt', '로컬 문서.json']) {
+    assert.deepEqual(uploads.files.get('/home/stackport/' + name)?.data, fs.readFileSync(path.join(folder, name)));
+  }
+  assert.equal(uploads.files.has('/home/stackport/대시보드.txt'), false);
+  await close(upload);
+  await remote.getByText('로컬 문서.json', { exact: true }).waitFor();
+
+  const download = await openQueue(remote, '다운로드', ['보고서.html', '대시보드.txt', '빈 파일.txt']);
+  await row(download, '빈 파일.txt').getByText('완료', { exact: true }).waitFor();
+  await row(download, '대시보드.txt').getByText('실패', { exact: true }).waitFor();
+  assert.equal(fs.readFileSync(path.join(folder, '보고서.html'), 'utf8'), htmlSource);
+  assert.equal(fs.statSync(path.join(folder, '빈 파일.txt')).size, 0);
+  assert.equal(fs.readFileSync(localConflict, 'utf8'), 'keep existing local file');
+  fs.renameSync(localConflict, path.join(folder, '보존된 로컬 파일.txt'));
+  await download.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+  await download.getByText('3개 · 완료 3개', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(localConflict), downloadFixtures.get('대시보드.txt').data);
+  await close(download);
+
+  const stopped = await openQueue(remote, '다운로드', ['느린 파일.bin', '전송.bin']);
+  await stopped.locator('progress[value]').waitFor();
+  await stopped.getByRole('button', { name: '전송 중지', exact: true }).click();
+  await stopped.getByRole('button', { name: '남은 파일 전송', exact: true }).waitFor();
+  await row(stopped, '느린 파일.bin').getByText('중단', { exact: true }).waitFor();
+  await row(stopped, '전송.bin').getByText('대기', { exact: true }).waitFor();
+  assert.equal(fs.existsSync(path.join(folder, '느린 파일.bin')), false);
+  assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
+  assert.equal(fs.readdirSync(folder).some(name => name.startsWith('.stackport-download-')), false);
+  await close(stopped);
 }
 
 async function verifySftpDraftRecovery(command, server, profile) {

@@ -5,16 +5,23 @@ import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 
 export type TransferResult = { kind: TransferSelection["kind"] | "copy" | "edit"; path: string; bytes: string; sha256: string; auditWarning: string | null };
 export type FileSelection = { name: string; location: string };
-export type TransferSelection = FileSelection & (
+export type TransferDestination =
   | { kind: "download"; folder: string }
-  | { kind: "upload"; remotePath: string; remoteDirectory: string }
-);
+  | { kind: "upload"; remotePath: string; remoteDirectory: string };
+export type TransferSelection = FileSelection & TransferDestination;
+
+export function isLocalFilename(name: string) {
+  return Boolean(name) && !/[<>:"/\\|?*\p{Cc}]/u.test(name) && !/[ .]$/.test(name);
+}
+
+export function localFilePath(folder: string, name: string) {
+  if (!folder) return "";
+  const separator = /[/\\]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
+  return folder + separator + name;
+}
 
 function suggestedPath(folder: string, name: string) {
-  if (!folder) return "";
-  const safeName = !name || /[<>:"/\\|?*\u0000-\u001f]/.test(name) || /[ .]$/.test(name) ? "다운로드" : name;
-  const separator = /[/\\]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
-  return folder + separator + safeName;
+  return localFilePath(folder, isLocalFilename(name) ? name : "다운로드");
 }
 
 export function SftpTransferDialog({ id, target, file, onClose, onSaved }: {

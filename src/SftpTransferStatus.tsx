@@ -4,10 +4,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null };
 type Outcome = Saved | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
 type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean };
+type ActiveTransfer = { progress: Progress | null; stopping: boolean };
 const integer = new Intl.NumberFormat("ko-KR");
 
 export function useSftpTransfer(id: string, action: string) {
-  const submitting = useRef(false);
+  const active = useRef<ActiveTransfer | null>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -19,40 +20,61 @@ export function useSftpTransfer(id: string, action: string) {
     setError("");
   }
 
-  async function run(command: string, args: Record<string, unknown>) {
-    if (submitting.current) return;
-    submitting.current = true;
+  async function runOutcome(command: string, args: Record<string, unknown>): Promise<Outcome | { status: "failed"; error: string }> {
+    if (active.current) return { status: "failed", error: "진행 중인 파일 전송이 있습니다." };
+    const request: ActiveTransfer = { progress: null, stopping: false };
+    active.current = request;
     setRunning(true);
     setProgress(null);
     clearFeedback();
-    const channel = new Channel<Progress>(setProgress);
+    const channel = new Channel<Progress>(update => {
+      request.progress = update;
+      setProgress(update);
+    });
     try {
       const outcome = await invoke<Outcome>(command, { ...args, id, progress: channel });
-      if (outcome.status === "saved") return outcome;
-      setNotice(`${action}가 중단되었습니다.`);
-      setError([outcome.cleanup_warning, outcome.audit_warning].filter(Boolean).join(" "));
-    } catch (error) { setError(String(error)); }
+      if (outcome.status === "cancelled") {
+        setNotice(`${action}가 중단되었습니다.`);
+        setError([outcome.cleanup_warning, outcome.audit_warning].filter(Boolean).join(" "));
+      }
+      return outcome;
+    } catch (cause) {
+      const error = String(cause);
+      setError(error);
+      return { status: "failed", error };
+    }
     finally {
       channel.onmessage = () => {};
-      submitting.current = false;
+      active.current = null;
       setRunning(false);
       setStopping(false);
     }
   }
 
+  async function run(command: string, args: Record<string, unknown>) {
+    const outcome = await runOutcome(command, args);
+    if (outcome.status === "saved") return outcome;
+  }
+
   async function cancel() {
-    if (!progress || stopping) return;
+    const request = active.current;
+    if (!request?.progress || request.stopping) return;
+    request.stopping = true;
     setStopping(true);
     setError("");
     try {
-      const accepted = await invoke<boolean>("cancel_sftp_transfer", { id, transferId: progress.transfer_id });
-      if (submitting.current) setNotice(accepted ? `${action} 중단을 요청했습니다.` : "파일 저장을 마무리하고 있습니다.");
+      const accepted = await invoke<boolean>("cancel_sftp_transfer", { id, transferId: request.progress.transfer_id });
+      if (active.current === request) setNotice(accepted ? `${action} 중단을 요청했습니다.` : "파일 저장을 마무리하고 있습니다.");
     } catch (error) {
-      if (submitting.current) { setError(String(error)); setStopping(false); }
+      if (active.current === request) {
+        request.stopping = false;
+        setError(String(error));
+        setStopping(false);
+      }
     }
   }
 
-  return { action, running, progress, notice, error, canCancel: !!progress && !stopping, run, cancel, clearFeedback };
+  return { action, running, progress, notice, error, canCancel: running && !!progress && !stopping, run, runOutcome, cancel, clearFeedback };
 }
 
 export function SftpTransferStatus({ transfer }: { transfer: ReturnType<typeof useSftpTransfer> }) {

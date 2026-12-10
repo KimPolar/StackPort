@@ -17,7 +17,8 @@ import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } fro
 import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameAction } from "./SftpNameDialog";
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
 import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
-import { SftpTransferDialog, type FileSelection, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
+import { SftpTransferDialog, type FileSelection, type TransferDestination, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
+import { SftpTransferQueueDialog, type TransferQueueSelection } from "./SftpTransferQueueDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -77,6 +78,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
   const [showSyncProfiles, setShowSyncProfiles] = useState(false);
   const [transfer, setTransfer] = useState<TransferSelection | null>(null);
+  const [queue, setQueue] = useState<TransferQueueSelection | null>(null);
   const [finished, setFinished] = useState<TransferResult | null>(null);
   const [nameAction, setNameAction] = useState<SftpNameAction | null>(null);
   const [destinationSelection, setDestinationSelection] = useState<SftpDestinationSelection | null>(null);
@@ -94,7 +96,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const ownedSessions = useRef(new Set<string>());
   const pendingAttachments = useRef(new Set<string>());
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -338,6 +340,13 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     else refreshRemote();
   }
 
+  function chooseQueue(files: FileSelection[], destination: TransferDestination) {
+    if (!remote) return;
+    setFinished(null);
+    setNameResult(null);
+    setQueue({ ...destination, files, id: remote.id, target: remoteDetails });
+  }
+
   function choosePreview(name: string, source: string, result: Promise<FilePreview>) {
     setPreview({
       name,
@@ -532,7 +541,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         terminalPath={terminalDirectory?.kind === "local" ? terminalDirectory.path : null} followPaused={followPaused}
         onFolder={directory => setLocalFolder(directoryLocation(directory))} refresh={localRefresh}
         onPreview={file => choosePreview(file.name, "로컬 파일", invoke("preview_local_browse_file", { path: file.location }))}
-        action={remoteDirectory ? { kind: "upload", run: file => chooseTransfer({ ...file, kind: "upload", remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location }) } : undefined} />
+        action={remote && remoteDirectory ? {
+          kind: "upload",
+          selectionKey: JSON.stringify([remote.id, remoteDirectory.location]),
+          run: file => chooseTransfer({ ...file, kind: "upload", remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location }),
+          queue: files => chooseQueue(files, { kind: "upload", remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location }),
+        } : undefined} />
       {[...(standalone ? [standalone] : []), ...linkedConnections.values()].map(connection => {
         const visible = connection.id === remoteId;
         return <DirectoryPane key={connection.id} id={visible ? "remote-files" : undefined} visible={visible} active={activePane === "remote"}
@@ -548,7 +562,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
           onPreview={file => choosePreview(file.name, remoteTarget,
             invoke("preview_sftp_file", { id: connection.id, location: file.location }))}
-          action={{ kind: "download", run: file => chooseTransfer({ ...file, kind: "download", folder: localFolder ? displayFilePath(localFolder.path) : "" }) }} />;
+          action={{
+            kind: "download",
+            selectionKey: localFolder?.location ?? "",
+            run: file => chooseTransfer({ ...file, kind: "download", folder: localFolder ? displayFilePath(localFolder.path) : "" }),
+            queue: files => chooseQueue(files, { kind: "download", folder: localFolder ? displayFilePath(localFolder.path) : "" }),
+          }} />;
       })}
       {!remote && <section className="results-card files-pane" id="remote-files" data-active={activePane === "remote"} aria-label="원격 파일">
           <div className="panel-heading"><div><Server size={15} aria-hidden /><strong>원격 파일</strong></div></div>
@@ -581,6 +600,11 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </Dialog>}
     {remote && transfer && <SftpTransferDialog id={remote.id} target={remoteDetails}
       file={transfer} onClose={() => setTransfer(null)} onSaved={transferSaved} />}
+    {queue && <SftpTransferQueueDialog queue={queue} onClose={() => setQueue(null)} onExitGuard={onExitGuard}
+      onFilesSaved={() => {
+        if (queue.kind === "download") setLocalRefresh(value => value + 1);
+        else if (remote?.id === queue.id) refreshRemote();
+      }} />}
     {remote && nameAction && <SftpNameDialog id={remote.id} target={remoteDetails}
       action={nameAction} onClose={() => setNameAction(null)} onSaved={(name, warning) => mutationSaved(nameAction.kind, name, warning)} />}
     {remote && destinationSelection && <SftpDestinationDialog id={remote.id} target={remoteDetails}
@@ -764,7 +788,9 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   onDelete?: (directory: Directory, item: SftpListedItem) => void;
   onEdit?: (directory: Directory, item: SftpListedItem) => void;
   onPermissions?: (selection: PermissionSelection) => void;
-  onFolder?: (directory: Directory) => void; action?: { kind: "download" | "upload"; run: (file: FileSelection) => void }; refresh: number;
+  onFolder?: (directory: Directory) => void;
+  action?: { kind: "download" | "upload"; selectionKey: string; run: (file: FileSelection) => void; queue: (files: FileSelection[]) => void };
+  refresh: number;
   terminalPath: string | null; followPaused: boolean;
 }) {
   const [directory, setDirectory] = useState<Directory | null>(initial ?? null);
@@ -778,6 +804,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? "");
   const [following, setFollowing] = useState(false);
+  const [selection, setSelection] = useState<{ key: string; files: Map<string, FileSelection> } | null>(null);
   const lastTerminalPath = useRef<string | null>(null);
   const pending = useRef(false);
   const filterInput = useRef<HTMLInputElement>(null);
@@ -789,6 +816,16 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
     return { available: entries.length, shown: shown.sort((left, right) => compareEntries(left, right, sort)) };
   }, [directory, filter, hidden, sort]);
   const actionLabel = action?.kind === "upload" ? "업로드" : "다운로드";
+  const batch = selection?.key === action?.selectionKey ? selection : null;
+
+  function toggleSelected(file: FileSelection) {
+    setSelection(current => {
+      if (!current) return null;
+      const files = new Map(current.files);
+      if (!files.delete(file.location)) files.set(file.location, file);
+      return { key: current.key, files };
+    });
+  }
 
   async function navigate(path: BrowsePath | null, historyIndex?: number, fromTerminal = false) {
     if (pending.current) return;
@@ -803,6 +840,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
       }
       const next = await load(path);
       if (next.location !== directory?.location) setFilter("");
+      setSelection(null);
       setHistory(current => {
         if (historyIndex !== undefined) {
           const visits = current.visits.slice();
@@ -914,12 +952,20 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
           onClick={() => { setFilter(""); filterInput.current?.focus(); }}><X size={14} aria-hidden /></button>}
       </div>
       <label className="files-check"><input type="checkbox" checked={hidden} onChange={event => setHidden(event.target.checked)} /> 숨김 파일 표시</label>
+      {action && <button type="button" className="secondary small" aria-pressed={Boolean(batch)} disabled={busy}
+        onClick={() => setSelection(batch ? null : { key: action.selectionKey, files: new Map() })}>여러 파일 선택</button>}
+      {action && batch && <button type="button" className="primary small"
+        disabled={busy || !batch.files.size} onClick={() => {
+          action.queue(Array.from(batch.files.values()));
+          setSelection(null);
+        }}>선택 {batch.files.size}개 {actionLabel}</button>}
     </div>}
     {busy && <p className="form-note files-note" role="status">폴더를 읽는 중…</p>}
     {error && <p className="form-error files-note" role="alert">{error}</p>}
     {directory?.truncated && <p className="form-note files-note">처음 2,000개 항목을 표시합니다. 하위 폴더는 경로를 입력해 열 수 있습니다.</p>}
     {directory && <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
-      <thead><tr>{fileColumns.map(([key, label]) => {
+      <thead><tr>{batch && <th scope="col" className="files-selection-cell"><span className="sr-only">전송 선택</span></th>}
+        {fileColumns.map(([key, label]) => {
         const active = sort.key === key;
         const SortIcon = active ? sort.direction === "ascending" ? ArrowUp : ArrowDown : ArrowUpDown;
         return <th scope="col" key={key} aria-sort={active ? sort.direction : undefined}>
@@ -933,7 +979,11 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
         const kind = entry.kind;
         const rights = `${entry.mode === null ? "—" : entry.mode.toString(8).padStart(4, "0")} · ${entry.uid ?? "—"}/${entry.gid ?? "—"}`;
         const icon = entry.kind === "directory" ? <FolderOpen size={14} /> : entry.kind === "symlink" ? <Link size={14} /> : <File size={14} />;
-        return <tr key={entry.location ?? index}>
+        const checked = Boolean(location && batch?.files.has(location));
+        return <tr key={entry.location ?? index} data-transfer-selected={checked ? "true" : undefined}>
+          {batch && <td className="files-selection-cell">{kind === "file" && location && !entry.name_is_lossy &&
+            <input type="checkbox" aria-label={`${entry.name} 선택`} checked={checked} disabled={busy}
+              onChange={() => toggleSelected({ name: entry.name, location })} />}</td>}
           <td>{entry.kind === "directory" && location ? <button type="button" className="files-entry" disabled={busy}
             onClick={() => void navigate({ kind: "token", value: location })}>{icon}{entry.name}</button>
             : <span className="files-entry">{icon}{entry.name}</span>}</td>

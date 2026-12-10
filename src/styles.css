@@ -471,6 +471,9 @@ textarea:focus { outline-offset: -2px; }
 .files-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .files-table th, .files-table td { text-align: start; padding: 7px 8px; white-space: nowrap; border-top: 1px solid var(--divider); }
 .files-table th { position: sticky; top: 0; background: var(--surface-inset); }
+.files-table .files-selection-cell { width: 28px; padding-inline: 8px 2px; }
+.files-table .files-selection-cell input { margin: 0; vertical-align: middle; }
+.files-table tr[data-transfer-selected="true"] { background: var(--surface-selected); }
 .files-sort { display: inline-flex; align-items: center; gap: 5px; padding: 2px 3px; margin: -2px -3px; border: 0; border-radius: 4px; color: inherit; background: transparent; font-size: inherit; font-weight: inherit; }
 .files-sort:hover { background: var(--surface-selected); }
 .files-sort svg { color: var(--text-muted); }
@@ -591,6 +594,24 @@ textarea:focus { outline-offset: -2px; }
 .files-download-result summary { cursor: pointer; }
 .files-transfer { display: grid; gap: 6px; margin: 12px 0; color: var(--text-muted); font-size: 12px; }
 .files-transfer progress { width: 100%; accent-color: var(--focus); }
+.dialog.sftp-queue-dialog { width: min(580px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: hidden; }
+.sftp-queue-dialog[open], .sftp-queue-dialog form { display: flex; flex-direction: column; }
+.sftp-queue-dialog .dialog-heading { flex: none; padding: 8px 18px; border-bottom: 1px solid var(--divider); }
+.sftp-queue-dialog form { min-height: 0; padding: 0; }
+.sftp-queue-location { padding: 10px 18px; overflow-wrap: anywhere; }
+.sftp-queue-location .field, .sftp-queue-location p { margin: 0; }
+.sftp-queue-location p + :is(.field, p) { margin-top: 7px; }
+.sftp-queue-list { min-height: 0; min-block-size: 40px; max-height: 50dvh; overflow: auto; margin: 0; padding: 0 18px; list-style: none; border-block: 1px solid var(--divider); font-size: 12px; }
+.sftp-queue-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 8px 0; overflow-wrap: anywhere; }
+.sftp-queue-list li + li { border-top: 1px solid var(--divider); }
+.sftp-queue-list li > span, .sftp-queue-list li > p { color: var(--text-muted); }
+.sftp-queue-list li > p { grid-column: 1 / -1; margin: 0; text-wrap: pretty; }
+.sftp-queue-list li[data-status="failed"] > :is(span, p) { color: var(--danger-text); }
+.sftp-queue-footer { padding: 8px 18px; }
+.sftp-queue-footer .form-note { margin: 0; }
+.sftp-queue-footer .files-transfer { margin: 4px 0; }
+.sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.sftp-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
 .files-entry { display: flex; align-items: center; gap: 6px; text-align: start; color: var(--text); font-size: inherit; }
 button.files-entry { background: transparent; padding: 0; border: 0; text-decoration: underline; }
 @container (max-width: 920px) {
