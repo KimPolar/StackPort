@@ -7,6 +7,7 @@ type SavedTarget = { id: string; name: string; environment: string; open: () => 
 const tools = {
   ssh: { label: "SSH", Icon: TerminalSquare, action: "SSH 연결 준비" },
   sftp: { label: "SFTP", Icon: FolderOpen, action: "SFTP 연결 준비" },
+  ftp: { label: "FTP / FTPS", Icon: FolderOpen, action: "FTP / FTPS 연결 준비" },
   rdp: { label: "원격 데스크톱", Icon: Monitor, action: "원격 화면에서 열기" },
   postgres: { label: "PostgreSQL", Icon: Database, action: "PostgreSQL 연결 등록" },
   sqlite: { label: "SQLite", Icon: Database, action: "SQLite 연결 등록" },
@@ -40,7 +41,7 @@ export function QuickConnectDialog({ project, findSaved, onProceed, onCreateProj
   }
   const saved = target ? findSaved(target) : [];
   const tool = target && tools[target.kind];
-  const needsProject = target && target.kind !== "ssh" && target.kind !== "sftp" && target.kind !== "rdp" && !project;
+  const needsProject = target && target.kind !== "ssh" && target.kind !== "sftp" && target.kind !== "ftp" && target.kind !== "rdp" && !project;
   const error = submitted && validation;
 
   function submit(event: FormEvent) {
@@ -61,7 +62,8 @@ export function QuickConnectDialog({ project, findSaved, onProceed, onCreateProj
       <details className="quick-connect-formats form-note">
         <summary>지원 주소 형식</summary>
         <ul>
-          <li>원격 접속 <code>ssh://</code> <code>sftp://</code> <code>rdp://</code></li>
+          <li>원격 접속 <code>ssh://</code> <code>rdp://</code></li>
+          <li>원격 파일 <code>sftp://</code> <code>ftp://</code> <code>ftpes://</code> <code>ftps://</code></li>
           <li>관계형 DB <code>postgresql://</code> <code>mysql://</code> <code>mariadb://</code> <code>sqlserver://</code>{" "}
             <code>oracle://</code> <code>snowflake://</code> <code>sqlite:///</code></li>
           <li>NoSQL <code>redis://</code> <code>rediss://</code> <code>mongodb://</code> <code>mongodb+srv://</code></li>

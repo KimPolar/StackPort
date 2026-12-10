@@ -10,7 +10,7 @@ import { FolderSyncProfilesDialog, type SavedSyncProfile } from "./FolderSyncPro
 import { FilePairCompareDialog } from "./FilePairCompareDialog";
 import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison } from "./fileCompare";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
-import { networkAddressText, type QuickSftpTarget } from "./quickConnect";
+import { networkAddressText, type QuickFtpTarget, type QuickSftpTarget } from "./quickConnect";
 import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
 import { SftpBatchDeleteDialog, maxSftpBatchDeleteItems, type BatchDeletePreview, type BatchDeleteSelection } from "./SftpBatchDeleteDialog";
 import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } from "./SftpDeleteDialog";
@@ -59,7 +59,7 @@ const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName,
-  quickTarget, onQuickTargetHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
+  quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
   projectName: string;
   profiles: SshProfile[];
   onExitGuard: (guard: (() => void) | null) => void;
@@ -70,6 +70,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   terminalProjectName: string;
   quickTarget: SftpOpenRequest | null;
   onQuickTargetHandled: () => void;
+  quickFtp: QuickFtpTarget | null;
+  onQuickFtpHandled: () => void;
   resume: ResumeSftpSelection | null;
   onResumeChange: (selection: ResumeSftpSelection | null) => void;
   resumeProjectName: string;
@@ -124,7 +126,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingAttachments = useRef(new Set<string>());
   const fileDrag = useRef<FileDrag | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection);
+  const followPaused = Boolean(closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -309,7 +311,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     onQuickTargetHandled();
   }
 
-  function ftpOpened(connection: FtpConnection) {
+  async function ftpOpened(connection: FtpConnection) {
+    const previous = ownedFtp.current;
+    if (previous) {
+      try { await invoke("close_ftp", { id: previous }); }
+      catch (error) {
+        void invoke("close_ftp", { id: connection.id }).catch(() => {});
+        throw error;
+      }
+    }
     if (!mounted.current) {
       void invoke("close_ftp", { id: connection.id }).catch(() => {});
       return;
@@ -319,6 +329,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setFtpFolder(directoryLocation(connection.directory));
     setFtpVisible(true);
     setFtpDialog(false);
+    onQuickFtpHandled();
+    setFtpResult(null);
+    setFtpRefresh(0);
     setError("");
     setActivePane("remote");
   }
@@ -826,7 +839,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           }} />;
       })}
       {ftp && <DirectoryPane key={ftp.id} id={activeFtp ? "remote-files" : undefined} visible={Boolean(activeFtp)} active={activePane === "remote"}
-        title="원격 파일" initial={ftp.directory} load={path => invoke("list_ftp_directory", { id: ftp.id, path: path.value })}
+        title="원격 파일" initial={ftp.directory} initialError={ftp.initial_directory_error}
+        load={path => invoke("list_ftp_directory", { id: ftp.id, path: path.value })}
         onFolder={directory => setFtpFolder(directoryLocation(directory))} refresh={ftpRefresh}
         terminalPath={null} followPaused followAvailable={false} drop={() => ({})}
         action={{ kind: "download", selectionKey: localFolder?.location ?? "",
@@ -836,7 +850,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : resume || profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
         </section>}
     </div>
-    {ftpDialog && <FtpConnectDialog onClose={() => setFtpDialog(false)} onOpened={ftpOpened} />}
+    {(ftpDialog || quickFtp) && <FtpConnectDialog key={quickFtp ? JSON.stringify(quickFtp) : "direct"} target={quickFtp}
+      onClose={() => { setFtpDialog(false); onQuickFtpHandled(); }} onOpened={ftpOpened} />}
     {activeFtp && ftpSelection && <FtpTransferDialog connection={activeFtp} file={ftpSelection} onExitGuard={onExitGuard}
       onClose={() => setFtpSelection(null)} onSaved={result => {
         setFtpSelection(null);

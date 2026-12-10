@@ -2,23 +2,27 @@ import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import type { Directory } from "./fileBrowse";
+import type { FtpSecurity, QuickFtpTarget } from "./quickConnect";
 import { isLocalFilename, localFilePath, type TransferSelection } from "./SftpTransferDialog";
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 
-type Security = "explicit_tls" | "implicit_tls" | "ftp";
 type Encoding = "utf8" | "korean" | "windows1252";
-export type FtpConnection = { id: string; endpoint: string; directory: Directory; security: Security; proxied: boolean };
+export type FtpConnection = {
+  id: string; endpoint: string; directory: Directory; security: FtpSecurity; proxied: boolean; initial_directory_error?: string;
+};
 export type FtpTransferResult = { path: string; bytes: string; sha256: string; warning?: string; kind: TransferSelection["kind"] };
 
-export function FtpConnectDialog({ onClose, onOpened }: {
+export function FtpConnectDialog({ target, onClose, onOpened }: {
+  target: QuickFtpTarget | null;
   onClose: () => void;
-  onOpened: (connection: FtpConnection) => void;
+  onOpened: (connection: FtpConnection) => Promise<void>;
 }) {
-  const [security, setSecurity] = useState<Security>("explicit_tls");
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState("21");
-  const [username, setUsername] = useState("");
+  const [security, setSecurity] = useState<FtpSecurity>(target?.security ?? "explicit_tls");
+  const [host, setHost] = useState(target?.host ?? "");
+  const [port, setPort] = useState(target ? String(target.port) : "21");
+  const [username, setUsername] = useState(target?.username ?? "");
   const [password, setPassword] = useState("");
+  const [startFolder, setStartFolder] = useState(target?.path ?? "");
   const [allowPlaintext, setAllowPlaintext] = useState(false);
   const [active, setActive] = useState(false);
   const [ascii, setAscii] = useState(false);
@@ -43,12 +47,13 @@ export function FtpConnectDialog({ onClose, onOpened }: {
       const opened = await invoke<Omit<FtpConnection, "security">>("open_ftp", { input: {
         host, port: Number(port), username, password, security, allow_plaintext: allowPlaintext,
         active, ascii, encoding, ca_file: insecure ? null : caFile || null,
+        start_folder: startFolder || null,
         proxy: useProxy ? { host: proxyHost, port: Number(proxyPort),
           authentication: proxyAuthentication ? { username: proxyUser, password: proxyPassword } : null } : null,
       } });
       setPassword("");
       setProxyPassword("");
-      onOpened({ ...opened, security });
+      await onOpened({ ...opened, security });
     } catch (error) { setError(String(error)); }
     finally { setPending(null); }
   }
@@ -67,7 +72,7 @@ export function FtpConnectDialog({ onClose, onOpened }: {
     <form onSubmit={event => void connect(event)}>
       <fieldset disabled={pending !== null}>
         <label className="field">프로토콜<select value={security} onChange={event => {
-          const next = event.target.value as Security;
+          const next = event.target.value as FtpSecurity;
           const preferred = security === "implicit_tls" ? "990" : "21";
           if (port === preferred) setPort(next === "implicit_tls" ? "990" : "21");
           setSecurity(next);
@@ -89,6 +94,8 @@ export function FtpConnectDialog({ onClose, onOpened }: {
           <label className="field">사용자 이름<input required value={username} maxLength={1024} autoComplete="off" onChange={event => setUsername(event.target.value)} /></label>
           <label className="field">암호<input type="password" value={password} maxLength={4096} autoComplete="off" onChange={event => setPassword(event.target.value)} /></label>
         </div>
+        {target && <label className="field">원격 시작 폴더<input value={startFolder} maxLength={4096} placeholder="서버 기본 폴더"
+          spellCheck={false} onChange={event => setStartFolder(event.target.value)} /></label>}
         <details className="ftp-connect-options">
           <summary>전송 설정</summary>
           <div className="ftp-option-fields">

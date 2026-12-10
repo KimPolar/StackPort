@@ -102,6 +102,7 @@ pub struct FtpConnectInput {
     encoding: FtpEncoding,
     ca_file: Option<String>,
     proxy: Option<FtpProxyInput>,
+    start_folder: Option<String>,
 }
 
 fn deserialize_password<'de, D: serde::Deserializer<'de>>(
@@ -116,6 +117,8 @@ pub struct FtpOpened {
     endpoint: String,
     directory: BrowseDirectory,
     proxied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initial_directory_error: Option<String>,
 }
 
 pub struct FtpManager {
@@ -155,6 +158,12 @@ impl Default for FtpManager {
 impl FtpManager {
     pub async fn open(&self, mut input: FtpConnectInput) -> Result<FtpOpened> {
         let host = validate_connection(&input)?;
+        if let Some(path) = &input.start_folder {
+            validate_path(path)?;
+            if !path.starts_with('/') {
+                return Err("FTP 시작 폴더의 절대 경로를 입력하세요.".into());
+            }
+        }
         let proxy = input
             .proxy
             .take()
@@ -168,9 +177,12 @@ impl FtpManager {
         let mut client = timeout(REQUEST_TIMEOUT, connect(&input, &host, proxy))
             .await
             .map_err(|_| "FTP 연결 시간이 초과되었습니다.")??;
-        let directory = timeout(REQUEST_TIMEOUT, client.list(None))
-            .await
-            .map_err(|_| "FTP 시작 폴더를 읽는 시간이 초과되었습니다.")??;
+        let (directory, initial_directory_error) = timeout(
+            REQUEST_TIMEOUT,
+            client.start_folder(input.start_folder.as_deref()),
+        )
+        .await
+        .map_err(|_| "FTP 시작 폴더를 읽는 시간이 초과되었습니다.")??;
         let id = Uuid::new_v4().to_string();
         let endpoint = if host.contains(':') {
             format!("[{host}]:{}", input.port)
@@ -191,6 +203,7 @@ impl FtpManager {
             endpoint,
             directory,
             proxied,
+            initial_directory_error,
         })
     }
 
@@ -407,14 +420,32 @@ async fn tls_connector(ca_file: Option<&str>) -> Result<AsyncRustlsConnector> {
 }
 
 impl Client {
-    async fn list(&mut self, path: Option<&str>) -> Result<BrowseDirectory> {
-        if let Some(path) = path {
-            let absolute = resolve_path(&self.folder, path)?;
-            self.stream
-                .cwd(absolute)
-                .await
-                .map_err(|error| ftp_error("FTP 폴더 이동", error))?;
+    async fn start_folder(
+        &mut self,
+        requested: Option<&str>,
+    ) -> Result<(BrowseDirectory, Option<String>)> {
+        let Some(requested) = requested else {
+            return self.list(None).await.map(|directory| (directory, None));
+        };
+        let home = self.current_folder().await;
+        match self.list(Some(requested)).await {
+            Ok(directory) => Ok((directory, None)),
+            Err(error) => {
+                let home = home.map_err(|_| error.clone())?;
+                let fallback = self.list(Some(&home)).await.map_err(|cause| {
+                    format!("{error} 기본 폴더를 여는 데도 실패했습니다. {cause}")
+                })?;
+                Ok((
+                    fallback,
+                    Some(format!(
+                        "요청한 원격 폴더를 열 수 없어 기본 폴더를 표시합니다. {error}"
+                    )),
+                ))
+            }
         }
+    }
+
+    async fn current_folder(&mut self) -> Result<String> {
         let path = self
             .stream
             .pwd()
@@ -427,6 +458,18 @@ impl Client {
             );
         }
         validate_path(&path)?;
+        Ok(path)
+    }
+
+    async fn list(&mut self, path: Option<&str>) -> Result<BrowseDirectory> {
+        if let Some(path) = path {
+            let absolute = resolve_path(&self.folder, path)?;
+            self.stream
+                .cwd(absolute)
+                .await
+                .map_err(|error| ftp_error("FTP 폴더 이동", error))?;
+        }
+        let path = self.current_folder().await?;
 
         let response = if self.use_mlsd {
             match self.list_bytes("MLSD").await {

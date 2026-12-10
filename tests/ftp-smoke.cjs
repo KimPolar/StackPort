@@ -65,10 +65,10 @@ async function main() {
       await connect.getByLabel('사용자 이름', { exact: true }).fill('fixture');
       await connect.getByLabel('암호', { exact: true }).fill('fixture-secret');
     };
-    const enterFolder = async () => {
+    const enterFolder = async (alreadyOpened = false) => {
       try { await connect.waitFor({ state: 'hidden', timeout: 20000 }); }
       catch (error) { throw new Error(await connect.getByRole('alert').allTextContents(), { cause: error }); }
-      await remote.getByRole('button', { name: '자료', exact: true }).click();
+      if (!alreadyOpened) await remote.getByRole('button', { name: '자료', exact: true }).click();
       await remote.getByText('다운로드.bin', { exact: true }).waitFor();
       assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
     };
@@ -152,7 +152,17 @@ async function main() {
 
     for (const mode of ['explicit_tls', 'implicit_tls']) {
       await withFixture(mode, async (port, fixture) => {
-        await fill(mode, port);
+        const quick = page.getByRole('dialog', { name: '빠른 연결', exact: true });
+        const implicit = mode === 'implicit_tls';
+        const folder = implicit ? '자료' : '없는 폴더';
+        const scheme = implicit ? 'ftps' : 'ftpes';
+        await page.getByRole('button', { name: '빠른 연결', exact: true }).click();
+        await quick.getByLabel('연결 주소', { exact: true }).fill(`${scheme}://fixture@127.0.0.1:${port}/${encodeURIComponent(folder)}`);
+        await quick.getByRole('button', { name: 'FTP / FTPS 연결 준비', exact: true }).click();
+        assert.equal(await connect.getByRole('combobox', { name: '프로토콜' }).inputValue(), mode);
+        assert.equal(await connect.getByLabel('사용자 이름', { exact: true }).inputValue(), 'fixture');
+        assert.equal(await connect.getByLabel('원격 시작 폴더', { exact: true }).inputValue(), `/${folder}`);
+        await connect.getByLabel('암호', { exact: true }).fill('fixture-secret');
         await start.click();
         await connect.getByRole('alert').getByText(/TLS 핸드셰이크/).waitFor();
         await connect.getByText('전송 설정', { exact: true }).click();
@@ -162,7 +172,8 @@ async function main() {
         await connect.getByRole('alert').getByText(/TLS 핸드셰이크/).waitFor();
         await connect.getByLabel('호스트', { exact: true }).fill('127.0.0.1');
         await start.click();
-        await enterFolder();
+        if (!implicit) await remote.getByRole('alert').getByText(/기본 폴더를 표시합니다/).waitFor();
+        await enterFolder(implicit);
         await download(fixture, path.join(folders, `${mode}.bin`));
         assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
         await close('FTPS');
@@ -203,7 +214,7 @@ async function main() {
       }, auth);
     }
     assert.deepEqual(pageErrors, []);
-    console.log('Windows FTP and FTPS passed: active/passive transfers, LIST fallback, CP949 and ASCII, verified TLS, cancellation, collision protection and authenticated/anonymous SOCKS5.');
+    console.log('Windows FTP and FTPS passed: transfers, LIST fallback, CP949 and ASCII, verified TLS, cancellation, SOCKS5 and quick-connect folders.');
   } finally {
     await client.close();
   }

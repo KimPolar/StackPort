@@ -54,7 +54,7 @@ import type { CatalogObject, CatalogObjectRequest, CatalogSource, PublishCatalog
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesMongoAddress, matchesNetworkAddress, networkAddressText,
-  type NetworkAddress, type QuickDatabaseTarget, type QuickTarget } from "./quickConnect";
+  type NetworkAddress, type QuickDatabaseTarget, type QuickFtpTarget, type QuickTarget } from "./quickConnect";
 import { CodeTextarea } from "./CodeTextarea";
 import { sqlAliasRenameTarget, sqlCompletionContext, sqlCompletionSuggestions, sqlDefinitionReference, sqliteNameKey, type SqlAliasRenameTarget, type SqlCompletionCatalog, type SqlDefinitionReference, type SqlReferenceRange } from "./sqlCompletion";
 import { SqlDiagnostics } from "./SqlDiagnostics";
@@ -211,6 +211,7 @@ function App() {
   const [quickConnectOpen, setQuickConnectOpen] = useState(false);
   const [rdpTarget, setRdpTarget] = useState<NetworkAddress | null>(null);
   const [sftpTarget, setSftpTarget] = useState<SftpOpenRequest | null>(null);
+  const [ftpTarget, setFtpTarget] = useState<QuickFtpTarget | null>(null);
   const [recentCommands, setRecentCommands] = useState<string[]>([]);
   const [{ tabs: terminalTabCount, live: terminalLiveCount }, setTerminalCounts] = useState({ tabs: 0, live: 0 });
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
@@ -478,6 +479,7 @@ function App() {
   }, []);
   const consumeRdpTarget = useCallback(() => { setRdpTarget(null); }, []);
   const consumeSftpTarget = useCallback(() => { setSftpTarget(null); }, []);
+  const consumeFtpTarget = useCallback(() => { setFtpTarget(null); }, []);
   const setSftpExitGuard = useCallback((guard: (() => void) | null) => { sftpExitGuard.current = guard; }, []);
   const setGridEditExitGuard = useCallback((guard: GridEditExitGuard | null) => { gridEditExitGuard.current = guard; }, []);
   const setModelExitGuard = useCallback((projectId: string | undefined, guard: GridEditExitGuard | null) => {
@@ -1894,6 +1896,7 @@ function App() {
       case "sqlite":
         return profiles.filter(item => item.project_id === projectId && displayPath(item.path) === target.path)
           .map(item => match(item.id, item.name, item.environment, () => selectSqliteProfile(item.id)));
+      case "ftp":
       case "rdp":
         return [];
       default:
@@ -1932,6 +1935,9 @@ function App() {
       }
     } else if (target.kind === "sftp") {
       openQuickSftp({ address: target });
+    } else if (target.kind === "ftp") {
+      setFtpTarget(target);
+      showTool("files");
     } else if (target.kind === "rdp") {
       setRdpTarget(target);
       showTool("rdp");
@@ -2660,7 +2666,7 @@ function App() {
     files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
-        quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget}
+        quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget} quickFtp={ftpTarget} onQuickFtpHandled={consumeFtpTarget}
         recoveryOpen={sftpRecoveryOpen} onRecoveryOpen={setSftpRecoveryOpen}
         resume={sftpResume} onResumeChange={setSftpResume} resumeProjectName={projects.find(item => item.id === sftpResume?.project_id)?.name ?? ""}
         terminalProjectName={projects.find(item => item.id === terminalFiles?.profile?.project_id)?.name ?? ""} />

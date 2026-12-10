@@ -424,9 +424,11 @@ SQLite 연결 헤더의 **관계도** 또는 명령 팔레트에서 읽기 전�
 
 공통 작업 공간의 상단에는 현재 프로젝트와 작업 기록, 도구 전환을 배치합니다. 어느 도구에서든 프로젝트 탐색기를 펼치거나 접을 수 있습니다. 탐색기에서 SQLite 연결·객체를 선택하면 데이터베이스 화면이 열리고, 저장된 SSH 연결을 선택하면 해당 연결 설정과 터미널로 이동합니다. 도구 버튼에 초점이 있을 때 좌우 화살표와 Home·End로 이동하고 Enter로 엽니다. 열려 있는 터미널과 RDP 작업 수는 다른 도구에서도 표시합니다. 원격 파일 화면의 연결 표시는 연결할 때의 프로젝트와 서버를 계속 보여줍니다. [PuTTY의 저장된 세션](https://the.earth.li/~sgtatham/putty/latest/htmldoc/Chapter4.html#config-saving) · [Navicat의 객체 탐색](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/main_window.html) · [MobaXterm의 세션 관리](https://mobaxterm.mobatek.net/documentation.html)
 
-Windows 상단의 **빠른 연결**은 `Ctrl+Shift+Q`와 명령 팔레트에서도 열립니다. SSH·SFTP·RDP 주소, SQLite 파일의 절대 경로, 지원 DB의 연결 주소를 인식합니다. 주소의 프로토콜이 우선하며, 프로토콜이 없으면 알려진 DB·RDP 포트와 Snowflake 계정 호스트를 판별합니다. 그 밖의 호스트는 SSH로 표시합니다. 현재 프로젝트에 대상과 일치하는 저장 연결이 있으면 이름과 환경을 표시하고 기존 설정으로 엽니다. 새 대상은 도구나 등록 양식에 주소를 채웁니다. DB를 등록하기 위해 새 프로젝트를 만들어도 입력한 주소가 남습니다.
+Windows 상단의 **빠른 연결**은 `Ctrl+Shift+Q`와 명령 팔레트에서도 열립니다. SSH·SFTP·FTP·FTPS·RDP 주소, SQLite 파일의 절대 경로, 지원 DB의 연결 주소를 인식합니다. 주소의 프로토콜이 우선하며, 프로토콜이 없으면 알려진 DB·RDP 포트와 Snowflake 계정 호스트를 판별합니다. 그 밖의 호스트는 SSH로 표시합니다. 현재 프로젝트에 대상과 일치하는 저장 연결이 있으면 이름과 환경을 표시하고 기존 설정으로 엽니다. 새 대상은 도구나 등록 양식에 주소를 채웁니다. DB를 등록하기 위해 새 프로젝트를 만들어도 입력한 주소가 남습니다.
 
 `sftp://user@host:22/remote/folder` 주소로 파일 전용 연결을 준비할 수 있습니다. 호스트 키와 사용자 인증을 확인한 뒤 지정한 원격 폴더를 열며, 폴더를 읽지 못하면 메시지와 함께 서버의 시작 폴더를 표시합니다. 기존 SSH 터미널은 유지되고, 이전 파일 전용 연결은 새 연결에 성공한 뒤 닫습니다. SSH·SFTP 호스트 이름의 기본 조회에서 키를 받지 못하면 같은 시간 한도 안에서 IPv4와 IPv6를 따로 조회합니다.
+
+`ftp://`, `ftpes://`, `ftps://` 주소는 각각 FTP, 명시적 FTPS, 암시적 FTPS로 연결 창을 엽니다. 주소의 사용자 이름과 시작 폴더를 채우며, 암호와 평문 전송 확인은 연결 창에서 받습니다. 요청한 폴더를 읽지 못하면 연결 메시지를 표시하고 서버의 기본 폴더를 엽니다. [FileZilla의 FTP 주소 형식](https://filezillapro.com/docs/v3/filezilla-pro-cli/how-to-connect-a-server-with-cli/)
 
 DB 주소는 `postgresql://user@host/database`, `mysql://` 또는 `mariadb://`, `sqlserver://`, `oracle://`, `snowflake://account/database`, `redis://host/0` 또는 `rediss://`, `mongodb://host1,host2/database` 또는 `mongodb+srv://`, `sqlite:///`를 지원합니다. Oracle은 `oracle+tcp://`와 `oracle+tcps://`로 전송 방식을 지정할 수 있습니다. MongoDB 사용자 이름은 등록 창의 인증 입력란으로 옮깁니다. 암호, 토큰, URL 옵션은 빠른 연결 주소에서 거절합니다. [PuTTY의 저장 세션 열기](https://the.earth.li/~sgtatham/putty/0.83/htmldoc/Chapter3.html#using-cmdline-load) · [MobaXterm의 빠른 연결](https://mobaxterm.mobatek.net/documentation.html)
 
@@ -1035,7 +1037,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/src/sftp/preview.rs` 단위 테스트와 `tests/sftp-smoke.cjs`에서 로컬 UTF-8과 키보드 조작, 원격 HTML의 원문 표시, 정적 PNG, HEX 표시 범위, 빈 파일과 읽기 중 변경을 검사합니다.
 - `crates/stackport-core/src/sftp/audit.rs` 단위 테스트는 시작 기록과 결과 기록 실패를 검사합니다. `tests/sftp-smoke.cjs`에서 전송 시작과 완료·실패·중단의 작업 ID 연결, 민감 정보 제외와 작업 기록 화면을 확인합니다.
 - `tests/sftp-smoke.cjs`에서 원격 폴더 생성·열기, 권한·자동 목록 갱신, 경로 입력 차단, 기존 항목과 동시 생성 충돌 처리, 권한 거부 및 폴더 생성 작업 기록을 확인합니다.
-- `tests/ftp-smoke.cjs`는 pyftpdlib와 pyOpenSSL이 있는 Python으로 격리된 FTP·FTPS 서버를 시작합니다. Windows 앱에서 능동·수동 연결, `LIST` 대체 조회, CP949·ASCII, 인증서 오류, 업·다운로드와 중단 후 임시 파일 정리, SOCKS5 인증과 제어·데이터 채널 경유를 확인합니다.
+- `tests/ftp-smoke.cjs`는 pyftpdlib와 pyOpenSSL이 있는 Python으로 격리된 FTP·FTPS 서버를 시작합니다. Windows 앱에서 능동·수동 연결, `LIST` 대체 조회, CP949·ASCII, 인증서 오류, 업·다운로드와 중단 후 임시 파일 정리, SOCKS5 경유, 빠른 연결의 시작 폴더와 기본 폴더 복귀를 확인합니다.
 - `tests/sftp-smoke.cjs`에서 원격 파일과 하위 파일이 있는 폴더의 이름 변경, 이름 충돌 시 원본 보존, 권한 거부, 목록 조회 이후 속성 변경 감지와 작업 기록을 확인합니다.
 - `tests/sftp-smoke.cjs`에서 원격 경로 직접 입력과 상·하위 탐색, 서버가 해석한 대상 경로 표시, 폴더 경로 변경·이름 충돌·하위 폴더로 이동 차단, 파일과 폴더의 실제 이동 및 작업 기록을 확인합니다.
 - `tests/sftp-smoke.cjs`에서 같은 폴더와 다른 폴더로 복사, 실제 원격 바이트·SHA-256·권한, 빈 파일, 기존 파일·게시 중 충돌, 원본 변경, 체크섬 불일치, 중단과 작업 기록을 확인합니다.

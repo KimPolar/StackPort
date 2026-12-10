@@ -41,6 +41,20 @@ test("recognizes SFTP URLs with an optional username and an absolute remote fold
   assert.throws(() => parseQuickTarget("sftp://host/folder/%00"), /인코딩/);
 });
 
+test("prepares FTP and both FTPS modes without reading passwords from URLs", () => {
+  assert.deepEqual(parseQuickTarget("ftpes://operator@[2001:db8::3]/shared%20files/2026"), {
+    kind: "ftp", security: "explicit_tls", host: "2001:db8::3", port: 21, username: "operator", path: "/shared files/2026",
+  });
+  assert.deepEqual(parseQuickTarget("ftps://files.example"), {
+    kind: "ftp", security: "implicit_tls", host: "files.example", port: 990, username: "", path: "",
+  });
+  assert.deepEqual(parseQuickTarget("ftp://files.example:2121/"), {
+    kind: "ftp", security: "ftp", host: "files.example", port: 2121, username: "", path: "/",
+  });
+  assert.throws(() => parseQuickTarget("ftpes://operator:fixture-secret@host/folder"), /암호/);
+  assert.throws(() => parseQuickTarget("ftp://host/folder/%00"), /인코딩/);
+});
+
 test("identifies each registered database engine by scheme or known port and preserves its destination", () => {
   assert.deepEqual(parseQuickTarget("mariadb://reader@db.example:3307/orders"), {
     kind: "mysql", host: "db.example", port: 3307, username: "reader", database: "orders",
