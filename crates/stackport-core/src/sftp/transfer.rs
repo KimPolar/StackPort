@@ -46,12 +46,18 @@ pub enum SftpTransferOutcome {
         warning: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_as: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resumed_from: Option<String>,
     },
     Skipped {
         reason: &'static str,
     },
     Cancelled {
         cleanup_warning: Option<String>,
+    },
+    ResumeReady {
+        error: String,
+        received: String,
     },
 }
 
@@ -282,15 +288,55 @@ pub(super) async fn read_chunk(
     offset: u64,
     wanted: u32,
 ) -> Result<Vec<u8>> {
+    read_file_chunk(files, handle, offset, wanted)
+        .await
+        .map_err(ReadFailure::message)
+}
+
+pub(super) enum ReadFailure {
+    File(&'static str),
+    Request(SftpError),
+}
+
+impl ReadFailure {
+    pub(super) fn message(self) -> String {
+        match self {
+            Self::File(error) => error.into(),
+            Self::Request(error) => file_error(error),
+        }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        match self {
+            Self::Request(
+                SftpError::IO(_) | SftpError::Timeout | SftpError::UnexpectedBehavior(_),
+            ) => true,
+            Self::Request(SftpError::Status(status)) => matches!(
+                status.status_code,
+                StatusCode::NoConnection | StatusCode::ConnectionLost
+            ),
+            _ => false,
+        }
+    }
+}
+
+pub(super) async fn read_file_chunk(
+    files: &RawSftpSession,
+    handle: &SftpHandle,
+    offset: u64,
+    wanted: u32,
+) -> std::result::Result<Vec<u8>, ReadFailure> {
     match request(files.read(handle.clone(), offset, wanted)).await {
         Ok(packet) if !packet.data.is_empty() && packet.data.len() <= wanted as usize => {
             Ok(packet.data)
         }
-        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => {
-            Err("원격 파일이 예상 크기보다 먼저 끝났습니다.".into())
-        }
-        Ok(_) => Err("서버가 잘못된 파일 데이터 길이를 반환했습니다.".into()),
-        Err(error) => Err(file_error(error)),
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => Err(
+            ReadFailure::File("원격 파일이 예상 크기보다 먼저 끝났습니다."),
+        ),
+        Ok(_) => Err(ReadFailure::File(
+            "서버가 잘못된 파일 데이터 길이를 반환했습니다.",
+        )),
+        Err(error) => Err(ReadFailure::Request(error)),
     }
 }
 

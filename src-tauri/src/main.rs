@@ -3594,15 +3594,26 @@ async fn preview_local_browse_file(path: String) -> Result<FilePreview, String> 
 }
 
 #[tauri::command]
+fn begin_sftp_download_queue(sftp: State<'_, SftpManager>) -> Result<String, String> {
+    sftp.begin_download_queue()
+}
+
+#[tauri::command]
+fn close_sftp_download_queue(sftp: State<'_, SftpManager>, id: String) {
+    sftp.close_download_queue(&id);
+}
+
+#[tauri::command]
 async fn download_sftp_file(
     sftp: State<'_, SftpManager>,
     id: String,
     source: RemotePath,
     destination: String,
     collision: Option<SftpCollisionPolicy>,
+    queue_id: Option<String>,
     progress: Channel<SftpTransferProgress>,
 ) -> Result<SftpTransferReport, String> {
-    sftp.download_with_collision(&id, source, destination, collision.unwrap_or_default(), |update| {
+    sftp.download_with_queue(&id, source, destination, collision.unwrap_or_default(), queue_id, |update| {
             let _ = progress.send(update);
         })
         .await
@@ -4672,6 +4683,8 @@ fn main() {
             copy_sftp_file,
             preview_local_browse_file,
             download_sftp_file,
+            begin_sftp_download_queue,
+            close_sftp_download_queue,
             upload_sftp_file,
             preview_sftp_overwrite,
             discard_sftp_overwrite,
@@ -4824,6 +4837,7 @@ fn main() {
             if matches!(event, RunEvent::Exit) {
                 handle.state::<backup_schedule::Scheduler>().stop();
                 handle.state::<stackport_core::ftp::FtpManager>().close_download_queues();
+                handle.state::<SftpManager>().close_download_queues();
                 handle.state::<SshTunnelManager>().shutdown();
                 handle.state::<Arc<RdpManager>>().shutdown();
             }

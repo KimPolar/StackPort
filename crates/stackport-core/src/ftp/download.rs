@@ -11,24 +11,15 @@ use super::{
 use crate::{local_file::NewFile, sftp::Transfer, Result, SftpTransferProgress};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    future::Future,
-    io::SeekFrom,
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+use std::{future::Future, io::SeekFrom, net::SocketAddr};
 use suppaftp::{FtpError, FtpResult, Status};
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::Mutex as AsyncMutex,
     time::timeout,
 };
-use uuid::Uuid;
 
 const OVERLAP: usize = 64 * 1024;
-const MAX_QUEUES: usize = 8;
 
 #[derive(Deserialize)]
 pub struct FtpDownload {
@@ -36,11 +27,6 @@ pub struct FtpDownload {
     destination: String,
     queue_id: Option<String>,
 }
-
-type Queue = AsyncMutex<Option<Checkpoint>>;
-
-#[derive(Default)]
-pub(super) struct DownloadQueues(Mutex<HashMap<String, Arc<Queue>>>);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct DownloadOrigin {
@@ -78,7 +64,7 @@ struct FileVersion {
     modified: String,
 }
 
-struct Checkpoint {
+pub(super) struct Checkpoint {
     origin: DownloadOrigin,
     source: String,
     destination: String,
@@ -103,37 +89,15 @@ impl Checkpoint {
 
 impl FtpManager {
     pub fn begin_download_queue(&self) -> Result<String> {
-        let mut queues = self
-            .downloads
-            .0
-            .lock()
-            .map_err(|_| "FTP 다운로드 대기열을 읽을 수 없습니다.")?;
-        if queues.len() >= MAX_QUEUES {
-            return Err("열려 있는 FTP 다운로드 대기열을 닫은 뒤 다시 시도하세요.".into());
-        }
-        let id = Uuid::new_v4().to_string();
-        queues.insert(id.clone(), Arc::new(AsyncMutex::new(None)));
-        Ok(id)
+        self.downloads.begin()
     }
 
     pub fn close_download_queue(&self, id: &str) {
-        let entry = self
-            .downloads
-            .0
-            .lock()
-            .ok()
-            .and_then(|mut queues| queues.remove(id));
-        drop(entry);
+        self.downloads.close(id);
     }
 
     pub fn close_download_queues(&self) {
-        let entries = self
-            .downloads
-            .0
-            .lock()
-            .ok()
-            .map(|mut queues| std::mem::take(&mut *queues));
-        drop(entries);
+        self.downloads.clear();
     }
 
     pub async fn download(
@@ -149,15 +113,7 @@ impl FtpManager {
         let queue = input
             .queue_id
             .as_deref()
-            .map(|id| {
-                self.downloads
-                    .0
-                    .lock()
-                    .map_err(|_| "FTP 다운로드 대기열을 읽을 수 없습니다.")?
-                    .get(id)
-                    .cloned()
-                    .ok_or("FTP 다운로드 대기열이 닫혔습니다.")
-            })
+            .map(|id| self.downloads.get(id))
             .transpose()?;
         let mut retained = queue
             .as_ref()

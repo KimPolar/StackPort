@@ -99,12 +99,16 @@ impl FileAudit {
         result: Result<SftpTransferOutcome>,
     ) -> Result<SftpTransferReport> {
         let cancelled = matches!(&result, Ok(SftpTransferOutcome::Cancelled { .. }));
+        let succeeded =
+            result.is_ok() && !matches!(&result, Ok(SftpTransferOutcome::ResumeReady { .. }));
         let count = match &result {
             Ok(SftpTransferOutcome::Saved { .. }) => Some(1),
             Ok(SftpTransferOutcome::Skipped { .. }) => Some(0),
             _ => None,
         };
-        let (outcome, audit_warning) = self.finish_with_count(result, cancelled, count).await?;
+        let (outcome, audit_warning) = self
+            .finish_with_count(result, cancelled, count, succeeded)
+            .await?;
         Ok(SftpTransferReport {
             outcome,
             audit_warning,
@@ -116,8 +120,10 @@ impl FileAudit {
         result: Result<T>,
         cancelled: bool,
     ) -> Result<(T, Option<&'static str>)> {
-        let count = (result.is_ok() && !cancelled).then_some(1);
-        self.finish_with_count(result, cancelled, count).await
+        let succeeded = result.is_ok();
+        let count = (succeeded && !cancelled).then_some(1);
+        self.finish_with_count(result, cancelled, count, succeeded)
+            .await
     }
 
     async fn finish_with_count<T>(
@@ -125,12 +131,9 @@ impl FileAudit {
         result: Result<T>,
         cancelled: bool,
         count: Option<i64>,
+        succeeded: bool,
     ) -> Result<(T, Option<&'static str>)> {
-        let status = if result.is_ok() {
-            "succeeded"
-        } else {
-            "failed"
-        };
+        let status = if succeeded { "succeeded" } else { "failed" };
         let written = matches!(
             tokio::task::spawn_blocking(move || self.record(status, cancelled, count)).await,
             Ok(Ok(()))
@@ -168,9 +171,15 @@ impl FileAudit {
             AuditRecord {
                 correlation_id: &self.correlation_id,
                 operation: self.operation.name(cancelled),
-                project_id: self.profile.as_ref().map(|profile| profile.project_id.as_str()),
+                project_id: self
+                    .profile
+                    .as_ref()
+                    .map(|profile| profile.project_id.as_str()),
                 profile_id: self.profile.as_ref().map(|profile| profile.id.as_str()),
-                environment: self.profile.as_ref().map(|profile| profile.environment.as_str()),
+                environment: self
+                    .profile
+                    .as_ref()
+                    .map(|profile| profile.environment.as_str()),
                 object_name: None,
                 outcome,
                 affected_count: count,
@@ -216,6 +225,7 @@ mod tests {
                     sha256: "fixture".into(),
                     warning: None,
                     saved_as: None,
+                    resumed_from: None,
                 }))
                 .await
                 .unwrap();

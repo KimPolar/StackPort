@@ -227,7 +227,8 @@ function sftpChannel(channel, uploads) {
     const open = handles.get(handle.toString('hex'));
     if (!open?.fixture) return channel.status(id, code.FAILURE);
     const { data, delay } = open.fixture;
-    if (open.fixture.disconnectOnRead) {
+    open.fixture.readOffsets?.push(offset);
+    if (open.fixture.disconnectOnRead && offset >= (open.fixture.disconnectAfter ?? 0)) {
       const disconnect = open.fixture.disconnectOnRead;
       delete open.fixture.disconnectOnRead;
       disconnect();
@@ -1081,7 +1082,7 @@ async function main() {
     if (process.env.STACKPORT_SFTP_QUEUE_RECOVERY_ONLY === '1') {
       await verifyQueueRecovery(page, command, profile, authentication, remote, local, server);
       assert.deepEqual(errors, []);
-      console.log('Windows SFTP queue recovery passed (upload, download, interrupted publication, preserved results, and original endpoint binding).');
+      console.log('Windows SFTP queue recovery passed (read offsets, restart on changed files, cleanup, upload publication, and original endpoint binding).');
       return;
     }
     if (process.env.STACKPORT_SFTP_BATCH_DELETE_ONLY === '1') {
@@ -1696,24 +1697,112 @@ async function verifyQueueRecovery(page, command, profile, authentication, remot
 
   const downloadNames = ['받은 파일.txt', '읽기 중 연결 단절.txt', '나중에 받을 파일.txt'];
   for (const name of downloadNames) uploads.files.set(remotePath(name), { data: payload, attrs: { ...file('').attrs, size: payload.length } });
-  uploads.files.get(remotePath(downloadNames[1])).disconnectOnRead = disconnect;
+  const interruptedBytes = 98_000;
+  const resumePayload = Buffer.from(Array.from({ length: 210_123 }, (_, index) => index % 251));
+  const resumeFixture = () => ({
+    data: Buffer.from(resumePayload), attrs: { ...file('').attrs, size: resumePayload.length },
+    disconnectOnRead: disconnect, disconnectAfter: interruptedBytes, readOffsets: [],
+  });
+  const resumed = resumeFixture();
+  uploads.files.set(remotePath(downloadNames[1]), resumed);
+  const stagedFiles = () => fs.readdirSync(folder).filter(name => name.startsWith('.stackport-download-'));
+  async function waitForPartial(queue, name) {
+    await item(queue, name).getByText(/이미 받은 98,000 B를 보관했습니다/).waitFor();
+    assert.equal(await queue.getByLabel('로컬 저장 폴더').isDisabled(), true);
+    const partials = stagedFiles();
+    assert.equal(partials.length, 1);
+    const staged = path.join(folder, partials[0]);
+    assert.equal(fs.statSync(staged).size, interruptedBytes);
+    assert.equal(fs.existsSync(path.join(folder, name)), false);
+    return staged;
+  }
   await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
   await remote.getByText(downloadNames[0], { exact: true }).waitFor();
   const downloadQueue = await openQueue(remote, '다운로드', downloadNames);
-  await item(downloadQueue, downloadNames[1]).getByText('실패', { exact: true }).waitFor();
+  await waitForPartial(downloadQueue, downloadNames[1]);
   await item(downloadQueue, downloadNames[2]).getByText('대기', { exact: true }).waitFor();
   const localFirst = path.join(folder, downloadNames[0]);
   assert.deepEqual(fs.readFileSync(localFirst), payload);
   assert.equal(fs.existsSync(path.join(folder, downloadNames[1])), false);
   fs.writeFileSync(localFirst, 'locally edited after the first download');
   await reconnect(downloadQueue);
+  resumed.readOffsets.length = 0;
   await startRemaining(downloadQueue);
   for (const name of downloadNames.slice(1)) {
     await item(downloadQueue, name).getByText('완료', { exact: true }).waitFor();
-    assert.deepEqual(fs.readFileSync(path.join(folder, name)), payload);
+    assert.deepEqual(fs.readFileSync(path.join(folder, name)), name === downloadNames[1] ? resumePayload : payload);
   }
+  await item(downloadQueue, downloadNames[1]).getByText('98,000 B 지점부터 이어받았습니다.', { exact: true }).waitFor();
+  assert.equal(resumed.readOffsets[0], interruptedBytes - 64 * 1024);
+  assert.ok(resumed.readOffsets.includes(interruptedBytes));
+  assert.equal(resumed.readOffsets.includes(0), false);
+  assert.deepEqual(stagedFiles(), []);
   assert.equal(fs.readFileSync(localFirst, 'utf8'), 'locally edited after the first download');
   await close(downloadQueue);
+
+  const fallbacks = [
+    { name: '수정 시각 변경.bin', firstOffset: 0, change(fixture) { fixture.attrs.mtime += 10; } },
+    {
+      name: '겹치는 구간 변경.bin', firstOffset: interruptedBytes - 64 * 1024,
+      change(fixture) { fixture.data[interruptedBytes - 100] ^= 0xff; },
+    },
+    {
+      name: '보관한 로컬 파일 변경.bin', firstOffset: 0,
+      change(_fixture, staged) {
+        const bytes = fs.readFileSync(staged);
+        bytes[0] ^= 0xff;
+        fs.writeFileSync(staged, bytes);
+      },
+    },
+  ];
+  for (const test of fallbacks) {
+    const fixture = resumeFixture();
+    uploads.files.set(remotePath(test.name), fixture);
+    await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+    await remote.getByText(test.name, { exact: true }).waitFor();
+    const queue = await openQueue(remote, '다운로드', [test.name]);
+    const staged = await waitForPartial(queue, test.name);
+    test.change(fixture, staged);
+    await reconnect(queue);
+    fixture.readOffsets.length = 0;
+    await startRemaining(queue);
+    await item(queue, test.name).getByText('완료', { exact: true }).waitFor();
+    await item(queue, test.name).getByText(/처음부터 받았습니다/).waitFor();
+    assert.equal(fixture.readOffsets[0], test.firstOffset);
+    assert.ok(fixture.readOffsets.includes(0));
+    assert.deepEqual(fs.readFileSync(path.join(folder, test.name)), fixture.data);
+    assert.deepEqual(stagedFiles(), []);
+    await close(queue);
+  }
+  const removedName = '01 원격에서 삭제.bin';
+  const nextName = '02 이어서 받을 파일.bin';
+  uploads.files.set(remotePath(removedName), resumeFixture());
+  uploads.files.set(remotePath(nextName), { data: payload, attrs: { ...file('').attrs, size: payload.length } });
+  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+  await remote.getByText(nextName, { exact: true }).waitFor();
+  const removedQueue = await openQueue(remote, '다운로드', [removedName, nextName]);
+  await waitForPartial(removedQueue, removedName);
+  uploads.files.delete(remotePath(removedName));
+  await reconnect(removedQueue);
+  await startRemaining(removedQueue);
+  await item(removedQueue, removedName).getByText(/원격 경로가 없거나 이미 이동/).waitFor();
+  await item(removedQueue, nextName).getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(stagedFiles(), []);
+  assert.deepEqual(fs.readFileSync(path.join(folder, nextName)), payload);
+  await close(removedQueue);
+
+  const discardName = '닫으면 정리.bin';
+  uploads.files.set(remotePath(discardName), resumeFixture());
+  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+  await remote.getByText(discardName, { exact: true }).waitFor();
+  const discardQueue = await openQueue(remote, '다운로드', [discardName]);
+  const staged = await waitForPartial(discardQueue, discardName);
+  await close(discardQueue);
+  const cleanupDeadline = Date.now() + 4000;
+  while (fs.existsSync(staged) && Date.now() < cleanupDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(fs.existsSync(staged), false);
 
   const saved = await command('open_sftp', { profile, authentication, confirmation: 'PROD' });
   const direct = await command('open_direct_sftp', { host: profile.host, port: profile.port, username: profile.username, authentication });

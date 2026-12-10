@@ -175,6 +175,7 @@ pub struct SftpManager {
     store: Store,
     sessions: Mutex<HashMap<String, Arc<FilesSession>>>,
     permits: Arc<Semaphore>,
+    downloads: crate::download_queue::DownloadQueues<download::Checkpoint>,
 }
 
 struct FilesSession {
@@ -217,6 +218,7 @@ impl SftpManager {
             store,
             sessions: Mutex::new(HashMap::new()),
             permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            downloads: Default::default(),
         }
     }
 

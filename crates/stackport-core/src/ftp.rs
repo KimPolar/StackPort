@@ -5,7 +5,8 @@ mod proxy;
 mod transfer;
 
 pub use download::FtpDownload;
-use download::{DownloadOrigin, DownloadQueues};
+use crate::download_queue::DownloadQueues;
+use download::{Checkpoint, DownloadOrigin};
 use proxy::{FtpProxyInput, Proxy};
 pub use transfer::{FtpTransferReport, FtpUpload};
 
@@ -127,7 +128,7 @@ pub struct FtpOpened {
 pub struct FtpManager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     permits: Arc<Semaphore>,
-    downloads: DownloadQueues,
+    downloads: DownloadQueues<Checkpoint>,
 }
 
 struct Session {

@@ -163,6 +163,7 @@ where
             sha256,
             warning: None,
             saved_as: None,
+            resumed_from: None,
         })
     }
     .await;

@@ -5,7 +5,7 @@ type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: st
 type Outcome = Saved
   | { status: "skipped"; reason: string; audit_warning: string | null }
   | { status: "unconfirmed"; error: string }
-  | { status: "resume_ready"; error: string; received: string }
+  | { status: "resume_ready"; error: string; received: string; audit_warning?: string | null }
   | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
 export type TransferRunOutcome = Outcome | { status: "failed"; error: string };
 type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean; resumed_from?: string };

@@ -150,6 +150,7 @@ mod terminal;
 pub use terminal::{TerminalExit, TerminalInfo, TerminalManager, TerminalRead};
 mod terminal_output;
 pub use terminal_output::{save_terminal_output, TerminalOutputFormat};
+mod download_queue;
 mod local_file;
 mod sql_file;
 mod sql_risk;
