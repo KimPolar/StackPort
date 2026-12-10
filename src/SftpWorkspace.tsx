@@ -21,7 +21,7 @@ import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameA
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
 import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
 import { SftpTransferDialog, type FileSelection, type TransferDestination, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
-import { SftpTransferQueueDialog, type TransferQueueSelection } from "./SftpTransferQueueDialog";
+import { FileTransferQueueDialog, type TransferQueueSelection } from "./FileTransferQueueDialog";
 import { archiveSuffix, SftpArchiveDialog, type ArchivePreview, type ArchiveSelection } from "./SftpArchiveDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
@@ -117,6 +117,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [ftpVisible, setFtpVisible] = useState(false);
   const [ftpFolder, setFtpFolder] = useState<DirectoryLocation | null>(null);
   const [ftpSelection, setFtpSelection] = useState<TransferSelection | null>(null);
+  const [ftpQueue, setFtpQueue] = useState<TransferQueueSelection | null>(null);
+  const [ftpReconnecting, setFtpReconnecting] = useState(false);
   const [ftpResult, setFtpResult] = useState<FtpTransferResult | null>(null);
   const [ftpRefresh, setFtpRefresh] = useState(0);
   const ownedFtp = useRef<string | null>(null);
@@ -126,7 +128,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingAttachments = useRef(new Set<string>());
   const fileDrag = useRef<FileDrag | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection);
+  const followPaused = Boolean(closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpQueue);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -136,13 +138,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const preferStandalone = standalone?.preferStandalone || (activeTerminalId !== null && standalone?.resumePriorityTerminal === activeTerminalId);
   const remote = preferStandalone ? standalone : linked ?? standalone;
   const activeFtp = ftpVisible ? ftp : null;
-  const ftpProtocol = activeFtp?.security === "ftp" ? "FTP" : "FTPS";
+  const ftpProtocol = activeFtp?.settings.security === "ftp" ? "FTP" : "FTPS";
   const remoteDirectory = remote?.directory;
   const remoteProfile = remote?.profile;
   const remoteTarget = remoteProfile ? `${remoteProfile.name} · ${remoteProfile.environment}` : remote?.endpoint ?? "";
   const remoteDetails = remoteProfile ? `${remoteTarget} · ${remote?.endpoint}` : remoteTarget;
   const uploadTarget = remoteDirectory ? { kind: "upload" as const, remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location } : null;
   const downloadTarget = { kind: "download" as const, folder: localFolder ? displayFilePath(localFolder.path) : "" };
+  const ftpUploadTarget = ftpFolder ? { kind: "upload" as const, remotePath: ftpFolder.path, remoteDirectory: ftpFolder.location } : null;
   const dragScope = !activeFtp && remote && remoteDirectory && localFolder
     ? JSON.stringify([remote.id, remoteDirectory.location, localFolder.location]) : null;
   const activeDrop = dropTarget?.scope === dragScope ? dropTarget : null;
@@ -349,6 +352,16 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     } catch (error) { setError(String(error)); }
   }
 
+  async function ftpReopened(connection: FtpConnection) {
+    if (!ftpQueue || connection.initial_directory_error || connection.directory.location !== ftpQueue.remoteDirectory) {
+      await invoke("close_ftp", { id: connection.id }).catch(() => {});
+      throw new Error("기존 대기열의 원격 폴더를 확인할 수 없습니다. 해당 폴더에 접근할 수 있는지 확인하세요.");
+    }
+    await ftpOpened(connection);
+    setFtpQueue(current => current?.id === ftpQueue.id ? { ...current, id: connection.id } : current);
+    setFtpReconnecting(false);
+  }
+
   function updateConnection(connection: FileConnection, change: (current: FileConnection) => FileConnection) {
     const terminalId = connection.terminalId;
     if (terminalId) setLinkedConnections(current => {
@@ -427,6 +440,13 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setNameResult(null);
     setQueue({ ...destination, files, id: remote.id, target: remoteDetails,
       remoteDirectory: destination.kind === "upload" ? destination.remoteDirectory : remote.directory.location });
+  }
+
+  function chooseFtpQueue(files: FileSelection[], destination: TransferDestination) {
+    if (!activeFtp || !ftpFolder) return;
+    setFtpResult(null);
+    setFtpQueue({ ...destination, files, id: activeFtp.id, target: `${ftpProtocol} · ${activeFtp.endpoint}`,
+      remoteDirectory: ftpFolder.location });
   }
 
   async function acceptQueueConnection(session: Session, request: QueueReconnect, shared: boolean) {
@@ -698,7 +718,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <div className="files-title">
         <h1><FolderOpen size={20} aria-hidden /> 파일 탐색</h1>
         {activeFtp && <div className="files-connection" aria-label="FTP 연결 대상">
-          <strong>{activeFtp.endpoint}</strong><span>{ftpProtocol}{activeFtp.security === "ftp" ? " · 평문 전송" : " · TLS 암호화"}
+          <strong>{activeFtp.endpoint}</strong><span>{ftpProtocol}{activeFtp.settings.security === "ftp" ? " · 평문 전송" : " · TLS 암호화"}
             {activeFtp.proxied && " · SOCKS5 경유"}</span>
         </div>}
         {!activeFtp && remote && <div className="files-connection" aria-label="SFTP 연결 대상">
@@ -801,10 +821,11 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         onPreview={file => choosePreview(file.name, "로컬 파일", invoke("preview_local_browse_file", { path: file.location }))}
         onFileDrag={dragScope ? (event, files) => startFileDrag(event, "local", files) : undefined}
         drop={folder => fileDrop("local", folder)}
-        action={activeFtp && ftpFolder ? {
+        action={activeFtp && ftpUploadTarget ? {
           kind: "upload",
-          selectionKey: ftpFolder.location,
-          run: file => { setFtpResult(null); setFtpSelection({ ...file, kind: "upload", remotePath: ftpFolder.path, remoteDirectory: ftpFolder.location }); },
+          selectionKey: JSON.stringify([activeFtp.id, ftpUploadTarget.remoteDirectory]),
+          run: file => { setFtpResult(null); setFtpSelection({ ...file, ...ftpUploadTarget }); },
+          queue: files => chooseFtpQueue(files, ftpUploadTarget),
         } : remote && uploadTarget && !activeFtp ? {
           kind: "upload",
           selectionKey: JSON.stringify([remote.id, uploadTarget.remoteDirectory]),
@@ -844,7 +865,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         onFolder={directory => setFtpFolder(directoryLocation(directory))} refresh={ftpRefresh}
         terminalPath={null} followPaused followAvailable={false} drop={() => ({})}
         action={{ kind: "download", selectionKey: localFolder?.location ?? "",
-          run: file => { setFtpResult(null); setFtpSelection({ ...file, ...downloadTarget }); } }} />}
+          run: file => { setFtpResult(null); setFtpSelection({ ...file, ...downloadTarget }); },
+          queue: files => chooseFtpQueue(files, downloadTarget),
+        }} />}
       {!activeFtp && !remote && <section className="results-card files-pane" id="remote-files" data-active={activePane === "remote"} aria-label="원격 파일">
           <div className="panel-heading"><div><Server size={15} aria-hidden /><strong>원격 파일</strong></div></div>
           <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : resume || profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
@@ -859,6 +882,14 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         if (result.kind === "download") setLocalRefresh(current => current + 1);
         else setFtpRefresh(current => current + 1);
       }} />}
+    {activeFtp && ftpQueue && <FileTransferQueueDialog queue={ftpQueue} protocol={ftpProtocol} onExitGuard={onExitGuard}
+      onClose={() => setFtpQueue(null)} reconnecting={ftpReconnecting} onReconnect={() => setFtpReconnecting(true)}
+      onFilesSaved={() => {
+        if (ftpQueue.kind === "download") setLocalRefresh(current => current + 1);
+        else setFtpRefresh(current => current + 1);
+      }} />}
+    {activeFtp && ftpQueue && ftpReconnecting && <FtpConnectDialog reconnect={{ settings: activeFtp.settings, folder: ftpQueue.remoteDirectory }}
+      onClose={() => setFtpReconnecting(false)} onOpened={ftpReopened} />}
     {separate && (separate.terminal.route.length > 0 && separate.terminal.profile
       ? <SshRouteDialog<Session> tool="sftp" target={separate.terminal.profile} profiles={separate.terminal.route} fixedHops
         initialHops={separate.terminal.route.map(hop => hop.id)} onBusy={setConnecting} onClose={() => setSeparate(null)}
@@ -885,7 +916,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </Dialog>}
     {remote && transfer && <SftpTransferDialog id={remote.id} target={remoteDetails}
       file={transfer} onClose={() => setTransfer(null)} onSaved={transferSaved} />}
-    {queue && <SftpTransferQueueDialog queue={queue} onClose={() => setQueue(null)} onExitGuard={onExitGuard}
+    {queue && <FileTransferQueueDialog queue={queue} protocol="SFTP" onClose={() => setQueue(null)} onExitGuard={onExitGuard}
       reconnecting={connecting || queueReconnect !== null} onReconnect={() => void reconnectQueue()}
       onFilesSaved={() => {
         if (queue.kind === "download") setLocalRefresh(value => value + 1);

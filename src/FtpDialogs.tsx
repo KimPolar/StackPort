@@ -7,32 +7,38 @@ import { isLocalFilename, localFilePath, type TransferSelection } from "./SftpTr
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 
 type Encoding = "utf8" | "korean" | "windows1252";
-export type FtpConnection = {
-  id: string; endpoint: string; directory: Directory; security: FtpSecurity; proxied: boolean; initial_directory_error?: string;
+type FtpSettings = {
+  security: FtpSecurity; host: string; port: number; username: string; active: boolean; ascii: boolean; encoding: Encoding;
+  caFile: string | null; proxy: { host: string; port: number; username: string | null } | null;
 };
+type OpenedFtp = { id: string; endpoint: string; directory: Directory; proxied: boolean; initial_directory_error?: string };
+export type FtpConnection = OpenedFtp & { settings: FtpSettings };
 export type FtpTransferResult = { path: string; bytes: string; sha256: string; warning?: string; kind: TransferSelection["kind"] };
 
-export function FtpConnectDialog({ target, onClose, onOpened }: {
-  target: QuickFtpTarget | null;
+export function FtpConnectDialog({ target, reconnect, onClose, onOpened }: {
+  target?: QuickFtpTarget | null;
+  reconnect?: { settings: FtpSettings; folder: string };
   onClose: () => void;
   onOpened: (connection: FtpConnection) => Promise<void>;
 }) {
-  const [security, setSecurity] = useState<FtpSecurity>(target?.security ?? "explicit_tls");
-  const [host, setHost] = useState(target?.host ?? "");
-  const [port, setPort] = useState(target ? String(target.port) : "21");
-  const [username, setUsername] = useState(target?.username ?? "");
+  const original = reconnect?.settings;
+  const initial = original ?? target;
+  const [security, setSecurity] = useState<FtpSecurity>(initial?.security ?? "explicit_tls");
+  const [host, setHost] = useState(initial?.host ?? "");
+  const [port, setPort] = useState(initial ? String(initial.port) : "21");
+  const [username, setUsername] = useState(initial?.username ?? "");
   const [password, setPassword] = useState("");
-  const [startFolder, setStartFolder] = useState(target?.path ?? "");
+  const [startFolder, setStartFolder] = useState(reconnect?.folder ?? target?.path ?? "");
   const [allowPlaintext, setAllowPlaintext] = useState(false);
-  const [active, setActive] = useState(false);
-  const [ascii, setAscii] = useState(false);
-  const [encoding, setEncoding] = useState<Encoding>("utf8");
-  const [caFile, setCaFile] = useState("");
-  const [useProxy, setUseProxy] = useState(false);
-  const [proxyHost, setProxyHost] = useState("");
-  const [proxyPort, setProxyPort] = useState("1080");
-  const [proxyAuthentication, setProxyAuthentication] = useState(false);
-  const [proxyUser, setProxyUser] = useState("");
+  const [active, setActive] = useState(original?.active ?? false);
+  const [ascii, setAscii] = useState(original?.ascii ?? false);
+  const [encoding, setEncoding] = useState<Encoding>(original?.encoding ?? "utf8");
+  const [caFile, setCaFile] = useState(original?.caFile ?? "");
+  const [useProxy, setUseProxy] = useState(Boolean(original?.proxy));
+  const [proxyHost, setProxyHost] = useState(original?.proxy?.host ?? "");
+  const [proxyPort, setProxyPort] = useState(original?.proxy ? String(original.proxy.port) : "1080");
+  const [proxyAuthentication, setProxyAuthentication] = useState(original?.proxy?.username != null);
+  const [proxyUser, setProxyUser] = useState(original?.proxy?.username ?? "");
   const [proxyPassword, setProxyPassword] = useState("");
   const [pending, setPending] = useState<"connect" | "certificate" | null>(null);
   const [error, setError] = useState("");
@@ -43,17 +49,22 @@ export function FtpConnectDialog({ target, onClose, onOpened }: {
     if (pending || (insecure && !allowPlaintext)) return;
     setError("");
     setPending("connect");
+    const settings: FtpSettings = original ?? {
+      host: host.trim(), port: Number(port), username, security, active, ascii, encoding,
+      caFile: insecure ? null : caFile || null,
+      proxy: useProxy ? { host: proxyHost.trim(), port: Number(proxyPort), username: proxyAuthentication ? proxyUser : null } : null,
+    };
+    const { proxy } = settings;
     try {
-      const opened = await invoke<Omit<FtpConnection, "security">>("open_ftp", { input: {
-        host, port: Number(port), username, password, security, allow_plaintext: allowPlaintext,
-        active, ascii, encoding, ca_file: insecure ? null : caFile || null,
-        start_folder: startFolder || null,
-        proxy: useProxy ? { host: proxyHost, port: Number(proxyPort),
-          authentication: proxyAuthentication ? { username: proxyUser, password: proxyPassword } : null } : null,
+      const opened = await invoke<OpenedFtp>("open_ftp", { input: {
+        host: settings.host, port: settings.port, username: settings.username, password, security: settings.security, allow_plaintext: allowPlaintext,
+        active: settings.active, ascii: settings.ascii, encoding: settings.encoding, ca_file: settings.caFile,
+        start_folder: reconnect?.folder ?? (startFolder || null),
+        proxy: proxy ? { host: proxy.host, port: proxy.port,
+          authentication: proxy.username !== null ? { username: proxy.username, password: proxyPassword } : null } : null,
       } });
-      setPassword("");
-      setProxyPassword("");
-      await onOpened({ ...opened, security });
+      await onOpened({ ...opened, settings });
+      setPassword(""); setProxyPassword("");
     } catch (error) { setError(String(error)); }
     finally { setPending(null); }
   }
@@ -68,10 +79,10 @@ export function FtpConnectDialog({ target, onClose, onOpened }: {
     finally { setPending(null); }
   }
 
-  return <Dialog title="FTP / FTPS 연결" className="ftp-connect-dialog" busy={pending !== null} onClose={onClose}>
+  return <Dialog title={reconnect ? "FTP / FTPS 다시 연결" : "FTP / FTPS 연결"} className="ftp-connect-dialog" busy={pending !== null} onClose={onClose}>
     <form onSubmit={event => void connect(event)}>
       <fieldset disabled={pending !== null}>
-        <label className="field">프로토콜<select value={security} onChange={event => {
+        <label className="field">프로토콜<select value={security} disabled={Boolean(reconnect)} onChange={event => {
           const next = event.target.value as FtpSecurity;
           const preferred = security === "implicit_tls" ? "990" : "21";
           if (port === preferred) setPort(next === "implicit_tls" ? "990" : "21");
@@ -87,16 +98,19 @@ export function FtpConnectDialog({ target, onClose, onOpened }: {
           <label className="files-check"><input type="checkbox" required checked={allowPlaintext} onChange={event => setAllowPlaintext(event.target.checked)} /> 평문 전송을 허용합니다</label>
         </div>}
         <div className="ftp-host-fields">
-          <label className="field">호스트<input required value={host} maxLength={253} autoComplete="off" spellCheck={false} onChange={event => setHost(event.target.value)} /></label>
-          <label className="field">포트<input required type="number" min={1} max={65535} value={port} onChange={event => setPort(event.target.value)} /></label>
+          <label className="field">호스트<input required value={host} readOnly={Boolean(reconnect)} maxLength={253} autoComplete="off" spellCheck={false} onChange={event => setHost(event.target.value)} /></label>
+          <label className="field">포트<input required type="number" min={1} max={65535} value={port} readOnly={Boolean(reconnect)} onChange={event => setPort(event.target.value)} /></label>
         </div>
         <div className="ftp-option-fields">
-          <label className="field">사용자 이름<input required value={username} maxLength={1024} autoComplete="off" onChange={event => setUsername(event.target.value)} /></label>
+          <label className="field">사용자 이름<input required value={username} readOnly={Boolean(reconnect)} maxLength={1024} autoComplete="off" onChange={event => setUsername(event.target.value)} /></label>
           <label className="field">암호<input type="password" value={password} maxLength={4096} autoComplete="off" onChange={event => setPassword(event.target.value)} /></label>
         </div>
-        {target && <label className="field">원격 시작 폴더<input value={startFolder} maxLength={4096} placeholder="서버 기본 폴더"
+        {(target || reconnect) && <label className="field">원격 시작 폴더<input value={startFolder} readOnly={Boolean(reconnect)} maxLength={4096} placeholder="서버 기본 폴더"
           spellCheck={false} onChange={event => setStartFolder(event.target.value)} /></label>}
-        <details className="ftp-connect-options">
+        {reconnect && useProxy && <p className="form-note">SOCKS5 프록시 · {proxyHost}:{proxyPort}</p>}
+        {reconnect && proxyAuthentication && <label className="field">프록시 암호<input required type="password" value={proxyPassword} maxLength={255}
+          autoComplete="off" onChange={event => setProxyPassword(event.target.value)} /></label>}
+        {!reconnect && <details className="ftp-connect-options">
           <summary>전송 설정</summary>
           <div className="ftp-option-fields">
             <label className="field">데이터 연결<select value={active ? "active" : "passive"} disabled={useProxy} onChange={event => setActive(event.target.value === "active")}>
@@ -138,7 +152,7 @@ export function FtpConnectDialog({ target, onClose, onOpened }: {
             <input value={caFile} placeholder="시스템 신뢰 인증서 사용" onChange={event => setCaFile(event.target.value)} />
             <button type="button" className="secondary small" onClick={() => void chooseCertificate()}>파일 선택</button>
           </span></label>}
-        </details>
+        </details>}
       </fieldset>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">

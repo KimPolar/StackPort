@@ -53,6 +53,11 @@ pub fn cancel_ftp_transfer(ftp: State<'_, FtpManager>, id: String, transfer_id: 
 }
 
 #[tauri::command]
+pub async fn ftp_queue_connected(ftp: State<'_, FtpManager>, id: String) -> Result<bool, String> {
+    ftp.queue_connected(&id).await
+}
+
+#[tauri::command]
 pub fn close_ftp(ftp: State<'_, FtpManager>, id: String) {
     ftp.close(&id);
 }

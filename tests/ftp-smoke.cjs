@@ -118,6 +118,45 @@ async function main() {
       return fs.readFileSync(path.join(folder, uploaded[0]));
     };
 
+    const selectQueue = async (pane, names, action) => {
+      await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+      for (const name of names) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+      await pane.getByRole('button', { name: `선택 ${names.length}개 ${action}`, exact: true }).click();
+      return page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    };
+    const itemStatus = (queue, name, status) => queue.getByRole('listitem').filter({ hasText: name }).getByText(status, { exact: true });
+    const dismissQueue = async queue => {
+      await queue.getByRole('button', { name: '닫기', exact: true }).click();
+      await queue.waitFor({ state: 'hidden' });
+    };
+    const reconnectQueue = async (queue, port, deniedFolder) => {
+      await queue.getByRole('button', { name: 'FTPS 다시 연결', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'FTP / FTPS 다시 연결', exact: true });
+      const original = dialog.getByLabel('원격 시작 폴더', { exact: true });
+      const hostname = dialog.getByLabel('호스트', { exact: true });
+      const password = dialog.getByLabel('암호', { exact: true });
+      assert.equal(await original.inputValue(), '/자료');
+      assert.equal(await original.evaluate(input => input.readOnly), true);
+      assert.equal(await hostname.inputValue(), '127.0.0.1');
+      assert.equal(await hostname.evaluate(input => input.readOnly), true);
+      assert.equal(await dialog.getByLabel('포트', { exact: true }).inputValue(), String(port));
+      assert.equal(await password.inputValue(), '');
+      await password.fill('fixture-secret');
+      const connectAgain = dialog.getByRole('button', { name: '연결', exact: true });
+      if (deniedFolder) {
+        fs.writeFileSync(deniedFolder, 'temporarily denied');
+        try {
+          await connectAgain.click();
+          await dialog.getByRole('alert').getByText(/기존 대기열의 원격 폴더를 확인할 수 없습니다/).waitFor();
+        } finally {
+          fs.unlinkSync(deniedFolder);
+        }
+      }
+      await connectAgain.click();
+      await dialog.waitFor({ state: 'hidden' });
+      await queue.getByText('원래 FTPS 대상에 다시 연결했습니다.', { exact: true }).waitFor();
+    };
+
     await withFixture('ftp', async (port, fixture) => {
       await fill('ftp', port);
       assert.equal(await start.isDisabled(), true);
@@ -148,6 +187,86 @@ async function main() {
       const text = await upload(fixture, '줄바꿈.txt');
       assert.equal(text.toString().replaceAll('\r\n', '\n'), 'one\ntwo\n');
       await close('FTP');
+    });
+
+    await withFixture('queue', async (port, fixture) => {
+      await fill('ftp', port);
+      await connect.getByLabel('평문 전송을 허용합니다').check();
+      await start.click();
+      await enterFolder();
+      const downloadFolder = fs.mkdtempSync(path.join(root, 'ftp-paused-'));
+      const names = ['01-slow.bin', '03-after.bin'];
+      const queue = await selectQueue(remote, names, '다운로드');
+      await queue.getByLabel('로컬 저장 폴더').fill(downloadFolder);
+      await queue.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+      await queue.getByRole('button', { name: '전송 중지', exact: true }).click();
+      await itemStatus(queue, names[0], '중단').waitFor();
+      await itemStatus(queue, names[1], '대기').waitFor();
+      assert.deepEqual(fs.readdirSync(downloadFolder), []);
+      await queue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+      for (const name of names) {
+        await itemStatus(queue, name, '완료').waitFor();
+        assert.deepEqual(fs.readFileSync(path.join(downloadFolder, name)), fs.readFileSync(path.join(fixture, 'remote', '자료', name)));
+      }
+      await dismissQueue(queue);
+      await close('FTP');
+    });
+
+    await withFixture('queue_tls', async (port, fixture) => {
+      await fill('explicit_tls', port);
+      await connect.getByText('전송 설정', { exact: true }).click();
+      await connect.getByLabel('추가 신뢰 CA 인증서 (선택)').fill(path.join(fixture, 'ca.pem'));
+      await start.click();
+      await enterFolder();
+      const downloads = ['01-before.bin', '02-disconnect.bin', '03-after.bin', '04-collision.bin'];
+      const saveTo = fs.mkdtempSync(path.join(root, 'ftps-recovery-'));
+      const collision = path.join(saveTo, downloads[3]);
+      fs.writeFileSync(collision, 'preserve original');
+      const downloadQueue = await selectQueue(remote, downloads, '다운로드');
+      await downloadQueue.getByLabel('로컬 저장 폴더').fill(saveTo);
+      await downloadQueue.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+      await itemStatus(downloadQueue, downloads[0], '완료').waitFor();
+      await itemStatus(downloadQueue, downloads[1], '실패').waitFor();
+      await itemStatus(downloadQueue, downloads[2], '대기').waitFor();
+      assert.deepEqual(fs.readdirSync(saveTo).sort(), [downloads[0], downloads[3]]);
+
+      await reconnectQueue(downloadQueue, port, path.join(fixture, 'deny-folder'));
+      await downloadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+      await itemStatus(downloadQueue, downloads[2], '완료').waitFor();
+      await itemStatus(downloadQueue, downloads[3], '실패').waitFor();
+      assert.equal(fs.readFileSync(collision, 'utf8'), 'preserve original');
+      fs.unlinkSync(collision);
+      await downloadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+      await downloadQueue.getByText('4개 · 완료 4개', { exact: true }).waitFor();
+      for (const name of downloads) {
+        assert.deepEqual(fs.readFileSync(path.join(saveTo, name)), fs.readFileSync(path.join(fixture, 'remote', '자료', name)));
+      }
+      await dismissQueue(downloadQueue);
+
+      const uploads = ['01-upload.bin', '02-upload-unknown.bin', '03-upload.bin'];
+      for (const name of uploads) fs.writeFileSync(path.join(folders, name), `data for ${name}`);
+      await local.getByRole('button', { name: '로컬 파일 새로고침', exact: true }).click();
+      await local.getByText(uploads[2], { exact: true }).waitFor();
+      const uploadQueue = await selectQueue(local, uploads, '업로드');
+      await uploadQueue.getByRole('button', { name: '업로드 시작', exact: true }).click();
+      await itemStatus(uploadQueue, uploads[0], '완료').waitFor();
+      await itemStatus(uploadQueue, uploads[1], '저장 미확인').waitFor();
+      await itemStatus(uploadQueue, uploads[2], '대기').waitFor();
+      await reconnectQueue(uploadQueue, port);
+      await uploadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+      await itemStatus(uploadQueue, uploads[2], '완료').waitFor();
+      await itemStatus(uploadQueue, uploads[1], '저장 미확인').waitFor();
+      const serverFolder = path.join(fixture, 'remote', '자료');
+      for (const name of uploads) {
+        const matches = fs.readdirSync(serverFolder).filter(file => file.startsWith(`${name}.`));
+        assert.equal(matches.length, 1, `Only one upload attempted for ${name}`);
+        assert.equal(fs.readFileSync(path.join(serverFolder, matches[0]), 'utf8'), `data for ${name}`);
+      }
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await uploadQueue.screenshot({ path: path.join(root, 'ftp-queue-recovery.png') });
+      assert.equal(await uploadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).count(), 0);
+      await uploadQueue.getByRole('button', { name: '확인', exact: true }).click();
+      await uploadQueue.waitFor({ state: 'hidden' });
+      await close('FTPS');
     });
 
     for (const mode of ['explicit_tls', 'implicit_tls']) {
@@ -214,7 +333,7 @@ async function main() {
       }, auth);
     }
     assert.deepEqual(pageErrors, []);
-    console.log('Windows FTP and FTPS passed: transfers, LIST fallback, CP949 and ASCII, verified TLS, cancellation, SOCKS5 and quick-connect folders.');
+    console.log('Windows FTP and FTPS passed: transfers and queue recovery, collision protection, verified TLS, encodings, SOCKS5 and quick connect.');
   } finally {
     await client.close();
   }

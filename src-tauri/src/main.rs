@@ -4683,6 +4683,7 @@ fn main() {
             ftp_commands::download_ftp_file,
             ftp_commands::upload_ftp_file,
             ftp_commands::cancel_ftp_transfer,
+            ftp_commands::ftp_queue_connected,
             ftp_commands::close_ftp,
             ftp_commands::choose_ftp_ca_file,
             browse_local_directory,

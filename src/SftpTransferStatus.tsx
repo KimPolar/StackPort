@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string; warning?: string };
 type Outcome = Saved
   | { status: "skipped"; reason: string; audit_warning: string | null }
+  | { status: "unconfirmed"; error: string }
   | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
 export type TransferRunOutcome = Outcome | { status: "failed"; error: string };
 type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean };
@@ -31,8 +32,10 @@ export function useSftpTransfer(id: string, action: string, cancelCommand = "can
     setProgress(null);
     clearFeedback();
     const channel = new Channel<Progress>(update => {
+      const first = request.progress === null;
       request.progress = update;
       setProgress(update);
+      if (first && request.stopping && active.current === request) void sendCancellation(request);
     });
     try {
       const outcome = await invoke<Outcome>(command, { ...args, id, progress: channel });
@@ -40,6 +43,7 @@ export function useSftpTransfer(id: string, action: string, cancelCommand = "can
         setNotice(`${action}가 중단되었습니다.`);
         setError([outcome.cleanup_warning, outcome.audit_warning].filter(Boolean).join(" "));
       }
+      if (outcome.status === "unconfirmed") setError(outcome.error);
       return outcome;
     } catch (cause) {
       const error = String(cause);
@@ -61,10 +65,15 @@ export function useSftpTransfer(id: string, action: string, cancelCommand = "can
 
   async function cancel() {
     const request = active.current;
-    if (!request?.progress || request.stopping) return;
+    if (!request || request.stopping) return;
     request.stopping = true;
     setStopping(true);
     setError("");
+    if (request.progress) await sendCancellation(request);
+  }
+
+  async function sendCancellation(request: ActiveTransfer) {
+    if (!request.progress) return;
     try {
       const accepted = await invoke<boolean>(cancelCommand, { id, transferId: request.progress.transfer_id });
       if (active.current === request) setNotice(accepted ? `${action} 중단을 요청했습니다.` : "파일 저장을 마무리하고 있습니다.");

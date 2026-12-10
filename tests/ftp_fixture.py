@@ -115,7 +115,7 @@ def start_proxy(root, auth):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["ftp", "active", "explicit_tls", "implicit_tls"])
+    parser.add_argument("mode", choices=["ftp", "active", "explicit_tls", "implicit_tls", "queue", "queue_tls"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--proxy", choices=["anonymous", "authenticated"])
     args = parser.parse_args()
@@ -127,6 +127,12 @@ def main():
     (folder / "upload.bin").write_bytes(b"original")
     if args.mode == "ftp":
         (folder / "slow.bin").write_bytes(bytes(range(256)) * 8192)
+    if args.mode in {"queue", "queue_tls"}:
+        (folder / "01-slow.bin").write_bytes(bytes(range(256)) * 2048)
+        (folder / "01-before.bin").write_bytes(b"completed before reconnect")
+        (folder / "02-disconnect.bin").write_bytes(b"completed after reconnect")
+        (folder / "03-after.bin").write_bytes(b"pending during reconnect")
+        (folder / "04-collision.bin").write_bytes(b"source for retry")
     logging.getLogger("pyftpdlib").setLevel(logging.CRITICAL)
     authorizer = DummyAuthorizer()
     authorizer.add_user("fixture", "fixture-secret", str(remote), perm="elrw")
@@ -134,7 +140,36 @@ def main():
     class ThrottledDownload(ThrottledDTPHandler):
         write_limit = 128 * 1024
 
-    class Plain(FTPHandler):
+    class QueueFaults:
+        drop_upload_receipt = False
+
+        def ftp_CWD(self, path):
+            if Path(path) == folder and (args.root / "deny-folder").exists():
+                self.respond("550 Fixture temporarily denies the old folder.")
+            else:
+                super().ftp_CWD(path)
+
+        def ftp_RETR(self, file):
+            interruption = args.root / "download-interrupted"
+            if Path(file).name == "02-disconnect.bin" and not interruption.exists():
+                interruption.touch()
+                self.respond("421 Fixture closes the control connection.")
+                self.close_when_done()
+                return
+            super().ftp_RETR(file)
+
+        def ftp_STOU(self, line):
+            self.drop_upload_receipt = Path(line).name == "02-upload-unknown.bin"
+            super().ftp_STOU(line)
+
+        def respond(self, reply, *params, **options):
+            if self.drop_upload_receipt and reply.startswith("226 "):
+                self.drop_upload_receipt = False
+                self.close_when_done()
+                return
+            super().respond(reply, *params, **options)
+
+    class Plain(QueueFaults, FTPHandler):
         dtp_handler = ThrottledDownload
 
         def ftp_MLSD(self, path):
@@ -143,7 +178,7 @@ def main():
             else:
                 super().ftp_MLSD(path)
 
-    class Secure(TLS_FTPHandler):
+    class Secure(QueueFaults, TLS_FTPHandler):
         tls_control_required = True
         tls_data_required = True
 
@@ -152,7 +187,7 @@ def main():
                 self.secure_connection(self.ssl_context)
             super().handle()
 
-    handler = Plain if args.mode in {"ftp", "active"} else Secure
+    handler = Plain if args.mode in {"ftp", "active", "queue"} else Secure
     handler.authorizer = authorizer
     if args.mode == "active":
         handler.encoding = "cp949"

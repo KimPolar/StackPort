@@ -47,6 +47,9 @@ pub enum FtpTransferReport {
     Cancelled {
         cleanup_warning: Option<String>,
     },
+    Unconfirmed {
+        error: String,
+    },
 }
 
 impl FtpManager {
@@ -100,14 +103,16 @@ impl FtpManager {
             .await;
         match result {
             Ok(report) => Ok(report),
-            Err(error) if transfer.control.cancelled() => Ok(FtpTransferReport::Cancelled {
-                cleanup_warning: error.remote_warning,
+            Err(UploadError {
+                message,
+                remote_warning: Some(warning),
+            }) => Ok(FtpTransferReport::Unconfirmed {
+                error: format!("{message} {warning}"),
             }),
-            Err(error) => Err([Some(error.message), error.remote_warning]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ")),
+            Err(_) if transfer.control.cancelled() => Ok(FtpTransferReport::Cancelled {
+                cleanup_warning: None,
+            }),
+            Err(error) => Err(error.message),
         }
     }
 
@@ -121,6 +126,27 @@ impl FtpManager {
                     .is_some_and(|transfer| transfer.cancel())
             })
         })
+    }
+
+    pub async fn queue_connected(&self, id: &str) -> Result<bool> {
+        let Ok(session) = self.session(id) else {
+            return Ok(false);
+        };
+        let mut slot = session
+            .client
+            .try_lock()
+            .map_err(|_| "같은 FTP 연결에서 파일 작업이 진행 중입니다.")?;
+        let Some(client) = slot.as_mut() else {
+            return Ok(false);
+        };
+        let healthy = matches!(
+            timeout(Duration::from_secs(4), client.stream.noop()).await,
+            Ok(Ok(()))
+        );
+        if !healthy {
+            slot.take();
+        }
+        Ok(healthy)
     }
 }
 
@@ -249,6 +275,9 @@ impl Client {
 
         // The server allocates the final name atomically. FTP rename and STOR can replace files.
         let command = format!("STOU {destination}");
+        self.encoding
+            .encode(&command)
+            .map_err(|_| "원격 경로를 선택한 문자 인코딩으로 보낼 수 없습니다.")?;
         let (response, mut data) = match timeout(
             super::REQUEST_TIMEOUT,
             self.stream
@@ -260,7 +289,10 @@ impl Client {
             Ok(Err(error)) if unsupported(&error) => {
                 return Err("서버가 고유 이름 FTP 업로드(STOU)를 지원하지 않습니다.".into())
             }
-            Ok(Err(error @ FtpError::UnexpectedResponse(_))) => {
+            Ok(Err(error))
+                if matches!(&error, FtpError::UnexpectedResponse(reply)
+                if matches!(reply.status as u32, 500..=504 | 530 | 550 | 553)) =>
+            {
                 return Err(super::ftp_error("FTP 업로드 시작", error).into())
             }
             Ok(Err(error)) => {
