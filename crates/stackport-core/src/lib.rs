@@ -106,7 +106,7 @@ pub use schema_diagram::{DiagramColumn, DiagramTable, SqliteForeignKeyCheck, Sql
 mod schema_compare;
 pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDifferenceStatus, SchemaMemberDifference, SchemaObjectDifference};
 mod schema_sync;
-pub use schema_sync::{SchemaSyncPreview, SchemaSyncReport};
+pub use schema_sync::{SchemaSyncPreview, SchemaSyncReport, SqliteViewDraft};
 mod sqlite_data_sync;
 mod sqlite_search;
 pub use sqlite_search::{SqliteObjectSearch, SqliteObjectSearchPage};
@@ -1165,7 +1165,7 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sqlite.export.csv" => "sqlite-readonly-csv-no-overwrite",
         "sqlite.export.json" => "sqlite-readonly-json-no-overwrite",
         "sqlite.schema.export" => "sqlite-readonly-schema-no-overwrite",
-        "sqlite.schema.sync" => "sqlite-reviewed-schema-sync-with-backup",
+        "sqlite.schema.sync" | "sqlite.view.save" => "sqlite-reviewed-schema-sync-with-backup",
         "sqlite.data.sync" => "sqlite-reviewed-data-sync-with-backup",
         "project.duplicate" => "local-project-metadata-only",
         "workspace.copy" => "local-verified-copy-no-overwrite",

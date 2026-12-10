@@ -110,6 +110,7 @@ PARTIAL = {
     "SP-DB-009": "SQLite 테이블·뷰 목록, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 스키마 및 테이블·뷰의 지연 조회와 접근 불가 표시, Oracle·Snowflake 구체화 뷰 표시",
     "SP-DB-010": "SQLite 테이블·뷰의 열·기본 키·외래 키·인덱스, PostgreSQL 테이블·파티션 테이블·뷰·구체화 뷰의 열·제약조건·인덱스·트리거·파티션, MySQL·MariaDB·SQL Server 열·인덱스·제약조건·양방향 외래 키, Oracle·Snowflake 열 타입·NULL·IDENTITY",
     "SP-DB-014": "SQLite 테이블·뷰의 생성 SQL 열람, PostgreSQL 뷰·인덱스·트리거·일부 속성 정의 열람·복사·저장, MySQL·MariaDB·Oracle·Snowflake 테이블·뷰 정의, SQL Server 일반 테이블 생성 SQL과 뷰 정의 열람·복사·저장. Snowflake 실제 계정 검증 대기",
+    "SP-DB-015": "SQLite 쿼리 빌더의 테이블·뷰 선택, 조인·조건·집계·정렬로 뷰를 생성하거나 기존 뷰의 조회를 다시 구성. 적용 SQL 검토, 사전 백업, 기존 열 이름·순서와 트리거 유지",
     "SP-DB-017": "PostgreSQL 트리거의 생성 SQL로 실행 시점 확인 및 활성 상태 열람",
     "SP-DB-018": "SQLite 인덱스 구성과 고유·부분 여부, PostgreSQL 인덱스 구성·유효 상태·크기, MySQL·MariaDB 인덱스 열·식·순서·접두 길이·가시성·고유값 추정치, SQL Server 인덱스 키·순서·포함 열·필터·상태·파티션·추정 행 수 열람",
     "SP-DB-020": "PostgreSQL 현재 역할의 객체 단위 유효 권한과 행 수준 보안 설정 열람",
@@ -310,6 +311,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/backup.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id in {"SP-DB-010", "SP-DB-014", "SP-DB-018"}:
                 evidence = "crates/stackport-core/tests/schema.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
+            elif requirement_id == "SP-DB-015":
+                evidence = "src/SqlQueryBuilderDialog.tsx; src/SqliteViewSave.tsx; src/sqlQueryBuilder.ts; crates/stackport-core/src/schema_sync/view.rs; tests/desktop-smoke.cjs"
             elif requirement_id in {"SP-DB-017", "SP-DB-020"}:
                 evidence = "tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025"}:

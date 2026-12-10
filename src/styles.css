@@ -344,6 +344,11 @@ textarea:focus { outline-offset: -2px; }
 @media (max-width: 580px) { .sql-history-layout { grid-template-columns: 1fr; } .sql-history-list { max-height: 24vh; } }
 @media (forced-colors: active) { .sql-history-list button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -1px; } }
 .dialog.sql-query-builder { width: min(1020px, calc(100vw - 32px)); }
+.dialog.sqlite-view-save { width: min(620px, calc(100vw - 32px)); }
+.sqlite-view-save .sql-builder-body form { padding: 0; }
+.sqlite-view-save .sql-builder-body h3 { margin: 0 0 12px; font-size: 14px; text-wrap: balance; }
+.sqlite-view-save .sql-builder-body summary { margin: 0 0 8px; cursor: pointer; }
+.sqlite-view-save .schema-sync-review pre { margin-block-end: 14px; }
 .sql-builder-body { padding: 0 21px 21px; color: var(--text-subtle); font-size: 12px; }
 .sql-builder-layout { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 3fr); gap: 12px; }
 .sql-builder-catalog, .sql-builder-sources { min-width: 0; padding: 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-inset); }

@@ -26,6 +26,11 @@ async function main() {
   if (!page) throw new Error('No WebView2 page found.');
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  if (process.env.STACKPORT_SQLITE_VIEW_ONLY === '1') {
+    try { await verifySqliteViewDesigner(page, errors); }
+    finally { await browser.close(); }
+    return;
+  }
   if (process.env.STACKPORT_SQLITE_SEARCH_ONLY === '1') {
     try { await verifySqliteObjectSearch(page, errors); }
     finally { await browser.close(); }
@@ -1368,6 +1373,143 @@ async function verifySqliteBackupSql(page, errors) {
   assert.equal(events.filter(event => event.operation === 'sqlite.backup.sql' && event.outcome === 'succeeded').length, 4);
   assert.deepEqual(errors, []);
   console.log('SQLite backup history and local conversion, three scopes, checksums, rejection cleanup and schema/data roundtrip passed.');
+}
+
+async function verifySqliteViewDesigner(page, errors) {
+  const { DatabaseSync } = require('node:sqlite');
+  const source = new DatabaseSync(database);
+  const category = "부서 '특별'; 기록";
+  const name = '집계 "현황"';
+  const quoted = '"집계 ""현황"""';
+  const root = path.dirname(database);
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const snapshot = (file, read) => {
+    const connection = new DatabaseSync(path.join(root, file), { readOnly: true });
+    try { return read(connection); } finally { connection.close(); }
+  };
+  try {
+    source.exec(`CREATE TABLE view_teams(team TEXT PRIMARY KEY);
+      CREATE TABLE view_orders(id INTEGER PRIMARY KEY, team_code TEXT REFERENCES view_teams(team), category TEXT);
+      CREATE TABLE view_notes(note TEXT);
+      INSERT INTO view_teams VALUES ('영업'), ('기획');`);
+    const insert = source.prepare('INSERT INTO view_orders(team_code, category) VALUES (?, ?)');
+    insert.run('영업', category);
+    insert.run('영업', category);
+    insert.run('기획', '다른 주문');
+    const project = await command('create_project', { name: 'SQLite 시각적 뷰 검증' });
+    const profile = await command('create_sqlite_profile', { projectId: project.id, name: '뷰 편집 대상', path: database, environment: 'PROD' });
+    const plan = (select, replace = false, view = name) => command('preview_sqlite_view', { profileId: profile.id, draft: { name: view, replace, select } });
+    const applyPlan = (review, filename) => command('apply_schema_sync', { token: review.token, destination: path.join(root, filename), confirmed: true, production: 'PROD' });
+    await assert.rejects(plan('SELECT 1; SELECT 2'), /문장은 하나/);
+    await assert.rejects(plan('SELECT :condition'), /값이 확정된/);
+    await assert.rejects(plan('SELECT 1', false, 'people'), /같은 이름/);
+    await assert.rejects(plan('SELECT 1 AS a, 2 AS a'), /서로 다른 별칭/);
+    const stale = await plan('SELECT team FROM view_teams');
+    source.exec('CREATE TABLE before_view_review_change(id INTEGER);');
+    await assert.rejects(applyPlan(stale, 'stale-before.sqlite'), /대상 구조가 변경/);
+    assert.equal(fs.existsSync(path.join(root, 'stale-before.sqlite')), false);
+
+    await page.reload();
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+    await page.getByRole('button', { name: '뷰 편집 대상 PROD', exact: true }).click();
+    const editor = page.getByRole('button', { name: 'SQL 편집기', exact: true });
+    await editor.waitFor();
+    if (await editor.getAttribute('aria-expanded') === 'false') await editor.click();
+    const builder = page.getByRole('dialog', { name: '쿼리 빌더', exact: true });
+    const save = page.getByRole('dialog', { name: 'SQLite 뷰 저장', exact: true });
+    const scalarOn = (connection, sql) => Object.values(connection.prepare(sql).get())[0];
+
+    async function compose(filter, verifyBack = false) {
+      await page.getByRole('button', { name: '쿼리 빌더', exact: true }).click();
+      const action = name => builder.getByRole('button', { name, exact: true });
+      const choice = name => builder.getByRole('combobox', { name, exact: true });
+      await action('view_teams 추가').click();
+      await action('view_orders 추가').click();
+      await choice('조인 1 유형').selectOption('LEFT');
+      await action('조회 열 추가').click();
+      await action('조회 열 추가').click();
+      await choice('조회 열 2 함수').selectOption('COUNT');
+      await choice('조회 열 2 원본').selectOption({ label: 'id' });
+      await builder.getByRole('textbox', { name: '조회 열 2 별칭', exact: true }).fill('n');
+      await builder.getByText('WHERE', { exact: true }).click();
+      await action('WHERE 조건 추가').click();
+      await choice('WHERE 1 열').selectOption({ label: 'category' });
+      await builder.getByText('GROUP BY와 HAVING', { exact: true }).click();
+      await action('그룹 열 추가').click();
+      await action('HAVING 조건 추가').click();
+      await builder.getByText('ORDER BY와 LIMIT', { exact: true }).click();
+      await action('정렬 열 추가').click();
+      await choice('ORDER BY 1 열').selectOption({ label: 'n' });
+      await choice('ORDER BY 1 방향').selectOption('DESC');
+      await action('뷰로 저장').click();
+      if (verifyBack) {
+        await save.getByRole('button', { name: '쿼리 빌더로 돌아가기', exact: true }).click();
+        assert.equal(await action('뷰로 저장').evaluate(button => button === document.activeElement), true);
+        assert.equal(await choice('ORDER BY 1 방향').inputValue(), 'DESC');
+        await action('뷰로 저장').click();
+      }
+      await save.getByLabel(':where_1 값', { exact: true }).fill(filter);
+      await save.getByLabel(':having_1 형식', { exact: true }).selectOption('integer');
+      await save.getByLabel(':having_1 값', { exact: true }).fill('1');
+    }
+
+    async function confirm(filename) {
+      const apply = save.getByRole('button', { name: '백업 후 적용', exact: true });
+      await save.getByLabel('대상 사전 백업 경로').fill(path.join(root, filename));
+      await save.getByLabel('선택한 대상 백업과 SQL을 검토했습니다.').check();
+      assert.equal(await apply.isDisabled(), true);
+      await save.getByLabel('운영 환경 확인').fill('PROD');
+      await apply.click();
+      await save.getByText(`${name} 뷰 저장 완료`, { exact: true }).waitFor();
+      await save.getByRole('button', { name: '닫기', exact: true }).click();
+      await save.waitFor({ state: 'detached' });
+    }
+
+    await compose(category, true);
+    await save.getByLabel('뷰 이름', { exact: true }).fill(name);
+    await save.getByRole('button', { name: '변경 검토', exact: true }).click();
+    const sql = save.getByLabel('적용할 SQL', { exact: true });
+    assert.match(await sql.innerText(), /LEFT JOIN[\s\S]*WHERE t2\."category" = '부서 ''특별''; 기록'[\s\S]*HAVING COUNT\(t2\."id"\) >= 1[\s\S]*ORDER BY COUNT\(t2\."id"\) DESC/);
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await save.screenshot({ path: path.join(root, 'sqlite-view-review.png') });
+    }
+    assert.equal(source.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE name = ?').get(name).n, 0);
+    await save.getByRole('button', { name: '저장 대상으로 돌아가기', exact: true }).click();
+    assert.equal(await save.getByLabel(':where_1 값', { exact: true }).inputValue(), category);
+    await save.getByRole('button', { name: '변경 검토', exact: true }).click();
+    await confirm('before-create.sqlite');
+    assert.equal(snapshot('before-create.sqlite', db => db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE name = ?').get(name).n), 0);
+    assert.deepEqual(Object.values(source.prepare(`SELECT * FROM ${quoted}`).get()), ['영업', 2]);
+
+    source.exec(`CREATE TRIGGER z_view_note INSTEAD OF INSERT ON ${quoted} BEGIN INSERT INTO view_notes VALUES ('Z'); END;
+      CREATE TRIGGER a_view_note INSTEAD OF INSERT ON ${quoted} BEGIN INSERT INTO view_notes VALUES ('A'); END;
+      CREATE VIEW view_rollup AS SELECT team, n FROM ${quoted};`);
+    const triggerSql = db => db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY rowid").all(name).map(row => row.sql);
+    const triggers = triggerSql(source);
+    await assert.rejects(plan('SELECT n, team FROM view_rollup', true), /열 이름과 순서/);
+    const cycle = await plan('SELECT team, n FROM view_rollup', true);
+    await assert.rejects(applyPlan(cycle, 'cycle-before.sqlite'), /대상 변경을 되돌렸습니다/);
+    assert.deepEqual(triggerSql(source), triggers);
+    assert.deepEqual(Object.values(source.prepare('SELECT * FROM view_rollup').get()), ['영업', 2]);
+
+    await compose('다른 주문');
+    await save.getByLabel('저장 방식').selectOption('replace');
+    await save.getByLabel('변경할 뷰').selectOption(name);
+    await save.getByRole('button', { name: '변경 검토', exact: true }).click();
+    assert.match(await sql.innerText(), /DROP VIEW[\s\S]*CREATE VIEW[\s\S]*CREATE TRIGGER z_view_note[\s\S]*CREATE TRIGGER a_view_note/);
+    await confirm('before-replace.sqlite');
+    assert.deepEqual(Object.values(source.prepare('SELECT * FROM view_rollup').get()), ['기획', 1]);
+    assert.equal(snapshot('before-replace.sqlite', db => scalarOn(db, 'SELECT n FROM view_rollup')), 2);
+    assert.deepEqual(triggerSql(source), triggers);
+    source.exec(`INSERT INTO ${quoted} VALUES ('테스트', 1);`);
+    assert.deepEqual(source.prepare('SELECT note FROM view_notes ORDER BY rowid').all().map(row => row.note), ['A', 'Z']);
+    const audit = (await command('list_audit_events', {})).events.filter(event => event.operation === 'sqlite.view.save' && event.outcome === 'succeeded');
+    assert.equal(audit.length, 2);
+    assert.ok(audit.every(event => event.object_name === name && event.policy === 'sqlite-reviewed-schema-sync-with-backup'));
+    assert.doesNotMatch(JSON.stringify(audit), /특별|다른 주문/);
+    assert.deepEqual(errors, []);
+    console.log('SQLite view designer passed (joins, persisted typed conditions, backups, review guards, trigger preservation and rollback).');
+  } finally { source.close(); }
 }
 
 async function verifySqliteObjectSearch(page, errors) {

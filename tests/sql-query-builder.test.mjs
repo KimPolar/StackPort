@@ -65,3 +65,16 @@ test("rejects incomplete joins, bare aggregate projections, and invalid limits",
     { id: 2, field: null, aggregate: "COUNT", name: "" },
   ] }).error, /GROUP BY/);
 });
+
+test("stores view conditions as typed SQLite literals without rewriting quoted identifiers", () => {
+  const base = source(1, 'rows :where_1', ['a', 'b', 'c']);
+  const structure = { ...emptyQuery, sources: [base], filters: ['a', 'b', 'c'].map((column, id) =>
+    ({ id, field: { table: 1, column }, operator: '=' })) };
+  const query = buildSqlQuery(structure, [{ kind: 'text', value: "영업 '경기';" },
+    { kind: 'real', value: '0.12345678901234567' }, { kind: 'blob', value: '00ff' }]);
+  assert.ok(query.sql.includes('FROM main."rows :where_1" AS t1'));
+  assert.match(query.sql, /t1\."a" = '영업 ''경기'';'/);
+  assert.match(query.sql, /t1\."b" = CAST\('0\.12345678901234567' AS REAL\)/);
+  assert.match(query.sql, /t1\."c" = X'00ff'/);
+  assert.equal(buildSqlQuery(structure, [{ kind: 'text', value: 'a\0b' }]).error, 'WHERE 조건을 확인하세요.');
+});

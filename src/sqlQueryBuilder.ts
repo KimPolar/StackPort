@@ -1,4 +1,5 @@
 import type { ObjectDetails } from "./SqlSchemaDetails";
+import type { SqlParameterValue } from "./SqlParameterFields";
 import { sqliteNameKey } from "./sqlCompletion";
 
 export type Field = { table: number; column: string };
@@ -52,7 +53,8 @@ export function relationCandidates(left: QuerySource, right: QuerySource) {
   return [...new Map(found.map(pairs => [JSON.stringify(pairs), pairs])).values()];
 }
 
-export function buildSqlQuery(structure: QueryStructure): { sql: string; parameters: number } | { error: string } {
+export function buildSqlQuery(structure: QueryStructure, values?: SqlParameterValue[]):
+  { sql: string; parameters: number; parameterNames: string[] } | { error: string } {
   const { sources, projections, filters, conjunction, groups, having, order, limit } = structure;
   if (!sources.length) return { error: "조회할 테이블 또는 뷰를 추가하세요." };
   const byId = new Map(sources.map(source => [source.id, source]));
@@ -63,12 +65,14 @@ export function buildSqlQuery(structure: QueryStructure): { sql: string; paramet
   function relation(source: QuerySource) {
     return `main.${quote(source.details.object.name)} AS ${tableAlias(source.id)}`;
   }
-  let parameters = 0;
+  const parameterNames: string[] = [];
   function condition(expression: string, operator: Comparison, slot: string) {
     if (!comparisons.includes(operator) || !expression) return "";
     if (operator === "IS NULL" || operator === "IS NOT NULL") return `${expression} ${operator}`;
-    parameters++;
-    return `${expression} ${operator} :${slot}`;
+    const parameter = `:${slot}`;
+    const value = values ? viewLiteral(values[parameterNames.length]) : parameter;
+    parameterNames.push(parameter);
+    return value ? `${expression} ${operator} ${value}` : "";
   }
 
   const groupSql = new Set(groups.map(group => readField(group.field)));
@@ -133,6 +137,22 @@ export function buildSqlQuery(structure: QueryStructure): { sql: string; paramet
     }
     lines.push(`LIMIT ${value}`);
   }
-  if (parameters > 32) return { error: "매개변수가 필요한 조건은 최대 32개까지 사용할 수 있습니다." };
-  return { sql: lines.join("\n") + ";", parameters };
+  if (parameterNames.length > 32) return { error: "매개변수가 필요한 조건은 최대 32개까지 사용할 수 있습니다." };
+  if (values && values.length !== parameterNames.length) return { error: "뷰 조건에 저장할 값을 확인하세요." };
+  return { sql: lines.join("\n") + ";", parameters: parameterNames.length, parameterNames };
+}
+
+function viewLiteral(value: SqlParameterValue | undefined): string | null {
+  if (!value) return null;
+  if (value.kind === "null") return "NULL";
+  if (value.kind === "text") return value.value.includes("\0") ? null : `'${value.value.replaceAll("'", "''")}'`;
+  const text = value.value.trim();
+  if (value.kind === "blob") return /^(?:[\da-f]{2})*$/i.test(text) ? `X'${text}'` : null;
+  if (value.kind === "real") {
+    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) && Number.isFinite(Number(text))
+      ? `CAST('${text}' AS REAL)` : null;
+  }
+  if (!/^[+-]?\d+$/.test(text)) return null;
+  const integer = BigInt(text);
+  return integer >= -(1n << 63n) && integer < (1n << 63n) ? integer.toString() : null;
 }

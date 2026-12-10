@@ -19,6 +19,10 @@ use std::{
 };
 use uuid::Uuid;
 
+mod view;
+pub use view::SqliteViewDraft;
+use view::ViewChange;
+
 const REVIEW_LIFETIME: Duration = Duration::from_secs(600);
 const MAX_OBJECTS: usize = 32;
 
@@ -60,6 +64,7 @@ enum SyncSource {
         digest: [u8; 32],
     },
     Model(BTreeMap<String, ModelTableAddition>),
+    View(ViewChange),
 }
 
 struct ModelBaselineReview {
@@ -391,11 +396,12 @@ impl Store {
             operation: match &review.source {
                 SyncSource::Database { .. } => "sqlite.schema.sync",
                 SyncSource::Model(_) => "sqlite.model.sync",
+                SyncSource::View(_) => "sqlite.view.save",
             },
             project_id: Some(&review.target.project_id),
             profile_id: Some(&review.target.id),
             environment: Some(&review.target.environment),
-            object_name: None,
+            object_name: matches!(review.source, SyncSource::View(_)).then(|| review.objects[0].0.as_str()),
             outcome,
             affected_count,
         };
@@ -453,7 +459,7 @@ fn apply_review(
             }
             Some(db)
         }
-        SyncSource::Model(_) => {
+        SyncSource::Model(_) | SyncSource::View(_) => {
             ensure_active_model_profile(store, &review.target)?;
             None
         }
@@ -502,6 +508,12 @@ fn apply_review(
         );
         for step in &review.steps {
             execute_step(&tx, step)?;
+        }
+        if let SyncSource::View(view) = &review.source {
+            view.verify(&tx)?;
+            ensure_identity(&review.target_identity, &review.target.path)?;
+            tx.commit().map_err(db_error)?;
+            return Ok(SchemaSyncReport { objects: 1, backup_path: backup.path.clone(), audit_warning: None });
         }
         if let Some(source_db) = &source_db {
             for (name, _) in &review.objects {

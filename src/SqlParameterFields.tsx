@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { SqlParameterSets, type ParameterInput, type ParameterSetScope } from "./SqlParameterSets";
 
 export type SqlParameter = { index: number; name: string | null };
@@ -64,14 +64,15 @@ function invalidValue(field: Field<TypedParameterKind>, allByteLimited: boolean)
   }
 }
 
-export function SqlParameterFields({ parameters, setScope, submit, dismiss }: {
+export function SqlParameterFields({ parameters, setScope, submit, dismiss, view }: {
   parameters: SqlParameter[];
   setScope?: ParameterSetScope;
   submit: (values: SqlParameterValue[]) => void;
   dismiss: () => void;
+  view?: { target: ReactNode; busy: boolean; canReview: boolean };
 }) {
-  return <ParameterForm options={sqliteOptions} parameters={parameters} setScope={setScope} dismiss={dismiss}
-    note="입력 값은 앱 실행 중 조회, 페이지 이동, 내보내기와 고정 쿼리 재실행에 사용합니다."
+  return <ParameterForm options={sqliteOptions} parameters={parameters} setScope={setScope} dismiss={dismiss} view={view}
+    note={view ? "조건 값은 뷰의 생성 SQL에 저장됩니다." : "입력 값은 앱 실행 중 조회, 페이지 이동, 내보내기와 고정 쿼리 재실행에 사용합니다."}
     submit={fields => submit(fields.map(({ kind, value }) => kind === "null" ? { kind } : { kind, value }))} />;
 }
 
@@ -109,7 +110,7 @@ export function SnowflakeParameterFields({ count, setScope, submit, dismiss }: {
     submit={fields => submit(maskedValues(fields))} />;
 }
 
-function ParameterForm<Kind extends TypedParameterKind>({ parameters, options, note, allByteLimited = false, setScope, submit, dismiss }: {
+function ParameterForm<Kind extends TypedParameterKind>({ parameters, options, note, allByteLimited = false, setScope, submit, dismiss, view }: {
   parameters: SqlParameter[];
   options: readonly (readonly [Kind, string])[];
   note: string;
@@ -117,11 +118,12 @@ function ParameterForm<Kind extends TypedParameterKind>({ parameters, options, n
   setScope?: ParameterSetScope;
   submit: (fields: Field<Kind>[]) => void;
   dismiss: () => void;
+  view?: { target: ReactNode; busy: boolean; canReview: boolean };
 }) {
   const [fields, setFields] = useState<Field<Kind>[]>(() => parameters.map(() => ({ kind: options[0][0], value: "", masked: false })));
   const [error, setError] = useState("");
   const [readyKey, setReadyKey] = useState<string | null>(null);
-  const cannotSubmit = Boolean(setScope && readyKey !== setScope.key) || fields.some(field => field.needsValue);
+  const cannotSubmit = Boolean((setScope && readyKey !== setScope.key) || (view && (view.busy || !view.canReview))) || fields.some(field => field.needsValue);
 
   function update(index: number, change: Partial<Field<Kind>>) {
     setError("");
@@ -141,15 +143,16 @@ function ParameterForm<Kind extends TypedParameterKind>({ parameters, options, n
     }
     submit(fields);
   }}>
-    <p className="form-note">{note}</p>
+    {view?.target}
+    {(!view || parameters.length > 0) && <p className="form-note">{note}</p>}
     {setScope && <SqlParameterSets scope={setScope} fields={fields} allowedKinds={options.map(([kind]) => kind)}
       onReady={() => setReadyKey(setScope.key)}
       apply={values => { setFields(values); setError(""); }} />}
-    <div className="sql-parameters">
+    {parameters.length > 0 && <div className="sql-parameters">
       {parameters.map((parameter, index) => {
         const field = fields[index];
         const label = parameter.name ?? `?${parameter.index}`;
-        return <fieldset key={parameter.index}>
+        return <fieldset key={parameter.index} disabled={view?.busy}>
           <legend><code>{label}</code></legend>
           <div className="sql-parameter-row">
             <select aria-label={`${label} 형식`} value={field.kind} onChange={event => update(index, {
@@ -161,16 +164,16 @@ function ParameterForm<Kind extends TypedParameterKind>({ parameters, options, n
               <input aria-label={`${label} 값`} autoComplete="off" spellCheck={false} type={field.masked ? "password" : "text"} maxLength={16384} value={field.value}
                 required={field.kind !== "text" && field.kind !== "blob"}
                 onChange={event => update(index, { value: event.target.value, needsValue: false })} />
-              <label><input aria-label={`${label} 값 숨기기`} type="checkbox" checked={field.masked} onChange={event => update(index, { masked: event.target.checked })} /> 숨기기</label>
+              {!view && <label><input aria-label={`${label} 값 숨기기`} type="checkbox" checked={field.masked} onChange={event => update(index, { masked: event.target.checked })} /> 숨기기</label>}
             </>}
           </div>
         </fieldset>;
       })}
-    </div>
+    </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions">
-      <button type="button" className="secondary" onClick={dismiss}>취소</button>
-      <button type="submit" className="primary" disabled={cannotSubmit}>매개변수로 실행</button>
+      <button type="button" className="secondary" disabled={view?.busy} onClick={dismiss}>{view ? "쿼리 빌더로 돌아가기" : "취소"}</button>
+      <button type="submit" className="primary" disabled={cannotSubmit}>{view ? "변경 검토" : "매개변수로 실행"}</button>
     </div>
   </form>;
 }

@@ -4,10 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 export type SchemaSyncPreview = { token: string; objects: string[]; sql: string; requires_production_confirmation: boolean };
 export type SchemaSyncReport = { objects: number; backup_path: string; audit_warning: string | null };
 
-export function SchemaSyncReviewForm({ review, target, impact, backup, onBackup, onBack, onBusy, onApplied }: {
+export function SchemaSyncReviewForm({ review, target, impact, backup, onBackup, onBack, onBusy, onApplied, backLabel = "비교로 돌아가기" }: {
   review: SchemaSyncPreview; target: string; impact?: string;
   backup: string; onBackup: (path: string) => void; onBack: () => void;
   onBusy: (busy: boolean) => void; onApplied: (report: SchemaSyncReport) => Promise<void>;
+  backLabel?: string;
 }) {
   const field = useId();
   const pending = useRef(false);
@@ -62,7 +63,7 @@ export function SchemaSyncReviewForm({ review, target, impact, backup, onBackup,
     {error && <p className="form-error" role="alert">{error}</p>}
     {busy && <p className="form-note" role="status">스키마 변경을 처리하고 있습니다…</p>}
     <div className="dialog-actions">
-      <button type="button" className="secondary" disabled={busy} onClick={onBack}>비교로 돌아가기</button>
+      <button type="button" className="secondary" disabled={busy} onClick={onBack}>{backLabel}</button>
       <button type="submit" className="primary" disabled={busy || !canApply}>백업 후 적용</button>
     </div>
   </form>;

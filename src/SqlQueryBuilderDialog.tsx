@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Plus, Table2, X } from "lucide-react";
 import type { DatabaseObject, ObjectDetails } from "./SqlSchemaDetails";
 import { SqlBuilderClauses } from "./SqlBuilderClauses";
+import { SqliteViewSave } from "./SqliteViewSave";
 import { buildSqlQuery, emptyQuery, relationCandidates, sourceColumns, tableAlias,
   type Join, type JoinPair, type QuerySource, type QueryStructure } from "./sqlQueryBuilder";
 
@@ -72,14 +73,19 @@ function JoinControls({ source, prior, index, join, change }: {
   </>;
 }
 
-export function SqlQueryBuilderDialog({ profileId, connection, objects, onOpen, onClose }: {
+export function SqlQueryBuilderDialog({ profileId, connection, objects, defaultView, onOpen, onClose, onViewBusy, onViewSaved }: {
   profileId: string;
   connection: string;
   objects: DatabaseObject[];
+  defaultView?: string;
   onOpen: (sql: string) => void;
   onClose: () => void;
+  onViewBusy: (busy: boolean) => void;
+  onViewSaved: () => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const viewSaveButton = useRef<HTMLButtonElement>(null);
+  const restoreBuilderFocus = useRef(false);
   const nextTable = useRef(0);
   const nextRow = useRef(0);
   const pending = useRef(false);
@@ -87,10 +93,18 @@ export function SqlQueryBuilderDialog({ profileId, connection, objects, onOpen, 
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savingView, setSavingView] = useState(false);
+  const [viewBusy, setViewBusy] = useState(false);
   const preview = useMemo(() => buildSqlQuery(draft), [draft]);
   const matches = objects.filter(object => object.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const available = matches.slice(0, 64);
   useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    if (!savingView && restoreBuilderFocus.current) {
+      restoreBuilderFocus.current = false;
+      viewSaveButton.current?.focus();
+    }
+  }, [savingView]);
 
   async function addSource(name: string) {
     if (pending.current || draft.sources.length >= maxSources || !objects.some(object => object.name === name)) return;
@@ -130,12 +144,18 @@ export function SqlQueryBuilderDialog({ profileId, connection, objects, onOpen, 
     });
   }
 
-  return <dialog className="dialog sql-query-builder" ref={dialog} aria-labelledby="sql-builder-title" onClose={onClose}>
+  return <dialog className={`dialog sql-query-builder${savingView ? " sqlite-view-save" : ""}`} ref={dialog}
+    aria-labelledby="sql-builder-title" onClose={onClose} onCancel={event => { if (viewBusy) event.preventDefault(); }}>
     <div className="dialog-heading">
-      <h2 id="sql-builder-title">쿼리 빌더</h2>
-      <button type="button" className="icon-button" aria-label="닫기" onClick={() => dialog.current?.close()}><X size={18} aria-hidden /></button>
+      <h2 id="sql-builder-title">{savingView ? "SQLite 뷰 저장" : "쿼리 빌더"}</h2>
+      <button type="button" className="icon-button" aria-label="닫기" disabled={viewBusy} onClick={() => dialog.current?.close()}><X size={18} aria-hidden /></button>
     </div>
-    <div className="sql-builder-body">
+    {savingView && "sql" in preview && <div className="sql-builder-body">
+      <SqliteViewSave profileId={profileId} connection={connection} draft={draft} parameterNames={preview.parameterNames}
+        objects={objects} defaultView={defaultView} onBack={() => { restoreBuilderFocus.current = true; setSavingView(false); }}
+        onBusy={value => { setViewBusy(value); onViewBusy(value); }} onSaved={onViewSaved} />
+    </div>}
+    <div className="sql-builder-body" hidden={savingView}>
       <p className="form-note"><strong>{connection}</strong> · 테이블이나 뷰를 선택하거나 관계 영역으로 드래그하세요.</p>
       <div className="sql-builder-layout">
         <div className="sql-builder-catalog">
@@ -183,6 +203,8 @@ export function SqlQueryBuilderDialog({ profileId, connection, objects, onOpen, 
       </section>
       <div className="dialog-actions">
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>닫기</button>
+        <button type="button" ref={viewSaveButton} className="secondary" disabled={busy || !("sql" in preview)}
+          onClick={() => setSavingView(true)}>뷰로 저장</button>
         <button type="button" className="primary" disabled={busy || !("sql" in preview)}
           onClick={() => { if ("sql" in preview) onOpen(preview.sql); }}>SQL을 새 탭에서 열기</button>
       </div>

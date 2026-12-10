@@ -2962,6 +2962,8 @@ function App() {
     {profile && sqlBuilderProfile === profile.id && <React.Suspense fallback={null}>
       <SqlQueryBuilderDialog key={profile.id} profileId={profile.id} objects={objects}
         connection={`${profile.name} · ${profile.environment}`}
+        defaultView={selectedObject?.kind === "view" ? selectedObject.name : undefined}
+        onViewBusy={busy => { localFileBusy.current = busy; }} onViewSaved={refreshObjects}
         onOpen={text => { setSqlBuilderProfile(null); openSqlDraft(text); }}
         onClose={() => setSqlBuilderProfile(null)} />
     </React.Suspense>}

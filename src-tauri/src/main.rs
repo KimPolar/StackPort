@@ -802,6 +802,12 @@ async fn preview_schema_sync(store: State<'_, Store>, source_id: String, target_
 }
 
 #[tauri::command]
+async fn preview_sqlite_view(store: State<'_, Store>, profile_id: String, draft: stackport_core::SqliteViewDraft) -> Result<SchemaSyncPreview, String> {
+    let store = store.inner().clone();
+    worker(move || store.preview_sqlite_view(&profile_id, draft)).await
+}
+
+#[tauri::command]
 async fn cancel_schema_sync(store: State<'_, Store>, token: String) -> Result<(), String> {
     store.cancel_schema_sync(&token)
 }
@@ -4320,6 +4326,7 @@ fn main() {
             compare_sqlite_schema,
             schema_comparison_connections,
             preview_schema_sync,
+            preview_sqlite_view,
             cancel_schema_sync,
             apply_schema_sync,
             sqlite_data_tables,

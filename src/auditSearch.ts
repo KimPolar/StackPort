@@ -75,6 +75,7 @@ export const auditOperationNames: Record<string, string> = {
   "postgres.schema.export": "PostgreSQL 데이터 사전 저장",
   "mysql.schema.export": "MySQL 계열 데이터 사전 저장",
   "sqlite.schema.sync": "SQLite 스키마 변경 적용",
+  "sqlite.view.save": "SQLite 뷰 저장",
   "sqlite.model.sync": "SQLite 모델 변경 적용",
   "postgres.model.sync": "PostgreSQL 모델 변경 적용",
   "mysql.model.sync": "MySQL 계열 모델 변경 적용",
