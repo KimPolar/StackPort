@@ -1,6 +1,6 @@
 .dialog.backup-template-dialog {
   --template-inset: 20px;
-  width: min(400px, calc(100vw - 32px));
+  width: min(420px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -26,7 +26,7 @@
 .backup-template-dialog .dialog-heading {
   flex: none;
   gap: 12px;
-  padding: 8px var(--template-inset);
+  padding: 9px var(--template-inset);
   border-bottom: 1px solid var(--divider);
 }
 
@@ -56,18 +56,16 @@
 }
 
 .backup-template-empty {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 18px var(--template-inset) 20px;
+  padding: 20px var(--template-inset) 22px;
   overflow: auto;
+  text-align: center;
 }
 
 .backup-template-empty-icon {
   display: inline-grid;
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 36px;
+  block-size: 36px;
+  margin-block-end: 10px;
   place-items: center;
   border: 1px solid var(--border-accent);
   border-radius: 8px;
@@ -80,7 +78,8 @@
 }
 
 .backup-template-empty p {
-  margin: 5px 0 14px;
+  max-inline-size: 30ch;
+  margin: 5px auto 0;
   color: var(--text-muted);
   line-height: 1.55;
   word-break: keep-all;
@@ -151,6 +150,10 @@
   color: var(--text-accent);
 }
 
+.backup-template-catalog button:focus-visible {
+  outline-offset: -2px;
+}
+
 .backup-template-catalog small {
   color: var(--text-muted);
   font-size: 11px;
@@ -189,6 +192,7 @@
 .backup-template-preview-heading h3 {
   overflow-wrap: anywhere;
   font-size: 16px;
+  line-height: 1.3;
 }
 
 .backup-template-preview-heading p {
@@ -285,7 +289,7 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px var(--template-inset);
+  padding: 9px var(--template-inset);
   border-top: 1px solid var(--divider);
   background: var(--surface-inset);
 }

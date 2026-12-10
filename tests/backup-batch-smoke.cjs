@@ -440,18 +440,20 @@ async function verifyBackupFavorites(page, command, define) {
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
   const emptyCopy = emptyState.getByText('백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.', { exact: true });
-  assert.equal(await emptyState.getByRole('button', { name: 'JSON 가져오기', exact: true }).count(), 1);
-  const [frame, title, emptyTitle, importAction, closeAction, copy] = await Promise.all([
-    library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), empty.boundingBox(),
-    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(),
+  assert.equal(await importTemplate.count(), 1);
+  const footer = library.locator('.backup-template-footer');
+  const [frame, title, state, importAction, closeAction, copy, actions] = await Promise.all([
+    library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), emptyState.boundingBox(),
+    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(), footer.boundingBox(),
   ]);
-  assert.ok(frame && title && emptyTitle && importAction && closeAction && copy && frame.height <= 200 &&
-    title.x >= frame.x + 16 && emptyTitle.x > title.x &&
-    importAction.y >= copy.y + copy.height && Math.abs(importAction.x - emptyTitle.x) <= 1 &&
-    closeAction.y + closeAction.height <= emptyTitle.y && closeAction.x >= title.x + title.width &&
+  assert.ok(frame && title && state && importAction && closeAction && copy && actions && frame.height <= 250 &&
+    title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
+    Math.abs(copy.x + copy.width / 2 - frame.x - frame.width / 2) <= 1 &&
+    state.y + state.height <= actions.y && importAction.y > actions.y &&
+    Math.abs(frame.x + frame.width - importAction.x - importAction.width - (title.x - frame.x)) <= 1 &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    importAction.y + importAction.height <= frame.y + frame.height - 16,
-  `The empty library aligns its action with the empty-state text. ${JSON.stringify({ frame, title, emptyTitle, importAction, closeAction, copy })}`);
+    importAction.y + importAction.height < frame.y + frame.height,
+  `The empty library has an inset header, centered message and footer action. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, actions })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
