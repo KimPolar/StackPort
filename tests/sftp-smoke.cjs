@@ -1300,7 +1300,7 @@ async function verifyFileDrag(page, remote, folder, uploads) {
   await dragged(local, '로컬 파일.txt').waitFor();
   assert.equal(await remotePath.evaluate(target => {
     const foreign = new DataTransfer();
-    foreign.setData('application/x-stackport-sftp-files', 'foreign-marker');
+    foreign.setData('application/x-stackport-files', 'foreign-marker');
     return target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: foreign }));
   }), true);
   await dragged(local, '로컬 파일.txt').dragTo(local.getByLabel('로컬 파일 경로'));

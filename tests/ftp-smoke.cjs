@@ -233,24 +233,29 @@ async function main() {
       assert.equal(fs.readFileSync(path.join(server, 'upload.bin'), 'utf8'), 'original');
     };
 
-    const selectQueue = async (pane, names, action) => {
+    const selectFiles = async (pane, names) => {
       await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
       for (const name of names) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+    };
+    const transferQueue = action => page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    const dragged = (pane, name) => pane.locator('.files-entry[draggable="true"]').filter({ hasText: name });
+    const selectQueue = async (pane, names, action) => {
+      await selectFiles(pane, names);
       await pane.getByRole('button', { name: `선택 ${names.length}개 ${action}`, exact: true }).click();
-      return page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+      return transferQueue(action);
     };
     const itemStatus = (queue, name, status) => queue.getByRole('listitem').filter({ hasText: name }).getByText(status, { exact: true });
     const dismissQueue = async queue => {
       await queue.getByRole('button', { name: '닫기', exact: true }).click();
       await queue.waitFor({ state: 'hidden' });
     };
-    const reconnectQueue = async (queue, port, deniedFolder) => {
+    const reconnectQueue = async (queue, port, deniedFolder, expectedFolder = '/자료') => {
       await queue.getByRole('button', { name: 'FTPS 다시 연결', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'FTP / FTPS 다시 연결', exact: true });
       const original = dialog.getByLabel('원격 시작 폴더', { exact: true });
       const hostname = dialog.getByLabel('호스트', { exact: true });
       const password = dialog.getByLabel('암호', { exact: true });
-      assert.equal(await original.inputValue(), '/자료');
+      assert.equal(await original.inputValue(), expectedFolder);
       assert.equal(await original.evaluate(input => input.readOnly), true);
       assert.equal(await hostname.inputValue(), '127.0.0.1');
       assert.equal(await hostname.evaluate(input => input.readOnly), true);
@@ -272,6 +277,83 @@ async function main() {
       await queue.getByText('원래 FTPS 대상에 다시 연결했습니다.', { exact: true }).waitFor();
     };
 
+    const verifyDrag = async fixture => {
+      const serverFolder = path.join(fixture, 'remote', '자료');
+      const childName = '원격 드롭 폴더';
+      const child = path.join(serverFolder, childName);
+      const localChildName = '로컬 드롭 폴더';
+      const localChild = path.join(folders, localChildName);
+      const names = ['drag-one.bin', 'drag-two.bin'];
+      for (const name of names) fs.writeFileSync(path.join(folders, name), `data for ${name}`);
+      fs.mkdirSync(child);
+      fs.mkdirSync(localChild);
+      await local.getByRole('button', { name: '로컬 파일 새로고침', exact: true }).click();
+      await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+      await remote.getByRole('button', { name: childName, exact: true }).waitFor();
+
+      const upload = transferQueue('업로드');
+      const remotePath = remote.getByLabel('원격 파일 경로', { exact: true });
+      await dragged(local, names[0]).dragTo(local.getByLabel('로컬 파일 경로', { exact: true }));
+      assert.equal(await upload.count(), 0);
+
+      const staleDrag = await page.evaluateHandle(() => new DataTransfer());
+      try {
+        await dragged(local, names[0]).dispatchEvent('dragstart', { dataTransfer: staleDrag });
+        assert.ok(await staleDrag.evaluate(transfer => transfer.getData('application/x-stackport-files')));
+        await page.getByRole('button', { name: 'SFTP 보기', exact: true }).click();
+        await page.getByRole('button', { name: 'FTP / FTPS 보기', exact: true }).click();
+        await remotePath.dispatchEvent('drop', { dataTransfer: staleDrag });
+        assert.equal(await upload.count(), 0, 'Switching protocols invalidates the old drag.');
+      } finally {
+        await staleDrag.dispose();
+      }
+
+      await selectFiles(local, names);
+      await dragged(local, names[1]).dragTo(remote.getByRole('button', { name: childName, exact: true }));
+      await upload.getByText(`/자료/${childName}`, { exact: true }).waitFor();
+      assert.deepEqual(await upload.getByRole('listitem').locator('strong').allTextContents(), names);
+      assert.deepEqual(fs.readdirSync(child), []);
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await upload.screenshot({ path: path.join(root, 'ftp-drag-queue.png') });
+      await upload.getByRole('button', { name: '업로드 시작', exact: true }).click();
+      await upload.getByText('2개 · 완료 2개', { exact: true }).waitFor();
+      for (const name of names) {
+        const saved = fs.readdirSync(child).find(file => file.startsWith(`${name}.`));
+        assert.ok(saved);
+        assert.equal(fs.readFileSync(path.join(child, saved), 'utf8'), `data for ${name}`);
+        assert.equal(fs.readdirSync(serverFolder).some(file => file.startsWith(`${name}.`)), false);
+      }
+      await dismissQueue(upload);
+
+      const download = transferQueue('다운로드');
+      const remoteName = '다운로드.bin';
+      const downloaded = path.join(localChild, remoteName);
+      await dragged(remote, remoteName).dragTo(local.getByRole('button', { name: localChildName, exact: true }));
+      const destination = download.getByLabel('로컬 저장 폴더');
+      await destination.waitFor();
+      assert.equal(await destination.inputValue(), localChild);
+      assert.equal(fs.existsSync(downloaded), false);
+      await download.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+      await itemStatus(download, remoteName, '완료').waitFor();
+      assert.deepEqual(fs.readFileSync(downloaded), fs.readFileSync(path.join(serverFolder, remoteName)));
+      await dismissQueue(download);
+
+      const layout = await page.context().newCDPSession(page);
+      try {
+        await layout.send('Emulation.setDeviceMetricsOverride', { width: 820, height: 760, deviceScaleFactor: 1, mobile: false });
+        const switchPane = page.getByRole('button', { name: '원격 파일 보기', exact: true });
+        await switchPane.waitFor();
+        const before = fs.readdirSync(serverFolder).sort();
+        await dragged(local, names[0]).dragTo(switchPane);
+        await upload.getByText('/자료', { exact: true }).waitFor();
+        await itemStatus(upload, names[0], '대기').waitFor();
+        await dismissQueue(upload);
+        assert.deepEqual(fs.readdirSync(serverFolder).sort(), before, 'Closing the review never uploads.');
+      } finally {
+        await layout.send('Emulation.clearDeviceMetricsOverride');
+        await layout.detach();
+      }
+    };
+
     await withFixture('ftp', async (port, fixture) => {
       await fill('ftp', port);
       assert.equal(await start.isDisabled(), true);
@@ -285,6 +367,7 @@ async function main() {
       await page.getByRole('button', { name: 'FTP / FTPS 보기', exact: true }).click();
       assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
       if (process.env.STACKPORT_TEST_SCREENSHOT) await page.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+      await verifyDrag(fixture);
       await close('FTP');
     });
 
@@ -360,23 +443,32 @@ async function main() {
       await dismissQueue(downloadQueue);
 
       const uploads = ['01-upload.bin', '02-upload-unknown.bin', '03-upload.bin'];
+      const serverFolder = path.join(fixture, 'remote', '자료');
+      const uploadFolderName = '다시 연결할 폴더';
+      const uploadFolder = path.join(serverFolder, uploadFolderName);
+      fs.mkdirSync(uploadFolder);
       for (const name of uploads) fs.writeFileSync(path.join(folders, name), `data for ${name}`);
       await local.getByRole('button', { name: '로컬 파일 새로고침', exact: true }).click();
       await local.getByText(uploads[2], { exact: true }).waitFor();
-      const uploadQueue = await selectQueue(local, uploads, '업로드');
+      await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+      await selectFiles(local, uploads);
+      await dragged(local, uploads[2]).dragTo(remote.getByRole('button', { name: uploadFolderName, exact: true }));
+      const uploadQueue = transferQueue('업로드');
+      await uploadQueue.getByText(`/자료/${uploadFolderName}`, { exact: true }).waitFor();
+      assert.deepEqual(fs.readdirSync(uploadFolder), []);
       await uploadQueue.getByRole('button', { name: '업로드 시작', exact: true }).click();
       await itemStatus(uploadQueue, uploads[0], '완료').waitFor();
       await itemStatus(uploadQueue, uploads[1], '저장 미확인').waitFor();
       await itemStatus(uploadQueue, uploads[2], '대기').waitFor();
-      await reconnectQueue(uploadQueue, port);
+      await reconnectQueue(uploadQueue, port, undefined, `/자료/${uploadFolderName}`);
       await uploadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
       await itemStatus(uploadQueue, uploads[2], '완료').waitFor();
       await itemStatus(uploadQueue, uploads[1], '저장 미확인').waitFor();
-      const serverFolder = path.join(fixture, 'remote', '자료');
       for (const name of uploads) {
-        const matches = fs.readdirSync(serverFolder).filter(file => file.startsWith(`${name}.`));
+        const matches = fs.readdirSync(uploadFolder).filter(file => file.startsWith(`${name}.`));
         assert.equal(matches.length, 1, `Only one upload attempted for ${name}`);
-        assert.equal(fs.readFileSync(path.join(serverFolder, matches[0]), 'utf8'), `data for ${name}`);
+        assert.equal(fs.readFileSync(path.join(uploadFolder, matches[0]), 'utf8'), `data for ${name}`);
+        assert.equal(fs.readdirSync(serverFolder).some(file => file.startsWith(`${name}.`)), false);
       }
       if (process.env.STACKPORT_TEST_SCREENSHOT) await uploadQueue.screenshot({ path: path.join(root, 'ftp-queue-recovery.png') });
       assert.equal(await uploadQueue.getByRole('button', { name: '남은 파일 전송', exact: true }).count(), 0);

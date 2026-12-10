@@ -51,7 +51,7 @@ type FileDropHandlers = {
   onDragOver: (event: DragEvent<HTMLElement>) => void;
   onDrop: (event: DragEvent<HTMLElement>) => void;
 };
-const fileDragType = "application/x-stackport-sftp-files";
+const fileDragType = "application/x-stackport-files";
 const numbers = new Intl.NumberFormat("ko-KR");
 const dates = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 const names = new Intl.Collator("ko-KR", { numeric: true, sensitivity: "base" });
@@ -149,8 +149,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const uploadTarget = remoteDirectory ? { kind: "upload" as const, remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location } : null;
   const downloadTarget = { kind: "download" as const, folder: localFolder ? displayFilePath(localFolder.path) : "" };
   const ftpUploadTarget = ftpFolder ? { kind: "upload" as const, remotePath: ftpFolder.path, remoteDirectory: ftpFolder.location } : null;
-  const dragScope = !activeFtp && remote && remoteDirectory && localFolder
-    ? JSON.stringify([remote.id, remoteDirectory.location, localFolder.location]) : null;
+  const dragConnection = activeFtp ?? remote;
+  const dragUploadTarget = activeFtp ? ftpUploadTarget : uploadTarget;
+  const dragScope = !followFrozen && dragConnection && dragUploadTarget && localFolder
+    ? JSON.stringify([dragConnection.id, dragUploadTarget.remoteDirectory, localFolder.location]) : null;
   const activeDrop = dropTarget?.scope === dragScope ? dropTarget : null;
   const remoteTerminalPath = !preferStandalone && terminalDirectory?.kind === "ssh" && (remote?.terminalId
     ? terminalDirectory.terminalId === remote.terminalId
@@ -161,6 +163,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     currentTerminals.current = liveTerminalIds;
     if (!followFrozen) setLastFollowedTerminal(activeTerminalId);
   }, [activeTerminalId, followFrozen, liveTerminalIds]);
+  useLayoutEffect(() => {
+    if (fileDrag.current && fileDrag.current.scope !== dragScope) {
+      fileDrag.current = null;
+      setDropTarget(null);
+    }
+  }, [dragScope]);
   useLayoutEffect(() => {
     setStandalone(current => current?.resumePriorityTerminal && current.resumePriorityTerminal !== activeTerminalId
       ? { ...current, resumePriorityTerminal: undefined } : current);
@@ -452,8 +460,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   function chooseFtpQueue(files: FileSelection[], destination: TransferDestination) {
     if (!activeFtp || !ftpFolder) return;
     setFtpResult(null);
+    setFtpMutationResult(null);
     setFtpQueue({ ...destination, files, id: activeFtp.id, target: `${ftpProtocol} · ${activeFtp.endpoint}`,
-      remoteDirectory: ftpFolder.location });
+      remoteDirectory: destination.kind === "upload" ? destination.remoteDirectory : ftpFolder.location });
   }
 
   async function acceptQueueConnection(session: Session, request: QueueReconnect, shared: boolean) {
@@ -510,7 +519,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function startFileDrag(event: DragEvent<HTMLElement>, source: FilePaneSide, files: FileSelection[]) {
-    if (!dragScope || followFrozen) {
+    if (!dragScope) {
       event.preventDefault();
       return;
     }
@@ -529,7 +538,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
 
   function matchingFileDrag(event: DragEvent<HTMLElement>, side: FilePaneSide) {
     const drag = fileDrag.current;
-    return drag && !followFrozen && drag.side === side && drag.scope === dragScope
+    return drag && drag.side === side && drag.scope === dragScope
       && event.dataTransfer.types.includes(fileDragType) ? drag : null;
   }
 
@@ -545,7 +554,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       },
       onDrop: event => {
         const drag = matchingFileDrag(event, side);
-        if (!drag || !uploadTarget || event.dataTransfer.getData(fileDragType) !== drag.token) return;
+        if (!drag || !dragUploadTarget || event.dataTransfer.getData(fileDragType) !== drag.token) return;
         event.preventDefault();
         event.stopPropagation();
         clearFileDrag();
@@ -553,9 +562,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         const destination = side === "local"
           ? { ...downloadTarget, folder: folder ? displayFilePath(folder.location) : downloadTarget.folder }
           : folder
-            ? { ...uploadTarget, remotePath: `${uploadTarget.remotePath.replace(/\/$/, "")}/${folder.name}`, remoteDirectory: folder.location }
-            : uploadTarget;
-        chooseQueue(drag.files, destination);
+            ? { ...dragUploadTarget, remotePath: `${dragUploadTarget.remotePath.replace(/\/$/, "")}/${folder.name}`, remoteDirectory: folder.location }
+            : dragUploadTarget;
+        if (activeFtp) chooseFtpQueue(drag.files, destination);
+        else chooseQueue(drag.files, destination);
       },
     };
   }
@@ -882,7 +892,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         onNameAction={chooseFtpMutation}
         onMove={(parent, item) => chooseFtpMutation({ kind: "move", parent, item })}
         onDelete={(parent, item) => chooseFtpMutation({ kind: "delete", parent, item })}
-        terminalPath={null} followPaused followAvailable={false} drop={() => ({})}
+        terminalPath={null} followPaused followAvailable={false}
+        onFileDrag={dragScope ? (event, files) => startFileDrag(event, "remote", files) : undefined}
+        drop={folder => fileDrop("remote", folder)}
         action={{ kind: "download", selectionKey: localFolder?.location ?? "",
           run: file => { setFtpResult(null); setFtpSelection({ ...file, ...downloadTarget }); },
           queue: files => chooseFtpQueue(files, downloadTarget),
