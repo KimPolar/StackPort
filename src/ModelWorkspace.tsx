@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEven
 import { invoke } from "@tauri-apps/api/core";
 import { FileUp, Plus } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { ModelArchiveImportDialog } from "./ModelArchiveDialogs";
 import { ModelDocumentEditor, type ModelTarget } from "./ModelDocumentEditor";
 import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
 import { ModelGlossaryDialog } from "./ModelGlossaryDialog";
@@ -26,6 +27,7 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
   const [active, setActive] = useState<{ target: ModelTarget; initial: OpenSchemaModel } | null>(null);
   const [creating, setCreating] = useState<Project | null>(null);
   const [ddlProject, setDdlProject] = useState<Project | null>(null);
+  const [archiveProject, setArchiveProject] = useState<Project | null>(null);
   const [rulesProject, setRulesProject] = useState<Project | null>(null);
   const [glossary, setGlossary] = useState<{ project?: Project } | null>(null);
   const [error, setError] = useState("");
@@ -97,6 +99,8 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
           onClick={() => setRulesProject(project ?? null)}>명명 규칙</button>
         <button type="button" className="secondary small" disabled={busy || !project}
           onClick={() => setDdlProject(project ?? null)}><FileUp size={14} aria-hidden /> SQL DDL 가져오기</button>
+        <button type="button" className="secondary small" disabled={busy || !project} aria-haspopup="dialog"
+          onClick={() => setArchiveProject(project ?? null)}>모델 파일 가져오기</button>
         <button type="button" className="secondary small" disabled={busy || !project}
           onClick={() => switchDocument(() => setCreating(project ?? null))}><Plus size={14} aria-hidden /> 새 모델</button>
       </div>
@@ -133,6 +137,12 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
     {ddlProject && <ModelDdlImportDialog project={ddlProject} onClose={() => setDdlProject(null)} onCreated={id => {
       const target = { id, projectId: ddlProject.id, projectName: ddlProject.name };
       setDdlProject(null);
+      updated();
+      switchDocument(() => void openModel(target));
+    }} />}
+    {archiveProject && <ModelArchiveImportDialog project={archiveProject} onClose={() => setArchiveProject(null)} onCreated={id => {
+      const target = { id, projectId: archiveProject.id, projectName: archiveProject.name };
+      setArchiveProject(null);
       updated();
       switchDocument(() => void openModel(target));
     }} />}

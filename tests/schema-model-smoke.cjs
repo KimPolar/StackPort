@@ -617,6 +617,83 @@ async function verifyDiagramExport(command, projectId) {
   });
 }
 
+async function verifyModelArchive(command, projectId) {
+  const target = await command('create_project', { name: '모델 교환 대상' });
+  const definition = { format: 1, kind: 'logical', name: '공유 모델 최초', relationships: [], entities: [
+    { id: randomUUID(), name: 'account', columns: [{ id: randomUUID(), name: 'id', data_type: 'INTEGER', required: true, primary_key: true }] },
+  ] };
+  const sourceId = await command('create_schema_model', { projectId, document: definition });
+  await command('save_schema_model', { projectId, id: sourceId, expected: 1, stamp: null, document: { ...definition, name: '공유 모델 최신' } });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^공유 모델 최신 / }).click();
+    await editor(page).getByLabel('모델 이름', { exact: true }).fill('공유 모델 초안');
+    await inspector(page).getByLabel('열 주석', { exact: true }).fill('인계 검토용\n다음 작업에서 확인');
+    await editor(page).getByRole('button', { name: '모델 파일 내보내기', exact: true }).click();
+    const exportDialog = page.getByRole('dialog', { name: '모델 파일 내보내기', exact: true });
+    const scope = exportDialog.getByLabel('내보낼 버전', { exact: true });
+    const include = exportDialog.getByRole('checkbox', { name: '편집 중인 초안 포함', exact: true });
+    const destination = exportDialog.getByLabel('새 모델 파일 경로', { exact: true });
+    const save = exportDialog.getByRole('button', { name: '새 파일에 저장', exact: true });
+    const stored = exportDialog.getByText('모델 파일을 저장했습니다.', { exact: true });
+    await scope.selectOption('1');
+    assert.equal(await include.isDisabled(), true);
+    const single = path.join(root, 'model-v1.spmodel.json');
+    await destination.fill(single);
+    await save.click();
+    await stored.waitFor();
+    const snapshot = JSON.parse(fs.readFileSync(single, 'utf8'));
+    assert.deepEqual(snapshot.versions.map(item => item.revision), [1]);
+    assert.equal(snapshot.draft, undefined);
+
+    await scope.selectOption('');
+    await include.check();
+    const bundlePath = path.join(root, 'model-history.spmodel.json');
+    await destination.fill(bundlePath);
+    await save.click();
+    await stored.waitFor();
+    const archive = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+    assert.deepEqual(archive.versions.map(item => item.revision), [1, 2]);
+    assert.equal(archive.draft.base_revision, 2);
+    assert.equal(archive.draft.document.name, '공유 모델 초안');
+    await exportDialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor(page).getByRole('button', { name: '모델 닫기', exact: true }).click();
+    await confirm(page).getByRole('button', { name: '초안 보관', exact: true }).click();
+    await editor(page).waitFor({ state: 'hidden' });
+    const sourceDraft = (await invoke('open_schema_model', { projectId, id: sourceId })).draft;
+
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(target.id);
+    await page.getByRole('button', { name: '모델 파일 가져오기', exact: true }).click();
+    const importDialog = page.getByRole('dialog', { name: '모델 파일 가져오기', exact: true });
+    const input = importDialog.getByLabel('모델 파일 경로', { exact: true });
+    await input.fill(bundlePath);
+    await importDialog.getByRole('button', { name: '파일 미리보기', exact: true }).click();
+    const history = importDialog.getByRole('table', { name: '가져올 버전 이력', exact: true });
+    await history.getByRole('rowheader', { name: '공유 모델 최신', exact: true }).waitFor();
+    assert.equal(await history.getByRole('row').count(), 3);
+    if (process.env.STACKPORT_TEST_MODEL_ARCHIVE_SCREENSHOT) await importDialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_ARCHIVE_SCREENSHOT });
+    assert.equal((await invoke('list_schema_models', { projectId: target.id })).length, 0);
+
+    fs.appendFileSync(bundlePath, '\n');
+    const importFile = importDialog.getByRole('button', { name: '새 모델로 가져오기', exact: true });
+    await importFile.click();
+    await importDialog.getByRole('alert').getByText(/미리보기 이후 모델 파일이 변경/).waitFor();
+    assert.equal((await invoke('list_schema_models', { projectId: target.id })).length, 0);
+    await importDialog.getByRole('button', { name: '파일 다시 확인', exact: true }).click();
+    await history.waitFor();
+    await importFile.click();
+    await editor(page).getByRole('heading', { name: '공유 모델 초안', exact: true }).waitFor();
+    const [copy] = await invoke('list_schema_models', { projectId: target.id });
+    assert.notEqual(copy.id, sourceId);
+    const reopened = await invoke('open_schema_model', { projectId: target.id, id: copy.id });
+    assert.equal(reopened.revision, 2);
+    assert.notEqual(reopened.draft.stamp, sourceDraft.stamp);
+    assert.deepEqual(reopened.draft.document, sourceDraft.document);
+    const savedHistory = await invoke('list_schema_model_versions', { projectId: target.id, id: copy.id });
+    assert.deepEqual(savedHistory, await invoke('list_schema_model_versions', { projectId, id: sourceId }));
+  });
+}
+
 async function verifyModelGlossary(command, projectId) {
   await command('create_schema_model', { projectId, document: {
     format: 2, kind: 'logical', name: '용어 검사 모델', relationships: [],
@@ -760,8 +837,9 @@ async function main() {
     await verifyModelBulkEdit(command, projectId);
     await verifyDiagramExport(command, projectId);
     await verifyModelGlossary(command, projectId);
+    await verifyModelArchive(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (ERD export, data dictionaries, bulk edits, glossary, naming, conversion, merge and SQLite application).');
+    console.log('Windows schema models passed (model files, ERD export, data dictionaries, bulk edits, glossary, naming, conversion, merge and SQLite application).');
   } finally {
     await browser.close();
   }

@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+mod archive;
+pub use archive::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
+
 const MAX_SIZE: usize = 8 * 1024 * 1024;
 pub(crate) const DEFAULT_SQL_LIMIT: usize = 4096;
 pub(crate) const COLUMN_COMMENT_LIMIT: usize = 4096;

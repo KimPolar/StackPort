@@ -210,6 +210,7 @@ pub mod backup_artifact;
 
 mod schema_model;
 pub use schema_model::{ModelDefinition, ModelEngine, ModelListEntry, ModelVersion, OpenSchemaModel};
+pub use schema_model::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
 mod model_ddl;
 pub use model_ddl::{read_schema_model_ddl, DdlModelSnapshot};
 mod model_conversion;

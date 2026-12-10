@@ -97,6 +97,23 @@
 .model-ddl-dependencies li { margin-block: 4px; }
 .model-ddl-preview .mysql-inspection-expression { max-height: 40dvh; }
 
+.dialog.model-archive-dialog { width: min(530px, calc(100vw - 32px)); }
+.dialog.model-archive-import { width: min(780px, calc(100vw - 32px)); }
+.model-archive-dialog .dialog-heading h2 { text-wrap: balance; }
+.model-archive-dialog .model-archive-check { gap: 8px; flex-wrap: wrap; }
+.model-archive-dialog .model-archive-check .form-note { margin: 0; }
+.model-archive-hint { margin: -6px 0 12px; }
+.model-archive-review { padding: 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-inset); }
+.model-archive-review .model-section-heading { align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.model-archive-review .model-section-heading :is(h3, p) { margin: 0; }
+.model-archive-versions { max-height: 31dvh; border: 1px solid var(--divider); border-radius: 5px; background: var(--surface); }
+.model-archive-versions th { z-index: 1; }
+.model-archive-versions tbody th { position: static; background: transparent; max-width: 250px; color: var(--text); }
+.model-archive-versions :is(th, td) { padding: 6px 8px; }
+.model-archive-review .model-archive-check { margin: 9px 0 0; }
+.model-archive-dialog :is(.success-banner, .confirm-copy) { overflow-wrap: anywhere; }
+.model-archive-dialog .dialog-actions { flex-wrap: wrap; }
+
 .dialog.model-conversion-dialog { width: min(780px, calc(100vw - 32px)); }
 .model-conversion-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 0 12px; }
 .model-conversion-dialog .form-note { text-wrap: pretty; }

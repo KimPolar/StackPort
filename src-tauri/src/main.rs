@@ -10,6 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
+use stackport_core::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
 use stackport_core::{render_diagram, save_diagram, save_diagram_png, DiagramArtwork, DiagramExportData, DiagramExportFormat};
 use stackport_core::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
 use stackport_core::{
@@ -649,6 +650,38 @@ async fn list_schema_model_versions(store: State<'_, Store>, project_id: String,
 async fn read_schema_model_version(store: State<'_, Store>, project_id: String, id: String, revision: i64) -> Result<stackport_core::ModelDefinition, String> {
     let store = store.inner().clone();
     worker(move || store.read_schema_model_version(&project_id, &id, revision)).await
+}
+
+#[tauri::command]
+async fn choose_model_archive_path(saving: bool) -> Result<Option<String>, String> {
+    worker(move || {
+        let dialog = rfd::FileDialog::new().add_filter("StackPort 모델 JSON", &["json"]);
+        let selected = if saving {
+            dialog.set_title("모델을 새 파일로 저장").set_file_name("StackPort-model.spmodel.json").save_file()
+        } else {
+            dialog.set_title("StackPort 모델 파일 열기").pick_file()
+        };
+        Ok(selected.map(|path| path.to_string_lossy().into_owned()))
+    }).await
+}
+
+#[tauri::command]
+async fn preview_schema_model_archive(path: String) -> Result<ModelArchivePreview, String> {
+    worker(move || preview_model_archive(&path)).await
+}
+
+#[tauri::command]
+async fn export_schema_model_archive(store: State<'_, Store>, project_id: String, id: String, expected: i64,
+    selected: Option<i64>, draft: Option<ModelDefinition>, destination: String) -> Result<ModelArchiveReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.export_model_archive(&project_id, &id, expected, selected, draft, &destination)).await
+}
+
+#[tauri::command]
+async fn import_schema_model_archive(store: State<'_, Store>, project_id: String, path: String, fingerprint: String,
+    include_draft: bool) -> Result<String, String> {
+    let store = store.inner().clone();
+    worker(move || store.import_model_archive(&project_id, &path, &fingerprint, include_draft)).await
 }
 
 #[tauri::command]
@@ -4039,6 +4072,10 @@ fn main() {
             open_schema_model,
             list_schema_model_versions,
             read_schema_model_version,
+            choose_model_archive_path,
+            preview_schema_model_archive,
+            export_schema_model_archive,
+            import_schema_model_archive,
             save_schema_model_draft,
             save_schema_model,
             delete_schema_model,

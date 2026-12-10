@@ -5,6 +5,7 @@ import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { DiagramExportDialog } from "./DiagramExportDialog";
 import { modelDiagramExport } from "./diagramExport";
 import { ModelBulkEditDialog } from "./ModelBulkEditDialog";
+import { ModelArchiveExportDialog } from "./ModelArchiveDialogs";
 import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
@@ -47,6 +48,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showNameCheck, setShowNameCheck] = useState(false);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [showDictionary, setShowDictionary] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
   const [showDiagramExport, setShowDiagramExport] = useState(false);
   const exportData = useMemo(() => showDiagramExport ? modelDiagramExport(document) : null, [showDiagramExport, document]);
   const [selection, setSelection] = useState("");
@@ -236,6 +238,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       <div className="model-actions">
         <button type="button" className="secondary small" disabled={busy || !versions.length}
           onClick={() => setShowComparison(true)}>모델 비교</button>
+        <button type="button" className="secondary small" disabled={busy} aria-haspopup="dialog"
+          onClick={() => setShowArchive(true)}>모델 파일 내보내기</button>
         <button type="button" className="secondary small" disabled={busy || dirty || base.revision === selectedVersion} onClick={() => void run(async () => {
           const previous = await invoke<ModelDocument>("read_schema_model_version", { projectId, id, revision: selectedVersion });
           setDocument(previous);
@@ -249,6 +253,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {showDictionary && <ModelDictionaryDialog document={document} revision={base.revision} dirty={dirty} versions={versions}
       projectId={projectId} modelId={id} onClose={() => setShowDictionary(false)} />}
+    {showArchive && <ModelArchiveExportDialog document={document} revision={base.revision} dirty={dirty} versions={versions}
+      projectId={projectId} modelId={id} onClose={() => setShowArchive(false)} />}
     {exportData && <DiagramExportDialog data={exportData} current={document.entities.find(entity => entity.id === selection)?.id ?? document.entities[0]?.id}
       onClose={() => setShowDiagramExport(false)} />}
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}

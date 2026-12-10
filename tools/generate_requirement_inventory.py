@@ -173,7 +173,7 @@ PARTIAL = {
     "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
     "SP-MD-016": "SQLite 테이블·뷰 구조 문서 및 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·외래 키·관계 데이터 사전 생성",
     "SP-MD-017": "모델·SQLite·PostgreSQL 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF 출력과 생성·변경 DDL의 SQL 파일 저장",
-    "SP-MD-018": "작업 공간 포맷 v68의 모델·버전 이력·초안 복구, 프로젝트 복제, 모델 문서 v1·v2 호환과 스키마 가져오기",
+    "SP-MD-018": "모델 버전 이력·초안 복구·프로젝트 복제, 모델 문서 v1·v2 호환, 이력 또는 선택 버전·초안의 JSON 파일 교환과 새 모델로 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL 외래 키를 따라 탐색하고 관계 없는 테이블 표시, SQLite의 미확인 참조 표시, PostgreSQL의 다른 스키마 직접 참조와 데이터 그리드 이동",
     "SP-MD-020": "SQLite 테이블·뷰 데이터 사전의 Markdown·HTML 저장, 모델 초안·버전 및 선택 엔터티 사전의 PDF·HTML·Markdown·CSV 저장",
     "SP-SQ-025": "SQL 파일 BOM 자동 확인, UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 수동 선택과 무손실 변환, 표현할 수 없는 문자 경고, DB 연결 문자 전송과 분리",
@@ -456,6 +456,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/ModelWorkspace.tsx; src/ModelDocumentEditor.tsx; src/ModelDefinitionEditor.tsx; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/schema-model-smoke.cjs"
                 if requirement_id in {"SP-MD-005", "SP-MD-018"}:
                     evidence += "; src/modelImport.ts; tests/model-import.test.mjs; tests/postgres-smoke.cjs"
+                if requirement_id == "SP-MD-018":
+                    evidence += "; crates/stackport-core/src/schema_model/archive.rs; crates/stackport-core/tests/model_archive.rs; src/ModelArchiveDialogs.tsx; src-tauri/src/main.rs"
             elif requirement_id == "SP-MD-007":
                 evidence = "crates/stackport-core/src/model_ddl.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlImportDialog.tsx; src/SchemaModelImportDialog.tsx; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
