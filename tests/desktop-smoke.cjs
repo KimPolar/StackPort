@@ -26,6 +26,11 @@ async function main() {
   if (!page) throw new Error('No WebView2 page found.');
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  if (process.env.STACKPORT_SQLITE_SEARCH_ONLY === '1') {
+    try { await verifySqliteObjectSearch(page, errors); }
+    finally { await browser.close(); }
+    return;
+  }
   if (process.env.STACKPORT_SQLITE_BACKUP_SQL_ONLY === '1') {
     try { await verifySqliteBackupSql(page, errors); }
     finally { await browser.close(); }
@@ -207,11 +212,14 @@ async function main() {
 
   const tools = page.getByRole('navigation', { name: '작업 도구' });
   const databaseTool = tools.getByRole('button', { name: '데이터베이스', exact: true });
+  const modelTool = tools.getByRole('button', { name: '모델', exact: true });
   const networkTool = tools.getByRole('button', { name: '네트워크', exact: true });
   await databaseTool.press('End');
-  if (!(await networkTool.evaluate(button => button === document.activeElement))) {
+  if (!(await modelTool.evaluate(button => button === document.activeElement))) {
     throw new Error('The last workspace tool did not receive keyboard focus.');
   }
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await networkTool.evaluate(button => button === document.activeElement), true);
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { name: '로컬 포트', exact: true }).waitFor();
   if (await networkTool.getAttribute('aria-current') !== 'page') throw new Error('The active workspace tool was not announced.');
@@ -1360,6 +1368,99 @@ async function verifySqliteBackupSql(page, errors) {
   assert.equal(events.filter(event => event.operation === 'sqlite.backup.sql' && event.outcome === 'succeeded').length, 4);
   assert.deepEqual(errors, []);
   console.log('SQLite backup history and local conversion, three scopes, checksums, rejection cleanup and schema/data roundtrip passed.');
+}
+
+async function verifySqliteObjectSearch(page, errors) {
+  const fixture = [
+    'CREATE TABLE "제조%_기록" ("상품코드" TEXT /* 보관 대상 */, quantity INTEGER, balance INTEGER GENERATED ALWAYS AS (quantity * 2));',
+    "CREATE TABLE literal_lookalike (label TEXT DEFAULT '/* 보관 대상 */');",
+    'CREATE VIEW "기록 보기" AS SELECT "상품코드" AS "조회코드" FROM "제조%_기록";',
+    'CREATE VIEW unresolved_view AS SELECT missing_value FROM missing_table;',
+    "INSERT INTO \"제조%_기록\"(\"상품코드\", quantity) VALUES ('search sample', 3);",
+    ...Array.from({ length: 101 }, (_, index) => `CREATE TABLE search_page_${String(index).padStart(3, '0')} (x INTEGER);`),
+  ].join('\n');
+  execFileSync(python, ['-c', 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.executescript(sys.argv[2]); db.close()', database, fixture]);
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
+  const project = await command('create_project', { name: 'SQLite 객체 검색 검증' });
+  const profile = await command('create_sqlite_profile', { projectId: project.id, name: '검색 픽스처', path: database, environment: 'DEV' });
+  await assert.rejects(command('sqlite_search_objects', { id: profile.id, input: {
+    schema: 'temp', field: 'name', term: 'people', kind: null, page: 0,
+  } }), /검색 범위/);
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await page.getByRole('button', { name: '검색 픽스처 DEV', exact: true }).click();
+  const workspace = page.getByRole('tabpanel', { name: '검색 픽스처', exact: true });
+  const trigger = workspace.getByRole('button', { name: '객체 검색', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'SQLite 객체 검색', exact: true });
+  const term = dialog.getByRole('searchbox', { name: '검색어', exact: true });
+  const kind = dialog.getByLabel('객체 종류');
+  const matches = dialog.getByRole('list', { name: '일치하는 객체', exact: true });
+  const item = (name, kind = '테이블') => matches.getByRole('button', { name: `main.${name} ${kind}`, exact: true });
+  const noMatches = dialog.getByText('검색 조건에 맞는 객체가 없습니다.', { exact: true });
+  const lookup = async (text, field = 'name') => {
+    await dialog.getByLabel('검색 기준').selectOption(field);
+    await term.fill(text);
+    await term.press('Enter');
+  };
+  const close = async () => {
+    await dialog.getByRole('button', { name: '닫기', exact: true }).press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.evaluate(node => node === document.activeElement), true);
+  };
+
+  await trigger.click();
+  assert.equal(await term.evaluate(node => node === document.activeElement), true);
+  await dialog.getByText('현재 데이터베이스 · 검색 픽스처', { exact: true }).waitFor();
+  await kind.selectOption('view');
+  await lookup('');
+  await item('기록 보기', '뷰').waitFor();
+  assert.equal(await matches.getByRole('button').count(), 2);
+  await kind.selectOption('');
+  await lookup('%_기록');
+  await item('제조%_기록').click();
+  await workspace.getByRole('cell', { name: 'search sample', exact: true }).waitFor();
+  assert.equal(await workspace.locator('summary').filter({ hasText: '제조%_기록 구조' }).evaluate(node => node === document.activeElement), true);
+
+  await trigger.click();
+  await lookup('조회코드', 'column');
+  await dialog.getByText('열 정보를 읽을 수 없는 객체가 있습니다.', { exact: true }).waitFor();
+  await item('기록 보기', '뷰').click();
+  await workspace.getByRole('table', { name: '기록 보기 열 구조', exact: true }).getByText('조회코드', { exact: true }).waitFor();
+
+  await trigger.click();
+  await lookup('BALANCE', 'column');
+  await item('제조%_기록').waitFor();
+  await lookup('보관 대상', 'comment');
+  await item('제조%_기록').waitFor();
+  assert.equal(await matches.getByRole('button').count(), 1);
+  await lookup('보관 대상', 'definition');
+  await item('literal_lookalike').waitFor();
+  assert.equal(await matches.getByRole('button').count(), 2);
+  await item('제조%_기록').click();
+  const ddl = workspace.locator('pre[aria-label="생성 SQL"]');
+  await ddl.waitFor();
+  assert.match(await ddl.innerText(), /\/\* 보관 대상 \*\//);
+  assert.equal(await ddl.evaluate(node => node === document.activeElement), true);
+
+  await trigger.click();
+  await lookup('missing_table', 'definition');
+  await item('unresolved_view', '뷰').click();
+  await ddl.waitFor();
+  assert.match(await ddl.innerText(), /CREATE VIEW unresolved_view AS SELECT missing_value FROM missing_table/);
+
+  await trigger.click();
+  await lookup('search_page_');
+  await item('search_page_099').waitFor();
+  assert.equal(await matches.getByRole('button').count(), 100);
+  await dialog.getByRole('button', { name: '다음 검색 결과 페이지' }).click();
+  await item('search_page_100').waitFor();
+  assert.equal(await matches.getByRole('button').count(), 1);
+  await lookup('not_present');
+  await noMatches.waitFor();
+  await close();
+  assert.deepEqual(errors, []);
+  console.log('SQLite Windows object search passed (literal names, types, generated columns, comments, definitions, broken views, paging and focus).');
 }
 
 async function verifySqliteFileExecution(page, errors) {

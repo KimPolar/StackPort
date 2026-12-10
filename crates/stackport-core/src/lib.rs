@@ -108,6 +108,8 @@ pub use schema_compare::{SchemaComparison, SchemaComparisonConnection, SchemaDif
 mod schema_sync;
 pub use schema_sync::{SchemaSyncPreview, SchemaSyncReport};
 mod sqlite_data_sync;
+mod sqlite_search;
+pub use sqlite_search::{SqliteObjectSearch, SqliteObjectSearchPage};
 pub use sqlite_data_sync::{
     SqliteDataComparison, SqliteDataComparisonInput, SqliteDataDifferencePage, SqliteDataDifferencePageInput,
     SqliteDataSyncPlanInput, SqliteDataSyncPreview, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable, SqliteSyncSides,

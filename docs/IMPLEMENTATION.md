@@ -410,6 +410,8 @@ PostgreSQL 편집기의 **실행 계획**은 선택 영역 또는 문서의 단�
 
 읽기 전용 조회를 스트리밍하며 기록한 행 수를 표시합니다. 조회와 임시 파일 완료 제한은 5분이며, 한 행에 32 MiB를 초과하는 텍스트가 있으면 오류를 표시합니다. 취소나 조회 오류 시 임시 파일을 정리합니다. 조회가 완료되면 임시 파일을 동기화한 뒤 기존 파일이 없는 경로에만 게시합니다. 성공 기록에는 연결과 작업 종류, 행 수를 남깁니다.
 
+SQLite 연결 헤더의 **객체 검색**에서 현재 파일의 `main` 스키마에 있는 테이블과 뷰를 검색합니다. 객체 이름, 열 이름, 저장된 생성 SQL, 생성 SQL에 남아 있는 줄·블록 주석을 대상으로 하며 테이블이나 뷰만 선택할 수 있습니다. 열 검색은 생성 열과 가상 테이블의 숨김 열을 포함합니다. 참조가 끊어진 뷰 등에서 열 정보를 가져올 수 없으면 나머지 결과와 함께 안내를 표시합니다. 결과는 100개씩 표시하며 데이터, 열 구조 또는 생성 SQL로 이동합니다. [SQLite 스키마 테이블](https://www.sqlite.org/schematab.html) · [SQLite 열 정보](https://www.sqlite.org/pragma.html#pragma_table_xinfo)
+
 SQLite 연결 헤더의 **관계도** 또는 명령 팔레트에서 읽기 전용 ERD를 엽니다. 한 번의 SQLite 읽기 스냅샷으로 기본 스키마의 테이블·열·외래 키를 가져옵니다. 캔버스에서 선택한 테이블과 직접 연결된 테이블을 표시하고, 화살표는 외래 키를 선언한 테이블에서 참조 대상으로 향합니다. 복합 외래 키는 하나로 묶고 암시 참조는 대상 기본 키 순서로 해석합니다. 참조 테이블·열을 찾을 수 없거나 암시 참조의 열 수가 맞지 않으면 표시합니다. 테이블 이름 및 관계 유형으로 목록을 좁히고, 확대/축소하거나 **테이블 열기**로 열·인덱스·생성 SQL을 확인합니다. 테이블 512개와 열·외래 키 열 대응 30,000개까지 읽으며 한 페이지에 외래 키 16개를 표시합니다. [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html)
 
 관계도나 명령 팔레트의 **SQLite 데이터 사전**에서 선택한 스키마 객체 또는 기본 스키마의 전체 테이블·뷰를 UTF-8 Markdown, 단일 HTML, Windows PDF 또는 CSV로 저장합니다. 열 유형·기본값·생성 열 특성, 선언된 키와 외래 키 대응, 인덱스와 트리거를 문서화합니다. SQLite에 저장된 생성 SQL을 함께 실으므로 해당 정의의 제약식과 주석을 읽을 수 있습니다. 한 읽기 스냅샷에서 최대 512개 객체의 스키마 메타데이터를 가져와 최대 16 MiB의 새 파일로 저장합니다. 작업 기록에는 연결과 객체 수가 남습니다. [SQLite 스키마](https://www.sqlite.org/fileformat2.html) · [SQLite 메타데이터 PRAGMA](https://www.sqlite.org/pragma.html)
@@ -1060,6 +1062,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/query_parameters.rs`: SQLite 슬롯 감지, 정밀한 값 바인딩, 실제 쿼리를 실행하지 않는 인덱스·정렬 계획, 쓰기 차단을 검사합니다.
 - `crates/stackport-core/tests/restore.rs`: 백업 복원 후 객체·행 수·체크섬 검증, 미리보기 이후 백업 변경, 기존 대상·저널 충돌과 작업 기록의 민감 정보 제외를 검사합니다.
 - `tests/desktop-smoke.cjs`: 독립된 테스트 앱과 실제 SQLite 파일에서 그리드 필터·정렬·페이지 이동, 조회 중단·재조회, 단일·다중 행의 셀 편집 미리보기와 적용, 뒤쪽 행의 동시 수정에 따른 일괄 롤백, 행 추가·삭제, 운영 환경 확인, 별도 파일 복원 후 원본 보존·재조회 및 작업 기록을 검사합니다.
+- `STACKPORT_SQLITE_SEARCH_ONLY=1`은 SQLite 객체 검색의 종류, 생성 열, 주석과 문자열 리터럴 구분, 읽을 수 없는 뷰, 페이지 이동 및 결과의 키보드 포커스를 검사합니다.
 - `STACKPORT_SQLITE_FILE_ONLY=1`은 SQLite의 2 MiB 이상 텍스트 덤프, 트리거와 외래 키, 다른 DB 연결 차단, 진행률·중단·롤백·재실행을 검사합니다. 빈 테스트 SQLite 파일 경로를 `STACKPORT_TEST_DATABASE`에 지정합니다.
 - `STACKPORT_SQLITE_BACKUP_SQL_ONLY=1`은 SQLite 백업 이력과 로컬 파일 변환, 세 변환 범위, 지문 대조와 새 DB 왕복 복원을 검사합니다.
 - `tests/structured-preview.test.mjs`, `crates/stackport-core/tests/edit.rs`, `tests/desktop-smoke.cjs`: 탭 구분 입력의 따옴표·빈 셀·범위를 확인하고, SQLite의 제목 매핑, 큰 정수 보존과 중복 오류 시 전체 붙여넣기 롤백을 검사합니다.

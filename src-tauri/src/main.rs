@@ -449,6 +449,13 @@ async fn list_objects(
 }
 
 #[tauri::command]
+async fn sqlite_search_objects(store: State<'_, Store>, id: String, input: stackport_core::SqliteObjectSearch)
+    -> Result<stackport_core::SqliteObjectSearchPage, String> {
+    let store = store.inner().clone();
+    worker(move || store.search_sqlite_objects(&id, input)).await
+}
+
+#[tauri::command]
 async fn describe_object(
     store: State<'_, Store>,
     profile_id: String,
@@ -4262,6 +4269,7 @@ fn main() {
             create_sqlite_profile,
             delete_profile,
             list_objects,
+            sqlite_search_objects,
             describe_object,
             sqlite_schema_diagram,
             check_sqlite_table_foreign_keys,

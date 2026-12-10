@@ -9,15 +9,17 @@ type ObjectHit = Pick<RelationalCatalogObject, "schema" | "name" | "kind">;
 type SearchInput = { schema: string | null; field: ObjectSearchField; kind: ObjectHit["kind"] | null; term: string; page: number };
 
 export function RelationalObjectSearchDialog<T extends ObjectHit>({
-  id, title, command, overallScope, currentScope, materializedViews, extendedMetadata, onOpen, onClose,
+  id, title, command, overallScope, currentScope, fixedScope, materializedViews, commentLabel, definition, onOpen, onClose,
 }: {
   id: string;
   title: string;
   command: string;
   overallScope: string;
   currentScope?: { name: string; label: string };
+  fixedScope?: boolean;
   materializedViews?: boolean;
-  extendedMetadata?: boolean;
+  commentLabel?: string;
+  definition?: { label: string; viewsOnly?: boolean };
   onOpen: (object: T, field: ObjectSearchField) => void;
   onClose: () => void;
 }) {
@@ -29,7 +31,7 @@ export function RelationalObjectSearchDialog<T extends ObjectHit>({
   const searchInput = useRef<HTMLInputElement>(null);
   const errorId = useId();
   const args = useMemo(() => input && { id, input }, [id, input]);
-  const results = useNativeRead<{ items: T[]; has_next: boolean }>(command, args);
+  const results = useNativeRead<{ items: T[]; has_next: boolean; incomplete?: boolean }>(command, args);
   const needsTerm = field !== "name" || !kind;
 
   function search(event: FormEvent<HTMLFormElement>) {
@@ -40,26 +42,24 @@ export function RelationalObjectSearchDialog<T extends ObjectHit>({
 
   return <Dialog title={title} className="postgres-search-dialog" onClose={onClose} busy={false} initialFocus={searchInput}>
     <form onSubmit={search} aria-describedby={results.error ? errorId : undefined}>
-      <label className="field">검색 범위<select value={scope} onChange={event => setScope(event.target.value)}>
+      {fixedScope ? <p className="form-note">{overallScope}</p> : <label className="field">검색 범위<select value={scope} onChange={event => setScope(event.target.value)}>
         <option value="">{overallScope}</option>
         {currentScope && <option value={currentScope.name}>{currentScope.label}</option>}
-      </select></label>
+      </select></label>}
       <div className="postgres-search-fields">
         <label className="field">검색 기준<select value={field} onChange={event => {
           const next = event.target.value as ObjectSearchField;
           setField(next);
-          if (next === "definition" && kind === "table") setKind("");
+          if (next === "definition" && definition?.viewsOnly && kind === "table") setKind("");
         }}>
           <option value="name">객체 이름</option>
           <option value="column">열 이름</option>
-          {extendedMetadata && <>
-            <option value="comment">테이블·열 주석</option>
-            <option value="definition">뷰 SQL 정의</option>
-          </>}
+          {commentLabel && <option value="comment">{commentLabel}</option>}
+          {definition && <option value="definition">{definition.label}</option>}
         </select></label>
         <label className="field">객체 종류<select value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
           <option value="">모든 종류</option>
-          {field !== "definition" && <option value="table">{relationalObjectLabels.table}</option>}
+          {!(field === "definition" && definition?.viewsOnly) && <option value="table">{relationalObjectLabels.table}</option>}
           <option value="view">{relationalObjectLabels.view}</option>
           {materializedViews && <option value="materialized_view">{relationalObjectLabels.materialized_view}</option>}
         </select></label>
@@ -74,6 +74,8 @@ export function RelationalObjectSearchDialog<T extends ObjectHit>({
       {results.loading ? <p className="result-empty" role="status">조회 중…</p> :
         results.error && <p className="form-error mysql-table-note" role="alert" id={errorId}>{results.error}</p>}
       {results.data && input && <>
+        {results.data.incomplete && <p className="form-note" role="status">{input.field === "column"
+          ? "열 정보를 읽을 수 없는 객체가 있습니다." : "주석을 읽을 수 없는 SQL 정의가 있습니다."}</p>}
         {results.data.items.length ? <ul aria-label="일치하는 객체">
           {results.data.items.map(item => <li key={JSON.stringify([item.schema, item.name, item.kind])}>
             <button type="button" className="secondary" onClick={() => onOpen(item, input.field)}>

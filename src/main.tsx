@@ -62,6 +62,7 @@ import { SqlDefinitionDialog, type SqlDefinitionResult } from "./SqlDefinitionDi
 import { SqlFormatDialog } from "./SqlFormatDialog";
 import { SqlAliasRenameDialog } from "./SqlAliasRenameDialog";
 import { SchemaDetails, type DatabaseObject, type ObjectDetails } from "./SqlSchemaDetails";
+import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { revealEditorRange } from "./editorSearch";
 import type { EditorHoverInfo } from "./editorHover";
 import { addSqlHistoryEntry, createSqlHistoryEntry, type SqlHistoryEntry, type SqlHistoryLanguage, type SqlHistoryScope, type StartSqlHistory } from "./sqlHistory";
@@ -348,11 +349,23 @@ function App() {
   const objects = catalog?.profileId === profileId ? catalog.objects : [];
   const [selectedObject, setSelectedObject] = useState<DatabaseObject | null>(null);
   const [schemaDetailsOpen, setSchemaDetailsOpen] = useState(false);
+  const [sqliteSearchProfile, setSqliteSearchProfile] = useState<string | null>(null);
+  const sqliteSearchTrigger = useRef<HTMLButtonElement>(null);
+  const sqliteSearchSummary = useRef<HTMLElement>(null);
+  const sqliteSearchDefinition = useRef<HTMLPreElement>(null);
+  const sqliteSearchFocus = useRef<"object" | "definition" | null>(null);
   const [sqliteLayoutDialog, setSqliteLayoutDialog] = useState<string | null>(null);
   const sqliteLayoutButton = useRef<HTMLButtonElement>(null);
   const [objectDetails, setObjectDetails] = useState<ObjectDetails | null>(null);
   const [detailsError, setDetailsError] = useState("");
   const [detailsLoading, setDetailsLoading] = useState(false);
+  useLayoutEffect(() => {
+    if (sqliteSearchProfile || !sqliteSearchFocus.current) return;
+    const definition = sqliteSearchFocus.current === "definition";
+    if (definition && !sqliteSearchDefinition.current && detailsLoading) return;
+    (definition ? sqliteSearchDefinition.current ?? sqliteSearchSummary.current : sqliteSearchSummary.current)?.focus();
+    sqliteSearchFocus.current = null;
+  }, [sqliteSearchProfile, objectDetails, detailsLoading]);
   const [sqlTabSets, setSqlTabSets] = useState<Record<string, SqlTabSet>>({});
   const sqlRecovery = useSqlDraftRecovery(desktop, sqlTabSets);
   const { close: closeSqlRecovery, cancelClose: cancelSqlRecoveryClose } = sqlRecovery;
@@ -1570,6 +1583,7 @@ function App() {
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
+    setSqliteSearchProfile(null);
     setNetworkProfile(null);
     setProfileId(id);
     if (id) addDatabaseTabs([{ engine: "sqlite", id }]);
@@ -1582,6 +1596,7 @@ function App() {
     setFavoriteObject(null);
     setPostgresObjectRequest(null);
     setNetworkObjectRequest(null);
+    setSqliteSearchProfile(null);
     setNetworkProfile({ engine, id });
     addDatabaseTabs([{ engine: folderEngines[engine], id }]);
     setHistoryOpen(false);
@@ -2370,10 +2385,21 @@ function App() {
     <div id={databasePanelId(profile.id)} className="sqlite-database-pane" role="tabpanel" aria-label={profile.name}>
       <div className="content-header"><div className="database-target"><h1><Database size={21} aria-hidden /><span title={profile.name}>{profile.name}</span><span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span></h1><p className="path"><HardDrive size={13} aria-hidden /><span title={displayPath(profile.path)}>{displayPath(profile.path)}</span></p></div>
         <div className="header-actions"><span className="readonly"><ShieldCheck size={15} /> SQL 조회 전용</span>
+          <button type="button" ref={sqliteSearchTrigger} className="secondary" aria-haspopup="dialog"
+            onClick={() => setSqliteSearchProfile(profile.id)}><Search size={14} aria-hidden /> 객체 검색</button>
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDiagramProfile(profile.id)}><Workflow size={14} aria-hidden /> 관계도</button>
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDataComparisonSource(profile.id)}><ArrowLeftRight size={14} aria-hidden /> 데이터 비교</button>
           <button className="secondary" onClick={() => openModal("backup")}><Archive size={14} /> 백업</button><button className="icon-button" aria-label="연결 삭제" onClick={() => openModal("deleteProfile")}><Trash2 size={16} /></button></div>
       </div>
+      {sqliteSearchProfile === profile.id && <RelationalObjectSearchDialog id={profile.id} title="SQLite 객체 검색"
+        command="sqlite_search_objects" overallScope={`현재 데이터베이스 · ${profile.name}`} fixedScope
+        commentLabel="생성 SQL의 주석" definition={{ label: "생성 SQL" }}
+        onClose={() => { setSqliteSearchProfile(null); sqliteSearchTrigger.current?.focus(); }}
+        onOpen={(hit, field) => {
+          setSqliteSearchProfile(null);
+          sqliteSearchFocus.current = field === "definition" || field === "comment" ? "definition" : "object";
+          openObject(objects.find(item => item.name === hit.name) ?? { name: hit.name, kind: hit.kind, ddl: null }, field !== "name");
+        }} />}
       {backupReport && <div className="success-banner" role="status"><strong>백업 생성 완료 · 무결성 검사 통과</strong><span>{displayPath(backupReport.path)} · {new Intl.NumberFormat("ko-KR").format(backupReport.size_bytes)} bytes</span><span>별도 파일에 복원해 검증할 수 있습니다.</span>{backupReport.audit_warning && <strong className="audit-warning">{backupReport.audit_warning}</strong>}</div>}
       {exportReport && <div className="success-banner" role="status">
         <strong>{exportReport.format} 내보내기 완료</strong>
@@ -2474,7 +2500,8 @@ function App() {
       {queryNotice && <div className="query-notice" role="status">{queryNotice}</div>}
       {error && <div className="error-banner" role="alert"><strong>작업을 완료하지 못했습니다.</strong> {error}</div>}
       {selectedObject && <SchemaDetails key={selectedObject.name} object={selectedObject} details={objectDetails} loading={detailsLoading}
-        error={detailsError} open={schemaDetailsOpen} onToggle={setSchemaDetailsOpen} />}
+        error={detailsError} open={schemaDetailsOpen} onToggle={setSchemaDetailsOpen}
+        summaryRef={sqliteSearchSummary} ddlRef={sqliteSearchDefinition} />}
       {sqlEditorOpen && sqlDraft && queryPlan?.sql === sql && <SqliteQueryPlan plan={queryPlan.data}
         dismiss={() => editSqlQueryView(sqlDraft.id, { plan: null })} />}
       <section className="results-card database-results" aria-label={resultMode === "sql" && sqlDraft ? `${sqlTabTitle(sqlDraft)} 쿼리 결과` : "쿼리 결과"}

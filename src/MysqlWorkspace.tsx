@@ -404,7 +404,8 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     {session && monitorOpen && <MysqlServerMonitor key={session.id} id={session.id} />}
     {session && searchOpen && <RelationalObjectSearchDialog<SearchHit> id={session.id}
       title={`${session.engine} 객체 검색`} command="mysql_search_objects" overallScope="접근 가능한 데이터베이스 전체"
-      currentScope={database ? { name: database, label: `현재 데이터베이스 · ${database}` } : undefined} extendedMetadata
+      currentScope={database ? { name: database, label: `현재 데이터베이스 · ${database}` } : undefined}
+      commentLabel="테이블·열 주석" definition={{ label: "뷰 SQL 정의", viewsOnly: true }}
       onOpen={(hit, field) => {
         setSearchOpen(false);
         openSelectedObject(hit.schema, { name: hit.name, kind: hit.table_type, engine: hit.engine },
