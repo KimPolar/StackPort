@@ -269,6 +269,77 @@ async function main() {
       await close('FTPS');
     });
 
+    await withFixture('resume_tls', async (port, fixture) => {
+      await fill('explicit_tls', port);
+      await connect.getByText('전송 설정', { exact: true }).click();
+      await connect.getByLabel('추가 신뢰 CA 인증서 (선택)').fill(path.join(fixture, 'ca.pem'));
+      await start.click();
+      await enterFolder();
+      const serverFolder = path.join(fixture, 'remote', '자료');
+      const target = fs.mkdtempSync(path.join(root, 'ftps-resume-'));
+      for (const name of ['resume.bin', 'resume-time.bin', 'resume-overlap.bin', 'resume-local.bin', 'resume-unsupported.bin', 'resume-close.bin']) {
+        const file = path.join(serverFolder, name);
+        const destination = path.join(target, name);
+        const queue = await selectQueue(remote, [name], '다운로드');
+        await queue.getByLabel('로컬 저장 폴더').fill(target);
+        await queue.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+        await queue.getByText(/이미 받은 262,144 B를 보관했습니다/).waitFor();
+        assert.equal(fs.existsSync(destination), false);
+        const staged = fs.readdirSync(target).filter(name => name.startsWith('.stackport-ftp-'));
+        assert.equal(staged.length, 1);
+        assert.equal(fs.statSync(path.join(target, staged[0])).size, 256 * 1024);
+        assert.equal(await queue.getByLabel('로컬 저장 폴더').isDisabled(), true);
+
+        if (name === 'resume-close.bin') {
+          await dismissQueue(queue);
+          const deadline = Date.now() + 4000;
+          while (fs.existsSync(path.join(target, staged[0])) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.equal(fs.existsSync(path.join(target, staged[0])), false);
+          break;
+        }
+
+        if (name === 'resume-time.bin' || name === 'resume-overlap.bin') {
+          const stat = fs.statSync(file);
+          const bytes = fs.readFileSync(file);
+          bytes[220 * 1024] ^= 0xff;
+          fs.writeFileSync(file, bytes);
+          const changed = name === 'resume-time.bin' ? new Date(stat.mtimeMs + 8000) : stat.mtime;
+          fs.utimesSync(file, stat.atime, changed);
+        }
+        if (name === 'resume-local.bin') {
+          const stagedPath = path.join(target, staged[0]);
+          const bytes = fs.readFileSync(stagedPath);
+          bytes[0] ^= 0xff;
+          fs.writeFileSync(stagedPath, bytes);
+        }
+        if (name === 'resume-unsupported.bin') fs.writeFileSync(path.join(fixture, 'deny-rest'), 'disabled');
+
+        await reconnectQueue(queue, port);
+        await queue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+        try { await itemStatus(queue, name, '완료').waitFor({ timeout: 15000 }); }
+        catch (error) { throw new Error(`Retry of ${name}: ${await queue.ariaSnapshot()}`, { cause: error }); }
+        assert.deepEqual(fs.readFileSync(destination), fs.readFileSync(file));
+        assert.equal(fs.readdirSync(target).some(name => name.startsWith('.stackport-ftp-')), false);
+        const attempts = fs.readFileSync(path.join(fixture, 'download-offsets.txt'), 'utf8').trim().split(/\r?\n/)
+          .filter(line => line.startsWith(`${name}:`)).map(line => Number(line.split(':')[1]));
+        if (name === 'resume.bin') {
+          assert.deepEqual(attempts, [0, 192 * 1024]);
+          await queue.getByText('262,144 B 지점부터 이어받았습니다.').waitFor();
+          if (process.env.STACKPORT_TEST_SCREENSHOT) await queue.screenshot({ path: path.join(root, 'ftp-download-resume.png') });
+        } else if (name === 'resume-overlap.bin') {
+          assert.deepEqual(attempts, [0, 192 * 1024, 0]);
+          await queue.getByText(/데이터가 달라 처음부터/).waitFor();
+        } else {
+          assert.deepEqual(attempts, [0, 0]);
+          await queue.getByText(/처음부터 받았습니다/).waitFor();
+        }
+        await dismissQueue(queue);
+      }
+      await close('FTPS');
+    });
+
     for (const mode of ['explicit_tls', 'implicit_tls']) {
       await withFixture(mode, async (port, fixture) => {
         const quick = page.getByRole('dialog', { name: '빠른 연결', exact: true });
@@ -333,7 +404,7 @@ async function main() {
       }, auth);
     }
     assert.deepEqual(pageErrors, []);
-    console.log('Windows FTP and FTPS passed: transfers and queue recovery, collision protection, verified TLS, encodings, SOCKS5 and quick connect.');
+    console.log('Windows FTP and FTPS passed: verified REST restart and fallback, queue recovery, collision protection, verified TLS, encodings, SOCKS5 and quick connect.');
   } finally {
     await client.close();
   }

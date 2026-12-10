@@ -32,6 +32,16 @@ pub(super) struct Proxy {
 }
 
 impl Proxy {
+    pub(super) fn identity(&self) -> (String, u16, Option<String>) {
+        (
+            self.host.clone(),
+            self.port,
+            self.authentication
+                .as_ref()
+                .map(|auth| auth.username.clone()),
+        )
+    }
+
     pub(super) fn new(input: FtpProxyInput) -> Result<Self> {
         let host = normalized_host(&input.host)
             .ok_or("SOCKS5 프록시의 호스트 이름 또는 IP 주소를 입력하세요.")?;

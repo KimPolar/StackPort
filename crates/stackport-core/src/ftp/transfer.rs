@@ -1,10 +1,7 @@
 //! Bounded FTP streaming with local no-clobber publication and server-unique uploads.
 
-use super::{
-    file_path, request, unsupported, validate_path, Client, FtpManager, Session, DATA_TIMEOUT,
-};
+use super::{file_path, request, unsupported, Client, FtpManager, Session, DATA_TIMEOUT};
 use crate::{
-    local_file::NewFile,
     sftp::{open_local_file, Transfer},
     Result, SftpTransferProgress,
 };
@@ -20,13 +17,7 @@ use tokio::{
     time::timeout,
 };
 
-const BUFFER_SIZE: usize = 64 * 1024;
-
-#[derive(Deserialize)]
-pub struct FtpDownload {
-    source: String,
-    destination: String,
-}
+pub(super) const BUFFER_SIZE: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 pub struct FtpUpload {
@@ -43,6 +34,8 @@ pub enum FtpTransferReport {
         sha256: String,
         saved_as: Option<String>,
         warning: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resumed_from: Option<String>,
     },
     Cancelled {
         cleanup_warning: Option<String>,
@@ -50,38 +43,13 @@ pub enum FtpTransferReport {
     Unconfirmed {
         error: String,
     },
+    ResumeReady {
+        error: String,
+        received: String,
+    },
 }
 
 impl FtpManager {
-    pub async fn download(
-        &self,
-        id: &str,
-        input: FtpDownload,
-        progress: impl Fn(SftpTransferProgress),
-    ) -> Result<FtpTransferReport> {
-        validate_path(&input.source)?;
-        if !input.source.starts_with('/') {
-            return Err("FTP 파일의 절대 경로를 지정하세요.".into());
-        }
-        let session = self.session(id)?;
-        let mut slot = session
-            .client
-            .try_lock()
-            .map_err(|_| "같은 FTP 연결에서 파일 작업이 진행 중입니다.")?;
-        let client = slot
-            .as_mut()
-            .ok_or("FTP 연결이 닫혔습니다. 다시 연결하세요.")?;
-        let transfer = session.register_transfer()?;
-        let result = client.download(input, &transfer.control, progress).await;
-        match result {
-            Ok(report) => Ok(report),
-            Err(_) if transfer.control.cancelled() => Ok(FtpTransferReport::Cancelled {
-                cleanup_warning: None,
-            }),
-            Err(error) => Err(error),
-        }
-    }
-
     pub async fn upload(
         &self,
         id: &str,
@@ -150,13 +118,13 @@ impl FtpManager {
     }
 }
 
-struct Registration<'a> {
+pub(super) struct Registration<'a> {
     session: &'a Session,
-    control: Arc<Transfer>,
+    pub(super) control: Arc<Transfer>,
 }
 
 impl Session {
-    fn register_transfer(&self) -> Result<Registration<'_>> {
+    pub(super) fn register_transfer(&self) -> Result<Registration<'_>> {
         let mut state = self
             .state
             .lock()
@@ -183,76 +151,6 @@ impl Drop for Registration<'_> {
 }
 
 impl Client {
-    async fn download(
-        &mut self,
-        input: FtpDownload,
-        transfer: &Transfer,
-        progress: impl Fn(SftpTransferProgress),
-    ) -> Result<FtpTransferReport> {
-        progress(transfer.report(0, None, false));
-        let (staging, output) = tokio::task::spawn_blocking(move || {
-            let staging = NewFile::stage(&input.destination, None, ".stackport-ftp-")?;
-            let output = tokio::fs::File::from_std(staging.writer()?);
-            Ok::<_, String>((staging, output))
-        })
-        .await
-        .map_err(|_| "FTP 다운로드 경로를 준비할 수 없습니다.")??;
-        check(transfer)?;
-        let expected = if self.ascii {
-            None
-        } else {
-            match timeout(super::REQUEST_TIMEOUT, self.stream.size(&input.source)).await {
-                Ok(Ok(bytes)) => Some(bytes as u64),
-                Ok(Err(FtpError::UnexpectedResponse(_))) => None,
-                Ok(Err(error)) => return Err(super::ftp_error("FTP 파일 크기 확인", error)),
-                Err(_) => return Err("FTP 파일 크기 확인 시간이 초과되었습니다.".into()),
-            }
-        };
-        let mut data = request(
-            "FTP 다운로드 시작",
-            self.stream.retr_as_stream(&input.source),
-        )
-        .await?;
-        let mut output = output;
-        let mut buffer = vec![0; BUFFER_SIZE];
-        let mut stats = TransferStats::default();
-        loop {
-            check(transfer)?;
-            let count = timeout(DATA_TIMEOUT, data.read(&mut buffer))
-                .await
-                .map_err(|_| "서버에서 FTP 데이터를 기다리는 시간이 초과되었습니다.")?
-                .map_err(|_| "FTP 다운로드 데이터를 읽을 수 없습니다.")?;
-            if count == 0 {
-                break;
-            }
-            let bytes = &buffer[..count];
-            output
-                .write_all(bytes)
-                .await
-                .map_err(|_| "다운로드 파일을 기록할 수 없습니다.")?;
-            stats.record(bytes, bytes.len(), expected, transfer, &progress);
-            if expected.is_some_and(|size| stats.input > size) {
-                return Err("FTP 파일의 크기가 전송 중 바뀌었습니다. 다시 다운로드하세요.".into());
-            }
-        }
-        request("FTP 다운로드 완료 확인", data.finish()).await?;
-        if expected.is_some_and(|size| stats.input != size) {
-            return Err("다운로드한 FTP 파일의 크기가 서버와 일치하지 않습니다.".into());
-        }
-        transfer
-            .begin_publication()
-            .map_err(|_| "FTP 전송을 중단했습니다.")?;
-        output
-            .flush()
-            .await
-            .map_err(|_| "다운로드 파일을 기록할 수 없습니다.")?;
-        drop(output);
-        tokio::task::spawn_blocking(move || staging.publish())
-            .await
-            .map_err(|_| "다운로드 파일을 저장할 수 없습니다.")??;
-        Ok(stats.saved(None, None))
-    }
-
     async fn upload(
         &mut self,
         input: FtpUpload,
@@ -365,15 +263,26 @@ impl Client {
 }
 
 #[derive(Default)]
-struct TransferStats {
-    input: u64,
+pub(super) struct TransferStats {
+    pub(super) input: u64,
     wire: u64,
-    digest: Sha256,
+    pub(super) digest: Sha256,
+    pub(super) resumed_from: u64,
     last_report: Option<Instant>,
 }
 
 impl TransferStats {
-    fn record(
+    pub(super) fn resumed(bytes: u64, digest: Sha256) -> Self {
+        Self {
+            input: bytes,
+            wire: bytes,
+            digest,
+            resumed_from: bytes,
+            last_report: None,
+        }
+    }
+
+    pub(super) fn record(
         &mut self,
         bytes: &[u8],
         input: usize,
@@ -390,22 +299,27 @@ impl TransferStats {
             .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(120))
             || total == Some(self.input)
         {
-            update(transfer.report(self.input, total, false));
+            update(transfer.report_resumed(self.input, total, false, self.resumed_from));
             self.last_report = Some(now);
         }
     }
 
-    fn saved(self, saved_as: Option<String>, warning: Option<String>) -> FtpTransferReport {
+    pub(super) fn saved(
+        self,
+        saved_as: Option<String>,
+        warning: Option<String>,
+    ) -> FtpTransferReport {
         FtpTransferReport::Saved {
             bytes: self.wire.to_string(),
             sha256: format!("{:x}", self.digest.finalize()),
             saved_as,
             warning,
+            resumed_from: (self.resumed_from != 0).then(|| self.resumed_from.to_string()),
         }
     }
 }
 
-fn check(transfer: &Transfer) -> std::result::Result<(), &'static str> {
+pub(super) fn check(transfer: &Transfer) -> std::result::Result<(), &'static str> {
     if transfer.cancelled() {
         Err("FTP 전송을 중단했습니다.")
     } else {

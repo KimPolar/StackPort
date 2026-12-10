@@ -63,6 +63,23 @@ pub(crate) struct NewFile {
 
 impl NewFile {
     pub(crate) fn stage(destination: &str, extension: Option<&str>, prefix: &str) -> Result<Self> {
+        let destination = Self::destination_path(destination, extension)?;
+        let parent = destination.parent().ok_or("저장할 폴더를 지정하세요.")?;
+        let file = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempfile_in(parent)
+            .map_err(|error| format!("임시 파일을 만들 수 없습니다: {error}"))?;
+        Ok(Self { destination, file })
+    }
+
+    pub(crate) fn verify_destination(&self, destination: &str) -> Result<()> {
+        if Self::destination_path(destination, None)? != self.destination {
+            return Err("이어받을 파일의 로컬 저장 위치가 바뀌었습니다.".into());
+        }
+        Ok(())
+    }
+
+    fn destination_path(destination: &str, extension: Option<&str>) -> Result<PathBuf> {
         let path = Path::new(destination.trim());
         let name = path
             .file_name()
@@ -95,11 +112,7 @@ impl NewFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err("저장할 경로에 접근할 수 없습니다.".into()),
         }
-        let file = tempfile::Builder::new()
-            .prefix(prefix)
-            .tempfile_in(parent)
-            .map_err(|error| format!("임시 파일을 만들 수 없습니다: {error}"))?;
-        Ok(Self { destination, file })
+        Ok(destination)
     }
 
     pub(crate) fn writer(&self) -> Result<fs::File> {

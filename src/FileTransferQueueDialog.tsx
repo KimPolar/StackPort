@@ -9,7 +9,7 @@ type ItemState = "pending" | "running" | "saved" | "skipped" | "failed" | "cance
 type CollisionPolicy = "error" | "skip" | "rename" | "match_metadata" | "match_sha256" | "overwrite";
 type OverwritePreview = { status: "vacant" } | { status: "identical" } | OverwriteReview;
 type QueueRun = { stop: boolean };
-type QueueItem = FileSelection & { status: ItemState; message?: string };
+type QueueItem = FileSelection & { status: ItemState; message?: string; received?: string };
 type QueueHealth = { connected: boolean; publication_state_available: boolean; unconfirmed_path: string | null };
 type QueueOutcome = TransferRunOutcome | { status: "failed"; error: string; beforeTransfer: true };
 export type TransferQueueSelection = TransferDestination & {
@@ -19,6 +19,7 @@ const stateText: Record<ItemState, string> = {
   pending: "대기", running: "전송 중", saved: "완료", skipped: "건너뜀", failed: "실패", cancelled: "중단", unconfirmed: "저장 미확인",
 };
 const canRetryItem = (item: QueueItem) => !["saved", "skipped", "unconfirmed"].includes(item.status);
+const numbers = new Intl.NumberFormat("ko-KR");
 
 export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved, onExitGuard, reconnecting, onReconnect }: {
   queue: TransferQueueSelection;
@@ -45,6 +46,7 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
   const [error, setError] = useState("");
   const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
   const run = useRef<QueueRun | null>(null);
+  const downloadQueue = useRef<string | null>(null);
   const reviewResponse = useRef<((decision: OverwriteDecision) => void) | null>(null);
   const transfer = useSftpTransfer(queue.id, action, ftp ? "cancel_ftp_transfer" : "cancel_sftp_transfer");
   const completed = items.filter(item => item.status === "saved").length;
@@ -52,6 +54,7 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
   const failed = items.filter(item => item.status === "failed").length;
   const unconfirmed = items.filter(item => item.status === "unconfirmed").length;
   const remaining = items.some(canRetryItem);
+  const canResume = items.some(item => Boolean(item.received));
   const disconnected = disconnectedId === queue.id;
   const current = items.find(item => item.status === "running");
   const started = running || items.some(item => item.status !== "pending");
@@ -66,10 +69,13 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
     if (run.current) run.current.stop = true;
     reviewResponse.current?.({ kind: "stop" });
     reviewResponse.current = null;
+    const id = downloadQueue.current;
+    downloadQueue.current = null;
+    if (id) void invoke("close_ftp_download_queue", { id }).catch(() => {});
   }, []);
 
-  function update(location: string, status: ItemState, message?: string) {
-    setItems(previous => previous.map(item => item.location === location ? { ...item, status, message } : item));
+  function update(location: string, status: ItemState, message?: string, received?: string) {
+    setItems(previous => previous.map(item => item.location === location ? { ...item, status, message, received } : item));
   }
 
   async function chooseFolder() {
@@ -95,7 +101,9 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
   async function runItem(item: FileSelection, request: QueueRun): Promise<QueueOutcome> {
     if (ftp) {
       return queue.kind === "download"
-        ? transfer.runOutcome("download_ftp_file", { input: { source: item.location, destination: localFilePath(folder.trim(), item.name) } })
+        ? transfer.runOutcome("download_ftp_file", { input: {
+          source: item.location, destination: localFilePath(folder.trim(), item.name), queue_id: downloadQueue.current,
+        } })
         : transfer.runOutcome("upload_ftp_file", { input: { source: item.location, directory: queue.remoteDirectory, filename: item.name } });
     }
     const input = queue.kind === "download"
@@ -144,18 +152,30 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
     setError("");
     let saved = 0;
     try {
-      for (const item of items.filter(canRetryItem)) {
+      if (ftp && download && !downloadQueue.current) {
+        const id = await invoke<string>("begin_ftp_download_queue");
+        if (request.stop) {
+          await invoke("close_ftp_download_queue", { id });
+          return;
+        }
+        downloadQueue.current = id;
+      }
+      const pending = items.filter(canRetryItem);
+      if (ftp && download) pending.sort((left, right) => Number(Boolean(right.received)) - Number(Boolean(left.received)));
+      for (const item of pending) {
         if (request.stop) break;
         if (download && !isLocalFilename(item.name)) {
           update(item.location, "failed", "파일 이름을 그대로 저장할 수 없습니다. 개별 다운로드에서 저장 이름을 지정하세요.");
           continue;
         }
-        update(item.location, "running");
+        update(item.location, "running", undefined, item.received);
         const outcome = await runItem(item, request);
         transfer.clearFeedback();
         if (outcome.status === "saved") {
           saved++;
-          update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`, outcome.warning, outcome.audit_warning].filter(Boolean).join(" "));
+          update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`,
+            outcome.resumed_from && `${numbers.format(BigInt(outcome.resumed_from))} B 지점부터 이어받았습니다.`,
+            outcome.warning, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "skipped") {
           update(item.location, "skipped", [outcome.reason, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "cancelled") {
@@ -163,10 +183,12 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
           break;
         } else if (ftp) {
           const unconfirmed = outcome.status === "unconfirmed";
-          update(item.location, unconfirmed ? "unconfirmed" : "failed", outcome.error);
+          const received = outcome.status === "resume_ready" ? outcome.received : undefined;
+          update(item.location, unconfirmed ? "unconfirmed" : "failed",
+            received ? `${outcome.error} 이미 받은 ${numbers.format(BigInt(received))} B를 보관했습니다.` : outcome.error, received);
           const connected = await invoke<boolean>("ftp_queue_connected", { id: queue.id }).catch(() => false);
           if (!connected) setDisconnectedId(queue.id);
-          if (unconfirmed || !connected) break;
+          if (unconfirmed || received || !connected) break;
         } else {
           const health = await invoke<QueueHealth>("sftp_queue_health", { id: queue.id, location: queue.remoteDirectory })
             .catch(() => null);
@@ -185,6 +207,8 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
           if (publicationUnknown) break;
         }
       }
+    } catch (cause) {
+      setError(String(cause));
     } finally {
       run.current = null;
       setRunning(false);
@@ -205,9 +229,9 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
       <div className="sftp-queue-location">
         <p className="form-note">{queue.target}</p>
         {queue.kind === "download" ? <label className="field">로컬 저장 폴더<span className="file-input">
-          <input value={folder} required disabled={running || completed > 0 || choosing || reconnecting} onChange={event => setFolder(event.target.value)}
+          <input value={folder} required disabled={running || completed > 0 || canResume || choosing || reconnecting} onChange={event => setFolder(event.target.value)}
             placeholder="기존 폴더의 절대 경로" />
-          <button type="button" className="secondary small" disabled={running || completed > 0 || choosing || reconnecting} onClick={() => void chooseFolder()}>폴더 선택</button>
+          <button type="button" className="secondary small" disabled={running || completed > 0 || canResume || choosing || reconnecting} onClick={() => void chooseFolder()}>폴더 선택</button>
         </span></label> : <p className="form-note">원격 저장 폴더 <strong>{queue.remotePath}</strong></p>}
         {ftp ? <p className="form-note">{download ? "같은 이름의 로컬 파일은 보존합니다." : "서버가 업로드 파일마다 고유 이름을 할당합니다."}</p> : <div className="field sftp-queue-policy">
           <label htmlFor={collisionId}>이름 충돌 시</label>
@@ -234,7 +258,9 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
         {checking && <p className="form-note" role="status">덮어쓸 파일의 SHA-256을 확인하는 중…</p>}
         <SftpTransferStatus transfer={transfer} />
         {stopping && <p className="form-note" role="status">현재 항목을 정리한 뒤 대기 중인 전송을 멈춥니다.</p>}
-        {disconnected && <p className="form-error" role="alert">{protocol} 응답이 끊겼습니다. 다시 연결한 뒤 남은 파일을 처음부터 전송할 수 있습니다.</p>}
+        {disconnected && <p className="form-error" role="alert">{protocol} 응답이 끊겼습니다. {canResume
+          ? "다시 연결한 뒤 보관한 부분을 확인하고 이어받을 수 있습니다."
+          : "다시 연결한 뒤 남은 파일을 처음부터 전송할 수 있습니다."}</p>}
         {disconnectedId && !disconnected && <p className="form-note" role="status">원래 {protocol} 대상에 다시 연결했습니다.</p>}
         {unconfirmed > 0 && <p className="form-note">저장 미확인 파일은 재전송에서 제외됩니다. 원격 폴더에서 저장 결과를 확인하세요.</p>}
         {notice && <p className="form-note" role="status">{notice}</p>}

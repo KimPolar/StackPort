@@ -32,6 +32,8 @@ pub struct SftpTransferProgress {
     total: Option<String>,
     elapsed_ms: u64,
     verifying: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed_from: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -45,8 +47,12 @@ pub enum SftpTransferOutcome {
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_as: Option<String>,
     },
-    Skipped { reason: &'static str },
-    Cancelled { cleanup_warning: Option<String> },
+    Skipped {
+        reason: &'static str,
+    },
+    Cancelled {
+        cleanup_warning: Option<String>,
+    },
 }
 
 impl SftpTransferOutcome {
@@ -81,12 +87,23 @@ impl Transfer {
         total: Option<u64>,
         verifying: bool,
     ) -> SftpTransferProgress {
+        self.report_resumed(transferred, total, verifying, 0)
+    }
+
+    pub(crate) fn report_resumed(
+        &self,
+        transferred: u64,
+        total: Option<u64>,
+        verifying: bool,
+        resumed_from: u64,
+    ) -> SftpTransferProgress {
         SftpTransferProgress {
             transfer_id: self.id.clone(),
             transferred: transferred.to_string(),
             total: total.map(|value| value.to_string()),
             elapsed_ms: self.started.elapsed().as_millis() as u64,
             verifying,
+            resumed_from: (resumed_from != 0).then(|| resumed_from.to_string()),
         }
     }
 

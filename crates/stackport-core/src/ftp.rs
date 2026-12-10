@@ -1,10 +1,13 @@
 //! FTP and FTPS connections for the file browser.
 
+mod download;
 mod proxy;
 mod transfer;
 
+pub use download::FtpDownload;
+use download::{DownloadOrigin, DownloadQueues};
 use proxy::{FtpProxyInput, Proxy};
-pub use transfer::{FtpDownload, FtpTransferReport, FtpUpload};
+pub use transfer::{FtpTransferReport, FtpUpload};
 
 use crate::{
     sftp::{BrowseEntry, Transfer},
@@ -53,7 +56,7 @@ pub enum FtpSecurity {
     ImplicitTls,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum FtpEncoding {
     Utf8,
@@ -124,6 +127,7 @@ pub struct FtpOpened {
 pub struct FtpManager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     permits: Arc<Semaphore>,
+    downloads: DownloadQueues,
 }
 
 struct Session {
@@ -144,6 +148,7 @@ struct Client {
     encoding: FtpEncoding,
     ascii: bool,
     use_mlsd: bool,
+    download_origin: DownloadOrigin,
 }
 
 impl Default for FtpManager {
@@ -151,6 +156,7 @@ impl Default for FtpManager {
         Self {
             sessions: Mutex::default(),
             permits: Arc::new(Semaphore::new(8)),
+            downloads: DownloadQueues::default(),
         }
     }
 }
@@ -307,6 +313,7 @@ async fn connect(input: &FtpConnectInput, host: &str, proxy: Option<Arc<Proxy>>)
             .map_err(|_| "FTP 서버의 연결 주소를 확인할 수 없습니다.")?;
         (socket, peer)
     };
+    let download_origin = DownloadOrigin::new(input, host, peer, proxy.as_deref());
     let mut stream = match input.security {
         FtpSecurity::ImplicitTls => {
             let tls = tls_connector(input.ca_file.as_deref()).await?;
@@ -380,6 +387,7 @@ async fn connect(input: &FtpConnectInput, host: &str, proxy: Option<Arc<Proxy>>)
         encoding: input.encoding,
         ascii: input.ascii,
         use_mlsd: true,
+        download_origin,
     })
 }
 

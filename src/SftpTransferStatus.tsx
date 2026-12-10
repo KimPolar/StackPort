@@ -1,13 +1,14 @@
 import { useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string; warning?: string };
+type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string; warning?: string; resumed_from?: string };
 type Outcome = Saved
   | { status: "skipped"; reason: string; audit_warning: string | null }
   | { status: "unconfirmed"; error: string }
+  | { status: "resume_ready"; error: string; received: string }
   | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
 export type TransferRunOutcome = Outcome | { status: "failed"; error: string };
-type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean };
+type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean; resumed_from?: string };
 type ActiveTransfer = { progress: Progress | null; stopping: boolean };
 const integer = new Intl.NumberFormat("ko-KR");
 
@@ -43,7 +44,7 @@ export function useSftpTransfer(id: string, action: string, cancelCommand = "can
         setNotice(`${action}가 중단되었습니다.`);
         setError([outcome.cleanup_warning, outcome.audit_warning].filter(Boolean).join(" "));
       }
-      if (outcome.status === "unconfirmed") setError(outcome.error);
+      if (outcome.status === "unconfirmed" || outcome.status === "resume_ready") setError(outcome.error);
       return outcome;
     } catch (cause) {
       const error = String(cause);
@@ -94,7 +95,7 @@ export function SftpTransferStatus({ transfer }: { transfer: ReturnType<typeof u
   const received = Number(progress?.transferred ?? 0);
   const total = progress?.total == null ? null : Number(progress.total);
   const elapsed = (progress?.elapsed_ms ?? 0) / 1000;
-  const speed = elapsed > 0 ? received / elapsed : 0;
+  const speed = elapsed > 0 ? Math.max(0, received - Number(progress?.resumed_from ?? 0)) / elapsed : 0;
   const remaining = total !== null && total > received && speed > 0 ? Math.ceil((total - received) / speed) : null;
   const percentage = total === null ? undefined : total === 0 ? 100 : Math.min(100, received / total * 100);
 

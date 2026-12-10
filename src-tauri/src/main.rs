@@ -4684,6 +4684,8 @@ fn main() {
             ftp_commands::upload_ftp_file,
             ftp_commands::cancel_ftp_transfer,
             ftp_commands::ftp_queue_connected,
+            ftp_commands::begin_ftp_download_queue,
+            ftp_commands::close_ftp_download_queue,
             ftp_commands::close_ftp,
             ftp_commands::choose_ftp_ca_file,
             browse_local_directory,
@@ -4821,6 +4823,7 @@ fn main() {
         Ok(app) => app.run(|handle, event| {
             if matches!(event, RunEvent::Exit) {
                 handle.state::<backup_schedule::Scheduler>().stop();
+                handle.state::<stackport_core::ftp::FtpManager>().close_download_queues();
                 handle.state::<SshTunnelManager>().shutdown();
                 handle.state::<Arc<RdpManager>>().shutdown();
             }

@@ -79,7 +79,7 @@ PARTIAL = {
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
     "SP-FL-005": "평문 전송 확인, FTPS 제어·데이터 채널 TLS와 CA 인증서, Active·Passive, 바이너리·ASCII, UTF-8·CP949·Windows-1252, 수동 전송의 SOCKS5 및 선택적 사용자 인증",
     "SP-FL-006": "SFTP·FTP·FTPS 업·다운로드의 다중 선택과 순차 대기열, 파일별 진행 바이트·속도·잔여 시간 및 전송 중단",
-    "SP-FL-007": "SFTP·FTP·FTPS 대기열의 수동 재연결과 원래 대상·폴더 확인, 대기·실패 파일 처음부터 재전송, 저장 미확인 파일 재시도 제외, SFTP 임시 파일 후 게시",
+    "SP-FL-007": "SFTP·FTP·FTPS 대기열의 수동 재연결과 원래 대상·폴더 확인, 중단된 바이너리 FTP 다운로드의 REST 재개와 겹치는 구간 검증, 저장 미확인 파일 재시도 제외, SFTP 임시 파일 후 게시",
     "SP-FL-008": "SFTP 충돌 정책과 파일별 결과, FTP·FTPS 다운로드의 같은 이름 보호와 서버 고유 이름 업로드",
     "SP-FL-009": "로컬·SFTP·FTP·FTPS 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
@@ -391,7 +391,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-NW-003":
                 evidence = "crates/stackport-core/tests/web_check.rs; tests/ports-smoke.cjs; src/WebDiagnosticResult.tsx; src-tauri/"
             elif requirement_id == "SP-FL-007":
-                evidence = "crates/stackport-core/src/sftp/queue_recovery.rs; crates/stackport-core/src/sftp/transfer.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpWorkspace.tsx; src/FileTransferQueueDialog.tsx; tests/sftp-smoke.cjs; crates/stackport-core/src/ftp/transfer.rs; src/FtpDialogs.tsx; tests/ftp-smoke.cjs"
+                evidence = "crates/stackport-core/src/sftp/queue_recovery.rs; crates/stackport-core/src/sftp/transfer.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpWorkspace.tsx; src/FileTransferQueueDialog.tsx; tests/sftp-smoke.cjs; crates/stackport-core/src/ftp/download.rs; crates/stackport-core/src/ftp/transfer.rs; src/FtpDialogs.tsx; tests/ftp-smoke.cjs"
             elif requirement_id in {"SP-FL-006", "SP-FL-021"}:
                 evidence = "crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; crates/stackport-core/src/sftp/copy.rs; tests/sftp-smoke.cjs; src/SftpTransferStatus.tsx; src/FileTransferQueueDialog.tsx; src-tauri/"
                 if requirement_id == "SP-FL-006":

@@ -58,6 +58,16 @@ pub async fn ftp_queue_connected(ftp: State<'_, FtpManager>, id: String) -> Resu
 }
 
 #[tauri::command]
+pub fn begin_ftp_download_queue(ftp: State<'_, FtpManager>) -> Result<String, String> {
+    ftp.begin_download_queue()
+}
+
+#[tauri::command]
+pub fn close_ftp_download_queue(ftp: State<'_, FtpManager>, id: String) {
+    ftp.close_download_queue(&id);
+}
+
+#[tauri::command]
 pub fn close_ftp(ftp: State<'_, FtpManager>, id: String) {
     ftp.close(&id);
 }

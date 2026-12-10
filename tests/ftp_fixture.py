@@ -5,6 +5,7 @@ import datetime
 import ipaddress
 import json
 import logging
+import random
 import select
 import socket
 from socketserver import StreamRequestHandler, ThreadingTCPServer
@@ -115,7 +116,7 @@ def start_proxy(root, auth):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["ftp", "active", "explicit_tls", "implicit_tls", "queue", "queue_tls"])
+    parser.add_argument("mode", choices=["ftp", "active", "explicit_tls", "implicit_tls", "queue", "queue_tls", "resume_tls"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--proxy", choices=["anonymous", "authenticated"])
     args = parser.parse_args()
@@ -133,6 +134,9 @@ def main():
         (folder / "02-disconnect.bin").write_bytes(b"completed after reconnect")
         (folder / "03-after.bin").write_bytes(b"pending during reconnect")
         (folder / "04-collision.bin").write_bytes(b"source for retry")
+    if args.mode == "resume_tls":
+        for name in ["resume.bin", "resume-time.bin", "resume-overlap.bin", "resume-local.bin", "resume-unsupported.bin", "resume-close.bin"]:
+            (folder / name).write_bytes(random.Random(name).randbytes(640 * 1024))
     logging.getLogger("pyftpdlib").setLevel(logging.CRITICAL)
     authorizer = DummyAuthorizer()
     authorizer.add_user("fixture", "fixture-secret", str(remote), perm="elrw")
@@ -141,7 +145,7 @@ def main():
         write_limit = 128 * 1024
 
     class QueueFaults:
-        drop_upload_receipt = False
+        drop_transfer_receipt = False
 
         def ftp_CWD(self, path):
             if Path(path) == folder and (args.root / "deny-folder").exists():
@@ -150,21 +154,38 @@ def main():
                 super().ftp_CWD(path)
 
         def ftp_RETR(self, file):
+            name = Path(file).name
+            if args.mode == "resume_tls" and name.startswith("resume"):
+                with (args.root / "download-offsets.txt").open("a", encoding="ascii") as log:
+                    log.write(f"{name}:{self._restart_position}\n")
+                cut = args.root / f"{name}.interrupted"
+                if not cut.exists():
+                    cut.touch()
+                    self.drop_transfer_receipt = True
+                    with open(file, "rb") as source:
+                        self.push_dtp_data(source.read(256 * 1024), cmd="RETR")
+                    return
             interruption = args.root / "download-interrupted"
-            if Path(file).name == "02-disconnect.bin" and not interruption.exists():
+            if name == "02-disconnect.bin" and not interruption.exists():
                 interruption.touch()
                 self.respond("421 Fixture closes the control connection.")
                 self.close_when_done()
                 return
             super().ftp_RETR(file)
 
+        def ftp_REST(self, line):
+            if (args.root / "deny-rest").exists():
+                self.respond("502 Restart unavailable for fixture.")
+                return
+            super().ftp_REST(line)
+
         def ftp_STOU(self, line):
-            self.drop_upload_receipt = Path(line).name == "02-upload-unknown.bin"
+            self.drop_transfer_receipt = Path(line).name == "02-upload-unknown.bin"
             super().ftp_STOU(line)
 
         def respond(self, reply, *params, **options):
-            if self.drop_upload_receipt and reply.startswith("226 "):
-                self.drop_upload_receipt = False
+            if self.drop_transfer_receipt and reply.startswith("226 "):
+                self.drop_transfer_receipt = False
                 self.close_when_done()
                 return
             super().respond(reply, *params, **options)
