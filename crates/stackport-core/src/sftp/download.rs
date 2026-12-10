@@ -2,7 +2,7 @@
 
 use super::{
     audit::FileOperation,
-    collision::{alternative_names, NO_FREE_NAME},
+    collision::{alternative_names, resolve_existing, NO_FREE_NAME},
     file_error,
     sync::{ensure_local_parent, SyncCopy},
     transfer::{
@@ -24,6 +24,11 @@ use std::{
 };
 use tempfile::{NamedTempFile, TempPath};
 use tokio::io::AsyncWriteExt;
+
+enum Destination {
+    Available(String, Option<String>),
+    Existing(String),
+}
 
 impl SftpManager {
     pub async fn download(
@@ -59,15 +64,26 @@ impl SftpManager {
                 let update = |received, total| progress(transfer.report(received, total, false));
                 update(0, None);
                 let selected = if collision == SftpCollisionPolicy::Error {
-                    Some((destination, None))
+                    Destination::Available(destination, None)
                 } else {
                     tokio::task::spawn_blocking(move || choose_destination(&destination, collision))
                         .await
                         .map_err(|_| "다운로드 경로를 확인할 수 없습니다.")??
                 };
                 transfer.check()?;
-                let Some((destination, saved_as)) = selected else {
-                    return Ok(SftpTransferOutcome::Skipped);
+                let (destination, saved_as) = match selected {
+                    Destination::Available(path, name) => (path, name),
+                    Destination::Existing(path) => {
+                        return resolve_existing(
+                            collision,
+                            &session.files,
+                            path,
+                            &source,
+                            &transfer,
+                            &progress,
+                        )
+                        .await;
+                    }
                 };
                 download_file(&session.files, source, destination, &transfer, update, None)
                     .await
@@ -244,10 +260,7 @@ fn destination_path(destination: &str, strict_parent: bool) -> Result<PathBuf> {
     Ok(parent.join(name))
 }
 
-fn choose_destination(
-    destination: &str,
-    collision: SftpCollisionPolicy,
-) -> Result<Option<(String, Option<String>)>> {
+fn choose_destination(destination: &str, collision: SftpCollisionPolicy) -> Result<Destination> {
     fn path_exists(path: &Path) -> Result<bool> {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(true),
@@ -263,10 +276,10 @@ fn choose_destination(
             .ok_or("로컬 경로를 읽을 수 없습니다.")
     };
     if !path_exists(&destination)? {
-        return Ok(Some((text(&destination)?, None)));
+        return Ok(Destination::Available(text(&destination)?, None));
     }
-    if collision == SftpCollisionPolicy::Skip {
-        return Ok(None);
+    if collision != SftpCollisionPolicy::Rename {
+        return Ok(Destination::Existing(text(&destination)?));
     }
     let name = destination
         .file_name()
@@ -275,7 +288,7 @@ fn choose_destination(
     for name in alternative_names(name) {
         let candidate = destination.with_file_name(&name);
         if !path_exists(&candidate)? {
-            return Ok(Some((text(&candidate)?, Some(name))));
+            return Ok(Destination::Available(text(&candidate)?, Some(name)));
         }
     }
     Err(NO_FREE_NAME.into())

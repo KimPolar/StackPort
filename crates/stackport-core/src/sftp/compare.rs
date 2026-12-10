@@ -138,7 +138,16 @@ pub(super) async fn digest_remote_contents(
     path: &SftpString,
     listed: &FileAttributes,
 ) -> Result<FileDigest> {
-    digest_remote(files, path, listed, true).await
+    digest_remote_contents_checked(files, path, listed, || Ok(())).await
+}
+
+pub(super) async fn digest_remote_contents_checked(
+    files: &RawSftpSession,
+    path: &SftpString,
+    listed: &FileAttributes,
+    check: impl Fn() -> Result<()>,
+) -> Result<FileDigest> {
+    digest_remote(files, path, listed, true, check).await
 }
 
 pub(super) async fn remote_delete_sha256(
@@ -146,7 +155,7 @@ pub(super) async fn remote_delete_sha256(
     path: &SftpString,
     listed: &FileAttributes,
 ) -> Result<String> {
-    Ok(digest_remote(files, path, listed, false).await?.sha256)
+    Ok(digest_remote(files, path, listed, false, || Ok(())).await?.sha256)
 }
 
 async fn digest_remote(
@@ -154,11 +163,13 @@ async fn digest_remote(
     path: &SftpString,
     listed: &FileAttributes,
     bounded: bool,
+    check: impl Fn() -> Result<()>,
 ) -> Result<FileDigest> {
     let size = remote_file_size(listed)?;
     if bounded {
         check_size(size)?;
     }
+    check()?;
     let handle = request(files.open(path.clone(), OpenFlags::READ, FileAttributes::empty()))
         .await
         .map_err(file_error)?
@@ -172,11 +183,13 @@ async fn digest_remote(
         let mut offset = 0;
         let mut digest = DigestReader::new(size, bounded);
         while offset < size {
+            check()?;
             let amount = (size - offset).min(u64::from(CHUNK_SIZE)) as u32;
             let data = read_chunk(files, &handle, offset, amount).await?;
             offset += data.len() as u64;
             digest.update(&data);
         }
+        check()?;
         let finished = request(files.fstat(handle.clone()))
             .await
             .map_err(file_error)?

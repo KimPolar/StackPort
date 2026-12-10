@@ -2,7 +2,7 @@
 
 use super::{
     audit::FileOperation,
-    collision::{alternative_names, NO_FREE_NAME},
+    collision::{alternative_names, resolve_existing, NO_FREE_NAME},
     file_error,
     mutation::{ensure_current_directory, ensure_directory, new_child_path, path_exists},
     open_local_file,
@@ -58,9 +58,16 @@ impl SftpManager {
                 progress(transfer.report(0, None, false));
                 ensure_directory(&session.files, directory.clone()).await?;
                 if path_exists(&session.files, &destination).await? {
-                    if collision == SftpCollisionPolicy::Skip {
-                        transfer.check()?;
-                        return Ok(SftpTransferOutcome::Skipped);
+                    if collision != SftpCollisionPolicy::Rename {
+                        return resolve_existing(
+                            collision,
+                            &session.files,
+                            source,
+                            &destination,
+                            &transfer,
+                            &progress,
+                        )
+                        .await;
                     }
                     for name in alternative_names(&filename) {
                         transfer.check()?;

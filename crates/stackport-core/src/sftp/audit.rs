@@ -90,7 +90,7 @@ impl FileAudit {
         let cancelled = matches!(&result, Ok(SftpTransferOutcome::Cancelled { .. }));
         let count = match &result {
             Ok(SftpTransferOutcome::Saved { .. }) => Some(1),
-            Ok(SftpTransferOutcome::Skipped) => Some(0),
+            Ok(SftpTransferOutcome::Skipped { .. }) => Some(0),
             _ => None,
         };
         let (outcome, audit_warning) = self.finish_with_count(result, cancelled, count).await?;

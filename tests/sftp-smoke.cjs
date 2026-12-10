@@ -1059,7 +1059,7 @@ async function main() {
     if (process.env.STACKPORT_SFTP_QUEUE_ONLY === '1') {
       await verifyTransferQueue(page, remote, local, server.uploads);
       assert.deepEqual(errors, []);
-      console.log('Windows SFTP multi-file upload and download passed (collision policies, concurrent publication protection, cancellation, and retry).');
+      console.log('Windows SFTP multi-file upload and download passed (collision policies, metadata and SHA-256 comparison, concurrent publication protection, cancellation, and retry).');
       return;
     }
     if (process.env.STACKPORT_SFTP_DRAG_ONLY === '1') {
@@ -1395,6 +1395,61 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.equal(uploads.files.get('/home/stackport/sort-10 (2).txt')?.data.toString(), '1234567890');
   assert.equal([...uploads.files.keys()].some(name => /\.stackport-upload-/.test(name)), false);
   await close(concurrent);
+
+  const name = '대시보드.txt';
+  const remoteOriginal = downloadFixtures.get(name).data;
+  const different = Buffer.alloc(remoteOriginal.length, 81);
+  fs.writeFileSync(localConflict, different);
+  fs.utimesSync(localConflict, 1700000000, 1700000000);
+  for (const [pane, action] of [[local, '업로드'], [remote, '다운로드']]) {
+    const metadata = await openQueue(pane, action, [name], 'match_metadata');
+    await row(metadata, name).getByText('파일 크기와 수정 시각이 같습니다.', { exact: true }).waitFor();
+    await metadata.getByText('1개 · 완료 0개 · 건너뜀 1개', { exact: true }).waitFor();
+    await close(metadata);
+
+    const hash = await openQueue(pane, action, [name], 'match_sha256');
+    await row(hash, name).getByText('이름이 같은 파일의 SHA-256이 다릅니다.', { exact: true }).waitFor();
+    await close(hash);
+  }
+  assert.deepEqual(fs.readFileSync(localConflict), different);
+  assert.equal(uploads.files.has('/home/stackport/' + name), false);
+
+  fs.writeFileSync(localConflict, remoteOriginal);
+  fs.utimesSync(localConflict, 1600000000, 1600000000);
+  const modified = await openQueue(remote, '다운로드', [name], 'match_metadata');
+  await row(modified, name).getByText('이름이 같은 파일의 수정 시각이 다릅니다.', { exact: true }).waitFor();
+  await close(modified);
+  for (const [pane, action] of [[local, '업로드'], [remote, '다운로드']]) {
+    const hash = await openQueue(pane, action, [name], 'match_sha256');
+    await row(hash, name).getByText('SHA-256이 같습니다.', { exact: true }).waitFor();
+    await hash.getByText('1개 · 완료 0개 · 건너뜀 1개', { exact: true }).waitFor();
+    if (action === '다운로드' && process.env.STACKPORT_TEST_SCREENSHOT) {
+      await hash.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+    }
+    await close(hash);
+  }
+  assert.equal(fs.statSync(localConflict).mtimeMs, 1600000000000);
+  assert.equal(uploads.files.has('/home/stackport/' + name), false);
+
+  const changed = '전송 중 수정.txt';
+  fs.writeFileSync(path.join(folder, changed), downloadFixtures.get(changed).data);
+  const readRace = await openQueue(remote, '다운로드', [changed], 'match_sha256');
+  await row(readRace, changed).getByText('실패', { exact: true }).waitFor();
+  await row(readRace, changed).getByText(/원격 파일의 크기 또는 수정 시간이 전송 중 변경/).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(folder, changed)), downloadFixtures.get(changed).data);
+  await close(readRace);
+
+  const slow = '느린 파일.bin';
+  const slowPath = path.join(folder, slow);
+  fs.writeFileSync(slowPath, downloadFixtures.get(slow).data);
+  const cancelledHash = await openQueue(remote, '다운로드', [slow, '전송.bin'], 'match_sha256');
+  await cancelledHash.getByText(/SHA-256 확인/).waitFor();
+  await cancelledHash.getByRole('button', { name: '전송 중지', exact: true }).click();
+  await row(cancelledHash, slow).getByText('중단', { exact: true }).waitFor();
+  await row(cancelledHash, '전송.bin').getByText('대기', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(slowPath), downloadFixtures.get(slow).data);
+  assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
+  await close(cancelledHash);
 }
 
 async function verifySftpDraftRecovery(command, server, profile) {

@@ -5,7 +5,7 @@ import { isLocalFilename, localFilePath, type FileSelection, type TransferDestin
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 
 type ItemState = "pending" | "running" | "saved" | "skipped" | "failed" | "cancelled";
-type CollisionPolicy = "error" | "skip" | "rename";
+type CollisionPolicy = "error" | "skip" | "rename" | "match_metadata" | "match_sha256";
 type QueueItem = FileSelection & { status: ItemState; message?: string };
 export type TransferQueueSelection = TransferDestination & { id: string; target: string; files: FileSelection[] };
 const stateText: Record<ItemState, string> = {
@@ -89,7 +89,7 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
           saved++;
           update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "skipped") {
-          update(item.location, "skipped", ["같은 이름의 대상이 있습니다.", outcome.audit_warning].filter(Boolean).join(" "));
+          update(item.location, "skipped", [outcome.reason, outcome.audit_warning].filter(Boolean).join(" "));
         } else if (outcome.status === "cancelled") {
           update(item.location, "cancelled", [outcome.cleanup_warning, outcome.audit_warning].filter(Boolean).join(" "));
           break;
@@ -128,6 +128,8 @@ export function SftpTransferQueueDialog({ queue, onClose, onFilesSaved, onExitGu
             <option value="error">실패로 표시</option>
             <option value="skip">건너뛰기</option>
             <option value="rename">새 이름으로 저장</option>
+            <option value="match_metadata">크기·수정 시각이 같으면 건너뛰기</option>
+            <option value="match_sha256">SHA-256이 같으면 건너뛰기</option>
           </select>
         </div>
       </div>

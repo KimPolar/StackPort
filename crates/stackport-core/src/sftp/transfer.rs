@@ -45,7 +45,7 @@ pub enum SftpTransferOutcome {
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_as: Option<String>,
     },
-    Skipped,
+    Skipped { reason: &'static str },
     Cancelled { cleanup_warning: Option<String> },
 }
 
