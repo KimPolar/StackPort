@@ -3,6 +3,7 @@ use super::{
     query_error, Manager,
 };
 use crate::{
+    dictionary_schedule::{require_native_schedule_credential, DictionaryScope, ReviewedDictionarySource},
     schema_dictionary::{
         DictionaryColumn, DictionaryObject, DictionaryRule, DictionarySource, MAX_COLUMNS,
         MAX_RULES,
@@ -19,6 +20,46 @@ const LIMIT: &str =
     "Oracle 데이터 사전이 객체·열 또는 규칙 한도를 넘었습니다. 객체 한 개를 선택하세요.";
 
 impl Manager {
+    pub async fn review_dictionary_source(
+        &self, id: &str, schema: String, object: Option<String>,
+    ) -> Result<ReviewedDictionarySource> {
+        let session = self.session(id)?;
+        let profile = &session.profile;
+        require_native_schedule_credential(&self.store, profile, "Oracle",
+            "예약 실행에는 이 연결의 Windows 저장 암호가 필요합니다.").await?;
+        let document = self.scheduled_dictionary_by_name(id, &profile.id, &schema, object.as_deref()).await?;
+        Ok(ReviewedDictionarySource {
+            profile_id: profile.id.clone(),
+            revision: profile.revision,
+            scope: DictionaryScope::Oracle { schema },
+            object,
+            document,
+        })
+    }
+
+    pub(crate) async fn read_scheduled_dictionary(
+        &self, profile_id: &str, revision: i64, schema: &str, object: Option<&str>,
+    ) -> Result<SchemaDictionary> {
+        let connection = self.open(profile_id.to_owned(), revision, super::PasswordAuthentication::Saved, "PROD".into()).await?;
+        let document = self.scheduled_dictionary_by_name(&connection.id, profile_id, schema, object).await;
+        let closed = self.close(&connection.id);
+        document.and_then(|document| closed.map(|()| document))
+    }
+
+    async fn scheduled_dictionary_by_name(
+        &self, id: &str, profile_id: &str, schema: &str, object: Option<&str>,
+    ) -> Result<SchemaDictionary> {
+        let object = match object {
+            Some(name) => Some(self.resolve_catalog_object(id, profile_id, schema, name).await?.id),
+            None => None,
+        };
+        let document = self.schema_dictionary(id, schema.to_owned(), object).await?;
+        if document.objects.is_empty() {
+            return Err(CHANGED.into());
+        }
+        Ok(document)
+    }
+
     pub async fn schema_dictionary(
         &self,
         id: &str,

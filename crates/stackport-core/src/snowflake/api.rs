@@ -145,6 +145,11 @@ impl Api {
         self.settings.warehouse = Some(warehouse.into());
     }
 
+    pub(super) fn context(&self) -> Result<(&str, &str)> {
+        self.settings.role.as_deref().zip(self.settings.warehouse.as_deref())
+            .ok_or_else(|| "Snowflake 역할 및 웨어하우스를 확인할 수 없습니다.".into())
+    }
+
     pub(super) async fn query(
         &self,
         statement: &str,

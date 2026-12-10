@@ -281,6 +281,8 @@ fn saved_conditions_round_trip_by_object_and_reject_stale_replacement() {
          DROP TABLE test_v16_presets;
          DROP TABLE workspace_group_members;
          DROP TABLE workspace_sql_scripts;
+         DROP TABLE dictionary_runs;
+         DROP TABLE dictionary_plans;
          DROP TABLE native_db_profiles;
          DROP TABLE sql_parameter_sets;
          ALTER TABLE sql_templates DROP COLUMN dialect;

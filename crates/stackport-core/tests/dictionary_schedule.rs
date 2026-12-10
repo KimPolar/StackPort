@@ -1,8 +1,8 @@
 use rusqlite::{params, Connection};
 use stackport_core::{
     backup_schedule::BackupCalendar,
-    dictionary_schedule::{DictionaryCadence, DictionaryPlanSettings},
-    ModelDictionaryFormat, Store,
+    dictionary_schedule::{DictionaryCadence, DictionaryEngine, DictionaryPlanSettings},
+    ModelDictionaryFormat, MysqlSettings, PostgresProfileInput, Store,
 };
 use std::{
     fs,
@@ -288,7 +288,7 @@ fn version_73_migration_preserves_profiles_and_the_worker_recovers_interrupted_r
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        75
+        76
     );
 }
 
@@ -405,4 +405,142 @@ fn version_74_migration_keeps_sqlite_reservations_and_existing_results() {
         (&run.id, &run.path, "succeeded")
     );
     assert!(Path::new(&run.path).is_file());
+}
+
+#[test]
+fn version_75_migration_preserves_network_scopes_and_run_history() {
+    let fixture = Fixture::new();
+    let postgres = fixture
+        .store
+        .create_postgres_profile(
+            &fixture.project,
+            PostgresProfileInput {
+                name: "PostgreSQL".into(),
+                host: "localhost".into(),
+                port: 5432,
+                database: "postgres".into(),
+                username: "reader".into(),
+                environment: "DEV".into(),
+                ca_path: None,
+            },
+        )
+        .unwrap();
+    let mysql = fixture
+        .store
+        .create_mysql_profile(
+            &fixture.project,
+            MysqlSettings {
+                name: "MySQL".into(),
+                host: "localhost".into(),
+                port: 3306,
+                database: Some("orders".into()),
+                username: "reader".into(),
+                environment: "DEV".into(),
+                tls: false,
+                ca_path: None,
+                client_certificate_path: None,
+                client_key_path: None,
+            },
+        )
+        .unwrap();
+    let first = now() + 300;
+    let settings = fixture.settings(
+        ModelDictionaryFormat::Html,
+        DictionaryCadence::Once { start_at: first },
+    );
+    let plan = fixture
+        .store
+        .save_sqlite_dictionary_plan(&fixture.profile, None, settings.clone())
+        .unwrap();
+    let run = fixture
+        .store
+        .run_sqlite_dictionary_plan(&plan.id, plan.revision, |_| unreachable!())
+        .unwrap();
+    let db = Connection::open(&fixture.workspace).unwrap();
+    let run_schema: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='dictionary_runs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_plans AS
+            SELECT rowid AS original_order,id,profile_id,sqlite_profile_id,postgres_profile_id,mysql_profile_id,
+                revision,workspace_path,source_path,source_revision,scope,environment,settings,next_at FROM dictionary_plans;
+        CREATE TEMP TABLE saved_runs AS SELECT rowid AS original_order,* FROM dictionary_runs;
+        DROP TABLE dictionary_runs; DROP TABLE dictionary_plans;
+        CREATE TABLE dictionary_plans (
+            id TEXT PRIMARY KEY NOT NULL, profile_id TEXT NOT NULL,
+            sqlite_profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+            postgres_profile_id TEXT REFERENCES postgres_profiles(id) ON DELETE CASCADE,
+            mysql_profile_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, workspace_path TEXT NOT NULL, source_path TEXT NOT NULL,
+            source_revision INTEGER, scope TEXT NOT NULL, environment TEXT NOT NULL, settings TEXT NOT NULL, next_at INTEGER);
+        CREATE INDEX dictionary_plans_next ON dictionary_plans(workspace_path,next_at) WHERE next_at IS NOT NULL;
+        CREATE INDEX dictionary_plans_profile ON dictionary_plans(profile_id);
+        INSERT INTO dictionary_plans (rowid,id,profile_id,sqlite_profile_id,postgres_profile_id,mysql_profile_id,
+            revision,workspace_path,source_path,source_revision,scope,environment,settings,next_at) SELECT * FROM saved_plans;
+        PRAGMA user_version=75;").unwrap();
+    db.execute_batch(&run_schema).unwrap();
+    db.execute_batch("CREATE INDEX dictionary_runs_plan ON dictionary_runs(plan_id,started_at DESC);
+        CREATE UNIQUE INDEX dictionary_runs_in_progress ON dictionary_runs(workspace_path) WHERE status='running';
+        INSERT INTO dictionary_runs (rowid,id,plan_id,workspace_path,scheduled_at,started_at,finished_at,status,cancel_requested,path,objects,size_bytes,message)
+            SELECT * FROM saved_runs;").unwrap();
+    let workspace: String = db
+        .query_row("SELECT workspace_path FROM dictionary_plans", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let settings = serde_json::to_string(&settings).unwrap();
+    let cases = [
+        (
+            DictionaryEngine::Postgres,
+            "pg-plan",
+            &postgres.id,
+            postgres.revision,
+            "reporting",
+            r#"{"engine":"postgres","schema":"reporting","tunnel":null}"#,
+        ),
+        (
+            DictionaryEngine::Mysql,
+            "mysql-plan",
+            &mysql.id,
+            mysql.revision,
+            "orders",
+            r#"{"engine":"mysql","database":"orders","tunnel":null}"#,
+        ),
+    ];
+    for (engine, id, profile, revision, _, scope) in cases {
+        db.execute("INSERT INTO dictionary_plans (id,profile_id,postgres_profile_id,mysql_profile_id,revision,
+                workspace_path,source_path,source_revision,scope,environment,settings,next_at)
+                VALUES (?1,?2,?3,?4,4,?5,'',?6,?7,'DEV',?8,?9)",
+            params![id, profile, (engine == DictionaryEngine::Postgres).then_some(profile),
+                (engine == DictionaryEngine::Mysql).then_some(profile), workspace, revision, scope, settings, first]).unwrap();
+        db.execute("INSERT INTO dictionary_runs (id,plan_id,workspace_path,started_at,finished_at,status,path,message)
+                VALUES (?1,?2,?3,?4,?4,'failed','', 'fixture error')",
+            params![format!("{id}-run"), id, workspace, now()]).unwrap();
+    }
+    drop(db);
+    let store = Store::open_existing(&fixture.workspace).unwrap();
+    for (engine, id, profile, _, scope, _) in cases {
+        let saved = store.dictionary_plans(engine, profile).unwrap().remove(0);
+        assert_eq!(
+            (saved.id.as_str(), saved.revision, saved.next_at),
+            (id, 4, Some(first))
+        );
+        assert_eq!(saved.scope_name.as_deref(), Some(scope));
+        assert!(!saved.requires_review);
+        let history = store.dictionary_runs(id).unwrap().remove(0);
+        assert_eq!(history.message.as_deref(), Some("fixture error"));
+    }
+    assert_eq!(store.dictionary_runs(&plan.id).unwrap()[0].id, run.id);
+    assert!(Path::new(&run.path).is_file());
+    let db = Connection::open(&fixture.workspace).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
 }

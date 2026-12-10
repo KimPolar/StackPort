@@ -2,7 +2,7 @@ use stackport_core::{
     dictionary_schedule::{
         DictionaryEngine, DictionaryPlan, DictionaryPlanSettings, DictionaryRun,
     },
-    MysqlManager, PostgresManager, SshTunnelManager, Store,
+    oracle, snowflake, sql_server, MysqlManager, PostgresManager, SshTunnelManager, Store,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -48,6 +48,18 @@ pub(crate) enum DictionarySource {
         session_id: String,
         database: String,
     },
+    SqlServer {
+        session_id: String,
+        schema: String,
+    },
+    Oracle {
+        session_id: String,
+        schema: String,
+    },
+    Snowflake {
+        session_id: String,
+        schema: String,
+    },
 }
 
 #[tauri::command]
@@ -77,6 +89,21 @@ pub(crate) async fn save_dictionary_plan(
         } => {
             app.state::<MysqlManager>()
                 .review_dictionary_source(&session_id, database, settings.object.clone())
+                .await?
+        }
+        DictionarySource::SqlServer { session_id, schema } => {
+            app.state::<sql_server::Manager>()
+                .review_dictionary_source(&session_id, schema, settings.object.clone())
+                .await?
+        }
+        DictionarySource::Oracle { session_id, schema } => {
+            app.state::<oracle::Manager>()
+                .review_dictionary_source(&session_id, schema, settings.object.clone())
+                .await?
+        }
+        DictionarySource::Snowflake { session_id, schema } => {
+            app.state::<snowflake::Manager>()
+                .review_dictionary_source(&session_id, schema, settings.object.clone())
                 .await?
         }
     };

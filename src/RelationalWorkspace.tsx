@@ -274,7 +274,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
         actions={<button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
-          id: session.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
+          id: session.id, profileId: profile.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
           <BookOpen size={14} aria-hidden /> 데이터 사전
         </button>}
         detail={item => objectKind[item.kind]} onSelect={next => {

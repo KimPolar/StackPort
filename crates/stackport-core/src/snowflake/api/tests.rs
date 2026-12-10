@@ -52,6 +52,8 @@ async fn saves_and_reuses_snowflake_tokens_after_verified_login() {
         let profile = store.create_snowflake_profile(&project.id, ProfileSettings {
             host: "fixture.snowflakecomputing.com".into(),
             environment: "PROD".into(),
+            role: None,
+            warehouse: None,
             ..fixture_api.settings.clone()
         }).unwrap();
         let _entry = VaultEntry(vault::target(&store, "snowflake", &profile.id).unwrap());
@@ -84,6 +86,32 @@ async fn saves_and_reuses_snowflake_tokens_after_verified_login() {
                 assert_eq!(body["statement"], "SELECT CURRENT_DATABASE(), CURRENT_VERSION(), CURRENT_ROLE(), CURRENT_WAREHOUSE()");
                 reply(stream, code, "", &data).await;
             }
+            let catalog = [
+                ("SCHEMATA", json!([["APPLICATION"]])),
+                ("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE", json!([["APPLICATION", "ORDERS", "BASE TABLE"]])),
+                ("SELECT TABLE_NAME, TABLE_TYPE, COMMENT", json!([["ORDERS", "BASE TABLE", "Scheduled fixture"]])),
+                ("COLUMNS", json!([["ORDERS", "ID", "NUMBER", "NO", null, null, null, "38", "0", "NO", null, null]])),
+                ("CHECK_CONSTRAINTS", json!([])),
+            ];
+            for (sql, data) in catalog.iter().cloned()
+                .chain([("CURRENT_ROLE()", json!([["DEMO", "fixture", "READER", "DEMO_WH"]]))])
+                .chain(catalog.iter().cloned())
+                .chain([("CURRENT_ROLE()", json!([["DEMO", "fixture", "OTHER_ROLE", "DEMO_WH"]]))])
+            {
+                let (_, body, stream) = fixture.request(auth.header()).await;
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert!(body["statement"].as_str().unwrap().contains(sql));
+                if sql != "CURRENT_ROLE()" {
+                    assert_eq!(body["role"], "READER");
+                    assert_eq!(body["warehouse"], "DEMO_WH");
+                    assert_eq!(body["bindings"]["1"]["value"], "APPLICATION");
+                    if sql != "SCHEMATA" {
+                        assert_eq!(body["bindings"]["2"]["value"], "ORDERS");
+                    }
+                }
+                let data: Vec<Vec<Value>> = serde_json::from_value(data).unwrap();
+                reply(stream, "200 OK", "", &part(data.len(), &[data.len()], data)).await;
+            }
         });
 
         let manager = Manager::new(store.clone());
@@ -110,7 +138,29 @@ async fn saves_and_reuses_snowflake_tokens_after_verified_login() {
         ).await.unwrap();
         assert_eq!(session.database, "DEMO");
         assert_eq!(session.context, "READER / DEMO_WH");
+        let reviewed = reopened.review_dictionary_source(&session.id, "APPLICATION".into(), Some("ORDERS".into())).await.unwrap();
+        assert_eq!(reviewed.document.objects[0].name, "ORDERS");
+        let crate::dictionary_schedule::DictionaryScope::Snowflake { schema, role, warehouse } = &reviewed.scope else {
+            panic!("Snowflake review must record the effective context");
+        };
+        assert_eq!((schema.as_str(), role.as_str(), warehouse.as_str()), ("APPLICATION", "READER", "DEMO_WH"));
+        let context = (schema.clone(), role.clone(), warehouse.clone());
+        let plan = store.save_reviewed_dictionary_plan(reviewed, None, crate::dictionary_schedule::DictionaryPlanSettings {
+            name: "Scheduled Snowflake document".into(),
+            object: Some("ORDERS".into()),
+            directory: directory.path().to_str().unwrap().into(),
+            format: crate::ModelDictionaryFormat::Html,
+            cadence: crate::dictionary_schedule::DictionaryCadence::Once {
+                start_at: crate::backup_schedule::unix_now().unwrap() + 120,
+            },
+        }).unwrap();
+        assert_eq!(plan.scope_name.as_deref(), Some("APPLICATION"));
         reopened.close(&session.id).unwrap();
+        let schedule = || reopened.read_scheduled_dictionary_with(
+            &profile.id, profile.revision, &context.0, Some("ORDERS"), (&context.1, &context.2), make_api,
+        );
+        assert_eq!(schedule().await.unwrap().source.scope, "DEMO.APPLICATION");
+        assert!(schedule().await.is_err_and(|error| error.contains("역할 또는 웨어하우스")));
         server.await.unwrap();
 
         let changed = store.update_snowflake_profile(&profile.id, profile.revision, ProfileSettings {

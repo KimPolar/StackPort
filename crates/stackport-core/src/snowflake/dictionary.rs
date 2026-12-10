@@ -4,6 +4,7 @@ use super::{
     Manager, Session,
 };
 use crate::{
+    dictionary_schedule::{require_native_schedule_credential, DictionaryScope, ReviewedDictionarySource},
     schema_dictionary::{
         DictionaryColumn, DictionaryObject, DictionaryRule, DictionarySource, MAX_COLUMNS,
         MAX_RULES,
@@ -19,6 +20,71 @@ const LIMIT: &str =
     "Snowflake 데이터 사전이 객체·열 또는 규칙 한도를 넘었습니다. 객체 한 개를 선택하세요.";
 
 impl Manager {
+    pub async fn review_dictionary_source(
+        &self, id: &str, schema: String, object: Option<String>,
+    ) -> Result<ReviewedDictionarySource> {
+        let session = self.session(id)?;
+        let profile = &session.profile;
+        require_native_schedule_credential(&self.store, profile, "Snowflake",
+            "예약 실행에는 이 연결의 Windows 저장 토큰이 필요합니다.").await?;
+        let (role, warehouse) = session.api.context()?;
+        let (role, warehouse) = (role.to_owned(), warehouse.to_owned());
+        let document = self.scheduled_dictionary_by_name(id, &profile.id, &schema, object.as_deref()).await?;
+        Ok(ReviewedDictionarySource {
+            profile_id: profile.id.clone(),
+            revision: profile.revision,
+            scope: DictionaryScope::Snowflake { schema, role, warehouse },
+            object,
+            document,
+        })
+    }
+
+    pub(crate) async fn read_scheduled_dictionary(
+        &self, profile_id: &str, revision: i64, schema: &str, object: Option<&str>,
+        context: (&str, &str),
+    ) -> Result<SchemaDictionary> {
+        self.read_scheduled_dictionary_with(profile_id, revision, schema, object, context, super::Api::new).await
+    }
+
+    pub(super) async fn read_scheduled_dictionary_with(
+        &self, profile_id: &str, revision: i64, schema: &str, object: Option<&str>,
+        context: (&str, &str),
+        make_api: impl FnOnce(super::ProfileSettings, super::AccessToken) -> Result<super::Api>,
+    ) -> Result<SchemaDictionary> {
+        let connection = self.open_with(profile_id.to_owned(), revision, super::TokenAuthentication::Saved, "PROD".into(), make_api).await?;
+        let document = async {
+            if self.session(&connection.id)?.api.context()? != context {
+                return Err("Snowflake 역할 또는 웨어하우스가 바뀌었습니다. 예약을 다시 검토하세요.".into());
+            }
+            self.scheduled_dictionary_by_name(&connection.id, profile_id, schema, object).await
+        }.await;
+        let closed = self.close(&connection.id);
+        document.and_then(|document| closed.map(|()| document))
+    }
+
+    async fn scheduled_dictionary_by_name(
+        &self, id: &str, profile_id: &str, schema: &str, object: Option<&str>,
+    ) -> Result<SchemaDictionary> {
+        if !valid_identifier(schema) {
+            return Err(CHANGED.into());
+        }
+        let session = self.session(id)?;
+        let statement = format!("SELECT SCHEMA_NAME FROM {}.INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?",
+            quote(&session.database));
+        {
+            let _operation = session.operation()?;
+            let rows = session.api.query(&statement, &[schema], 1).await?;
+            if rows.first().and_then(|row| row.first()).and_then(Option::as_deref) != Some(schema) {
+                return Err(CHANGED.into());
+            }
+        }
+        let object = match object {
+            Some(name) => Some(self.resolve_catalog_object(id, profile_id, schema, name).await?.id),
+            None => None,
+        };
+        self.schema_dictionary(id, schema.to_owned(), object).await
+    }
+
     pub async fn schema_dictionary(
         &self,
         id: &str,

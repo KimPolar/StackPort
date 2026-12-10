@@ -1,8 +1,5 @@
 use crate::{
-    backup_schedule::{
-        active_profile, backup_lock, unix_now, BackupCalendar, CalendarSchedule, PlanEngine,
-        LATEST_START,
-    },
+    backup_schedule::{backup_lock, unix_now, BackupCalendar, CalendarSchedule, LATEST_START},
     db_error, insert_audit,
     local_file::NewFile,
     schema_document::{MAX_BYTES, TOO_LARGE},
@@ -25,6 +22,7 @@ pub(crate) const SCHEMA: &str = "
         sqlite_profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
         postgres_profile_id TEXT REFERENCES postgres_profiles(id) ON DELETE CASCADE,
         mysql_profile_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,
+        native_profile_id TEXT REFERENCES native_db_profiles(id) ON DELETE CASCADE,
         revision INTEGER NOT NULL CHECK(revision>0),
         workspace_path TEXT NOT NULL,
         source_path TEXT NOT NULL,
@@ -33,12 +31,15 @@ pub(crate) const SCHEMA: &str = "
         environment TEXT NOT NULL,
         settings TEXT NOT NULL CHECK(json_type(settings)='object'),
         next_at INTEGER,
-        CHECK ((sqlite_profile_id IS NOT NULL AND profile_id=sqlite_profile_id AND postgres_profile_id IS NULL AND mysql_profile_id IS NULL
+        CHECK ((sqlite_profile_id IS NOT NULL AND profile_id=sqlite_profile_id AND postgres_profile_id IS NULL AND mysql_profile_id IS NULL AND native_profile_id IS NULL
                 AND source_revision IS NULL AND json_extract(scope,'$.engine') IS 'sqlite')
-            OR (postgres_profile_id IS NOT NULL AND profile_id=postgres_profile_id AND sqlite_profile_id IS NULL AND mysql_profile_id IS NULL
+            OR (postgres_profile_id IS NOT NULL AND profile_id=postgres_profile_id AND sqlite_profile_id IS NULL AND mysql_profile_id IS NULL AND native_profile_id IS NULL
                 AND source_revision IS NOT NULL AND source_revision>0 AND json_extract(scope,'$.engine') IS 'postgres')
-            OR (mysql_profile_id IS NOT NULL AND profile_id=mysql_profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL
-                AND source_revision IS NOT NULL AND source_revision>0 AND json_extract(scope,'$.engine') IS 'mysql'))
+            OR (mysql_profile_id IS NOT NULL AND profile_id=mysql_profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND native_profile_id IS NULL
+                AND source_revision IS NOT NULL AND source_revision>0 AND json_extract(scope,'$.engine') IS 'mysql')
+            OR (native_profile_id IS NOT NULL AND profile_id=native_profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL AND mysql_profile_id IS NULL
+                AND source_revision IS NOT NULL AND source_revision>0
+                AND coalesce(json_extract(scope,'$.engine') IN ('sql_server','oracle','snowflake'),0)))
     );
     CREATE INDEX IF NOT EXISTS dictionary_plans_next ON dictionary_plans(workspace_path, next_at) WHERE next_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS dictionary_plans_profile ON dictionary_plans(profile_id);
@@ -68,14 +69,18 @@ const DUE_PLANS: &str = "SELECT p.id FROM dictionary_plans p
     LEFT JOIN profiles s ON s.id=p.sqlite_profile_id
     LEFT JOIN postgres_profiles pg ON pg.id=p.postgres_profile_id
     LEFT JOIN mysql_profiles my ON my.id=p.mysql_profile_id
+    LEFT JOIN native_db_profiles n ON n.id=p.native_profile_id AND n.engine=json_extract(p.scope,'$.engine')
     WHERE p.workspace_path=?1 AND p.next_at<=?2
       AND ((s.id IS NOT NULL AND p.source_path=s.path AND p.environment=s.environment)
-           OR pg.revision=p.source_revision OR my.revision=p.source_revision)
-      AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=coalesce(s.project_id,pg.project_id,my.project_id))";
+           OR pg.revision=p.source_revision OR my.revision=p.source_revision OR n.revision=p.source_revision)
+      AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=coalesce(s.project_id,pg.project_id,my.project_id,n.project_id))";
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    let previous: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='profile_id')
-        AND NOT EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='sqlite_profile_id')", [], |row| row.get(0)).map_err(db_error)?;
+    let (previous, mixed): (bool, bool) = db.query_row("SELECT
+        EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='profile_id')
+        AND NOT EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='native_profile_id'),
+        EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='sqlite_profile_id')",
+        [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db_error)?;
     if previous {
         db.execute_batch(
             "ALTER TABLE dictionary_runs RENAME TO prior_dictionary_runs;
@@ -87,11 +92,19 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     }
     db.execute_batch(SCHEMA).map_err(db_error)?;
     if previous {
-        db.execute_batch(r#"INSERT INTO dictionary_plans (rowid,id,profile_id,sqlite_profile_id,revision,workspace_path,source_path,scope,environment,settings,next_at)
-            SELECT rowid,id,profile_id,profile_id,revision,workspace_path,source_path,'{"engine":"sqlite"}',environment,settings,next_at FROM prior_dictionary_plans;
-            INSERT INTO dictionary_runs (rowid,id,plan_id,workspace_path,scheduled_at,started_at,finished_at,status,cancel_requested,path,objects,size_bytes,message)
+        let plans = if mixed {
+            "INSERT INTO dictionary_plans
+                (rowid,id,profile_id,sqlite_profile_id,postgres_profile_id,mysql_profile_id,revision,workspace_path,source_path,source_revision,scope,environment,settings,next_at)
+                SELECT rowid,id,profile_id,sqlite_profile_id,postgres_profile_id,mysql_profile_id,revision,workspace_path,source_path,source_revision,scope,environment,settings,next_at
+                FROM prior_dictionary_plans;"
+        } else {
+            r#"INSERT INTO dictionary_plans (rowid,id,profile_id,sqlite_profile_id,revision,workspace_path,source_path,scope,environment,settings,next_at)
+                SELECT rowid,id,profile_id,profile_id,revision,workspace_path,source_path,'{"engine":"sqlite"}',environment,settings,next_at FROM prior_dictionary_plans;"#
+        };
+        db.execute_batch(plans).map_err(db_error)?;
+        db.execute_batch("INSERT INTO dictionary_runs (rowid,id,plan_id,workspace_path,scheduled_at,started_at,finished_at,status,cancel_requested,path,objects,size_bytes,message)
             SELECT rowid,* FROM prior_dictionary_runs;
-            DROP TABLE prior_dictionary_runs; DROP TABLE prior_dictionary_plans;"#).map_err(db_error)?;
+            DROP TABLE prior_dictionary_runs; DROP TABLE prior_dictionary_plans;").map_err(db_error)?;
     }
     Ok(())
 }
@@ -102,15 +115,14 @@ pub enum DictionaryEngine {
     Sqlite,
     Postgres,
     Mysql,
+    SqlServer,
+    Oracle,
+    Snowflake,
 }
 
 impl DictionaryEngine {
-    fn kind(self) -> PlanEngine {
-        match self {
-            Self::Sqlite => PlanEngine::Sqlite,
-            Self::Postgres => PlanEngine::Postgres,
-            Self::Mysql => PlanEngine::Mysql,
-        }
+    fn native(self) -> bool {
+        matches!(self, Self::SqlServer | Self::Oracle | Self::Snowflake)
     }
 
     fn operation(self) -> &'static str {
@@ -118,6 +130,9 @@ impl DictionaryEngine {
             Self::Sqlite => "SQLite 데이터 사전 예약 실행",
             Self::Postgres => "PostgreSQL 데이터 사전 예약 실행",
             Self::Mysql => "MySQL 계열 데이터 사전 예약 실행",
+            Self::SqlServer => "SQL Server 데이터 사전 예약 실행",
+            Self::Oracle => "Oracle 데이터 사전 예약 실행",
+            Self::Snowflake => "Snowflake 데이터 사전 예약 실행",
         }
     }
 
@@ -126,6 +141,9 @@ impl DictionaryEngine {
             Self::Sqlite => "sqlite.dictionary.schedule.cancel",
             Self::Postgres => "postgres.dictionary.schedule.cancel",
             Self::Mysql => "mysql.dictionary.schedule.cancel",
+            Self::SqlServer => "sql_server.dictionary.schedule.cancel",
+            Self::Oracle => "oracle.dictionary.schedule.cancel",
+            Self::Snowflake => "snowflake.dictionary.schedule.cancel",
         }
     }
 }
@@ -142,6 +160,17 @@ pub(crate) enum DictionaryScope {
         database: String,
         tunnel: Option<BackupTunnelRoute>,
     },
+    SqlServer {
+        schema: String,
+    },
+    Oracle {
+        schema: String,
+    },
+    Snowflake {
+        schema: String,
+        role: String,
+        warehouse: String,
+    },
 }
 
 impl DictionaryScope {
@@ -150,21 +179,30 @@ impl DictionaryScope {
             Self::Sqlite => DictionaryEngine::Sqlite,
             Self::Postgres { .. } => DictionaryEngine::Postgres,
             Self::Mysql { .. } => DictionaryEngine::Mysql,
+            Self::SqlServer { .. } => DictionaryEngine::SqlServer,
+            Self::Oracle { .. } => DictionaryEngine::Oracle,
+            Self::Snowflake { .. } => DictionaryEngine::Snowflake,
         }
     }
 
     fn name(&self) -> Option<&str> {
         match self {
             Self::Sqlite => None,
-            Self::Postgres { schema, .. } => Some(schema),
+            Self::Postgres { schema, .. }
+            | Self::SqlServer { schema }
+            | Self::Oracle { schema }
+            | Self::Snowflake { schema, .. } => Some(schema),
             Self::Mysql { database, .. } => Some(database),
         }
     }
 
     fn tunnel(&self) -> Option<&BackupTunnelRoute> {
         match self {
-            Self::Sqlite => None,
             Self::Postgres { tunnel, .. } | Self::Mysql { tunnel, .. } => tunnel.as_ref(),
+            Self::Sqlite
+            | Self::SqlServer { .. }
+            | Self::Oracle { .. }
+            | Self::Snowflake { .. } => None,
         }
     }
 }
@@ -175,6 +213,28 @@ pub struct ReviewedDictionarySource {
     pub(crate) scope: DictionaryScope,
     pub(crate) object: Option<String>,
     pub(crate) document: SchemaDictionary,
+}
+
+pub(crate) async fn require_native_schedule_credential<
+    T: crate::db_profiles::Settings + 'static,
+>(
+    store: &Store,
+    profile: &crate::db_profiles::DatabaseProfile<T>,
+    engine: &'static str,
+    missing: &'static str,
+) -> Result<()> {
+    let store = store.clone();
+    let id = profile.id.clone();
+    let revision = profile.revision;
+    let status = tokio::task::spawn_blocking(move || {
+        store.native_db_credential_status::<T>(&id, revision, engine)
+    })
+    .await
+    .map_err(|_| "이 연결의 저장 인증 상태를 확인할 수 없습니다.")??;
+    if !status.usable {
+        return Err(missing.into());
+    }
+    Ok(())
 }
 
 struct ScheduleProfile {
@@ -399,10 +459,10 @@ impl Store {
         } else {
             let id = Uuid::new_v4().to_string();
             tx.execute("INSERT INTO dictionary_plans (id,profile_id,revision,workspace_path,source_path,environment,settings,next_at,source_revision,scope,
-                    sqlite_profile_id,postgres_profile_id,mysql_profile_id) VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    sqlite_profile_id,postgres_profile_id,mysql_profile_id,native_profile_id) VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![id, profile.id, workspace, profile.path, profile.environment, encoded, next, profile.revision, encoded_scope,
                     (engine == DictionaryEngine::Sqlite).then_some(&profile.id), (engine == DictionaryEngine::Postgres).then_some(&profile.id),
-                    (engine == DictionaryEngine::Mysql).then_some(&profile.id)]).map_err(db_error)?;
+                    (engine == DictionaryEngine::Mysql).then_some(&profile.id), engine.native().then_some(&profile.id)]).map_err(db_error)?;
             id
         };
         audit(
@@ -618,9 +678,9 @@ impl Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let still_current = active_profile(&tx, &profile.id, engine.kind())?
-            && read_plan(&tx, &plan.id).is_ok_and(|current| current.revision == plan.revision)
-            && schedule_profile(&tx, engine, &profile.id)
+        let still_current = read_plan(&tx, &plan.id)
+            .is_ok_and(|current| current.revision == plan.revision)
+            && active_schedule_profile(&tx, engine, &profile.id)
                 .is_ok_and(|current| plan.reviewed(&workspace, &current));
         let run = tx
             .query_row(
@@ -754,6 +814,31 @@ impl Store {
                         .await
                 }
                 DictionaryScope::Sqlite => unreachable!(),
+                DictionaryScope::SqlServer { schema } => {
+                    crate::sql_server::Manager::new(self.clone())
+                        .read_scheduled_dictionary(&plan.profile_id, revision, schema, object)
+                        .await
+                }
+                DictionaryScope::Oracle { schema } => {
+                    crate::oracle::Manager::new(self.clone())
+                        .read_scheduled_dictionary(&plan.profile_id, revision, schema, object)
+                        .await
+                }
+                DictionaryScope::Snowflake {
+                    schema,
+                    role,
+                    warehouse,
+                } => {
+                    crate::snowflake::Manager::new(self.clone())
+                        .read_scheduled_dictionary(
+                            &plan.profile_id,
+                            revision,
+                            schema,
+                            object,
+                            (role, warehouse),
+                        )
+                        .await
+                }
             }
         })
     }
@@ -828,7 +913,31 @@ fn schedule_profile(
                 endpoint: Some((profile.settings.host, profile.settings.port)),
             })
         }
+        DictionaryEngine::SqlServer => {
+            native_schedule_profile::<crate::sql_server::ProfileSettings>(db, id)
+        }
+        DictionaryEngine::Oracle => {
+            native_schedule_profile::<crate::oracle::ProfileSettings>(db, id)
+        }
+        DictionaryEngine::Snowflake => {
+            native_schedule_profile::<crate::snowflake::ProfileSettings>(db, id)
+        }
     }
+}
+
+fn native_schedule_profile<T: crate::db_profiles::Settings>(
+    db: &Connection,
+    id: &str,
+) -> Result<ScheduleProfile> {
+    let profile = crate::db_profiles::find::<T>(db, id)?;
+    Ok(ScheduleProfile {
+        id: profile.id,
+        project_id: profile.project_id,
+        environment: profile.settings.environment().to_owned(),
+        path: String::new(),
+        revision: Some(profile.revision),
+        endpoint: None,
+    })
 }
 
 fn active_schedule_profile(
@@ -836,10 +945,18 @@ fn active_schedule_profile(
     engine: DictionaryEngine,
     id: &str,
 ) -> Result<ScheduleProfile> {
-    if !active_profile(db, id, engine.kind())? {
+    let profile = schedule_profile(db, engine, id)?;
+    let archived: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_archives WHERE project_id=?1)",
+            [&profile.project_id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if archived {
         return Err("활성 프로젝트의 데이터베이스 연결을 선택하세요.".into());
     }
-    schedule_profile(db, engine, id)
+    Ok(profile)
 }
 
 fn verify_route(db: &Connection, scope: &DictionaryScope, profile: &ScheduleProfile) -> Result<()> {

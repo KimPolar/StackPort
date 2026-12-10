@@ -6,7 +6,7 @@ use stackport_core::{
 };
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 75;
+const CURRENT_WORKSPACE_VERSION: i64 = 76;
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {

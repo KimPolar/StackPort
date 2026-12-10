@@ -1,5 +1,6 @@
 use super::{catalog::decode_column, required_text, Manager};
 use crate::{
+    dictionary_schedule::{require_native_schedule_credential, DictionaryScope, ReviewedDictionarySource},
     schema_dictionary::{
         DictionaryColumn, DictionaryObject, DictionaryRule, DictionarySource, MAX_COLUMNS,
         MAX_RULES,
@@ -29,6 +30,66 @@ struct KeyMember {
 }
 
 impl Manager {
+    pub async fn review_dictionary_source(
+        &self, id: &str, schema: String, object: Option<String>,
+    ) -> Result<ReviewedDictionarySource> {
+        let session = self.session(id)?;
+        let profile = &session.profile;
+        if !matches!(profile.settings.authentication, super::Authentication::Windows) {
+            require_native_schedule_credential(&self.store, profile, "SQL Server",
+                "예약 실행에는 이 연결의 Windows 저장 암호가 필요합니다.").await?;
+        }
+        let document = self.scheduled_dictionary_by_name(id, &profile.id, &schema, object.as_deref()).await?;
+        Ok(ReviewedDictionarySource {
+            profile_id: profile.id.clone(),
+            revision: profile.revision,
+            scope: DictionaryScope::SqlServer { schema },
+            object,
+            document,
+        })
+    }
+
+    pub(crate) async fn read_scheduled_dictionary(
+        &self, profile_id: &str, revision: i64, schema: &str, object: Option<&str>,
+    ) -> Result<SchemaDictionary> {
+        let store = self.store.clone();
+        let requested = profile_id.to_owned();
+        let integrated = tokio::task::spawn_blocking(move || {
+            let profile = store.sql_server_profile(&requested, revision)?;
+            Ok::<_, String>(matches!(profile.settings.authentication, super::Authentication::Windows))
+        }).await.map_err(|_| "SQL Server 연결 설정을 읽을 수 없습니다.")??;
+        let authentication = if integrated {
+            super::Password(zeroize::Zeroizing::new(String::new())).into()
+        } else {
+            super::PasswordAuthentication::Saved
+        };
+        let connection = self.open(profile_id.to_owned(), revision, authentication, "PROD").await?;
+        let document = self.scheduled_dictionary_by_name(&connection.id, profile_id, schema, object).await;
+        let closed = self.close(&connection.id);
+        document.and_then(|document| closed.map(|()| document))
+    }
+
+    async fn scheduled_dictionary_by_name(
+        &self, id: &str, profile_id: &str, schema: &str, object: Option<&str>,
+    ) -> Result<SchemaDictionary> {
+        if !super::profiles::valid_identifier(schema) {
+            return Err(CHANGED.into());
+        }
+        if !self.rows(id, "SELECT name FROM sys.schemas WHERE name = @P1", &[&schema]).await?
+            .iter().any(|row| required_text(row, 0).is_ok_and(|name| name == schema)) {
+            return Err(CHANGED.into());
+        }
+        let object = match object {
+            Some(name) => Some(self.resolve_catalog_object(id, profile_id, schema, name).await?.id),
+            None => None,
+        };
+        let document = self.schema_dictionary(id, schema.to_owned(), object).await?;
+        if document.objects.is_empty() {
+            return Err(CHANGED.into());
+        }
+        Ok(document)
+    }
+
     pub async fn schema_dictionary(
         &self,
         id: &str,

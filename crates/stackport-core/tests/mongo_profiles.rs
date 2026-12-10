@@ -16,7 +16,7 @@ fn preserves_version_sixteen_projects_and_validates_mongodb_profiles() {
     let old = Connection::open(&path).unwrap();
     legacy_presets::restore_legacy_preset_schema(&old, true);
     legacy_favorites::restore_legacy_favorite_schema(&old, true);
-    old.execute_batch("DROP TABLE sql_parameter_sets; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=16;")
+    old.execute_batch("DROP TABLE dictionary_runs; DROP TABLE dictionary_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=16;")
         .unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();

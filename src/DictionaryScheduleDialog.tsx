@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Dialog } from "./Dialog";
 import { dictionaryFormats, type DictionaryFormat } from "./dictionaryFormat";
 import { displayFilePath } from "./fileBrowse";
+import type { RelationalEngine } from "./catalogPalette";
 import "./dictionarySchedule.css";
 
 type Calendar = { expression: string; time_zone: string; excluded_dates: string[] };
@@ -16,9 +17,20 @@ type Run = { id: string; scheduled_at: number | null; started_at: number; status
 type Draft = Omit<Settings, "cadence"> & { mode: Cadence["kind"]; start: string; minutes: string; expression: string; zone: string; excluded: string };
 type Occurrence = { at: number; local_time: string };
 type NetworkSource = {
-  request: { engine: "postgres"; session_id: string; schema: number } | { engine: "mysql"; session_id: string; database: string };
+  request: { engine: "postgres"; session_id: string; schema: number }
+    | { engine: "mysql"; session_id: string; database: string }
+    | { engine: RelationalEngine; session_id: string; schema: string };
   scopeName: string;
   engineLabel: string;
+};
+
+const tunnelScheduleNote = "Windows에 저장한 암호로 다시 연결합니다. SSH 연결에서 만든 예약은 같은 SSH 터널을 실행 중이어야 처리됩니다.";
+const networkScheduleNote: Record<NetworkSource["request"]["engine"], string> = {
+  postgres: tunnelScheduleNote,
+  mysql: tunnelScheduleNote,
+  sql_server: "SQL 로그인은 Windows에 저장한 암호를 사용합니다. Windows 통합 인증은 현재 Windows 계정으로 접속합니다.",
+  oracle: "Windows에 저장한 Oracle 암호로 다시 연결합니다.",
+  snowflake: "Windows에 저장한 토큰으로 다시 연결합니다. 역할과 웨어하우스는 예약을 저장할 때 사용한 값과 일치해야 합니다.",
 };
 
 const runStatus = { running: "실행 중", succeeded: "저장 완료", failed: "실패", cancelled: "취소됨", interrupted: "완료 확인 필요", skipped: "건너뜀" };
@@ -244,7 +256,7 @@ export function DictionaryScheduleDialog({ profile, object, format, connection, 
         {preview.length > 0 && <ul aria-label="다음 실행 시각" className="form-note">{preview.map(item => <li key={item.at}>{item.local_time}</li>)}</ul>}
       </>}
       <p className="form-note">앱이 열려 있을 때 현재 구조를 새 파일로 저장합니다. 앱을 닫은 동안 놓친 예약은 다시 열 때 한 번 처리합니다.</p>
-      {connection && <p className="form-note">Windows에 저장한 암호로 다시 연결합니다. SSH 연결에서 만든 예약은 같은 SSH 터널을 실행 중이어야 처리됩니다.</p>}
+      {connection && <p className="form-note">{networkScheduleNote[connection.request.engine]}</p>}
       {otherScope && <p className="form-note">설정을 수정하려면 이 예약의 스키마나 데이터베이스를 여세요.</p>}
       {plan && <p className="form-note"><strong>다음 실행</strong> · {when}{plan.next_at && timeZone && !plan.requires_review ? ` · ${timeZone}` : ""}</p>}
       {stale && <p className="form-error" role="alert">저장된 예약이 바뀌었습니다. 설정을 다시 불러오세요.</p>}

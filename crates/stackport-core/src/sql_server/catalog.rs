@@ -30,7 +30,7 @@ pub struct CatalogPage<T> {
 
 #[derive(Serialize)]
 pub struct Object {
-    id: i32,
+    pub(super) id: i32,
     pub(super) schema: String,
     pub(super) name: String,
     kind: &'static str,

@@ -10,7 +10,7 @@ import "./documentExport.css";
 export type LiveSchemaDictionaryTarget = { connection: string; environment: string } & (
   { engine: "postgres"; id: string; profileId: string; schema: number; scopeName: string; object: { id: number; name: string } | null }
   | { engine: "mysql"; id: string; profileId: string; database: string; product: "MySQL" | "MariaDB"; object: string | null }
-  | { engine: RelationalEngine; id: string; schema: string; product: string; object: { id: number | string; name: string } | null }
+  | { engine: RelationalEngine; id: string; profileId: string; schema: string; product: string; object: { id: number | string; name: string } | null }
 );
 type Preview = { text: string; fingerprint: string; objects: number; columns: number; rules: number };
 type Report = { objects: number; size_bytes: number; audit_warning: string | null };
@@ -38,7 +38,7 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
     ? { engineLabel: engine, scopeName, request: { engine: "postgres", session_id: target.id, schema: target.schema } } as const
     : target.engine === "mysql"
       ? { engineLabel: engine, scopeName, request: { engine: "mysql", session_id: target.id, database: target.database } } as const
-      : null;
+      : { engineLabel: engine, scopeName, request: { engine: target.engine, session_id: target.id, schema: target.schema } } as const;
   const request = useMemo(() => {
     const { engine, id } = target;
     return target.engine === "mysql"
@@ -117,9 +117,9 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
         <button type="submit" className="primary" disabled={!destination.trim() || !preview || busy || Boolean(unavailable)}>
           {busy ? "처리 중…" : "새 파일에 저장"}
         </button>
-        {scheduleConnection && <button type="button" className="secondary" disabled={busy || Boolean(unavailable)} onClick={() => setScheduleOpen(true)}>
+        <button type="button" className="secondary" disabled={busy || Boolean(unavailable)} onClick={() => setScheduleOpen(true)}>
           <CalendarClock size={15} aria-hidden /> 예약 설정
-        </button>}
+        </button>
       </form>
       <section className="document-export-preview" aria-label="데이터 사전 미리보기" aria-busy={loading}>
         <div className="diagram-export-preview-bar">
@@ -134,7 +134,7 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
       </section>
     </div>
   </Dialog>
-    {scheduleOpen && scheduleConnection && "profileId" in target && <DictionaryScheduleDialog
+    {scheduleOpen && <DictionaryScheduleDialog
       profile={{ id: target.profileId, name: target.connection, environment: target.environment }}
       connection={scheduleConnection} object={scope === "selected" ? objectName ?? null : null} format={format}
       onBusy={onBusy} onClose={() => setScheduleOpen(false)} />}

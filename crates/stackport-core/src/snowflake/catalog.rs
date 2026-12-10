@@ -31,7 +31,7 @@ impl<T> CatalogPage<T> {
 
 #[derive(Serialize)]
 pub struct Object {
-    id: String,
+    pub(super) id: String,
     schema: String,
     name: String,
     kind: ObjectKind,
