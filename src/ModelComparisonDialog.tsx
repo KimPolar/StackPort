@@ -17,7 +17,8 @@ import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
 type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; occupied_names: string[]; review_token: string };
-type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; review_token: string };
+type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; review_token: string;
+  creation_scopes: { name: string; occupied_names: string[] }[] };
 type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type MysqlDatabasesPage = { items: string[]; has_next: boolean };
@@ -241,10 +242,14 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     }
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined,
+        postgresCreationScopes: new Map(baseline.creation_scopes.map(scope => [scope.name, new Set(scope.occupied_names)])),
         common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
     return { ...compared, baseline: model, ...warnings, checkpoint, postgresSession: connectionId,
       postgresScope: baseline.schema ?? "조회 가능한 전체 스키마", postgresToken: baseline.review_token,
-      postgresApplyEntities: new Set(compared.matches.filter(match => owned.has(match.baseline)).map(match => match.current)) };
+      postgresApplyEntities: new Set([
+        ...compared.matches.filter(match => owned.has(match.baseline)).map(match => match.current),
+        ...compared.differences.flatMap(item => item.create ? [item.create.entity] : []),
+      ]) };
   }
 
   async function readMysqlComparison(connectionId: string, database: string, checkpoint?: Checkpoint) {
@@ -510,7 +515,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">{sqliteToken && "새 테이블은 모델의 외래 키와 함께 생성합니다. 대상 DB에 없는 참조 테이블은 함께 선택하세요. "}
+              <p className="form-note">{(sqliteToken || result.postgresToken) && "새 테이블은 모델의 외래 키와 함께 생성합니다. 대상 DB에 없는 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.mysqlSnapshot && " 실행 시 각 ALTER TABLE 문이 개별 반영됩니다."}</p>
@@ -546,7 +551,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </div>
               {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
               {result.mysqlSnapshot && unsupportedMysqlSelection && <p className="form-note">직접 적용할 변경은 InnoDB 일반 테이블에서 선택하세요.</p>}
-              {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">직접 적용하려면 소유 권한이 있는 일반 테이블의 열을 선택하세요.</p>}
+              {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">기존 열을 변경하려면 일반 테이블의 소유 권한이 필요합니다.</p>}
               {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
             </div>}
           </div>

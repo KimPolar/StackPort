@@ -277,9 +277,20 @@ pub fn preview_schema_model_changes(
     engine: ModelEngine,
     changes: &[ModelDdlChange],
 ) -> Result<String> {
-    if engine == ModelEngine::Sqlite && changes.iter().any(|change| matches!(change, ModelDdlChange::CreateTable { .. })) {
-        let (tables, columns) = sqlite_model_steps(document, changes)?;
-        return transaction_sql(engine, tables.into_iter().map(|table| table.sql).chain(columns.into_iter().map(|step| step.sql(engine))));
+    if changes.iter().any(|change| matches!(change, ModelDdlChange::CreateTable { .. })) {
+        match engine {
+            ModelEngine::Sqlite => {
+                let (tables, columns) = sqlite_model_steps(document, changes)?;
+                return transaction_sql(engine, tables.into_iter().map(|table| table.sql).chain(columns.into_iter().map(|step| step.sql(engine))));
+            }
+            ModelEngine::Postgres => {
+                let (tables, columns) = postgres_model_steps(document, changes)?;
+                return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
+                    .chain(columns.into_iter().map(|step| step.sql(engine)))
+                    .chain(tables.iter().flat_map(PostgresModelCreate::finish_sql).map(str::to_owned)));
+            }
+            _ => {}
+        }
     }
     let steps = model_ddl_steps(document, engine, changes)?;
     let statements = steps.into_iter().map(|step| step.sql(engine));
@@ -331,7 +342,7 @@ pub(crate) fn model_ddl_steps(
         let (entity_id, column_id, add) = match *change {
             ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
             ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
-            ModelDdlChange::CreateTable { .. } => return Err("새 테이블 변경은 SQLite 모델 비교에서 적용할 수 있습니다.".into()),
+            ModelDdlChange::CreateTable { .. } => return Err("새 테이블 변경은 SQLite 또는 PostgreSQL 모델 비교에서 적용할 수 있습니다.".into()),
         };
         if !seen.insert((entity_id, column_id)) {
             return Err("같은 열을 한 번만 선택하세요.".into());
@@ -419,35 +430,12 @@ pub(crate) fn sqlite_model_steps(
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
 ) -> Result<(Vec<SqliteModelCreate>, Vec<ModelDdlStep>)> {
-    let mut requested = HashSet::new();
-    let mut alterations = Vec::new();
-    for change in changes {
-        match *change {
-            ModelDdlChange::CreateTable { entity } => {
-                if !requested.insert(entity) {
-                    return Err("같은 테이블을 한 번만 선택하세요.".into());
-                }
-            }
-            _ => alterations.push(*change),
-        }
-    }
     let engine = ModelEngine::Sqlite;
-    let columns = if alterations.is_empty() {
-        document.encode(false)?;
-        if document.engine.is_some_and(|source| source != engine) {
-            return Err("대상 엔진과 변경 항목을 확인하세요.".into());
-        }
-        Vec::new()
-    } else {
-        model_ddl_steps(document, engine, &alterations)?
-    };
-    if requested.is_empty() {
-        return Ok((Vec::new(), columns));
-    }
+    let (selected, columns) = split_model_changes(document, changes, engine)?;
     let entities: HashMap<_, _> = document.entities.iter().map(|entity| (entity.id, entity)).collect();
     let mut names = HashSet::new();
-    let mut tables = Vec::with_capacity(requested.len());
-    for entity in document.entities.iter().filter(|entity| requested.contains(&entity.id)) {
+    let mut tables = Vec::with_capacity(selected.len());
+    for entity in selected {
         let mut table = create_table(entity, engine, engine_dialect(engine))?;
         let name = entity.name.to_ascii_lowercase();
         if table.schema != "main" || name.starts_with("sqlite_") {
@@ -472,17 +460,46 @@ pub(crate) fn sqlite_model_steps(
             table.definitions.push(definition);
             references.insert(target_entity.name.clone());
         }
-        tables.push(SqliteModelCreate {
-            table: entity.name.clone(),
-            sql: create_table_sql(&table, ""),
-            references,
-        });
-    }
-    if tables.len() != requested.len() {
-        return Err("생성할 테이블을 찾을 수 없습니다.".into());
+        tables.push(SqliteModelCreate { table: entity.name.clone(), sql: create_table_sql(&table, ""), references });
     }
     Ok((tables, columns))
 }
+
+fn split_model_changes<'a>(
+    document: &'a ModelDefinition,
+    changes: &[ModelDdlChange],
+    engine: ModelEngine,
+) -> Result<(Vec<&'a ModelEntity>, Vec<ModelDdlStep>)> {
+    let mut requested = HashSet::new();
+    let mut alterations = Vec::new();
+    for change in changes {
+        match *change {
+            ModelDdlChange::CreateTable { entity } => {
+                if !requested.insert(entity) {
+                    return Err("같은 테이블을 한 번만 선택하세요.".into());
+                }
+            }
+            _ => alterations.push(*change),
+        }
+    }
+    let columns = if alterations.is_empty() {
+        document.encode(false)?;
+        if document.engine.is_some_and(|source| source != engine) {
+            return Err("대상 엔진과 변경 항목을 확인하세요.".into());
+        }
+        Vec::new()
+    } else {
+        model_ddl_steps(document, engine, &alterations)?
+    };
+    let selected: Vec<_> = document.entities.iter().filter(|entity| requested.contains(&entity.id)).collect();
+    if selected.len() != requested.len() {
+        return Err("생성할 테이블을 찾을 수 없습니다.".into());
+    }
+    Ok((selected, columns))
+}
+
+mod postgres_creation;
+pub(crate) use postgres_creation::{postgres_model_steps, PostgresModelCreate};
 
 fn foreign_key_columns<'a>(
     source: &Table<'a>,
@@ -680,8 +697,7 @@ pub fn preview_schema_model_ddl(
             let name = format!("{}.{}", table.name, quoted(&column.name));
             match engine {
                 ModelEngine::Postgres => {
-                    let literal = comment.replace('\\', "\\\\").replace('\'', "''");
-                    statements.push(format!("COMMENT ON COLUMN {name} IS E'{literal}';"));
+                    statements.push(postgres_creation::column_comment(&name, comment));
                 }
                 ModelEngine::Sqlite => {
                     let text = comment.replace("\r\n", "\n").replace('\r', "\n");

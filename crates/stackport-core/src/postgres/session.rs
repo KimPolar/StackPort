@@ -1243,13 +1243,13 @@ impl PostgresManager {
     ) -> Result<PostgresModelSyncPreview> {
         let session = self.session(id)?;
         self.validate_model_profile(&session.profile).await?;
-        let plan = session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 준비할 수 없습니다.")?
+        let mut plan = session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 준비할 수 없습니다.")?
             .prepare(baseline, document, changes)?;
         timeout(QUERY_TIMEOUT, async {
             let mut client = session.client.lock().await;
             let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
                 .start().await.map_err(pg_error)?;
-            plan.recheck(&tx).await?;
+            plan.prepare(&tx).await?;
             tx.commit().await.map_err(pg_error)?;
             session.model_sync.lock().map_err(|_| "PostgreSQL 모델 변경을 저장할 수 없습니다.")?
                 .review(baseline, plan, session.profile.settings.environment == "PROD")
@@ -1278,7 +1278,7 @@ impl PostgresManager {
         };
         match result {
             Ok(Some(mut report)) => {
-                report.audit_warning = self.audit_model_sync(&session.profile, token, "succeeded", Some(report.columns as i64)).await.is_err();
+                report.audit_warning = self.audit_model_sync(&session.profile, token, "succeeded", Some((report.columns + report.tables) as i64)).await.is_err();
                 Ok(report)
             }
             Ok(None) => Err("PostgreSQL 커밋 결과를 확인할 수 없습니다. 다시 비교한 뒤 적용 여부를 확인하세요.".into()),

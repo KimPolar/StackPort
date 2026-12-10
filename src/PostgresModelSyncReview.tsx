@@ -5,7 +5,7 @@ import { PostgresBackupDialog, type PostgresBackupReport } from "./PostgresBacku
 import type { SchemaSyncPreview } from "./SchemaSyncReviewForm";
 import type { ModelPostgresConnection } from "./schemaModelNavigation";
 
-export type PostgresModelSyncReport = { objects: number; columns: number; audit_warning: boolean };
+export type PostgresModelSyncReport = { objects: number; columns: number; tables: number; audit_warning: boolean };
 
 export function PostgresModelSyncReview({ review, connection, schema, schemaName, unavailable, onBusy, onApplied, onClose }: {
   review: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; schemaName?: string;
@@ -42,7 +42,7 @@ export function PostgresModelSyncReview({ review, connection, schema, schemaName
       <form className="schema-sync-review" onSubmit={event => void apply(event)}>
         <p className="form-note">대상 연결 {connection.name} · {connection.environment} · {connection.profile.settings.database}</p>
         <p className="form-note">선택한 테이블 {review.objects.length}개 · {review.objects.join(", ")}</p>
-        <p className="form-note">선택한 테이블에 잠금을 얻은 뒤 한 트랜잭션에서 적용하고 검증합니다. 신규 열은 기존 행에서 NULL로 읽히며 기본값 변경은 이후 입력에 적용됩니다.</p>
+        <p className="form-note">변경할 기존 테이블의 잠금을 확보한 뒤 한 트랜잭션에서 적용하고 검증합니다. 기본값 변경은 이후 입력에 적용됩니다.</p>
         <pre aria-label="적용할 SQL" tabIndex={0}>{review.sql}</pre>
         <button type="button" className="secondary small" disabled={busy || unavailable} onClick={() => setBackupOpen(true)}>사전 백업</button>
         {backup && <p className="form-note">백업 저장 · {backup.path}</p>}

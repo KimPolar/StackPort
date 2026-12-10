@@ -2855,6 +2855,127 @@ async function verifyPostgresPaletteOnly(browser, fixture) {
   await page.keyboard.press('Escape');
 }
 
+async function verifyPostgresModelCreate(browser, fixture) {
+  const page = browser.contexts()[0].pages()[0];
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const file = path.join(root, 'postgres-model-create-fixture.sql');
+  const admin = sql => { fs.writeFileSync(file, sql); fixture.runScript(file); };
+  admin(`CREATE SCHEMA buildscope;
+    GRANT USAGE, CREATE ON SCHEMA buildscope TO fixture_reader;
+    CREATE TABLE buildscope.owned_seed(id integer PRIMARY KEY, note text);
+    ALTER TABLE buildscope.owned_seed OWNER TO fixture_reader;
+    INSERT INTO buildscope.owned_seed VALUES (1, 'keep');
+    CREATE TABLE archive.create_reference(code integer PRIMARY KEY, secret text);
+    INSERT INTO archive.create_reference VALUES (1, 'hidden');
+    GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;
+    CREATE TYPE buildscope.name_collision AS ENUM ('occupied');`);
+  const column = (name, data_type, extra = {}) => ({ id: randomUUID(), name, data_type, required: false, primary_key: false, ...extra });
+  const entity = (schema, name, columns) => ({ id: randomUUID(), name, schema, columns });
+  const seed = entity('buildscope', 'owned_seed', [column('id', 'integer', { required: true, primary_key: true }), column('note', 'text'), column('review_note', 'text')]);
+  const parent = entity('buildscope', 'model_batch', [column('id', 'bigserial', { primary_key: true }),
+    column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" })]);
+  parent.primary_key_name = 'model_batch_pk';
+  const child = entity('buildscope', 'model_item', [column('batch_id', 'bigint', { required: true }), column('ref_id', 'integer', { required: true })]);
+  const ref = entity('archive', 'create_reference', [column('code', 'integer', { required: true, primary_key: true })]);
+  const collision = entity('buildscope', 'name_collision', [column('id', 'integer')]);
+  const outsideScope = entity('archive', 'unwritable_table', [column('id', 'integer')]);
+  const unused = entity('buildscope', 'unused_table', [column('id', 'integer')]);
+  const relation = (source, target, from, name, on_delete) => ({ id: randomUUID(), source: source.id, target: target.id, name,
+    cardinality: 'many_to_one', identifying: false, optional: false, on_delete, on_update: 'CASCADE',
+    fields: [{ source: source.columns[from].id, target: target.columns[0].id }] });
+  const document = { format: 2, name: 'PostgreSQL 테이블 설계', kind: 'physical', engine: 'postgres',
+    entities: [child, parent, seed, ref, collision, outsideScope, unused], relationships: [
+      relation(child, parent, 0, 'item_batch_fk', 'CASCADE'), relation(child, ref, 1, 'item_archive_fk', 'RESTRICT'),
+    ] };
+  const { id: projectId } = await command('create_project', { name: 'PostgreSQL 모델 생성 검증' });
+  await command('create_postgres_profile', { projectId, input: {
+    name: 'PG 모델 생성 대상', host: 'localhost', port: fixture.port, database: 'postgres',
+    username: 'fixture_reader', environment: 'PROD', ca_path: fixture.ca,
+  } });
+  await command('create_schema_model', { projectId, document });
+  const [profile] = await command('list_postgres_profiles', { projectId });
+  const session = await command('open_postgres', { profile, password, confirmation: 'PROD' });
+  const baseline = () => command('postgres_model_baseline', { projectId, id: session.id, schema: null });
+  const create = entity => ({ operation: 'create_table', entity: entity.id });
+  const prepare = (item, changes, model = document) => command('preview_postgres_model_sync', { id: session.id, baseline: item.review_token, document: model, changes });
+  const apply = item => command('apply_postgres_model_sync', { id: session.id, token: item.token, confirmed: true, production: 'PROD' });
+  try {
+    const snapshot = await baseline();
+    assert.ok(snapshot.creation_scopes.find(scope => scope.name === 'buildscope')?.occupied_names.includes('name_collision'));
+    assert.equal(snapshot.creation_scopes.some(scope => scope.name === 'archive'), false);
+    await assert.rejects(prepare(snapshot, [create(collision)]), /이름을 사용하는 객체/);
+    await assert.rejects(prepare(snapshot, [create(outsideScope)]), /CREATE 권한/);
+    await assert.rejects(prepare(snapshot, [create(child)]), /참조 열과 REFERENCES 권한/);
+    const revoked = await prepare(snapshot, [create(child), create(parent)]);
+    admin('REVOKE CREATE ON SCHEMA buildscope FROM fixture_reader;');
+    await assert.rejects(apply(revoked), /CREATE 권한이 변경/);
+    admin('GRANT CREATE ON SCHEMA buildscope TO fixture_reader;');
+    const review = await prepare(snapshot, [create(child), create(parent)]);
+    admin(`ALTER TABLE archive.create_reference RENAME TO old_create_reference;
+      CREATE TABLE archive.create_reference(code integer PRIMARY KEY);
+      GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;`);
+    await assert.rejects(apply(review), /참조하는 테이블이나 열이 변경/);
+    admin('DROP TABLE archive.create_reference; ALTER TABLE archive.old_create_reference RENAME TO create_reference;');
+
+    const broken = structuredClone(document);
+    broken.entities[0].columns[1].data_type = 'text';
+    const failure = await prepare(await baseline(), [create(child), create(parent)], broken);
+    await assert.rejects(apply(failure));
+    admin(`DO $$ BEGIN IF to_regclass('buildscope.model_batch') IS NOT NULL OR to_regclass('buildscope.model_item') IS NOT NULL
+      THEN RAISE EXCEPTION 'The failed constraint left a created table'; END IF; END $$;`);
+  } finally { await command('close_postgres', { id: session.id }); }
+
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+  await page.getByRole('button', { name: 'PostgreSQL PG 모델 생성 대상 열기', exact: true }).click();
+  await page.getByRole('button', { name: 'PostgreSQL 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'PostgreSQL 연결', exact: true });
+  await login.getByLabel('PostgreSQL 암호').fill(password);
+  await login.getByLabel('운영 환경 확인').fill('PROD');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
+  await page.getByRole('button', { name: '모델', exact: true }).click();
+  await page.getByRole('complementary', { name: '프로젝트 모델 목록', exact: true }).getByRole('button', { name: /^PostgreSQL 테이블 설계 / }).click();
+  await page.getByRole('button', { name: '모델 비교', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '모델 비교', exact: true });
+  const differences = dialog.getByRole('complementary', { name: '차이가 있는 엔터티' });
+  await dialog.getByLabel('비교 기준').selectOption('postgres');
+  await dialog.getByRole('button', { name: '비교', exact: true }).click();
+  for (const name of ['buildscope.model_batch', 'buildscope.model_item']) {
+    await differences.getByRole('button', { name: new RegExp('^' + name.replace('.', '\\.') + ' ') }).click();
+    await dialog.getByRole('checkbox', { name: `${name} 테이블 생성에 포함`, exact: true }).check();
+  }
+  await differences.getByRole('button', { name: /^buildscope\.owned_seed / }).click();
+  await dialog.getByRole('checkbox', { name: 'buildscope.owned_seed review_note 변경 SQL에 포함', exact: true }).check();
+  await dialog.getByRole('button', { name: 'PostgreSQL 적용 검토', exact: true }).click();
+  const review = page.getByRole('dialog', { name: 'PostgreSQL 모델 변경 적용', exact: true });
+  const sql = await review.getByLabel('적용할 SQL', { exact: true }).innerText();
+  assert.match(sql, /CREATE TABLE "buildscope"\."model_item"[\s\S]*CREATE TABLE "buildscope"\."model_batch"[\s\S]*ALTER TABLE "buildscope"\."model_item" ADD CONSTRAINT "item_archive_fk"/);
+  assert.doesNotMatch(sql, /CREATE TABLE[^\n]*unused_table/);
+  const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
+  await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
+  assert.equal(await confirm.isDisabled(), true);
+  await review.getByLabel('운영 환경 확인').fill('PROD');
+  if (process.env.STACKPORT_TEST_POSTGRES_MODEL_CREATE_SCREENSHOT) {
+    await review.screenshot({ path: process.env.STACKPORT_TEST_POSTGRES_MODEL_CREATE_SCREENSHOT });
+  }
+  await confirm.click();
+  await dialog.getByRole('status').getByText('테이블 3개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+  admin(`INSERT INTO buildscope.model_batch DEFAULT VALUES;
+    INSERT INTO buildscope.model_item VALUES (1, 1);
+    UPDATE archive.create_reference SET code = 9;
+    DO $$ BEGIN
+      IF (SELECT title FROM buildscope.model_batch) IS DISTINCT FROM '대기'
+        OR (SELECT ref_id FROM buildscope.model_item) IS DISTINCT FROM 9
+        OR (SELECT note FROM buildscope.owned_seed WHERE id = 1) IS DISTINCT FROM 'keep'
+        OR pg_catalog.col_description('buildscope.model_batch'::regclass, 2) IS DISTINCT FROM E'설명 ''테스트'' \\\\ 경로'
+        OR to_regclass('buildscope.unused_table') IS NOT NULL THEN RAISE EXCEPTION 'Incorrect PostgreSQL model creation'; END IF;
+    END $$;`);
+  assert.deepEqual(errors, []);
+}
+
 async function verifyPostgresModelImport(browser, fixture) {
   const page = browser.contexts()[0].pages()[0];
   const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
@@ -3267,6 +3388,12 @@ async function main() {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
       console.log('PostgreSQL live dictionary, model conversion DDL replay, comparison, draft merge and reviewed apply passed.');
+      return;
+    }
+    if (process.env.STACKPORT_POSTGRES_MODEL_CREATE_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await verifyPostgresModelCreate(browser, fixture);
+      console.log('PostgreSQL model table creation passed (schema privileges, typed DDL, external REFERENCES, stale targets, rollback and Windows review).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

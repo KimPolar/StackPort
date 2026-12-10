@@ -78,6 +78,19 @@ test("offers creation only for complete SQLite main tables with available names"
   assert.equal(compareSchemaModels(database, model, { sameModel: false }).differences.some(item => item.create), false);
 });
 
+test("offers PostgreSQL creation only for names available in writable comparison schemas", () => {
+  const database = { format: 2, name: "Database", kind: "physical", engine: "postgres", entities: [], relationships: [] };
+  const entity = (name, schema) => ({ id: `${schema}.${name}`, name, schema, columns: [{ id: `${schema}.${name}.id`, name: "id",
+    data_type: "integer", required: true, primary_key: true }] });
+  const model = { ...database, name: "Model", entities: [entity("Item", "catalog"), entity("item", "catalog"), entity("missing", "archive")] };
+  const options = { sameModel: false, live: { blockedAdds: new Set(), limitedCatalog: true,
+    postgresCreationScopes: new Map([["catalog", new Set(["item"])]]), common: database } };
+  const differences = compareSchemaModels(database, model, options).differences;
+  assert.deepEqual(differences.flatMap(item => item.create ? [item.create] : []), [{ operation: "create_table", entity: "catalog.Item" }]);
+  assert.equal(differences.find(item => item.create?.entity === "catalog.Item").members[0].origin.kind, "model");
+  assert.equal(differences.find(item => item.name === "catalog.item").members[0].origin.kind, "uncertain");
+});
+
 test("merges related entities from another document and remaps references without replacing the current draft", () => {
   const baselineTables = [{ name: "Parent", columns: [column("id", 1)], foreign_keys: [] },
     { name: "Child", columns: [column("parent_ref")], foreign_keys: [foreignKey(0, 0, "Parent", "parent_ref", "id")] }];

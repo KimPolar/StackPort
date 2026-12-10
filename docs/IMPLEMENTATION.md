@@ -955,6 +955,8 @@ MySQL·MariaDB 생성 SQL은 모델에 지정된 데이터베이스와 InnoDB �
 
 SQLite 연결과 비교할 때 새 엔터티의 **테이블 생성에 포함**을 선택하면 현재 SQLite 파일의 `main` 스키마에 테이블을 만들 수 있습니다. 모델의 열 타입, NULL 허용 여부, 기본값, 복합 기본 키와 외래 키를 적용하며 열 주석은 생성 SQL에 보존합니다. 대상 DB에 없는 참조 테이블은 같은 변경에 포함합니다. 새 테이블 생성과 기존 테이블의 일반 열 추가를 함께 검토할 수 있습니다. 적용 전에 대상 파일을 백업하고, 트랜잭션 안에서 생성 정의와 외래 키를 검증합니다. [SQLite CREATE TABLE](https://www.sqlite.org/lang_createtable.html) · [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html)
 
+PostgreSQL 연결과 비교할 때는 연결 계정에 `USAGE` 및 `CREATE` 권한이 있는 기존 스키마에서 **테이블 생성에 포함**을 사용할 수 있습니다. 선택한 테이블을 모두 만든 뒤 모델의 외래 키와 열 주석을 적용합니다. 기존 참조 테이블에는 대상 스키마의 `USAGE`와 참조 열의 `REFERENCES` 권한이 필요합니다. 검토 후 스키마 권한이나 참조 객체가 바뀌면 적용을 중단하고, 적용 중 오류가 나면 같은 트랜잭션의 테이블 생성과 열 변경을 되돌립니다. 운영 연결은 `PROD`를 확인합니다. [PostgreSQL CREATE TABLE](https://www.postgresql.org/docs/18/sql-createtable.html) · [PostgreSQL 권한 확인](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+
 PostgreSQL 비교에서는 같은 프로젝트에 열려 있는 연결을 고른 뒤 전체 또는 개별 스키마를 선택합니다. 서버가 현재 역할에 `USAGE`와 `SELECT`를 허용한 최대 512개 테이블 및 그 사이의 외래 키를 하나의 읽기 전용 스냅샷에서 읽습니다. 개별 스키마를 선택하면 모델 쪽도 같은 스키마로 맞춥니다. 생성 열과 IDENTITY 열은 기본값 변경 SQL 선택에서 제외하고, 파티션·상속·타입 테이블은 열 추가 SQL 선택에서 제외합니다. [PostgreSQL 트랜잭션 격리](https://www.postgresql.org/docs/current/transaction-iso.html) · [PostgreSQL 접근 권한 함수](https://www.postgresql.org/docs/current/functions-info.html)
 
 MySQL·MariaDB 비교에서는 같은 프로젝트에 열려 있는 동일 엔진의 연결과 기준 데이터베이스를 고릅니다. 선택한 데이터베이스에 대해 현재 계정이 볼 수 있는 테이블과 열을 읽습니다. 교차 데이터베이스 참조를 표시하고 보이지 않는 참조 동작은 확인이 필요함을 표시합니다. NULL을 허용하는 열의 추가와 기존 열의 기본값 설정·제거를 선택해 SQL 파일로 저장할 수 있습니다. 변경 SQL을 만들기 전에 스키마가 비교 시점과 같은지 다시 읽고, 영향을 받는 테이블의 전체 열 조회 권한을 행을 반환하지 않는 쿼리로 확인합니다. SQL을 실행하면 DDL 문장이 각각 반영됩니다. [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html) · [MariaDB ALTER TABLE](https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table)
@@ -1281,6 +1283,8 @@ Windows 자격 증명 검사에서는 `STACKPORT_POSTGRES_CREDENTIAL_ONLY=1`, `S
 `STACKPORT_POSTGRES_HISTORY_ONLY=1`과 `STACKPORT_POSTGRES_TOOLS_DIR`을 지정하면 백업 계획 검증, 이력에서 재실행, 서버 종료 후 SQL 변환을 검사합니다. 변환의 세 가지 범위, 파일과 이력 진입점, 원본·출력 지문, 기존 파일 보존 및 오류 시 임시 파일 정리를 확인합니다.
 
 `STACKPORT_POSTGRES_SQL_FILE_ONLY=1`은 2 MiB가 넘는 SQL, 긴 `COPY` 행, 읽기 진행률, 운영 확인, 오류·취소 후 롤백과 다시 실행을 검사합니다. `STACKPORT_POSTGRES_TOOLS_DIR`을 함께 지정하면 실제 백업을 SQL로 변환한 뒤 다시 실행해 원본 행을 확인합니다.
+
+`STACKPORT_POSTGRES_MODEL_CREATE_ONLY=1`은 PostgreSQL 모델 테이블 생성과 기존 열 추가의 혼합 적용, 스키마 권한, 다른 스키마의 열 단위 `REFERENCES`, 검토 후 참조 객체 교체 감지와 트랜잭션 롤백을 검사합니다.
 
 `STACKPORT_MYSQL_PLAN_ONLY=1`로 계획 검증, 수동 및 자동 실행, SQL 파일 지문과 데이터 복원을 검사합니다.
 

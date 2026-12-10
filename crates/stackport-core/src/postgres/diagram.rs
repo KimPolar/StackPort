@@ -19,7 +19,15 @@ pub struct PostgresSchemaDiagram {
 pub struct PostgresModelBaseline {
     schema: Option<String>,
     pub(super) diagram: PostgresSchemaDiagram,
+    pub(super) creation_scopes: Vec<CreationScope>,
     pub(super) review_token: String,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct CreationScope {
+    pub(super) id: u32,
+    pub(super) name: String,
+    pub(super) occupied_names: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -121,9 +129,22 @@ pub(super) async fn load_model_baseline(
     };
     let roots = root_tables(tx, id, MODEL_TABLE_LIMIT).await?;
     let diagram = read_diagram(tx, roots, id, false).await?;
+    let creation_scopes = tx.query(
+        "SELECT n.oid, n.nspname::text, ARRAY(
+             SELECT c.relname::text FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid
+             UNION SELECT t.typname::text FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid
+         ) FROM pg_catalog.pg_namespace n
+         WHERE ($1::oid IS NULL OR n.oid = $1) AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+           AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_schema_privilege(n.oid, 'CREATE')
+         ORDER BY n.nspname",
+        &[&id],
+    ).await.map_err(pg_error)?.iter().map(|row| Ok(CreationScope {
+        id: field(row, 0)?, name: field(row, 1)?, occupied_names: field(row, 2)?,
+    })).collect::<Result<Vec<_>>>()?;
     Ok(PostgresModelBaseline {
         schema,
         diagram,
+        creation_scopes,
         review_token: String::new(),
     })
 }
@@ -235,7 +256,7 @@ pub(super) async fn read_diagram(
     })
 }
 
-fn action(code: i8) -> String {
+pub(super) fn action(code: i8) -> String {
     match code as u8 {
         b'a' => "NO ACTION",
         b'r' => "RESTRICT",

@@ -25,6 +25,7 @@ type LiveBaseline = {
   unresolvedRelations?: boolean;
   keyNamesKnown?: boolean;
   sqliteOccupiedNames?: ReadonlySet<string>;
+  postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 type ComparisonOptions = { sameModel: boolean; live?: LiveBaseline };
 
@@ -164,7 +165,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const beforeName = modelEntityLabel(before);
     const afterName = modelEntityLabel(after);
     const ancestor = commonTables.get(identity(entity));
-    const unknownDatabaseTable = !before && !!live?.limitedCatalog;
+    const pgNames = after && live?.postgresCreationScopes?.get(schema(after));
+    const canCreate = !before && !!after?.columns.length && (
+      (engine === "sqlite" && !!live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
+        && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name)))
+      || (engine === "postgres" && !!pgNames && !pgNames.has(after.name)));
+    const unknownDatabaseTable = !before && !!live?.limitedCatalog && !canCreate;
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
     if (renamed && before && after) {
       const origin = common && changeOrigin(ancestor ? modelEntityLabel(ancestor) : undefined, beforeName, afterName,
@@ -282,8 +288,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     for (const links of available.values()) for (const link of links) {
       appendRelation(link, undefined);
     }
-    const create = !before && after?.columns.length && live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
-      && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name))
+    const create = canCreate && after
       ? { operation: "create_table" as const, entity: after.id } : undefined;
     if (before && after && !members.length) unchanged++;
     else differences.push({ id: JSON.stringify([before?.id, after?.id]), name: title, status: !before ? "added" : !after ? "removed" : "changed", members,

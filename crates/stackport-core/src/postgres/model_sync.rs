@@ -4,7 +4,7 @@ use super::{
     session::pg_error,
 };
 use crate::{
-    model_ddl_export::{model_ddl_steps, ModelDdlChange, ModelDdlOperation, ModelDdlStep},
+    model_ddl_export::{postgres_model_steps, ModelDdlChange, ModelDdlOperation, ModelDdlStep},
     quote_identifier, ModelDefinition, ModelEngine, Result,
 };
 use serde::Serialize;
@@ -15,6 +15,9 @@ use std::{
 use tokio::time::timeout;
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
+
+mod creation;
+use creation::CreationPlan;
 
 const TTL: Duration = Duration::from_secs(600);
 const MAX_CHANGES: usize = 32;
@@ -29,12 +32,14 @@ struct Baseline {
     token: String,
     expires: Instant,
     tables: Vec<Table>,
+    creation_scopes: Vec<diagram::CreationScope>,
 }
 
 pub(super) struct Plan {
     token: String,
     expires: Instant,
     targets: Vec<Target>,
+    creation: CreationPlan,
 }
 
 struct Target {
@@ -54,6 +59,7 @@ pub struct PostgresModelSyncPreview {
 pub struct PostgresModelSyncReport {
     pub(super) objects: usize,
     pub(super) columns: usize,
+    pub(super) tables: usize,
     pub(super) audit_warning: bool,
 }
 
@@ -64,6 +70,7 @@ impl State {
             token: token.clone(),
             expires: Instant::now() + TTL,
             tables: diagram.diagram.tables.clone(),
+            creation_scopes: diagram.creation_scopes.clone(),
         });
         self.review = None;
         diagram.review_token = token;
@@ -82,10 +89,11 @@ impl State {
             .ok_or("모델 비교 기준이 만료되었습니다. 다시 비교하세요.")?;
         if changes.is_empty() || changes.len() > MAX_CHANGES {
             return Err(format!(
-                "PostgreSQL에 적용할 열 변경을 1~{MAX_CHANGES}개 선택하세요."
+                "PostgreSQL에 적용할 변경을 1~{MAX_CHANGES}개 선택하세요."
             ));
         }
-        let statements = model_ddl_steps(document, ModelEngine::Postgres, changes)?;
+        let (tables, statements) = postgres_model_steps(document, changes)?;
+        let creation = CreationPlan::new(tables, &baseline.creation_scopes)?;
         let available: HashMap<_, _> = baseline
             .tables
             .iter()
@@ -133,6 +141,7 @@ impl State {
             token: Uuid::new_v4().to_string(),
             expires: baseline.expires,
             targets: targets.into_values().collect(),
+            creation,
         })
     }
 
@@ -183,11 +192,13 @@ impl Plan {
     fn preview(&self, production: bool) -> PostgresModelSyncPreview {
         let statements: Vec<_> = std::iter::once("BEGIN;".to_string())
             .chain(self.targets.iter().map(Target::lock))
+            .chain(self.creation.tables.iter().map(|table| table.sql.clone()))
             .chain(
                 self.targets
                     .iter()
                     .flat_map(|target| target.steps.iter().map(|step| step.sql(ModelEngine::Postgres))),
             )
+            .chain(self.creation.tables.iter().flat_map(|table| table.finish_sql()).map(str::to_owned))
             .chain(std::iter::once("COMMIT;\n".into()))
             .collect();
         PostgresModelSyncPreview {
@@ -196,6 +207,7 @@ impl Plan {
                 .targets
                 .iter()
                 .map(|target| target.before.label.clone())
+                .chain(self.creation.tables.iter().map(|table| table.label.clone()))
                 .collect(),
             sql: statements.join("\n\n"),
             requires_production_confirmation: production,
@@ -212,7 +224,15 @@ impl Plan {
             .collect())
     }
 
-    pub(super) async fn recheck(&self, tx: &Transaction<'_>) -> Result<()> {
+    pub(super) async fn prepare(&mut self, tx: &Transaction<'_>) -> Result<()> {
+        self.recheck_targets(tx).await?;
+        self.creation.prepare(tx).await
+    }
+
+    async fn recheck_targets(&self, tx: &Transaction<'_>) -> Result<()> {
+        if self.targets.is_empty() {
+            return Ok(());
+        }
         let tables = self.read_targets(tx).await?;
         for target in &self.targets {
             if tables.get(&target.before.id) != Some(&target.before) {
@@ -239,24 +259,30 @@ impl Plan {
             for target in &self.targets {
                 tx.execute(&target.lock(), &[]).await.map_err(pg_error)?;
             }
-            self.recheck(&tx).await?;
+            self.recheck_targets(&tx).await?;
+            self.creation.recheck(&tx).await?;
+            for table in &self.creation.tables {
+                tx.execute(&table.sql, &[]).await.map_err(pg_error)?;
+            }
             for target in &self.targets {
                 for step in &target.steps {
                     tx.execute(&step.sql(ModelEngine::Postgres), &[]).await.map_err(pg_error)?;
                 }
             }
-            let after = self.read_targets(&tx).await?;
-            for target in &self.targets {
-                if !after
-                    .get(&target.before.id)
-                    .is_some_and(|table| target.verified(table))
-                {
-                    return Err(format!(
-                        "{}의 열 구성이 검토한 변경과 일치하지 않습니다.",
-                        target.before.label
-                    ));
+            for table in &self.creation.tables {
+                for sql in table.finish_sql() {
+                    tx.execute(sql, &[]).await.map_err(pg_error)?;
                 }
             }
+            if !self.targets.is_empty() {
+                let after = self.read_targets(&tx).await?;
+                for target in &self.targets {
+                    if !after.get(&target.before.id).is_some_and(|table| target.verified(table)) {
+                        return Err(format!("{}의 열 구성이 검토한 변경과 일치하지 않습니다.", target.before.label));
+                    }
+                }
+            }
+            self.creation.verify(&tx).await?;
             Ok::<_, String>(tx)
         })
         .await
@@ -265,8 +291,9 @@ impl Plan {
             return Ok(None);
         }
         Ok(Some(PostgresModelSyncReport {
-            objects: self.targets.len(),
+            objects: self.targets.len() + self.creation.tables.len(),
             columns: self.targets.iter().map(|target| target.steps.len()).sum(),
+            tables: self.creation.tables.len(),
             audit_warning: false,
         }))
     }
