@@ -1,0 +1,176 @@
+/* Run against an isolated Windows StackPort instance. The Python fixture needs pyftpdlib and pyOpenSSL. */
+const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { once } = require('node:events');
+const { randomBytes } = require('node:crypto');
+
+const root = process.env.STACKPORT_TEST_ROOT;
+const data = process.env.STACKPORT_DATA_DIR;
+assert.ok(root && data && path.resolve(data).startsWith(path.resolve(root) + path.sep), 'Use an isolated test workspace.');
+
+async function withFixture(mode, task) {
+  const fixture = fs.mkdtempSync(path.join(root, `ftp-${mode}-`));
+  const server = spawn(process.env.STACKPORT_FTP_PYTHON || 'python', [path.join(__dirname, 'ftp_fixture.py'), mode, fixture], {
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let serverErrors = '';
+  server.stderr.on('data', chunk => { serverErrors += chunk.toString(); });
+  const lines = createInterface({ input: server.stdout });
+  const exited = once(server, 'close');
+  try {
+    const port = await Promise.race([
+      once(lines, 'line').then(([port]) => Number(port)),
+      exited.then(([code]) => { throw new Error(`FTP fixture exited (${code}). ${serverErrors}`); }),
+    ]);
+    assert.ok(Number.isInteger(port) && port > 0);
+    await task(port, fixture);
+  } finally {
+    lines.close();
+    server.kill();
+    await exited;
+  }
+}
+
+async function main() {
+  const client = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+  try {
+    const page = client.contexts()[0].pages()[0];
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(String(error)));
+    await page.getByRole('button', { name: '파일 탐색', exact: true }).click();
+    const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+    const remote = page.getByRole('region', { name: '원격 파일', exact: true });
+    const connect = page.getByRole('dialog', { name: 'FTP / FTPS 연결', exact: true });
+    const start = connect.getByRole('button', { name: '연결', exact: true });
+    const open = page.getByRole('button', { name: 'FTP / FTPS 연결', exact: true });
+    const folders = path.join(root, 'local');
+    fs.mkdirSync(folders);
+    const uploadData = randomBytes(280 * 1024);
+    fs.writeFileSync(path.join(folders, 'upload.bin'), uploadData);
+    await local.getByLabel('로컬 파일 경로', { exact: true }).fill(folders);
+    await local.getByRole('button', { name: '이동', exact: true }).click();
+    await local.getByText('upload.bin', { exact: true }).waitFor();
+
+    const fill = async (mode, port) => {
+      await open.click();
+      await connect.getByLabel('프로토콜').selectOption(mode);
+      await connect.getByLabel('호스트', { exact: true }).fill('127.0.0.1');
+      await connect.getByLabel('포트', { exact: true }).fill(String(port));
+      await connect.getByLabel('사용자 이름', { exact: true }).fill('fixture');
+      await connect.getByLabel('암호', { exact: true }).fill('fixture-secret');
+    };
+    const enterFolder = async () => {
+      try { await connect.waitFor({ state: 'hidden', timeout: 20000 }); }
+      catch (error) { throw new Error(await connect.getByRole('alert').allTextContents(), { cause: error }); }
+      await remote.getByRole('button', { name: '자료', exact: true }).click();
+      await remote.getByText('다운로드.bin', { exact: true }).waitFor();
+      assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
+    };
+    const close = async mode => {
+      await page.getByRole('button', { name: `${mode} 연결 끊기`, exact: true }).click();
+      await open.waitFor();
+    };
+    const download = async (fixture, target, checkCollision = false) => {
+      const dialog = page.getByRole('dialog', { name: 'FTP 파일 다운로드', exact: true });
+      await remote.getByRole('button', { name: '다운로드.bin 다운로드', exact: true }).click();
+      const destination = dialog.getByLabel('로컬 저장 경로');
+      const submit = dialog.getByRole('button', { name: '다운로드', exact: true });
+      if (checkCollision) {
+        await destination.fill(path.join(folders, 'upload.bin'));
+        await submit.click();
+        await dialog.getByRole('alert').getByText(/같은 이름/).waitFor();
+        assert.deepEqual(fs.readFileSync(path.join(folders, 'upload.bin')), uploadData);
+      }
+      await destination.fill(target);
+      await submit.click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual(fs.readFileSync(target), fs.readFileSync(path.join(fixture, 'remote', '자료', '다운로드.bin')));
+    };
+    const cancelDownload = async () => {
+      await remote.getByRole('button', { name: 'slow.bin 다운로드', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'FTP 파일 다운로드', exact: true });
+      await dialog.getByRole('button', { name: '다운로드', exact: true }).click();
+      await dialog.getByRole('button', { name: '다운로드 중단', exact: true }).click();
+      await dialog.getByText('다운로드가 중단되었습니다.', { exact: true }).waitFor();
+      assert.equal(fs.existsSync(path.join(folders, 'slow.bin')), false);
+      assert.equal(fs.readdirSync(folders).some(name => name.startsWith('.stackport-ftp-')), false);
+      await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    };
+    const upload = async (fixture, sourceName) => {
+      const dialog = page.getByRole('dialog', { name: 'FTP 파일 업로드', exact: true });
+      const success = page.getByRole('status').filter({ hasText: '업로드 완료' });
+      await local.getByRole('button', { name: `${sourceName} 업로드`, exact: true }).click();
+      await dialog.getByRole('button', { name: '업로드', exact: true }).click();
+      try { await dialog.waitFor({ state: 'hidden', timeout: 10000 }); }
+      catch (error) { throw new Error(await dialog.ariaSnapshot(), { cause: error }); }
+      await success.waitFor();
+      const folder = path.join(fixture, 'remote', '자료');
+      const uploaded = fs.readdirSync(folder).filter(name => !['다운로드.bin', 'upload.bin', 'slow.bin'].includes(name));
+      assert.equal(uploaded.length, 1);
+      assert.equal(fs.readFileSync(path.join(folder, 'upload.bin'), 'utf8'), 'original');
+      await remote.getByText(uploaded[0], { exact: true }).waitFor();
+      return fs.readFileSync(path.join(folder, uploaded[0]));
+    };
+
+    await withFixture('ftp', async (port, fixture) => {
+      await fill('ftp', port);
+      assert.equal(await start.isDisabled(), true);
+      await connect.getByLabel('평문 전송을 허용합니다').check();
+      await start.click();
+      await enterFolder();
+      await download(fixture, path.join(folders, 'passive.bin'), true);
+      await cancelDownload();
+      assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
+      await page.getByRole('button', { name: 'SFTP 보기', exact: true }).click();
+      await page.getByRole('button', { name: 'FTP / FTPS 보기', exact: true }).click();
+      assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await page.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+      await close('FTP');
+    });
+
+    await withFixture('active', async (port, fixture) => {
+      fs.writeFileSync(path.join(folders, '줄바꿈.txt'), 'one\ntwo\r\n');
+      await local.getByRole('button', { name: '로컬 파일 새로고침', exact: true }).click();
+      await fill('ftp', port);
+      await connect.getByLabel('평문 전송을 허용합니다').check();
+      await connect.getByText('전송 설정', { exact: true }).click();
+      await connect.getByLabel('데이터 연결').selectOption('active');
+      await connect.getByLabel('파일 전송 형식').selectOption('ascii');
+      await connect.getByLabel('경로 인코딩').selectOption('korean');
+      await start.click();
+      await enterFolder();
+      const text = await upload(fixture, '줄바꿈.txt');
+      assert.equal(text.toString().replaceAll('\r\n', '\n'), 'one\ntwo\n');
+      await close('FTP');
+    });
+
+    for (const mode of ['explicit_tls', 'implicit_tls']) {
+      await withFixture(mode, async (port, fixture) => {
+        await fill(mode, port);
+        await start.click();
+        await connect.getByRole('alert').getByText(/TLS 핸드셰이크/).waitFor();
+        await connect.getByText('전송 설정', { exact: true }).click();
+        await connect.getByLabel('추가 신뢰 CA 인증서 (선택)').fill(path.join(fixture, 'ca.pem'));
+        await connect.getByLabel('호스트', { exact: true }).fill('localhost');
+        await start.click();
+        await connect.getByRole('alert').getByText(/TLS 핸드셰이크/).waitFor();
+        await connect.getByLabel('호스트', { exact: true }).fill('127.0.0.1');
+        await start.click();
+        await enterFolder();
+        await download(fixture, path.join(folders, `${mode}.bin`));
+        assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
+        await close('FTPS');
+      });
+    }
+    assert.deepEqual(pageErrors, []);
+    console.log('Windows FTP and FTPS passed: passive and active data channels, LIST fallback, CP949 and ASCII, verified TLS, cancellation, no-clobber downloads and unique uploads.');
+  } finally {
+    await client.close();
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

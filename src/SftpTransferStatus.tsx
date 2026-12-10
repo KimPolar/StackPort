@@ -10,7 +10,7 @@ type Progress = { transfer_id: string; transferred: string; total: string | null
 type ActiveTransfer = { progress: Progress | null; stopping: boolean };
 const integer = new Intl.NumberFormat("ko-KR");
 
-export function useSftpTransfer(id: string, action: string) {
+export function useSftpTransfer(id: string, action: string, cancelCommand = "cancel_sftp_transfer") {
   const active = useRef<ActiveTransfer | null>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -66,7 +66,7 @@ export function useSftpTransfer(id: string, action: string) {
     setStopping(true);
     setError("");
     try {
-      const accepted = await invoke<boolean>("cancel_sftp_transfer", { id, transferId: request.progress.transfer_id });
+      const accepted = await invoke<boolean>(cancelCommand, { id, transferId: request.progress.transfer_id });
       if (active.current === request) setNotice(accepted ? `${action} 중단을 요청했습니다.` : "파일 저장을 마무리하고 있습니다.");
     } catch (error) {
       if (active.current === request) {

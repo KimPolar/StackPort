@@ -408,6 +408,19 @@ textarea:focus { outline-offset: -2px; }
 .files-header { justify-content: space-between; }
 .files-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .files-header-actions button { white-space: nowrap; }
+.dialog.ftp-connect-dialog { width: min(510px, calc(100vw - 32px)); }
+.ftp-connect-dialog fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.ftp-host-fields, .ftp-option-fields { display: grid; gap: 0 12px; }
+.ftp-host-fields { grid-template-columns: minmax(0, 1fr) 92px; }
+.ftp-option-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ftp-connect-options { padding: 10px 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-inset); }
+.ftp-connect-options summary { cursor: pointer; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.ftp-connect-options[open] summary { margin-bottom: 12px; }
+.ftp-connect-options > .field:last-child { margin-bottom: 0; }
+.ftp-connect-options .file-input input { flex: 1; }
+.ftp-plaintext-note { padding: 9px 12px; margin: 0 0 14px; border: 1px solid var(--warning-border); border-radius: 6px; background: var(--warning-surface); color: var(--warning-text); font-size: 12px; }
+.ftp-plaintext-note p { margin: 0 0 6px; }
+.ftp-plaintext-note .files-check { margin: 0; color: inherit; }
 .files-title { min-width: 0; flex-wrap: wrap; column-gap: 18px; }
 .files-title h1 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-strong); font-size: 20px; }
 .files-title h1 svg { color: var(--text-accent); }

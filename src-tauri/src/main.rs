@@ -5,6 +5,7 @@ mod dictionary_schedule;
 mod database_folders;
 mod connection_delete;
 mod connection_rename;
+mod ftp_commands;
 mod pdf_export;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
@@ -4164,6 +4165,7 @@ fn main() {
             let path = location.directory.join("workspace.sqlite");
             let store = Store::open(path).map_err(std::io::Error::other)?;
             app.manage(SftpManager::new(store.clone()));
+            app.manage(stackport_core::ftp::FtpManager::default());
             app.manage(SshTunnelManager::new(store.clone()));
             app.manage(PostgresManager::new(store.clone()));
             app.manage(Arc::new(stackport_core::BackupSqlJobs::default()));
@@ -4676,6 +4678,13 @@ fn main() {
             overwrite_sftp_file,
             cancel_sftp_transfer,
             close_sftp,
+            ftp_commands::open_ftp,
+            ftp_commands::list_ftp_directory,
+            ftp_commands::download_ftp_file,
+            ftp_commands::upload_ftp_file,
+            ftp_commands::cancel_ftp_transfer,
+            ftp_commands::close_ftp,
+            ftp_commands::choose_ftp_ca_file,
             browse_local_directory,
             browse_local_folder_tree,
             browse_sftp_folder_tree,
