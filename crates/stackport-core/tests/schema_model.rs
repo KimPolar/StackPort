@@ -17,6 +17,42 @@ fn document(name: &str) -> ModelDefinition {
 }
 
 #[test]
+fn persists_diagram_pages_groups_layers_and_draft_and_rejects_invalid_placements() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Diagram").unwrap().id;
+    let id = store.create_schema_model(&project, document("Layout")).unwrap();
+    let mut version = serde_json::to_value(document("Layout")).unwrap();
+    let page = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let layer = uuid::Uuid::new_v4();
+    let group = uuid::Uuid::new_v4();
+    let note = uuid::Uuid::new_v4();
+    version["format"] = json!(2);
+    version["diagram"] = json!({
+        "pages": [{"id": page, "name": "Orders"}, {"id": other, "name": "More"}],
+        "layers": [{"id": layer, "name": "Review", "visible": false}],
+        "groups": [{"id": group, "name": "Entities", "page": page, "color": "blue"}],
+        "nodes": [{"entity": version["entities"][0]["id"], "page": page, "x": 210, "y": 360, "color": "teal", "group": group}],
+        "notes": [{"id": note, "page": other, "x": 44, "y": 57, "text": "메모\n검토", "color": "amber", "layer": layer}]
+    });
+    let expected = || serde_json::from_value::<ModelDefinition>(version.clone()).unwrap();
+    let mut invalid = version.clone();
+    invalid["diagram"]["nodes"][0]["page"] = json!(other);
+    let wrong: ModelDefinition = serde_json::from_value(invalid).unwrap();
+    assert!(store.save_schema_model_draft(&project, &id, 1, None, Some(wrong)).is_err());
+    assert!(store.open_schema_model(&project, &id).unwrap().draft.is_none());
+    let stamp = store.save_schema_model_draft(&project, &id, 1, None, Some(expected())).unwrap().unwrap();
+    assert_eq!(store.open_schema_model(&project, &id).unwrap().draft.unwrap().document, expected());
+    assert_eq!(store.save_schema_model(&project, &id, 1, Some(&stamp), expected()).unwrap(), 2);
+    let path = folder.path().join("layout.spmodel.json");
+    store.export_model_archive(&project, &id, 2, None, None, path.to_str().unwrap()).unwrap();
+    let preview = serde_json::to_value(stackport_core::preview_model_archive(path.to_str().unwrap()).unwrap()).unwrap();
+    let copy = store.import_model_archive(&project, path.to_str().unwrap(), preview["fingerprint"].as_str().unwrap(), false).unwrap();
+    assert_eq!(store.open_schema_model(&project, &copy).unwrap().document, expected());
+}
+
+#[test]
 fn dictionary_escapes_comments_and_preserves_primary_key_order() {
     let mut model = document("Orders & details");
     let table = &mut model.entities[0];

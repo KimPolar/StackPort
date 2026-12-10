@@ -10,6 +10,8 @@ import { ModelComparisonDialog } from "./ModelComparisonDialog";
 import { ModelConversionDialog } from "./ModelConversionDialog";
 import { ModelDdlPreviewDialog } from "./ModelDdlPreviewDialog";
 import { ModelDefinitionEditor } from "./ModelDefinitionEditor";
+import { ModelLayoutDialog } from "./ModelLayoutDialog";
+import { withoutRemovedEntities } from "./modelDiagramLayout";
 import { ModelDictionaryDialog } from "./ModelDictionaryDialog";
 import { ModelNameCheckDialog } from "./ModelNamingDialogs";
 import { modelEngines } from "./schemaModel";
@@ -49,6 +51,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [showDictionary, setShowDictionary] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
+  const [showLayout, setShowLayout] = useState(false);
   const [showDiagramExport, setShowDiagramExport] = useState(false);
   const exportData = useMemo(() => showDiagramExport ? modelDiagramExport(document) : null, [showDiagramExport, document]);
   const [selection, setSelection] = useState("");
@@ -225,7 +228,10 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
     {notice && <p className="form-note model-message" role="status">{notice}</p>}
     {(error || checkpointError) && !closeRequest && !confirmDelete && <p className="form-error model-message" role="alert">{error || checkpointError}</p>}
     <ModelDefinitionEditor document={document} busy={busy || closeRequest !== null || confirmDelete} selection={selection} onSelect={setSelection}
-      onChange={next => { setNotice(""); setDocument(next); }} />
+      onLayout={() => setShowLayout(true)} onChange={next => {
+        setNotice("");
+        setDocument(next.diagram ? { ...next, diagram: withoutRemovedEntities(next.diagram, next.entities) } : next);
+      }} />
     <section className="model-history" aria-label="모델 버전 이력">
       <div className="field">
         <label htmlFor={versionSelect}>버전 이력</label>
@@ -255,6 +261,12 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
       projectId={projectId} modelId={id} onClose={() => setShowDictionary(false)} />}
     {showArchive && <ModelArchiveExportDialog document={document} revision={base.revision} dirty={dirty} versions={versions}
       projectId={projectId} modelId={id} onClose={() => setShowArchive(false)} />}
+    {showLayout && <ModelLayoutDialog document={document} current={document.entities.find(entity => entity.id === selection)?.id ?? document.entities[0]?.id ?? ""}
+      onClose={() => setShowLayout(false)} onApply={async diagram => {
+        await persistReviewedDraft({ ...document, format: 2, diagram });
+        setShowLayout(false);
+        setNotice("관계도 배치를 모델 초안에 반영했습니다.");
+      }} />}
     {exportData && <DiagramExportDialog data={exportData} current={document.entities.find(entity => entity.id === selection)?.id ?? document.entities[0]?.id}
       onClose={() => setShowDiagramExport(false)} />}
     {showConversion && <ModelConversionDialog document={document} dirty={dirty} onSave={saveConversion} onClose={() => setShowConversion(false)} />}

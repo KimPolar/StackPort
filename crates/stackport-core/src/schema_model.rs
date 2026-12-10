@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod archive;
+mod diagram_layout;
 pub use archive::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
 
 const MAX_SIZE: usize = 8 * 1024 * 1024;
@@ -120,6 +121,8 @@ pub struct ModelDefinition {
     pub relationships: Vec<ModelRelation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<ModelEngine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagram: Option<diagram_layout::ModelDiagramLayout>,
 }
 
 #[derive(Serialize)]
@@ -177,6 +180,9 @@ impl ModelDefinition {
         }
         if self.entities.len() > 512 || self.relationships.len() > 4096 {
             return Err("모델에는 엔터티 512개와 관계 4,096개까지 보관할 수 있습니다.".into());
+        }
+        if let Some(layout) = &self.diagram {
+            layout.validate(&self.entities)?;
         }
         if !draft {
             self.validate()?;

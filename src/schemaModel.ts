@@ -1,4 +1,5 @@
 import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
+import type { ModelDiagramLayout } from "./modelDiagramLayout";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
 export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
@@ -32,6 +33,7 @@ export type ModelDocument = {
   engine?: ModelEngine;
   entities: ModelEntity[];
   relationships: ModelRelation[];
+  diagram?: ModelDiagramLayout;
 };
 export type ModelVersion = { revision: number; name: string; saved_at: number };
 export type ModelListEntry = ModelVersion & { id: string; has_draft: boolean };

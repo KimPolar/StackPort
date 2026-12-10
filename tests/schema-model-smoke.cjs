@@ -669,6 +669,102 @@ async function verifySqliteAnalysis(command, projectId) {
   });
 }
 
+async function verifyModelLayout(command, projectId) {
+  const entities = ['accounts', 'orders', 'history'].map(name => ({ id: randomUUID(), name,
+    columns: [{ id: randomUUID(), name: 'id', data_type: 'INTEGER', primary_key: true, required: true }] }));
+  const id = await command('create_schema_model', { projectId, document: { format: 1, name: '배치 검증 모델', kind: 'logical', entities,
+    relationships: [1, 2].map(source => ({ id: randomUUID(), source: entities[source].id, target: entities[source - 1].id, cardinality: 'many_to_one',
+      identifying: false, optional: false, fields: [{ source: entities[source].columns[0].id, target: entities[source - 1].columns[0].id }] })) } });
+  await withSecondDesktopInstance(root, async (invoke, page) => {
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^배치 검증 모델 / }).click();
+    const open = editor(page).getByRole('button', { name: '관계도 배치 편집', exact: true });
+    await open.click();
+    const layout = page.getByRole('dialog', { name: '관계도 배치 편집', exact: true });
+    const canvas = layout.getByRole('region', { name: '편집할 관계도 캔버스', exact: true });
+    const item = layout.getByLabel('편집할 항목', { exact: true });
+    const pages = layout.getByLabel('페이지', { exact: true });
+    await layout.getByLabel('확대', { exact: true }).selectOption('1');
+    const accounts = canvas.getByRole('button', { name: 'accounts', exact: true });
+    const bounds = await accounts.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.move(bounds.x + 30, bounds.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 80, bounds.y + 16, { steps: 6 });
+    await canvas.locator('line.model-layout-guide').first().waitFor({ state: 'attached' });
+    await page.mouse.up();
+    assert.equal(await layout.getByLabel('X 좌표', { exact: true }).inputValue(), '88');
+    assert.equal(await layout.getByLabel('Y 좌표', { exact: true }).inputValue(), '48');
+
+    await layout.getByRole('button', { name: '그룹 추가', exact: true }).click();
+    await layout.getByLabel('그룹 이름', { exact: true }).fill('업무 모델');
+    await layout.getByRole('group', { name: '그룹 구성원', exact: true }).getByRole('checkbox', { name: 'orders', exact: true }).check();
+    await layout.getByLabel('색상', { exact: true }).selectOption('blue');
+    const group = canvas.getByRole('button', { name: '업무 모델', exact: true });
+    await group.press('ArrowRight');
+    await item.selectOption(`node/${entities[0].id}`);
+    assert.equal(await layout.getByLabel('X 좌표', { exact: true }).inputValue(), '96');
+    await item.selectOption(`node/${entities[1].id}`);
+    assert.equal(await layout.getByLabel('X 좌표', { exact: true }).inputValue(), '326');
+
+    await layout.getByRole('button', { name: '주석 추가', exact: true }).click();
+    await layout.getByLabel('주석 내용', { exact: true }).fill('주문 처리 메모\n검토 단계');
+    await layout.getByLabel('X 좌표', { exact: true }).fill('320');
+    const settings = layout.getByRole('button', { name: '페이지와 레이어', exact: true });
+    await settings.click();
+    await layout.getByRole('button', { name: '레이어 추가', exact: true }).click();
+    await layout.getByLabel('레이어 1 이름', { exact: true }).fill('검토 레이어');
+    await layout.getByRole('button', { name: '항목 속성', exact: true }).click();
+    await layout.getByLabel('레이어', { exact: true }).selectOption({ label: '검토 레이어' });
+    await settings.click();
+    const visible = layout.getByRole('checkbox', { name: '검토 레이어 표시', exact: true });
+    const annotation = canvas.getByText(/주문 처리 메모/);
+    await visible.uncheck();
+    await annotation.waitFor({ state: 'hidden' });
+    await visible.check();
+    await annotation.waitFor();
+
+    const firstPage = await pages.inputValue();
+    await layout.getByRole('button', { name: '페이지 추가', exact: true }).click();
+    const secondPage = await pages.inputValue();
+    await layout.getByLabel('현재 페이지 이름', { exact: true }).fill('이력 화면');
+    await pages.selectOption(firstPage);
+    await layout.getByRole('button', { name: '항목 속성', exact: true }).click();
+    await item.selectOption(`node/${entities[2].id}`);
+    await layout.getByLabel('항목 페이지', { exact: true }).selectOption(secondPage);
+    await canvas.getByRole('button', { name: 'history', exact: true }).waitFor();
+    assert.equal(await accounts.count(), 0);
+    await layout.getByText('다른 페이지로 연결된 관계 1개', { exact: true }).click();
+    await layout.getByRole('button', { name: 'history → orders', exact: true }).click();
+    assert.equal(await pages.inputValue(), firstPage);
+    await group.waitFor();
+    await annotation.waitFor();
+    if (process.env.STACKPORT_TEST_MODEL_LAYOUT_SCREENSHOT) {
+      await item.selectOption((await item.locator('option').filter({ hasText: '주문 처리 메모' }).getAttribute('value')));
+      await layout.screenshot({ path: process.env.STACKPORT_TEST_MODEL_LAYOUT_SCREENSHOT });
+    }
+    assert.equal((await invoke('open_schema_model', { projectId, id })).draft, null);
+    await layout.getByRole('button', { name: '배치 반영', exact: true }).click();
+    await layout.waitFor({ state: 'hidden' });
+    const saved = await invoke('open_schema_model', { projectId, id });
+    assert.equal(saved.draft.document.diagram.nodes.find(item => item.entity === entities[2].id).page, secondPage);
+    assert.equal(saved.draft.document.diagram.groups[0].name, '업무 모델');
+    assert.equal(saved.draft.document.diagram.groups[0].color, 'blue');
+    assert.equal(saved.draft.document.diagram.notes[0].text, '주문 처리 메모\n검토 단계');
+    assert.equal(saved.draft.document.diagram.notes[0].layer, saved.draft.document.diagram.layers[0].id);
+    assert.equal(saved.draft.document.diagram.nodes.find(item => item.entity === entities[0].id).x, 96);
+    await editor(page).getByRole('region', { name: '저장된 배치 캔버스', exact: true }).getByText('업무 모델', { exact: true }).waitFor();
+    await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await editor(page).getByText('버전 2 저장 완료', { exact: true }).waitFor();
+    await editor(page).getByRole('button', { name: '모델 닫기', exact: true }).click();
+    await editor(page).waitFor({ state: 'hidden' });
+    await library(page).getByRole('button', { name: /^배치 검증 모델 / }).click();
+    await open.click();
+    await group.waitFor();
+    assert.equal(await pages.locator('option').count(), 2);
+  });
+}
+
 async function verifyModelArchive(command, projectId) {
   const target = await command('create_project', { name: '모델 교환 대상' });
   const definition = { format: 1, kind: 'logical', name: '공유 모델 최초', relationships: [], entities: [
@@ -890,9 +986,10 @@ async function main() {
     await verifyDiagramExport(command, projectId);
     await verifyModelGlossary(command, projectId);
     await verifySqliteAnalysis(command, projectId);
+    await verifyModelLayout(command, projectId);
     await verifyModelArchive(command, projectId);
     assert.deepEqual(errors, []);
-    console.log('Windows schema models passed (schema analysis, model files, ERD export, data dictionaries, editing and SQLite application).');
+    console.log('Windows schema models passed (editable ERD layout, schema analysis, model files, output, bulk editing and SQLite application).');
   } finally {
     await browser.close();
   }

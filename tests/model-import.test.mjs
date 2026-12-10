@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(["./schemaModel", "./modelComparison", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
+  return next(["./schemaModel", "./modelComparison", "./sqlCompletion", "./editorSyntax", "./modelDiagramLayout"].includes(specifier) &&
     /\/src\/(modelComparison|modelImport|modelMerge|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
 const { indexSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");

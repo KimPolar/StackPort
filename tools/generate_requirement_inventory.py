@@ -170,7 +170,7 @@ PARTIAL = {
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
     "SP-MD-013": "작업 공간 공통·프로젝트별 도메인 용어·정의·자료형·표준명·금지어 관리와 검색, 프로젝트 우선 규칙과 모델 이름 검사 연결",
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
-    "SP-MD-015": "SQLite·PostgreSQL 테이블 또는 모델 엔터티와 인접 관계 자동 배치, 60~150% 확대·축소",
+    "SP-MD-015": "SQLite·PostgreSQL 인접 ERD 자동 배치와 확대·축소, 모델의 저장 배치·정렬 가이드·그룹·레이어·색상·주석·페이지 편집",
     "SP-MD-016": "SQLite 테이블·뷰 구조 문서 및 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·외래 키·관계 데이터 사전 생성",
     "SP-MD-017": "모델·SQLite·PostgreSQL 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF 출력과 생성·변경 DDL의 SQL 파일 저장",
     "SP-MD-018": "모델 버전 이력·초안 복구·프로젝트 복제, 모델 문서 v1·v2 호환, 이력 또는 선택 버전·초안의 JSON 파일 교환과 새 모델로 가져오기",
@@ -482,6 +482,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/diagramAnalysis.ts; src/DiagramAnalysisDialog.tsx; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
                 if requirement_id in {"SP-MD-002", "SP-MD-015"}:
                     evidence += "; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
+                if requirement_id == "SP-MD-015":
+                    evidence += "; src/ModelLayoutDialog.tsx; src/ModelLayoutCanvas.tsx; src/modelDiagramLayout.ts; crates/stackport-core/src/schema_model/diagram_layout.rs; crates/stackport-core/tests/schema_model.rs"
                 if requirement_id == "SP-MD-006":
                     evidence += "; src/SchemaModelImportDialog.tsx; src/modelImport.ts; tests/model-import.test.mjs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-SQ-010", "SP-SQ-014", "SP-SQ-015", "SP-AT-011"}:

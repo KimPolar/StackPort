@@ -1,4 +1,5 @@
 import { primaryPositions, type ModelMatch, type ModelMergeChange } from "./modelComparison";
+import { withoutRemovedEntities } from "./modelDiagramLayout";
 import { modelEntityLabel, type ModelColumn, type ModelDocument, type ModelEntity, type ModelRelation } from "./schemaModel";
 
 type EntityMapping = { entity: string; columns: Map<string, string> };
@@ -145,6 +146,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
 
   const document: ModelDocument = { ...current, format: current.format === 2 || baseline.format === 2 ? 2 : 1,
     kind: changes.some(change => change.kind === "model_kind") ? baseline.kind : current.kind,
-    entities: [...entities.values()], relationships: [...relations.values()] };
+    entities: [...entities.values()], relationships: [...relations.values()],
+    ...(current.diagram && { diagram: withoutRemovedEntities(current.diagram, [...entities.values()]) }) };
   return { document, warnings: [...warnings] };
 }

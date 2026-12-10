@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
@@ -19,7 +19,7 @@ const displayName = (name: string) => name || "(빈 이름)";
 const issueLabel = { missing_table: "참조 테이블 없음", missing_columns: "참조 열 확인 필요" };
 const relationsPerPage = 16;
 
-function TableCard({ name, table, selected, x, y, onSelect, identifierKey }: {
+export function TableCard({ name, table, selected, x, y, onSelect, identifierKey, color, move }: {
   name: string;
   table: DiagramTable | undefined;
   selected?: boolean;
@@ -27,15 +27,17 @@ function TableCard({ name, table, selected, x, y, onSelect, identifierKey }: {
   y: number;
   onSelect: (name: string) => void;
   identifierKey: IdentifierKey;
+  color?: string;
+  move?: Pick<ButtonHTMLAttributes<HTMLButtonElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onLostPointerCapture" | "onKeyDown">;
 }) {
   const sourceKeys = new Set(table?.foreign_keys.map(key => identifierKey(key.from_column)));
   const columns = table?.columns.map(column => ({ ...column, foreign: sourceKeys.has(identifierKey(column.name)) }))
     .sort((a, b) => Number(!!b.primary_key_position || b.foreign) - Number(!!a.primary_key_position || a.foreign)) ?? [];
   const label = displayName(table?.label ?? name);
   const title = <><Table2 size={14} aria-hidden /><strong title={label}>{label}</strong></>;
-  return <article className="erd-table" data-selected={selected || undefined} data-missing={!table || undefined}
+  return <article className="erd-table" data-selected={selected || undefined} data-missing={!table || undefined} data-color={color}
     style={{ left: x, top: y, width: diagramCard.width, height: diagramCard.height }}>
-    {table ? <button type="button" className="erd-table-name" aria-pressed={Boolean(selected)} onClick={() => onSelect(name)}>
+    {table ? <button type="button" className="erd-table-name" aria-pressed={Boolean(selected)} onClick={() => onSelect(name)} {...move}>
       {title}
     </button> : <div className="erd-table-name">{title}</div>}
     {table ? <>

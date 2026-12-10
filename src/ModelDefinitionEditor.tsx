@@ -3,6 +3,8 @@ import { DiagramAnalysisDialog } from "./DiagramAnalysisDialog";
 import { analyzeDiagram } from "./diagramAnalysis";
 import { Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
+import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
+import { modelDiagramLayout } from "./modelDiagramLayout";
 import { cardinalities, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, type ModelColumn, type ModelDocument,
   type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation } from "./schemaModel";
 
@@ -15,17 +17,21 @@ function availableName(prefix: string, items: { name: string }[]) {
   return `${prefix}_${number}`;
 }
 
-export function ModelDefinitionEditor({ document, onChange, busy, selection, onSelect }: {
+export function ModelDefinitionEditor({ document, onChange, busy, selection, onSelect, onLayout }: {
   document: ModelDocument;
   onChange: (document: ModelDocument) => void;
   busy: boolean;
   selection: string; onSelect: (entity: string) => void;
+  onLayout: () => void;
 }) {
   const [zoom, setZoom] = useState(.8);
   const [showAnalysis, setShowAnalysis] = useState(false);
+  const [adjacentOnly, setAdjacentOnly] = useState(false);
   const entitySelect = useId();
   const entity = document.entities.find(item => item.id === selection) ?? document.entities[0];
   const diagram = useMemo(() => modelDiagram(document), [document]);
+  const savedLayout = useMemo(() => document.diagram ? modelDiagramLayout(document) : null, [document]);
+  const savedPage = savedLayout?.nodes.find(node => node.entity === entity?.id)?.page ?? savedLayout?.pages[0].id;
   const analysis = useMemo(() => showAnalysis ? analyzeDiagram([...diagram.tables.values()], diagram.relationships,
     { physicalModel: document.kind === "physical" || !!document.engine }) : [], [showAnalysis, diagram, document.kind, document.engine]);
   const lines = useMemo(() => diagram.relationships.filter(line => line.source === entity?.id || line.target === entity?.id), [diagram, entity?.id]);
@@ -80,6 +86,9 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
             </select>
           </label>}
           {entity && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setShowAnalysis(true)}>스키마 분석</button>}
+          <button type="button" className="secondary small" aria-haspopup="dialog" onClick={onLayout}>관계도 배치 편집</button>
+          {savedLayout && <button type="button" className="secondary small" aria-pressed={adjacentOnly}
+            onClick={() => setAdjacentOnly(value => !value)}>인접 관계만</button>}
         </div>
         {entity ? <>
           <div className="field">
@@ -88,8 +97,12 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
               {document.entities.map(item => <option key={item.id} value={item.id}>{modelEntityLabel(item)}</option>)}
             </select>
           </div>
-          <DiagramCanvas selected={entity.id} tables={diagram.tables} relationships={lines} zoom={zoom}
-            onSelect={onSelect} identifierKey={identity} labelFor={label} />
+          {savedLayout && savedPage && !adjacentOnly ? <>
+            <p className="form-note model-layout-page-name">{savedLayout.pages.find(item => item.id === savedPage)?.name}</p>
+            <ModelLayoutCanvas key={savedPage} layout={savedLayout} page={savedPage} tables={diagram.tables} relationships={diagram.relationships}
+              selection={{ kind: "node", id: entity.id }} onSelect={item => { if (item.kind === "node") onSelect(item.id); }} zoom={zoom} />
+          </> : <DiagramCanvas selected={entity.id} tables={diagram.tables} relationships={lines} zoom={zoom}
+            onSelect={onSelect} identifierKey={identity} labelFor={label} />}
         </> : <div className="model-empty">엔터티를 추가해 관계도를 시작하세요.</div>}
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
