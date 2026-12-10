@@ -10,6 +10,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { requestClose, withSecondDesktopInstance } = require('./desktop-instance.cjs');
+const { emitDesktopFileDrop } = require('./desktop-file-drop.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const password = 'fixture-sftp-password';
@@ -1295,6 +1296,18 @@ async function verifyFileDrag(page, remote, folder, uploads) {
   const remotePath = remote.getByLabel('원격 파일 경로', { exact: true });
 
   assert.equal(await dragged(remote, '보고서.html').count(), 0, 'A local destination is needed for a drag.');
+  const desktopName = '탐색기에서 올린 파일.txt';
+  const desktopSource = path.join(root, desktopName);
+  fs.writeFileSync(desktopSource, 'desktop-drop fixture');
+  const upload = queue('업로드');
+  await emitDesktopFileDrop(page, remote.getByRole('button', { name: '문서', exact: true }), [desktopSource]);
+  await upload.getByText('/home/stackport/문서', { exact: true }).waitFor();
+  await fileItem(upload, desktopName).getByText('대기', { exact: true }).waitFor();
+  assert.equal(uploads.files.has(`/home/stackport/문서/${desktopName}`), false);
+  await upload.getByRole('button', { name: '업로드 시작', exact: true }).click();
+  await fileItem(upload, desktopName).getByText('완료', { exact: true }).waitFor();
+  assert.equal(uploads.files.get(`/home/stackport/문서/${desktopName}`)?.data.toString(), 'desktop-drop fixture');
+  await upload.getByRole('button', { name: '닫기', exact: true }).click();
   await local.getByLabel('로컬 파일 경로').fill(folder);
   await local.getByRole('button', { name: '이동', exact: true }).click();
   await dragged(local, '로컬 파일.txt').waitFor();
@@ -1306,7 +1319,6 @@ async function verifyFileDrag(page, remote, folder, uploads) {
   await dragged(local, '로컬 파일.txt').dragTo(local.getByLabel('로컬 파일 경로'));
   assert.equal(await queue('업로드').count(), 0, 'A drop on the source pane does not open a transfer.');
 
-  const upload = queue('업로드');
   await dragged(local, '로컬 파일.txt').dragTo(remote.getByRole('button', { name: '문서', exact: true }));
   await upload.getByText('/home/stackport/문서', { exact: true }).waitFor();
   await fileItem(upload, '로컬 파일.txt').getByText('대기', { exact: true }).waitFor();

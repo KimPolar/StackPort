@@ -14,6 +14,7 @@ type QueueHealth = { connected: boolean; publication_state_available: boolean; u
 type QueueOutcome = TransferRunOutcome | { status: "failed"; error: string; beforeTransfer: true };
 export type TransferQueueSelection = TransferDestination & {
   id: string; target: string; files: FileSelection[]; remoteDirectory: string;
+  ignoredLocalItems?: number;
 };
 const stateText: Record<ItemState, string> = {
   pending: "대기", running: "전송 중", saved: "완료", skipped: "건너뜀", failed: "실패", cancelled: "중단", unconfirmed: "저장 미확인",
@@ -256,6 +257,9 @@ export function FileTransferQueueDialog({ queue, protocol, onClose, onFilesSaved
             <option value="overwrite">검토 후 덮어쓰기</option>
           </select>
         </div>}
+        {!!queue.ignoredLocalItems && <p className="form-note">
+          {numbers.format(queue.ignoredLocalItems)}개 항목은 일반 파일이 아니거나 접근할 수 없어 제외했습니다.
+        </p>}
       </div>
       <ul className="sftp-queue-list" aria-label="전송 파일">
         {items.map(item => <li key={item.location} data-status={item.status}>

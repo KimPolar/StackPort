@@ -3676,6 +3676,11 @@ async fn browse_local_directory(path: String) -> Result<BrowseDirectory, String>
 }
 
 #[tauri::command]
+async fn inspect_local_file_drop(paths: Vec<String>) -> Result<stackport_core::DroppedLocalFiles, String> {
+    worker(move || stackport_core::inspect_dropped_local_files(paths)).await
+}
+
+#[tauri::command]
 async fn browse_local_folder_tree(path: String) -> Result<FolderTree, String> {
     worker(move || list_local_tree(&path)).await
 }
@@ -4704,6 +4709,7 @@ fn main() {
             ftp_commands::close_ftp,
             ftp_commands::choose_ftp_ca_file,
             browse_local_directory,
+            inspect_local_file_drop,
             browse_local_folder_tree,
             browse_sftp_folder_tree,
             inspect_sftp_folder,

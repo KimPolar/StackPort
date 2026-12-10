@@ -135,7 +135,7 @@ pub use ssh_diagnostics::{test_ssh_connection, SshDiagnostic, SshDiagnosticAcces
 mod ssh_tunnel;
 pub use ssh_tunnel::{BackupTunnelRoute, LocalTunnelEndpoint, SavedSshTunnel, SshTunnelInput, SshTunnelKind, SshTunnelManager, SshTunnelStatus};
 pub use sftp::{
-    list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, FileContentComparison, FilePreview, FolderTree, RemotePath,
+    inspect_dropped_local_files, list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, DroppedLocalFiles, FileContentComparison, FilePreview, FolderTree, RemotePath,
     SftpAuthentication, SftpBatchDeletePreview, SftpBatchDeleteReport, SftpCollisionPolicy, SftpDeletePreview,
     SftpEditDocument, SftpEditSave, SftpEntrySource, SftpFolderInspection,
     RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,

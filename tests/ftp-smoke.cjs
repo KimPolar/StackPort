@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { once } = require('node:events');
 const { randomBytes } = require('node:crypto');
+const { emitDesktopFileDrop } = require('./desktop-file-drop.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const data = process.env.STACKPORT_DATA_DIR;
@@ -354,6 +355,40 @@ async function main() {
       }
     };
 
+    const verifyDesktopDrop = async fixture => {
+      const folderName = '탐색기 업로드 폴더';
+      const targetFolder = path.join(fixture, 'remote', '자료', folderName);
+      fs.mkdirSync(targetFolder);
+      const sourceFolder = path.join(root, 'explorer-drop');
+      fs.mkdirSync(sourceFolder, { recursive: true });
+      const names = ['탐색기 한글.txt', 'explorer-file.bin'];
+      const sources = names.map(name => path.join(sourceFolder, name));
+      for (const [index, source] of sources.entries()) fs.writeFileSync(source, Buffer.from([index, 21, 2, 9]));
+
+      await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+      const target = remote.getByRole('button', { name: folderName, exact: true });
+      await target.waitFor();
+      const queue = transferQueue('업로드');
+      await emitDesktopFileDrop(page, local.getByLabel('로컬 파일 경로', { exact: true }), sources);
+      assert.equal(await queue.count(), 0, 'Dropping on the local pane does not queue an upload.');
+      await emitDesktopFileDrop(page, target, [sourceFolder]);
+      await page.getByRole('alert').getByText(/전송할 수 있는 일반 파일이 없습니다/).waitFor();
+      await emitDesktopFileDrop(page, target, [...sources, sourceFolder, path.join(sourceFolder, 'missing.bin'), sources[0]]);
+      await queue.getByText(`/자료/${folderName}`, { exact: true }).waitFor();
+      await queue.getByText(/2개 항목은 일반 파일이 아니거나 접근할 수 없어 제외/).waitFor();
+      assert.deepEqual(await queue.getByRole('listitem').locator('strong').allTextContents(), names);
+      assert.deepEqual(fs.readdirSync(targetFolder), []);
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await queue.screenshot({ path: path.join(root, 'explorer-upload-review.png') });
+      await queue.getByRole('button', { name: '업로드 시작', exact: true }).click();
+      await queue.getByText('2개 · 완료 2개', { exact: true }).waitFor();
+      for (const [index, name] of names.entries()) {
+        const saved = fs.readdirSync(targetFolder).find(file => file.startsWith(`${name}.`));
+        assert.ok(saved);
+        assert.deepEqual(fs.readFileSync(path.join(targetFolder, saved)), fs.readFileSync(sources[index]));
+      }
+      await dismissQueue(queue);
+    };
+
     await withFixture('ftp', async (port, fixture) => {
       await fill('ftp', port);
       assert.equal(await start.isDisabled(), true);
@@ -368,6 +403,7 @@ async function main() {
       assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
       if (process.env.STACKPORT_TEST_SCREENSHOT) await page.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
       await verifyDrag(fixture);
+      await verifyDesktopDrop(fixture);
       await close('FTP');
     });
 
@@ -574,7 +610,12 @@ async function main() {
         await enterFolder(implicit);
         await download(fixture, path.join(folders, `${mode}.bin`));
         assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
-        if (!implicit) await verifyMutations(fixture);
+        if (!implicit) {
+          await verifyMutations(fixture);
+          await remote.getByRole('button', { name: '원격 파일 상위 폴더', exact: true }).click();
+          await remote.getByText('upload.bin', { exact: true }).waitFor();
+          await verifyDesktopDrop(fixture);
+        }
         await close('FTPS');
       });
     }

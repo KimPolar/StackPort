@@ -625,6 +625,47 @@ pub fn list_local_directory(value: &str) -> Result<BrowseDirectory> {
     read_local_directory(&path, MAX_ITEMS)
 }
 
+#[derive(Serialize)]
+pub struct DroppedLocalFiles {
+    files: Vec<DroppedLocalFile>,
+    ignored: usize,
+}
+
+#[derive(Serialize)]
+struct DroppedLocalFile {
+    name: String,
+    location: String,
+}
+
+pub fn inspect_dropped_local_files(paths: Vec<String>) -> Result<DroppedLocalFiles> {
+    if paths.len() > MAX_ITEMS {
+        return Err(format!("한 번에 로컬 항목을 최대 {MAX_ITEMS}개까지 놓을 수 있습니다."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    let mut ignored = 0;
+    for location in paths {
+        if !seen.insert(location.clone()) {
+            continue;
+        }
+        let path = Path::new(&location);
+        let name = path.file_name().and_then(|name| name.to_str());
+        if let Some(name) = name.filter(|_| {
+            path.is_absolute()
+                && !(cfg!(windows) && location.starts_with("\\\\.\\"))
+                && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !local_link(&meta))
+        }) {
+            files.push(DroppedLocalFile { name: name.to_owned(), location });
+        } else {
+            ignored += 1;
+        }
+    }
+    if files.is_empty() {
+        return Err("끌어 놓은 항목에 전송할 수 있는 일반 파일이 없습니다.".into());
+    }
+    Ok(DroppedLocalFiles { files, ignored })
+}
+
 fn read_local_directory(path: &Path, limit: usize) -> Result<BrowseDirectory> {
     let mut entries = Vec::new();
     let mut directory = fs::read_dir(path).map_err(|_| "로컬 폴더를 열 수 없습니다.")?;
