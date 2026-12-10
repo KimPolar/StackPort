@@ -641,7 +641,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             <button className="secondary small" type="button" aria-haspopup="dialog"
               onClick={() => setDiagram({ schema, initialObject: object?.id ?? null })}>관계도</button>
             <button className="secondary small" type="button" aria-haspopup="dialog" disabled={Boolean(unavailable)} onClick={() => setDictionary({
-              engine: "postgres", id, schema: schema.id, scopeName: schema.name, object,
+              engine: "postgres", id, profileId: profile.id, schema: schema.id, scopeName: schema.name, object,
               connection: profile.settings.name, environment: profile.settings.environment,
             })}>데이터 사전</button>
           </div>

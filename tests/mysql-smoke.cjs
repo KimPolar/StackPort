@@ -2384,6 +2384,15 @@ async function main() {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_NETWORK_DICTIONARY_ONLY === '1') {
+      await require('./relational-dictionary-schedule.cjs').verifyNetworkDictionarySchedule(page, {
+        root, engine: 'mysql', label: engine, password: secret, schema: 'visible_db', object: 'catalog_child', metadata: /ck_catalog_amount/,
+        input: { name: '사전 예약 검증', host: 'localhost', port: server.port, database: 'visible_db', username: 'catalog_reader',
+          environment: 'PROD', tls: true, ca_path: server.ca },
+      });
+      console.log(`${engine} scheduled dictionary passed with saved credentials and a second application instance.`);
+      return;
+    }
     if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
       await require('./database-profile-test.cjs').verifyDatabaseProfileTest(page, {
         engine: 'mysql', secret, settings: {

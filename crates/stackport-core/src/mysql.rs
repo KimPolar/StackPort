@@ -263,7 +263,13 @@ impl MysqlManager {
         route: Option<(&SshTunnelManager, &str)>,
         grid_edit: bool,
     ) -> Result<MysqlSessionInfo> {
-        let authentication = authentication.into();
+        self.open_with_route(id, revision, authentication.into(), confirmation, |profile| {
+            route.map(|(tunnels, id)| tunnels.database_tunnel(id, &profile.project_id, &profile.settings.host, profile.settings.port)).transpose()
+        }, grid_edit).await
+    }
+
+    async fn open_with_route(&self, id: String, revision: i64, authentication: MysqlAuthentication, confirmation: &str,
+        route: impl FnOnce(&MysqlProfile) -> Result<Option<DatabaseTunnel>> + Send, grid_edit: bool) -> Result<MysqlSessionInfo> {
         let store = self.store.clone();
         let production_confirmed = confirmation == "PROD";
         let (profile, tls, password, remember) = tokio::task::spawn_blocking(move || {
@@ -286,12 +292,8 @@ impl MysqlManager {
         .map_err(|_| "MySQL 연결 설정을 읽을 수 없습니다.")??;
         let entry = (remember && !password.0.is_empty())
             .then(|| (profile.clone(), MysqlPassword(password.0.clone())));
+        let tunnel = route(&profile)?;
         let settings = profile.settings;
-        let tunnel = route
-            .map(|(tunnels, id)| {
-                tunnels.database_tunnel(id, &profile.project_id, &settings.host, settings.port)
-            })
-            .transpose()?;
         let endpoint = tunnel.as_ref().map(DatabaseTunnel::endpoint);
         let permit = Arc::clone(&self.capacity)
             .try_acquire_owned()
@@ -391,6 +393,17 @@ impl MysqlManager {
             grid_edit,
             credential_warning,
         })
+    }
+
+    pub(crate) async fn read_scheduled_dictionary(&self, profile_id: &str, revision: i64, database: &str, object: Option<&str>,
+        manager: Option<&SshTunnelManager>, route: Option<&crate::BackupTunnelRoute>) -> Result<crate::SchemaDictionary> {
+        let session = self.open_with_route(profile_id.to_owned(), revision, MysqlAuthentication::Saved, "PROD", |profile| {
+            crate::dictionary_schedule::reviewed_tunnel(&self.store, manager, route, &profile.project_id,
+                &profile.settings.host, profile.settings.port)
+        }, false).await?;
+        let result = self.schema_dictionary(&session.id, database.to_owned(), object.map(str::to_owned)).await;
+        let closed = self.close(&session.id);
+        result.and_then(|document| closed.map(|()| document))
     }
 
     pub fn close(&self, id: &str) -> Result<()> {

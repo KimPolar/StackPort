@@ -141,7 +141,7 @@ pub(crate) struct DatabaseTunnel {
 }
 
 impl DatabaseTunnel {
-    fn backup_route(&self) -> BackupTunnelRoute {
+    pub(crate) fn backup_route(&self) -> BackupTunnelRoute {
         let tunnel = &self.stats.tunnel;
         let profiles = self.stats.hops.iter().chain(std::iter::once(&self.stats.gateway))
             .map(|profile| BackupSshProfile { id: profile.id.clone(), name: profile.name.clone(), revision: profile.revision })

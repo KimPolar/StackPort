@@ -417,11 +417,25 @@ fn fragment(row: &Row, index: usize, limit: usize) -> Result<Option<Fragment>> {
     }))
 }
 
+pub(super) async fn dictionary_schema_id(tx: &Transaction<'_>, name: &str) -> Result<i64> {
+    let row = tx.query_opt("SELECT n.oid::bigint FROM pg_catalog.pg_namespace n WHERE n.nspname::text COLLATE pg_catalog.\"C\"=$1",
+        &[&name]).await.map_err(pg_error)?.ok_or("예약에 저장된 PostgreSQL 스키마를 찾을 수 없습니다.")?;
+    field(&row, 0)
+}
+
+pub(super) async fn dictionary_object_id(tx: &Transaction<'_>, schema: i64, name: Option<&str>) -> Result<Option<i64>> {
+    let Some(name) = name else { return Ok(None); };
+    let row = tx.query_opt("SELECT c.oid::bigint FROM pg_catalog.pg_class c
+        WHERE c.relnamespace::bigint=$1 AND c.relname::text COLLATE pg_catalog.\"C\"=$2 AND c.relkind IN ('r','p','v','m')",
+        &[&schema, &name]).await.map_err(pg_error)?.ok_or("예약에 선택한 PostgreSQL 객체를 찾을 수 없습니다.")?;
+    field(&row, 0).map(Some)
+}
+
 pub(super) async fn dictionary(
     tx: &Transaction<'_>,
     schema: i64,
     object: Option<i64>,
-) -> Result<(String, Vec<DictionaryObject>)> {
+) -> Result<(String, String, Vec<DictionaryObject>)> {
     let (schema_oid, schema_name) = super::diagram::accessible_schema(tx, schema).await?;
     let rows = tx.query(
         "SELECT c.oid::bigint, c.relname::text, c.relkind::text,
@@ -476,7 +490,7 @@ pub(super) async fn dictionary(
         });
     }
     if ids.is_empty() {
-        return Ok((scope, objects));
+        return Ok((schema_name, scope, objects));
     }
     let (columns, constraints, indexes, triggers) = tokio::try_join!(
         dictionary_rows(tx, COLUMNS, &ids, MAX_COLUMNS),
@@ -582,7 +596,7 @@ pub(super) async fn dictionary(
             detail: document_fragment(definition(row, 2)?),
         });
     }
-    Ok((scope, objects))
+    Ok((schema_name, scope, objects))
 }
 
 async fn dictionary_rows(

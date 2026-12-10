@@ -3,17 +3,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Dialog } from "./Dialog";
 import { dictionaryFormats, type DictionaryFormat } from "./dictionaryFormat";
+import { displayFilePath } from "./fileBrowse";
 import "./dictionarySchedule.css";
 
 type Calendar = { expression: string; time_zone: string; excluded_dates: string[] };
 type Cadence = { kind: "once"; start_at: number } | { kind: "interval"; start_at: number; minutes: number }
   | { kind: "calendar"; calendar: Calendar };
 type Settings = { name: string; object: string | null; directory: string; format: DictionaryFormat; cadence: Cadence };
-type Plan = { id: string; revision: number; settings: Settings; next_at: number | null; requires_review: boolean };
+type Plan = { id: string; revision: number; settings: Settings; next_at: number | null; requires_review: boolean; scope_name: string | null };
 type Run = { id: string; scheduled_at: number | null; started_at: number; status: keyof typeof runStatus; cancel_requested: boolean;
   path: string; objects: number | null; size_bytes: number | null; message: string | null };
 type Draft = Omit<Settings, "cadence"> & { mode: Cadence["kind"]; start: string; minutes: string; expression: string; zone: string; excluded: string };
 type Occurrence = { at: number; local_time: string };
+type NetworkSource = {
+  request: { engine: "postgres"; session_id: string; schema: number } | { engine: "mysql"; session_id: string; database: string };
+  scopeName: string;
+  engineLabel: string;
+};
 
 const runStatus = { running: "실행 중", succeeded: "저장 완료", failed: "실패", cancelled: "취소됨", interrupted: "완료 확인 필요", skipped: "건너뜀" };
 const number = new Intl.NumberFormat("ko-KR");
@@ -33,7 +39,7 @@ function draftFor(plan: Plan | null, object: string | null, format: DictionaryFo
     : plan?.next_at && plan.next_at > soon - 120 ? plan.next_at : soon;
   return {
     name: settings?.name ?? "데이터 사전", object: settings ? settings.object : object,
-    directory: settings?.directory ?? "", format: settings?.format ?? format, mode: cadence?.kind ?? "once", start: localInput(start),
+    directory: displayFilePath(settings?.directory ?? ""), format: settings?.format ?? format, mode: cadence?.kind ?? "once", start: localInput(start),
     minutes: cadence?.kind === "interval" ? String(cadence.minutes) : "1440", expression: calendar?.expression ?? "0 9 * * MON",
     zone: calendar?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC", excluded: calendar?.excluded_dates.join("\n") ?? "",
   };
@@ -58,9 +64,9 @@ function formatTime(at: number, timeZone?: string) {
   return new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "medium", timeZone }).format(at * 1000);
 }
 
-export function DictionaryScheduleDialog({ profile, object, format, onClose, onBusy }: {
+export function DictionaryScheduleDialog({ profile, object, format, connection, onClose, onBusy }: {
   profile: { id: string; name: string; environment: string }; object: string | null; format: DictionaryFormat;
-  onClose: () => void; onBusy: (value: boolean) => void;
+  connection?: NetworkSource; onClose: () => void; onBusy?: (value: boolean) => void;
 }) {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selected, setSelected] = useState("");
@@ -74,6 +80,8 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
   const [busy, setBusy] = useState("");
   const pending = useRef(false);
   const plan = plans?.find(item => item.id === selected);
+  const engine = connection?.request.engine ?? "sqlite";
+  const otherScope = Boolean(plan && plan.scope_name !== (connection?.scopeName ?? null));
   const stale = Boolean(selected && plan?.revision !== revision);
   const runs = history?.id === selected ? history.runs : null;
   const scopeOptions = Array.from(new Set([draft.object, object, plan?.settings.object])).filter((value): value is string => typeof value === "string");
@@ -81,14 +89,14 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
   useEffect(() => {
     let live = true;
     function refresh() {
-      void invoke<Plan[]>("sqlite_dictionary_plans", { profileId: profile.id }).then(result => {
+      void invoke<Plan[]>("dictionary_plans", { profileId: profile.id, engine }).then(result => {
         if (live) setPlans(result);
       }).catch(reason => { if (live) setError(String(reason)); });
     }
     refresh();
     const finished = listen("dictionary-run-finished", refresh).catch(() => undefined);
     return () => { live = false; void finished.then(unlisten => unlisten?.()); };
-  }, [profile.id]);
+  }, [profile.id, engine]);
 
   useEffect(() => {
     if (!selected) return;
@@ -96,7 +104,7 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
     let timer: number;
     async function refresh() {
       try {
-        const runs = await invoke<Run[]>("sqlite_dictionary_runs", { id: selected });
+        const runs = await invoke<Run[]>("dictionary_runs", { id: selected });
         if (live) setHistory({ id: selected, runs });
       } catch (reason) {
         if (live) setError(String(reason));
@@ -129,16 +137,16 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
     if (pending.current) return;
     pending.current = true;
     setBusy(action);
-    onBusy(true);
+    onBusy?.(true);
     setError(""); setNotice("");
     try { await execute(); }
     catch (reason) { setError(String(reason)); }
-    finally { pending.current = false; setBusy(""); onBusy(false); }
+    finally { pending.current = false; setBusy(""); onBusy?.(false); }
   }
 
   async function save() {
     if (stale) throw new Error("저장된 예약이 바뀌었습니다. 설정을 다시 불러오세요.");
-    const saved = await invoke<Plan>("save_sqlite_dictionary_plan", { profileId: profile.id,
+    const saved = await invoke<Plan>("save_dictionary_plan", { source: connection?.request ?? { engine: "sqlite", profile_id: profile.id },
       previous: selected ? [selected, revision] : null, settings: settingsInput(draft) });
     setPlans(current => [...(current ?? []).filter(item => item.id !== saved.id), saved]);
     setSelected(saved.id);
@@ -150,15 +158,15 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
   }
 
   async function pause(target: Plan) {
-    await invoke("pause_sqlite_dictionary_plan", { id: target.id, revision: target.revision });
-    const refreshed = await invoke<Plan[]>("sqlite_dictionary_plans", { profileId: profile.id });
+    await invoke("pause_dictionary_plan", { id: target.id, revision: target.revision });
+    const refreshed = await invoke<Plan[]>("dictionary_plans", { profileId: profile.id, engine });
     setPlans(refreshed);
     setRevision(refreshed.find(item => item.id === target.id)?.revision ?? null);
     setNotice("예약을 일시 중지했습니다.");
   }
 
   async function reload() {
-    const refreshed = await invoke<Plan[]>("sqlite_dictionary_plans", { profileId: profile.id });
+    const refreshed = await invoke<Plan[]>("dictionary_plans", { profileId: profile.id, engine });
     const current = refreshed.find(item => item.id === selected) ?? null;
     setPlans(refreshed);
     setSelected(current?.id ?? "");
@@ -169,15 +177,15 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
   }
 
   async function runNow(target: Plan) {
-    const run = await invoke<Run>("run_sqlite_dictionary_plan", { id: target.id, revision: target.revision });
-    setHistory({ id: target.id, runs: await invoke<Run[]>("sqlite_dictionary_runs", { id: target.id }) });
+    const run = await invoke<Run>("run_dictionary_plan", { id: target.id, revision: target.revision });
+    setHistory({ id: target.id, runs: await invoke<Run[]>("dictionary_runs", { id: target.id }) });
     if (run.status === "failed") setError(run.message ?? "데이터 사전을 저장할 수 없습니다.");
     else setNotice(runStatus[run.status]);
   }
 
   async function cancel(run: Run) {
     try {
-      const accepted = await invoke<boolean>("cancel_sqlite_dictionary_run", { id: run.id });
+      const accepted = await invoke<boolean>("cancel_dictionary_run", { id: run.id });
       if (!accepted) return;
       setHistory(current => current && ({ ...current, runs: current.runs.map(item => item.id === run.id ? { ...item, cancel_requested: true } : item) }));
     } catch (reason) { setError(String(reason)); }
@@ -185,12 +193,12 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
 
   const timeZone = plan?.settings.cadence.kind === "calendar" ? plan.settings.cadence.calendar.time_zone : undefined;
   const when = plan?.requires_review ? "설정 검토 필요" : plan?.next_at ? formatTime(plan.next_at, timeZone) : "예약 없음";
-  return <Dialog title="SQLite 데이터 사전 예약" className="dictionary-schedule-dialog" onClose={onClose} busy={Boolean(busy)}>
+  return <Dialog title={`${connection?.engineLabel ?? "SQLite"} 데이터 사전 예약`} className="dictionary-schedule-dialog" onClose={onClose} busy={Boolean(busy)}>
     <form onSubmit={event => { event.preventDefault(); void perform("save", save); }}>
-      <p className="form-note"><strong>{profile.name}</strong> · {profile.environment}</p>
+      <p className="form-note"><strong>{profile.name}</strong> · {profile.environment}{connection && ` · ${plan?.scope_name ?? connection.scopeName}`}</p>
       <label className="field">저장된 예약<select value={selected} disabled={Boolean(busy) || plans === null} onChange={event => select(event.target.value)}>
         <option value="">새 예약</option>
-        {plans?.map(item => <option value={item.id} key={item.id}>{item.settings.name} · {item.settings.object ?? "전체 스키마"}</option>)}
+        {plans?.map(item => <option value={item.id} key={item.id}>{item.settings.name} · {item.scope_name ? `${item.scope_name} · ` : ""}{item.settings.object ?? "전체 스키마"}</option>)}
       </select></label>
       <div className="backup-plan-fields">
         <label className="field">예약 이름<input required maxLength={80} value={draft.name} disabled={Boolean(busy)} onChange={event => change("name", event.target.value)} /></label>
@@ -236,6 +244,8 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
         {preview.length > 0 && <ul aria-label="다음 실행 시각" className="form-note">{preview.map(item => <li key={item.at}>{item.local_time}</li>)}</ul>}
       </>}
       <p className="form-note">앱이 열려 있을 때 현재 구조를 새 파일로 저장합니다. 앱을 닫은 동안 놓친 예약은 다시 열 때 한 번 처리합니다.</p>
+      {connection && <p className="form-note">Windows에 저장한 암호로 다시 연결합니다. SSH 연결에서 만든 예약은 같은 SSH 터널을 실행 중이어야 처리됩니다.</p>}
+      {otherScope && <p className="form-note">설정을 수정하려면 이 예약의 스키마나 데이터베이스를 여세요.</p>}
       {plan && <p className="form-note"><strong>다음 실행</strong> · {when}{plan.next_at && timeZone && !plan.requires_review ? ` · ${timeZone}` : ""}</p>}
       {stale && <p className="form-error" role="alert">저장된 예약이 바뀌었습니다. 설정을 다시 불러오세요.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -246,7 +256,7 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
           onClick={() => void perform("run", () => runNow(plan))}>지금 실행</button>}
         {plan?.next_at && <button type="button" className="secondary" disabled={Boolean(busy) || dirty || stale}
           onClick={() => void perform("pause", () => pause(plan))}>예약 일시 중지</button>}
-        <button type="submit" className="primary" disabled={Boolean(busy) || plans === null || stale}>{busy === "save" ? "저장 중…" : "예약 저장"}</button>
+        <button type="submit" className="primary" disabled={Boolean(busy) || plans === null || stale || otherScope}>{busy === "save" ? "저장 중…" : "예약 저장"}</button>
       </div>
     </form>
     {plan && <section className="dictionary-run-history" aria-label="데이터 사전 실행 이력">
@@ -255,7 +265,7 @@ export function DictionaryScheduleDialog({ profile, object, format, onClose, onB
       {runs?.map(run => <details key={run.id} open={run.status === "running" ? true : undefined}>
         <summary>{runStatus[run.status]} · {run.scheduled_at === null ? "수동 실행" : "예약 실행"} · {formatTime(run.started_at)}</summary>
         {run.objects !== null && run.size_bytes !== null && <p>객체 {number.format(run.objects)}개 · {number.format(run.size_bytes)} bytes</p>}
-        {run.path && <p>{run.path}</p>}
+        {run.path && <p>{displayFilePath(run.path)}</p>}
         {run.message && <p>{run.message}</p>}
         {run.status === "running" && <button type="button" className="secondary small" disabled={run.cancel_requested} onClick={() => void cancel(run)}>
           {run.cancel_requested ? "취소 요청됨" : "실행 취소"}

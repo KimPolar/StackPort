@@ -1,8 +1,10 @@
 use stackport_core::{
-    dictionary_schedule::{DictionaryPlan, DictionaryPlanSettings, DictionaryRun},
-    Store,
+    dictionary_schedule::{
+        DictionaryEngine, DictionaryPlan, DictionaryPlanSettings, DictionaryRun,
+    },
+    MysqlManager, PostgresManager, SshTunnelManager, Store,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn pdf(app: &AppHandle, html: String) -> Result<Vec<u8>, String> {
     tauri::async_runtime::block_on(super::pdf_export::render_pdf(
@@ -13,61 +15,104 @@ fn pdf(app: &AppHandle, html: String) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn run_due(app: &AppHandle, store: &Store) {
-    if let Ok(Some(run)) = store.run_due_dictionary(|html| pdf(app, html)) {
+    if let Ok(Some(run)) = store
+        .run_due_dictionary_with_tunnels(Some(app.state::<SshTunnelManager>().inner()), |html| {
+            pdf(app, html)
+        })
+    {
         let _ = app.emit("dictionary-run-finished", &run.plan_id);
     }
 }
 
 #[tauri::command]
-pub(crate) async fn sqlite_dictionary_plans(
+pub(crate) async fn dictionary_plans(
     store: State<'_, Store>,
+    engine: DictionaryEngine,
     profile_id: String,
 ) -> Result<Vec<DictionaryPlan>, String> {
     let store = store.inner().clone();
-    super::worker(move || store.sqlite_dictionary_plans(&profile_id)).await
+    super::worker(move || store.dictionary_plans(engine, &profile_id)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "engine", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DictionarySource {
+    Sqlite {
+        profile_id: String,
+    },
+    Postgres {
+        session_id: String,
+        schema: i64,
+    },
+    Mysql {
+        session_id: String,
+        database: String,
+    },
 }
 
 #[tauri::command]
-pub(crate) async fn save_sqlite_dictionary_plan(
+pub(crate) async fn save_dictionary_plan(
+    app: AppHandle,
     store: State<'_, Store>,
-    profile_id: String,
+    source: DictionarySource,
     previous: Option<(String, i64)>,
     settings: DictionaryPlanSettings,
 ) -> Result<DictionaryPlan, String> {
     let store = store.inner().clone();
-    super::worker(move || store.save_sqlite_dictionary_plan(&profile_id, previous, settings)).await
+    let reviewed = match source {
+        DictionarySource::Sqlite { profile_id } => {
+            return super::worker(move || {
+                store.save_sqlite_dictionary_plan(&profile_id, previous, settings)
+            })
+            .await
+        }
+        DictionarySource::Postgres { session_id, schema } => {
+            app.state::<PostgresManager>()
+                .review_dictionary_source(&session_id, schema, settings.object.clone())
+                .await?
+        }
+        DictionarySource::Mysql {
+            session_id,
+            database,
+        } => {
+            app.state::<MysqlManager>()
+                .review_dictionary_source(&session_id, database, settings.object.clone())
+                .await?
+        }
+    };
+    super::worker(move || store.save_reviewed_dictionary_plan(reviewed, previous, settings)).await
 }
 
 #[tauri::command]
-pub(crate) async fn pause_sqlite_dictionary_plan(
+pub(crate) async fn pause_dictionary_plan(
     store: State<'_, Store>,
     id: String,
     revision: i64,
 ) -> Result<(), String> {
     let store = store.inner().clone();
-    super::worker(move || store.pause_sqlite_dictionary_plan(&id, revision)).await
+    super::worker(move || store.pause_dictionary_plan(&id, revision)).await
 }
 
 #[tauri::command]
-pub(crate) async fn sqlite_dictionary_runs(
+pub(crate) async fn dictionary_runs(
     store: State<'_, Store>,
     id: String,
 ) -> Result<Vec<DictionaryRun>, String> {
     let store = store.inner().clone();
-    super::worker(move || store.sqlite_dictionary_runs(&id)).await
+    super::worker(move || store.dictionary_runs(&id)).await
 }
 
 #[tauri::command]
-pub(crate) async fn cancel_sqlite_dictionary_run(
+pub(crate) async fn cancel_dictionary_run(
     store: State<'_, Store>,
     id: String,
 ) -> Result<bool, String> {
     let store = store.inner().clone();
-    super::worker(move || store.cancel_sqlite_dictionary_run(&id)).await
+    super::worker(move || store.cancel_dictionary_run(&id)).await
 }
 
 #[tauri::command]
-pub(crate) async fn run_sqlite_dictionary_plan(
+pub(crate) async fn run_dictionary_plan(
     app: AppHandle,
     store: State<'_, Store>,
     id: String,
@@ -75,7 +120,12 @@ pub(crate) async fn run_sqlite_dictionary_plan(
 ) -> Result<DictionaryRun, String> {
     let store = store.inner().clone();
     let run = super::worker(move || {
-        store.run_sqlite_dictionary_plan(&id, revision, |html| pdf(&app, html))
+        store.run_dictionary_plan(
+            &id,
+            revision,
+            Some(app.state::<SshTunnelManager>().inner()),
+            |html| pdf(&app, html),
+        )
     })
     .await?;
     Ok(run)

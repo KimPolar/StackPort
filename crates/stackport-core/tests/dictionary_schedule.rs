@@ -113,10 +113,7 @@ fn schedules_survive_restart_coalesce_overdue_runs_and_read_current_schema() {
     let csv = fs::read_to_string(&run.path).unwrap();
     assert!(csv.contains("created_at") && csv.contains("today"));
     assert!(!csv.contains("recent") && !csv.contains("omitted data"));
-    assert_eq!(
-        store.sqlite_dictionary_runs(&planned.id).unwrap()[0].id,
-        run.id
-    );
+    assert_eq!(store.dictionary_runs(&planned.id).unwrap()[0].id, run.id);
     assert!(
         store.sqlite_dictionary_plans(&fixture.profile).unwrap()[0]
             .next_at
@@ -170,17 +167,17 @@ fn publication_respects_cancellation_active_worker_and_pause_revision() {
             .is_none());
         let run = fixture
             .store
-            .sqlite_dictionary_runs(&planned.id)
+            .dictionary_runs(&planned.id)
             .unwrap()
             .remove(0);
         assert_eq!(run.status, "running");
         if pause {
             fixture
                 .store
-                .pause_sqlite_dictionary_plan(&planned.id, planned.revision)
+                .pause_dictionary_plan(&planned.id, planned.revision)
                 .unwrap();
         } else {
-            assert!(fixture.store.cancel_sqlite_dictionary_run(&run.id).unwrap());
+            assert!(fixture.store.cancel_dictionary_run(&run.id).unwrap());
         }
         resume.send(()).unwrap();
         assert_eq!(job.join().unwrap().status, "cancelled");
@@ -232,7 +229,7 @@ fn one_shot_failure_and_archived_or_copied_workspaces_do_not_publish() {
         .is_none());
     assert!(fixture
         .store
-        .sqlite_dictionary_runs(&planned.id)
+        .dictionary_runs(&planned.id)
         .unwrap()
         .is_empty());
     fixture.store.unarchive_project(&fixture.project).unwrap();
@@ -285,13 +282,13 @@ fn version_73_migration_preserves_profiles_and_the_worker_recovers_interrupted_r
         .run_due_dictionary(|_| unreachable!())
         .unwrap()
         .is_none());
-    let run = store.sqlite_dictionary_runs(&plan.id).unwrap().remove(0);
+    let run = store.dictionary_runs(&plan.id).unwrap().remove(0);
     assert_eq!(run.status, "interrupted");
     assert!(run.finished_at.is_some());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        74
+        75
     );
 }
 
@@ -336,7 +333,7 @@ fn cron_exclusions_and_existing_output_paths_are_preserved() {
         .run_sqlite_dictionary_plan(&planned.id, planned.revision, |_| {
             let running = fixture
                 .store
-                .sqlite_dictionary_runs(&planned.id)
+                .dictionary_runs(&planned.id)
                 .unwrap()
                 .remove(0);
             fs::write(&running.path, b"preexisting document").unwrap();
@@ -353,4 +350,59 @@ fn cron_exclusions_and_existing_output_paths_are_preserved() {
             .next_at,
         next_at
     );
+}
+
+#[test]
+fn version_74_migration_keeps_sqlite_reservations_and_existing_results() {
+    let fixture = Fixture::new();
+    let plan = fixture
+        .store
+        .save_sqlite_dictionary_plan(
+            &fixture.profile,
+            None,
+            fixture.settings(
+                ModelDictionaryFormat::Html,
+                DictionaryCadence::Once {
+                    start_at: now() + 120,
+                },
+            ),
+        )
+        .unwrap();
+    let run = fixture
+        .store
+        .run_sqlite_dictionary_plan(&plan.id, plan.revision, |_| unreachable!())
+        .unwrap();
+    let db = Connection::open(&fixture.workspace).unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_plans AS SELECT id,profile_id,revision,workspace_path,source_path,environment,settings,next_at FROM dictionary_plans;
+        CREATE TEMP TABLE saved_runs AS SELECT * FROM dictionary_runs;
+        DROP TABLE dictionary_runs; DROP TABLE dictionary_plans;
+        CREATE TABLE dictionary_plans (id TEXT PRIMARY KEY NOT NULL, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, workspace_path TEXT NOT NULL, source_path TEXT NOT NULL, environment TEXT NOT NULL, settings TEXT NOT NULL, next_at INTEGER);
+        CREATE INDEX dictionary_plans_next ON dictionary_plans(workspace_path,next_at) WHERE next_at IS NOT NULL;
+        CREATE INDEX dictionary_plans_profile ON dictionary_plans(profile_id);
+        CREATE TABLE dictionary_runs (id TEXT PRIMARY KEY NOT NULL, plan_id TEXT NOT NULL REFERENCES dictionary_plans(id) ON DELETE CASCADE,
+            workspace_path TEXT NOT NULL, scheduled_at INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, status TEXT NOT NULL,
+            cancel_requested INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL, objects INTEGER, size_bytes INTEGER, message TEXT);
+        CREATE INDEX dictionary_runs_plan ON dictionary_runs(plan_id,started_at DESC);
+        CREATE UNIQUE INDEX dictionary_runs_in_progress ON dictionary_runs(workspace_path) WHERE status='running';
+        INSERT INTO dictionary_plans SELECT * FROM saved_plans; INSERT INTO dictionary_runs SELECT * FROM saved_runs;
+        PRAGMA user_version=74;").unwrap();
+    drop(db);
+    let store = Store::open_existing(&fixture.workspace).unwrap();
+    let migrated = store
+        .sqlite_dictionary_plans(&fixture.profile)
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (migrated.id, migrated.revision, migrated.next_at),
+        (plan.id.clone(), plan.revision, plan.next_at)
+    );
+    assert!(!migrated.requires_review);
+    let history = store.dictionary_runs(&plan.id).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        (&history[0].id, &history[0].path, history[0].status.as_str()),
+        (&run.id, &run.path, "succeeded")
+    );
+    assert!(Path::new(&run.path).is_file());
 }

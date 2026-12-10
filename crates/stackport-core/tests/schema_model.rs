@@ -28,7 +28,7 @@ fn mysql_family_models_preserve_case_sensitive_tables_and_round_trip_through_arc
     let store = Store::open(&workspace).unwrap();
     assert_eq!(store.open_schema_model(&project, &existing).unwrap().document, document("Existing"));
     let connection = rusqlite::Connection::open(&workspace).unwrap();
-    assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 74);
+    assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 75);
     assert!(std::fs::read_dir(directory.path()).unwrap().flatten()
         .any(|entry| entry.file_name().to_string_lossy().starts_with("workspace.sqlite.v72-")));
 

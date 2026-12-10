@@ -3246,6 +3246,17 @@ async function main() {
       console.log('PostgreSQL draft connection verified TLS, login and read without saving a profile.');
       return;
     }
+    if (process.env.STACKPORT_NETWORK_DICTIONARY_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await require('./relational-dictionary-schedule.cjs').verifyNetworkDictionarySchedule(browser.contexts()[0].pages()[0], {
+        root, engine: 'postgres', label: 'PostgreSQL', password, schema: 'report', object: 'quoted table', metadata: /numeric\(30,3\)/,
+        input: { name: '사전 예약 검증', host: 'localhost', port: fixture.port, database: 'postgres', username: 'fixture_reader',
+          environment: 'PROD', ca_path: fixture.ca },
+        tunnel: (command, project) => dictionaryTunnel(command, project, fixture.port),
+      });
+      console.log('PostgreSQL scheduled dictionary passed with saved credentials, a second application instance and the reviewed SSH tunnel.');
+      return;
+    }
     if (process.env.STACKPORT_POSTGRES_PALETTE_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresPaletteOnly(browser, fixture);
@@ -3764,6 +3775,30 @@ async function verifyPostgresArchiveSql(page, command, profile, run) {
   assert.equal(events.filter(event => event.operation === 'postgres.backup.sql' && event.outcome === 'succeeded').length, 3);
   assert.equal(events.filter(event => event.operation === 'postgres.backup.sql' && event.outcome === 'failed').length, 3);
   console.log('Offline PostgreSQL archive to SQL, history and standalone entry points, all scope options, checksums, no overwrite and cleanup passed.');
+}
+
+async function dictionaryTunnel(command, project, port) {
+  const gateway = await startGateway(port);
+  try {
+    const profile = await command('create_ssh_profile', { projectId: project.id, input: {
+      name: '예약 사전 게이트웨이', host: '127.0.0.1', port: gateway.port, username: 'fixture', environment: 'DEV',
+    } });
+    const tunnel = await command('create_ssh_tunnel', { projectId: project.id, input: {
+      name: '예약 사전 터널', ssh_profile_id: profile.id, kind: 'local', listen_port: 0, target_host: 'localhost', target_port: port,
+    } });
+    const authentication = { kind: 'password', password: 'fixture-gateway' };
+    const start = () => command('start_ssh_tunnel', { tunnel, profile, authentication, hops: [], confirmation: '' });
+    const stop = () => command('stop_ssh_tunnel', { id: tunnel.id });
+    const trust = await start();
+    assert.equal(trust.status, 'trust_required');
+    assert.ok(trust.host.keys.some(key => key.fingerprint === gateway.fingerprint));
+    await command('trust_ssh_host', { token: trust.host.token, fingerprint: gateway.fingerprint, confirmation: '' });
+    assert.equal((await start()).status, 'open');
+    return { id: tunnel.id, stop, start, forwarded: gateway.forwarded, async close() { try { await stop(); } finally { gateway.close(); } } };
+  } catch (error) {
+    gateway.close();
+    throw error;
+  }
 }
 
 async function verifyTunneledPostgresBackupPlan(page, command, project, profile, fixture) {

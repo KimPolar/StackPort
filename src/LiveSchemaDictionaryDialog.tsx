@@ -1,13 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { CalendarClock } from "lucide-react";
 import type { RelationalEngine } from "./catalogPalette";
+import { DictionaryScheduleDialog } from "./DictionaryScheduleDialog";
 import { Dialog } from "./Dialog";
 import { dictionaryFormats, dictionaryPath, type DictionaryFormat } from "./dictionaryFormat";
 import "./documentExport.css";
 
 export type LiveSchemaDictionaryTarget = { connection: string; environment: string } & (
-  { engine: "postgres"; id: string; schema: number; scopeName: string; object: { id: number; name: string } | null }
-  | { engine: "mysql"; id: string; database: string; product: "MySQL" | "MariaDB"; object: string | null }
+  { engine: "postgres"; id: string; profileId: string; schema: number; scopeName: string; object: { id: number; name: string } | null }
+  | { engine: "mysql"; id: string; profileId: string; database: string; product: "MySQL" | "MariaDB"; object: string | null }
   | { engine: RelationalEngine; id: string; schema: string; product: string; object: { id: number | string; name: string } | null }
 );
 type Preview = { text: string; fingerprint: string; objects: number; columns: number; rules: number };
@@ -26,11 +28,17 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
   const [saved, setSaved] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const pending = useRef(false);
   const field = useId();
   const engine = target.engine === "postgres" ? "PostgreSQL" : target.product;
   const scopeName = target.engine === "postgres" ? target.scopeName : target.engine === "mysql" ? target.database : target.schema;
   const objectName = target.engine === "mysql" ? target.object : target.object?.name;
+  const scheduleConnection = target.engine === "postgres"
+    ? { engineLabel: engine, scopeName, request: { engine: "postgres", session_id: target.id, schema: target.schema } } as const
+    : target.engine === "mysql"
+      ? { engineLabel: engine, scopeName, request: { engine: "mysql", session_id: target.id, database: target.database } } as const
+      : null;
   const request = useMemo(() => {
     const { engine, id } = target;
     return target.engine === "mysql"
@@ -63,7 +71,7 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
   }
 
   const loading = !unavailable && !preview && !previewError;
-  return <Dialog title={`${engine} 데이터 사전`} className="document-export-dialog" onClose={onClose} busy={busy}>
+  return <><Dialog title={`${engine} 데이터 사전`} className="document-export-dialog" onClose={onClose} busy={busy}>
     <div className="document-export-browser">
       <form className="document-export-settings" aria-label="데이터 사전 저장" onSubmit={event => {
         event.preventDefault();
@@ -109,6 +117,9 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
         <button type="submit" className="primary" disabled={!destination.trim() || !preview || busy || Boolean(unavailable)}>
           {busy ? "처리 중…" : "새 파일에 저장"}
         </button>
+        {scheduleConnection && <button type="button" className="secondary" disabled={busy || Boolean(unavailable)} onClick={() => setScheduleOpen(true)}>
+          <CalendarClock size={15} aria-hidden /> 예약 설정
+        </button>}
       </form>
       <section className="document-export-preview" aria-label="데이터 사전 미리보기" aria-busy={loading}>
         <div className="diagram-export-preview-bar">
@@ -122,5 +133,10 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
         {!unavailable && preview && <iframe title="데이터 사전 문서" sandbox="" srcDoc={preview.text} />}
       </section>
     </div>
-  </Dialog>;
+  </Dialog>
+    {scheduleOpen && scheduleConnection && "profileId" in target && <DictionaryScheduleDialog
+      profile={{ id: target.profileId, name: target.connection, environment: target.environment }}
+      connection={scheduleConnection} object={scope === "selected" ? objectName ?? null : null} format={format}
+      onBusy={onBusy} onClose={() => setScheduleOpen(false)} />}
+  </>;
 }

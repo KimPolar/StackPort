@@ -16,7 +16,7 @@ fn migrates_v14_and_keeps_mysql_profiles_project_scoped() {
     let db = Connection::open(&path).unwrap();
     legacy_presets::restore_legacy_preset_schema(&db, false);
     legacy_favorites::restore_legacy_favorite_schema(&db, true);
-    db.execute_batch("DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=14;")
+    db.execute_batch("DROP TABLE dictionary_runs; DROP TABLE dictionary_plans; DROP TABLE backup_artifacts; DROP TABLE backup_runs; DROP TABLE backup_plans; DROP TABLE sql_parameter_sets; DROP TABLE workspace_group_members; DROP TABLE workspace_sql_scripts; DROP TABLE native_db_profiles; DROP TABLE mysql_profiles; ALTER TABLE sql_templates DROP COLUMN dialect; PRAGMA user_version=14;")
         .unwrap();
     drop(db);
 

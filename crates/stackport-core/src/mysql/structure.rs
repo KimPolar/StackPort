@@ -105,6 +105,21 @@ struct MysqlRelation {
 }
 
 impl MysqlManager {
+    pub async fn review_dictionary_source(&self, id: &str, database: String, object: Option<String>) -> Result<crate::dictionary_schedule::ReviewedDictionarySource> {
+        use crate::dictionary_schedule::{DictionaryScope, ReviewedDictionarySource};
+        let session = self.session(id)?;
+        let store = self.store.clone();
+        let profile_id = session.profile_id.clone();
+        let revision = session.profile_revision;
+        let credential = tokio::task::spawn_blocking(move || store.mysql_credential_status(&profile_id, revision)).await
+            .map_err(|_| "저장된 MySQL 계열 인증 상태를 확인할 수 없습니다.")??;
+        if !credential.usable { return Err("예약 실행에는 이 연결의 Windows 저장 암호가 필요합니다.".into()); }
+        let document = self.schema_dictionary(id, database.clone(), object.clone()).await?;
+        Ok(ReviewedDictionarySource { profile_id: session.profile_id.clone(), revision,
+            scope: DictionaryScope::Mysql { database, tunnel: session.tunnel.as_ref().map(crate::ssh_tunnel::DatabaseTunnel::backup_route) },
+            object, document })
+    }
+
     pub async fn schema_dictionary(
         &self,
         id: &str,

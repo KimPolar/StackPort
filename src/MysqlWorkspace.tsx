@@ -322,7 +322,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
               <button type="button" className="secondary small" aria-haspopup="dialog"
                 onClick={() => setDiagram({ database, initialObject: object?.kind.endsWith("VIEW") ? null : object?.name ?? null })}>관계도</button>
               <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDictionary({
-                engine: "mysql", product: session.engine, id: session.id, database, object: object?.name ?? null,
+                engine: "mysql", product: session.engine, id: session.id, profileId: profile.id, database, object: object?.name ?? null,
                 connection: settings.name, environment: settings.environment,
               })}>데이터 사전</button>
               <button type="button" className="secondary small" title={nativeToolsUnavailable} disabled={Boolean(nativeToolsUnavailable)}

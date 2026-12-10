@@ -5,9 +5,9 @@ use crate::{
     },
     db_error, insert_audit,
     local_file::NewFile,
-    profile_from_row,
     schema_document::{MAX_BYTES, TOO_LARGE},
-    AuditRecord, ModelDictionaryFormat, Profile, Result, Store,
+    AuditRecord, BackupTunnelRoute, ModelDictionaryFormat, Result, SchemaDictionary,
+    SshTunnelManager, Store,
 };
 use cronexpr::jiff::Timestamp;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -21,13 +21,24 @@ use uuid::Uuid;
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS dictionary_plans (
         id TEXT PRIMARY KEY NOT NULL,
-        profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL,
+        sqlite_profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+        postgres_profile_id TEXT REFERENCES postgres_profiles(id) ON DELETE CASCADE,
+        mysql_profile_id TEXT REFERENCES mysql_profiles(id) ON DELETE CASCADE,
         revision INTEGER NOT NULL CHECK(revision>0),
         workspace_path TEXT NOT NULL,
         source_path TEXT NOT NULL,
+        source_revision INTEGER,
+        scope TEXT NOT NULL CHECK(json_type(scope)='object'),
         environment TEXT NOT NULL,
         settings TEXT NOT NULL CHECK(json_type(settings)='object'),
-        next_at INTEGER
+        next_at INTEGER,
+        CHECK ((sqlite_profile_id IS NOT NULL AND profile_id=sqlite_profile_id AND postgres_profile_id IS NULL AND mysql_profile_id IS NULL
+                AND source_revision IS NULL AND json_extract(scope,'$.engine') IS 'sqlite')
+            OR (postgres_profile_id IS NOT NULL AND profile_id=postgres_profile_id AND sqlite_profile_id IS NULL AND mysql_profile_id IS NULL
+                AND source_revision IS NOT NULL AND source_revision>0 AND json_extract(scope,'$.engine') IS 'postgres')
+            OR (mysql_profile_id IS NOT NULL AND profile_id=mysql_profile_id AND sqlite_profile_id IS NULL AND postgres_profile_id IS NULL
+                AND source_revision IS NOT NULL AND source_revision>0 AND json_extract(scope,'$.engine') IS 'mysql'))
     );
     CREATE INDEX IF NOT EXISTS dictionary_plans_next ON dictionary_plans(workspace_path, next_at) WHERE next_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS dictionary_plans_profile ON dictionary_plans(profile_id);
@@ -53,7 +64,127 @@ const STALE: &str = "다른 창에서 데이터 사전 예약이 바뀌었습니
 const NEEDS_REVIEW: &str =
     "작업 공간 또는 연결이 바뀌었습니다. 저장 위치와 예약을 다시 확인하세요.";
 const CANCELLED: &str = "파일을 게시하기 전에 실행이 취소되었습니다.";
-const OPERATION: &str = "SQLite 데이터 사전 예약 실행";
+const DUE_PLANS: &str = "SELECT p.id FROM dictionary_plans p
+    LEFT JOIN profiles s ON s.id=p.sqlite_profile_id
+    LEFT JOIN postgres_profiles pg ON pg.id=p.postgres_profile_id
+    LEFT JOIN mysql_profiles my ON my.id=p.mysql_profile_id
+    WHERE p.workspace_path=?1 AND p.next_at<=?2
+      AND ((s.id IS NOT NULL AND p.source_path=s.path AND p.environment=s.environment)
+           OR pg.revision=p.source_revision OR my.revision=p.source_revision)
+      AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=coalesce(s.project_id,pg.project_id,my.project_id))";
+
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    let previous: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='profile_id')
+        AND NOT EXISTS(SELECT 1 FROM pragma_table_info('dictionary_plans') WHERE name='sqlite_profile_id')", [], |row| row.get(0)).map_err(db_error)?;
+    if previous {
+        db.execute_batch(
+            "ALTER TABLE dictionary_runs RENAME TO prior_dictionary_runs;
+            ALTER TABLE dictionary_plans RENAME TO prior_dictionary_plans;
+            DROP INDEX dictionary_plans_next; DROP INDEX dictionary_plans_profile;
+            DROP INDEX dictionary_runs_plan; DROP INDEX dictionary_runs_in_progress;",
+        )
+        .map_err(db_error)?;
+    }
+    db.execute_batch(SCHEMA).map_err(db_error)?;
+    if previous {
+        db.execute_batch(r#"INSERT INTO dictionary_plans (rowid,id,profile_id,sqlite_profile_id,revision,workspace_path,source_path,scope,environment,settings,next_at)
+            SELECT rowid,id,profile_id,profile_id,revision,workspace_path,source_path,'{"engine":"sqlite"}',environment,settings,next_at FROM prior_dictionary_plans;
+            INSERT INTO dictionary_runs (rowid,id,plan_id,workspace_path,scheduled_at,started_at,finished_at,status,cancel_requested,path,objects,size_bytes,message)
+            SELECT rowid,* FROM prior_dictionary_runs;
+            DROP TABLE prior_dictionary_runs; DROP TABLE prior_dictionary_plans;"#).map_err(db_error)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DictionaryEngine {
+    Sqlite,
+    Postgres,
+    Mysql,
+}
+
+impl DictionaryEngine {
+    fn kind(self) -> PlanEngine {
+        match self {
+            Self::Sqlite => PlanEngine::Sqlite,
+            Self::Postgres => PlanEngine::Postgres,
+            Self::Mysql => PlanEngine::Mysql,
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SQLite 데이터 사전 예약 실행",
+            Self::Postgres => "PostgreSQL 데이터 사전 예약 실행",
+            Self::Mysql => "MySQL 계열 데이터 사전 예약 실행",
+        }
+    }
+
+    fn cancelled(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite.dictionary.schedule.cancel",
+            Self::Postgres => "postgres.dictionary.schedule.cancel",
+            Self::Mysql => "mysql.dictionary.schedule.cancel",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "engine", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DictionaryScope {
+    Sqlite,
+    Postgres {
+        schema: String,
+        tunnel: Option<BackupTunnelRoute>,
+    },
+    Mysql {
+        database: String,
+        tunnel: Option<BackupTunnelRoute>,
+    },
+}
+
+impl DictionaryScope {
+    fn engine(&self) -> DictionaryEngine {
+        match self {
+            Self::Sqlite => DictionaryEngine::Sqlite,
+            Self::Postgres { .. } => DictionaryEngine::Postgres,
+            Self::Mysql { .. } => DictionaryEngine::Mysql,
+        }
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Sqlite => None,
+            Self::Postgres { schema, .. } => Some(schema),
+            Self::Mysql { database, .. } => Some(database),
+        }
+    }
+
+    fn tunnel(&self) -> Option<&BackupTunnelRoute> {
+        match self {
+            Self::Sqlite => None,
+            Self::Postgres { tunnel, .. } | Self::Mysql { tunnel, .. } => tunnel.as_ref(),
+        }
+    }
+}
+
+pub struct ReviewedDictionarySource {
+    pub(crate) profile_id: String,
+    pub(crate) revision: i64,
+    pub(crate) scope: DictionaryScope,
+    pub(crate) object: Option<String>,
+    pub(crate) document: SchemaDictionary,
+}
+
+struct ScheduleProfile {
+    id: String,
+    project_id: String,
+    environment: String,
+    path: String,
+    revision: Option<i64>,
+    endpoint: Option<(String, u16)>,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -120,18 +251,24 @@ pub struct DictionaryPlan {
     pub settings: DictionaryPlanSettings,
     pub next_at: Option<i64>,
     pub requires_review: bool,
+    pub scope_name: Option<String>,
     #[serde(skip)]
     workspace: String,
     #[serde(skip)]
     source_path: String,
     #[serde(skip)]
+    source_revision: Option<i64>,
+    #[serde(skip)]
+    scope: DictionaryScope,
+    #[serde(skip)]
     environment: String,
 }
 
 impl DictionaryPlan {
-    fn reviewed(&self, workspace: &str, profile: &Profile) -> bool {
+    fn reviewed(&self, workspace: &str, profile: &ScheduleProfile) -> bool {
         self.workspace == workspace
             && self.source_path == profile.path
+            && self.source_revision == profile.revision
             && self.environment == profile.environment
     }
 }
@@ -152,14 +289,22 @@ pub struct DictionaryRun {
 }
 
 const PLAN_COLUMNS: &str =
-    "id, profile_id, revision, settings, next_at, workspace_path, source_path, environment";
+    "id, profile_id, revision, settings, next_at, workspace_path, source_path, environment, source_revision, scope";
 const RUN_COLUMNS: &str = "id, plan_id, scheduled_at, started_at, finished_at, status, cancel_requested, path, objects, size_bytes, message";
 
 impl Store {
     pub fn sqlite_dictionary_plans(&self, profile_id: &str) -> Result<Vec<DictionaryPlan>> {
-        let profile = self.profile(profile_id)?;
+        self.dictionary_plans(DictionaryEngine::Sqlite, profile_id)
+    }
+
+    pub fn dictionary_plans(
+        &self,
+        engine: DictionaryEngine,
+        profile_id: &str,
+    ) -> Result<Vec<DictionaryPlan>> {
         let workspace = self.dictionary_workspace()?;
         let db = self.connect()?;
+        let profile = schedule_profile(&db, engine, profile_id)?;
         let mut statement = db
             .prepare(&format!(
                 "SELECT {PLAN_COLUMNS} FROM dictionary_plans WHERE profile_id=?1 ORDER BY rowid"
@@ -170,8 +315,10 @@ impl Store {
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;
+        plans.retain(|plan| plan.scope.engine() == engine);
         for plan in &mut plans {
-            plan.requires_review = !plan.reviewed(&workspace, &profile);
+            plan.requires_review = !plan.reviewed(&workspace, &profile)
+                || verify_route(&db, &plan.scope, &profile).is_err();
         }
         Ok(plans)
     }
@@ -180,45 +327,89 @@ impl Store {
         &self,
         profile_id: &str,
         previous: Option<(String, i64)>,
-        mut settings: DictionaryPlanSettings,
+        settings: DictionaryPlanSettings,
     ) -> Result<DictionaryPlan> {
+        let profile = schedule_profile(&self.connect()?, DictionaryEngine::Sqlite, profile_id)?;
+        let document = self.sqlite_schema_dictionary(profile_id, settings.object.as_deref())?;
+        self.save_dictionary_plan(
+            profile,
+            DictionaryScope::Sqlite,
+            previous,
+            settings,
+            document,
+        )
+    }
+
+    pub fn save_reviewed_dictionary_plan(
+        &self,
+        source: ReviewedDictionarySource,
+        previous: Option<(String, i64)>,
+        settings: DictionaryPlanSettings,
+    ) -> Result<DictionaryPlan> {
+        let profile =
+            schedule_profile(&self.connect()?, source.scope.engine(), &source.profile_id)?;
+        if profile.revision != Some(source.revision) || settings.object != source.object {
+            return Err(NEEDS_REVIEW.into());
+        }
+        self.save_dictionary_plan(profile, source.scope, previous, settings, source.document)
+    }
+
+    fn save_dictionary_plan(
+        &self,
+        profile: ScheduleProfile,
+        scope: DictionaryScope,
+        previous: Option<(String, i64)>,
+        mut settings: DictionaryPlanSettings,
+        document: SchemaDictionary,
+    ) -> Result<DictionaryPlan> {
+        let engine = scope.engine();
         settings.name = crate::valid_name(&settings.name)?.into();
         let directory = dictionary_directory(&settings.directory)?;
         settings.directory = path_string(&directory)?;
-        let profile = self.profile(profile_id)?;
         let workspace = self.dictionary_workspace()?;
-        // Validate the object and the document limits before saving a recurring job.
-        self.sqlite_schema_dictionary(profile_id, settings.object.as_deref())?
-            .render(settings.format, None)?;
+        document.render(settings.format, None)?;
         let next = settings.cadence.first(unix_now()?)?;
         let encoded = serde_json::to_string(&settings)
             .map_err(|_| "데이터 사전 설정을 저장할 수 없습니다.")?;
+        let encoded_scope =
+            serde_json::to_string(&scope).map_err(|_| "데이터 사전 범위를 저장할 수 없습니다.")?;
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let current = active_sqlite_profile(&tx, profile_id)?;
-        if current.path != profile.path || current.environment != profile.environment {
+        let current = active_schedule_profile(&tx, engine, &profile.id)?;
+        if current.path != profile.path
+            || current.revision != profile.revision
+            || current.environment != profile.environment
+        {
             return Err(NEEDS_REVIEW.into());
         }
+        verify_route(&tx, &scope, &current)?;
         let id = if let Some((id, revision)) = previous {
+            let plan = read_plan(&tx, &id)?;
+            if plan.scope.engine() != engine || plan.scope.name() != scope.name() {
+                return Err("예약에 저장된 스키마 또는 데이터베이스를 열어 수정하세요.".into());
+            }
             if tx.execute("UPDATE dictionary_plans SET revision=revision+1, workspace_path=?1, source_path=?2, environment=?3,
-                    settings=?4, next_at=?5 WHERE id=?6 AND profile_id=?7 AND revision=?8",
-                params![workspace, profile.path, profile.environment, encoded, next, id, profile_id, revision]).map_err(db_error)? != 1 {
+                    settings=?4, next_at=?5, source_revision=?6, scope=?7 WHERE id=?8 AND profile_id=?9 AND revision=?10",
+                params![workspace, profile.path, profile.environment, encoded, next, profile.revision, encoded_scope, id, profile.id, revision]).map_err(db_error)? != 1 {
                 return Err(STALE.into());
             }
             id
         } else {
             let id = Uuid::new_v4().to_string();
-            tx.execute("INSERT INTO dictionary_plans (id,profile_id,revision,workspace_path,source_path,environment,settings,next_at)
-                VALUES (?1,?2,1,?3,?4,?5,?6,?7)", params![id, profile_id, workspace, profile.path, profile.environment, encoded, next]).map_err(db_error)?;
+            tx.execute("INSERT INTO dictionary_plans (id,profile_id,revision,workspace_path,source_path,environment,settings,next_at,source_revision,scope,
+                    sqlite_profile_id,postgres_profile_id,mysql_profile_id) VALUES (?1,?2,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![id, profile.id, workspace, profile.path, profile.environment, encoded, next, profile.revision, encoded_scope,
+                    (engine == DictionaryEngine::Sqlite).then_some(&profile.id), (engine == DictionaryEngine::Postgres).then_some(&profile.id),
+                    (engine == DictionaryEngine::Mysql).then_some(&profile.id)]).map_err(db_error)?;
             id
         };
         audit(
             &tx,
             &profile,
             &id,
-            "SQLite 데이터 사전 예약 저장",
+            "데이터 사전 예약 저장",
             "succeeded",
             None,
         )?;
@@ -227,7 +418,7 @@ impl Store {
         Ok(plan)
     }
 
-    pub fn pause_sqlite_dictionary_plan(&self, id: &str, revision: i64) -> Result<()> {
+    pub fn pause_dictionary_plan(&self, id: &str, revision: i64) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -235,19 +426,19 @@ impl Store {
         let plan = read_plan(&tx, id)?;
         if tx.execute("UPDATE dictionary_plans SET revision=revision+1, next_at=NULL WHERE id=?1 AND revision=?2",
             params![id, revision]).map_err(db_error)? != 1 { return Err(STALE.into()); }
-        let profile = get_sqlite_profile(&tx, &plan.profile_id)?;
+        let profile = schedule_profile(&tx, plan.scope.engine(), &plan.profile_id)?;
         audit(
             &tx,
             &profile,
             id,
-            "SQLite 데이터 사전 예약 중지",
+            "데이터 사전 예약 중지",
             "succeeded",
             None,
         )?;
         tx.commit().map_err(db_error)
     }
 
-    pub fn sqlite_dictionary_runs(&self, id: &str) -> Result<Vec<DictionaryRun>> {
+    pub fn dictionary_runs(&self, id: &str) -> Result<Vec<DictionaryRun>> {
         let db = self.connect()?;
         let workspace = self.dictionary_workspace()?;
         let mut statement = db
@@ -264,7 +455,7 @@ impl Store {
         Ok(runs)
     }
 
-    pub fn cancel_sqlite_dictionary_run(&self, id: &str) -> Result<bool> {
+    pub fn cancel_dictionary_run(&self, id: &str) -> Result<bool> {
         let workspace = self.dictionary_workspace()?;
         self.connect()?
             .execute(
@@ -280,7 +471,15 @@ impl Store {
         &self,
         pdf: impl FnOnce(String) -> Result<Vec<u8>>,
     ) -> Result<Option<DictionaryRun>> {
-        self.execute_dictionary(None, pdf)
+        self.run_due_dictionary_with_tunnels(None, pdf)
+    }
+
+    pub fn run_due_dictionary_with_tunnels(
+        &self,
+        tunnels: Option<&SshTunnelManager>,
+        pdf: impl FnOnce(String) -> Result<Vec<u8>>,
+    ) -> Result<Option<DictionaryRun>> {
+        self.execute_dictionary(None, tunnels, pdf)
     }
 
     pub fn run_sqlite_dictionary_plan(
@@ -289,7 +488,17 @@ impl Store {
         revision: i64,
         pdf: impl FnOnce(String) -> Result<Vec<u8>>,
     ) -> Result<DictionaryRun> {
-        self.execute_dictionary(Some((id, revision)), pdf)?
+        self.run_dictionary_plan(id, revision, None, pdf)
+    }
+
+    pub fn run_dictionary_plan(
+        &self,
+        id: &str,
+        revision: i64,
+        tunnels: Option<&SshTunnelManager>,
+        pdf: impl FnOnce(String) -> Result<Vec<u8>>,
+    ) -> Result<DictionaryRun> {
+        self.execute_dictionary(Some((id, revision)), tunnels, pdf)?
             .ok_or_else(|| "다른 데이터 사전 작업이 실행 중입니다. 완료 후 다시 시도하세요.".into())
     }
 
@@ -305,17 +514,26 @@ impl Store {
     fn execute_dictionary(
         &self,
         manual: Option<(&str, i64)>,
+        tunnels: Option<&SshTunnelManager>,
         pdf: impl FnOnce(String) -> Result<Vec<u8>>,
     ) -> Result<Option<DictionaryRun>> {
         let workspace = self.dictionary_workspace()?;
         let mut db = self.connect()?;
         let now = unix_now()?;
-        if manual.is_none() && !db.query_row("SELECT EXISTS(
-            SELECT 1 FROM dictionary_plans p JOIN profiles s ON s.id=p.profile_id
-            WHERE p.workspace_path=?1 AND p.next_at<=?2 AND p.source_path=s.path AND p.environment=s.environment
-            AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=s.project_id)
-            UNION ALL SELECT 1 FROM dictionary_runs WHERE workspace_path=?1 AND status='running')",
-            params![workspace, now], |r| r.get::<_, bool>(0)).map_err(db_error)? { return Ok(None); }
+        if manual.is_none()
+            && !db
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS({DUE_PLANS}
+            UNION ALL SELECT 1 FROM dictionary_runs WHERE workspace_path=?1 AND status='running')"
+                    ),
+                    params![workspace, now],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(db_error)?
+        {
+            return Ok(None);
+        }
         let Some(_lock) = backup_lock(
             Path::new(&format!("{workspace}.dictionary-worker.lock")),
             false,
@@ -337,23 +555,30 @@ impl Store {
             }
             plan
         } else {
-            let candidate: Option<String> = tx.query_row("SELECT p.id FROM dictionary_plans p JOIN profiles s ON s.id=p.profile_id
-                WHERE p.workspace_path=?1 AND p.next_at<=?2 AND p.source_path=s.path AND p.environment=s.environment
-                AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=s.project_id)
-                ORDER BY p.next_at, p.id LIMIT 1", params![workspace, now], |r| r.get(0)).optional().map_err(db_error)?;
+            let candidate: Option<String> = tx
+                .query_row(
+                    &format!("{DUE_PLANS} ORDER BY p.next_at, p.id LIMIT 1"),
+                    params![workspace, now],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
             let Some(id) = candidate else {
                 tx.commit().map_err(db_error)?;
                 return Ok(None);
             };
             read_plan(&tx, &id)?
         };
-        let profile = active_sqlite_profile(&tx, &plan.profile_id)?;
+        let engine = plan.scope.engine();
+        let profile = active_schedule_profile(&tx, engine, &plan.profile_id)?;
         if !plan.reviewed(&workspace, &profile) {
             return Err(NEEDS_REVIEW.into());
         }
+        let route_review = verify_route(&tx, &plan.scope, &profile);
         let scheduled_at = if manual.is_none() { plan.next_at } else { None };
         let skipped = if let Some(due) = scheduled_at {
             let (next, skipped) = plan.settings.cadence.advance(due, now)?;
+            let next = if route_review.is_err() { None } else { next };
             tx.execute(
                 "UPDATE dictionary_plans SET next_at=?1 WHERE id=?2",
                 params![next, plan.id],
@@ -379,20 +604,23 @@ impl Store {
         };
         tx.execute("INSERT INTO dictionary_runs (id,plan_id,workspace_path,scheduled_at,started_at,status,path)
             VALUES (?1,?2,?3,?4,?5,'running',?6)", params![id, plan.id, workspace, scheduled_at, now, destination]).map_err(db_error)?;
-        audit(&tx, &profile, &id, OPERATION, "started", None)?;
+        audit(&tx, &profile, &id, engine.operation(), "started", None)?;
         tx.commit().map_err(db_error)?;
 
-        let result = if skipped {
+        let result = if let Err(error) = route_review {
+            Err(error)
+        } else if skipped {
             Ok(None)
         } else {
-            self.stage_dictionary(&plan, &destination, pdf).map(Some)
+            self.stage_dictionary(&plan, &destination, tunnels, pdf)
+                .map(Some)
         };
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let still_current = active_profile(&tx, &profile.id, PlanEngine::Sqlite)?
+        let still_current = active_profile(&tx, &profile.id, engine.kind())?
             && read_plan(&tx, &plan.id).is_ok_and(|current| current.revision == plan.revision)
-            && get_sqlite_profile(&tx, &profile.id)
+            && schedule_profile(&tx, engine, &profile.id)
                 .is_ok_and(|current| plan.reviewed(&workspace, &current));
         let run = tx
             .query_row(
@@ -416,7 +644,9 @@ impl Store {
                     Some("제외 날짜에 해당해 실행을 건너뛰었습니다.".into()),
                 ),
                 Ok(Some((file, objects, size))) => {
-                    match confirm_directory(&plan.settings.directory).and_then(|()| file.publish())
+                    match verify_route(&tx, &plan.scope, &profile)
+                        .and_then(|()| confirm_directory(&plan.settings.directory))
+                        .and_then(|()| file.publish())
                     {
                         Ok(()) => ("succeeded", Some(objects), Some(size), None),
                         Err(error) => ("failed", None, None, Some(error)),
@@ -429,9 +659,9 @@ impl Store {
         tx.execute("UPDATE dictionary_runs SET status=?1,finished_at=?2,objects=?3,size_bytes=?4,message=?5 WHERE id=?6",
             params![status, finished_at, objects, size_bytes, message, id]).map_err(db_error)?;
         let (operation, outcome) = match status {
-            "cancelled" => ("sqlite.dictionary.schedule.cancel", "failed"),
-            "skipped" => ("SQLite 데이터 사전 예약 건너뜀", "succeeded"),
-            _ => (OPERATION, status),
+            "cancelled" => (engine.cancelled(), "failed"),
+            "skipped" => ("데이터 사전 예약 건너뜀", "succeeded"),
+            _ => (engine.operation(), status),
         };
         audit(
             &tx,
@@ -456,11 +686,11 @@ impl Store {
         &self,
         plan: &DictionaryPlan,
         destination: &str,
+        tunnels: Option<&SshTunnelManager>,
         pdf: impl FnOnce(String) -> Result<Vec<u8>>,
     ) -> Result<(NewFile, usize, usize)> {
         confirm_directory(&plan.settings.directory)?;
-        let dictionary =
-            self.sqlite_schema_dictionary(&plan.profile_id, plan.settings.object.as_deref())?;
+        let dictionary = self.read_planned_dictionary(plan, tunnels)?;
         let format = plan.settings.format;
         let text = dictionary.render(format, None)?;
         let bytes = if matches!(format, ModelDictionaryFormat::Pdf) {
@@ -480,6 +710,52 @@ impl Store {
             .write_all(&bytes)
             .map_err(|error| format!("데이터 사전을 기록할 수 없습니다. {error}"))?;
         Ok((file, dictionary.objects.len(), bytes.len()))
+    }
+
+    fn read_planned_dictionary(
+        &self,
+        plan: &DictionaryPlan,
+        tunnels: Option<&SshTunnelManager>,
+    ) -> Result<SchemaDictionary> {
+        if plan.scope.engine() == DictionaryEngine::Sqlite {
+            return self
+                .sqlite_schema_dictionary(&plan.profile_id, plan.settings.object.as_deref());
+        }
+        let revision = plan.source_revision.ok_or(NEEDS_REVIEW)?;
+        let object = plan.settings.object.as_deref();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "데이터 사전 연결을 준비할 수 없습니다.")?;
+        runtime.block_on(async {
+            match &plan.scope {
+                DictionaryScope::Postgres { schema, tunnel } => {
+                    crate::PostgresManager::new(self.clone())
+                        .read_scheduled_dictionary(
+                            &plan.profile_id,
+                            revision,
+                            schema,
+                            object,
+                            tunnels,
+                            tunnel.as_ref(),
+                        )
+                        .await
+                }
+                DictionaryScope::Mysql { database, tunnel } => {
+                    crate::MysqlManager::new(self.clone())
+                        .read_scheduled_dictionary(
+                            &plan.profile_id,
+                            revision,
+                            database,
+                            object,
+                            tunnels,
+                            tunnel.as_ref(),
+                        )
+                        .await
+                }
+                DictionaryScope::Sqlite => unreachable!(),
+            }
+        })
     }
 }
 
@@ -507,20 +783,94 @@ fn confirm_directory(directory: &str) -> Result<()> {
     Ok(())
 }
 
-fn get_sqlite_profile(db: &Connection, id: &str) -> Result<Profile> {
-    db.query_row(
-        "SELECT id,project_id,name,path,environment FROM profiles WHERE id=?1",
-        [id],
-        profile_from_row,
-    )
-    .map_err(db_error)
+fn schedule_profile(
+    db: &Connection,
+    engine: DictionaryEngine,
+    id: &str,
+) -> Result<ScheduleProfile> {
+    match engine {
+        DictionaryEngine::Sqlite => {
+            let profile = db
+                .query_row(
+                    "SELECT id,project_id,name,path,environment FROM profiles WHERE id=?1",
+                    [id],
+                    crate::profile_from_row,
+                )
+                .map_err(db_error)?;
+            Ok(ScheduleProfile {
+                id: profile.id,
+                project_id: profile.project_id,
+                environment: profile.environment,
+                path: profile.path,
+                revision: None,
+                endpoint: None,
+            })
+        }
+        DictionaryEngine::Postgres => {
+            let profile = crate::postgres::find_profile(db, id)?;
+            Ok(ScheduleProfile {
+                id: profile.id,
+                project_id: profile.project_id,
+                environment: profile.settings.environment,
+                path: String::new(),
+                revision: Some(profile.revision),
+                endpoint: Some((profile.settings.host, profile.settings.port)),
+            })
+        }
+        DictionaryEngine::Mysql => {
+            let profile = crate::mysql::profiles::find(db, id)?;
+            Ok(ScheduleProfile {
+                id: profile.id,
+                project_id: profile.project_id,
+                environment: profile.settings.environment,
+                path: String::new(),
+                revision: Some(profile.revision),
+                endpoint: Some((profile.settings.host, profile.settings.port)),
+            })
+        }
+    }
 }
 
-fn active_sqlite_profile(db: &Connection, id: &str) -> Result<Profile> {
-    if !active_profile(db, id, PlanEngine::Sqlite)? {
-        return Err("활성 프로젝트의 SQLite 연결을 선택하세요.".into());
+fn active_schedule_profile(
+    db: &Connection,
+    engine: DictionaryEngine,
+    id: &str,
+) -> Result<ScheduleProfile> {
+    if !active_profile(db, id, engine.kind())? {
+        return Err("활성 프로젝트의 데이터베이스 연결을 선택하세요.".into());
     }
-    get_sqlite_profile(db, id)
+    schedule_profile(db, engine, id)
+}
+
+fn verify_route(db: &Connection, scope: &DictionaryScope, profile: &ScheduleProfile) -> Result<()> {
+    if let Some(route) = scope.tunnel() {
+        let (host, port) = profile.endpoint.as_ref().ok_or(NEEDS_REVIEW)?;
+        route
+            .verify_saved(db, &profile.project_id, host, *port)
+            .map_err(|_| "저장된 SSH 경로가 바뀌었습니다. 예약을 다시 확인하세요.")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn reviewed_tunnel(
+    store: &Store,
+    manager: Option<&SshTunnelManager>,
+    route: Option<&BackupTunnelRoute>,
+    project: &str,
+    host: &str,
+    port: u16,
+) -> Result<Option<crate::ssh_tunnel::DatabaseTunnel>> {
+    route
+        .map(|route| {
+            route
+                .verify_saved(&store.connect()?, project, host, port)
+                .map_err(|_| "저장된 SSH 경로가 바뀌었습니다. 예약을 다시 확인하세요.")?;
+            manager
+                .ok_or("예약에 저장된 SSH 터널을 먼저 시작하세요.")?
+                .backup_tunnel(route, project, host, port)
+                .map_err(|_| "예약과 같은 경로의 SSH 터널을 시작하세요.".into())
+        })
+        .transpose()
 }
 
 fn read_plan(db: &Connection, id: &str) -> Result<DictionaryPlan> {
@@ -539,6 +889,10 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<DictionaryPlan> {
     let settings = serde_json::from_str(&encoded).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
     })?;
+    let encoded_scope: String = row.get(9)?;
+    let scope: DictionaryScope = serde_json::from_str(&encoded_scope).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+    })?;
     Ok(DictionaryPlan {
         id: row.get(0)?,
         profile_id: row.get(1)?,
@@ -548,6 +902,9 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<DictionaryPlan> {
         workspace: row.get(5)?,
         source_path: row.get(6)?,
         environment: row.get(7)?,
+        source_revision: row.get(8)?,
+        scope_name: scope.name().map(str::to_owned),
+        scope,
         requires_review: false,
     })
 }
@@ -570,7 +927,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<DictionaryRun> {
 
 fn audit(
     db: &Connection,
-    profile: &Profile,
+    profile: &ScheduleProfile,
     id: &str,
     operation: &'static str,
     outcome: &'static str,

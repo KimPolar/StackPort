@@ -233,7 +233,7 @@ pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 74;
+const SCHEMA_VERSION: i64 = 75;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -540,7 +540,7 @@ impl Store {
                 sql_templates::migrate_personal_favorite(&tx)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
-                tx.execute_batch(dictionary_schedule::SCHEMA).map_err(db_error)?;
+                dictionary_schedule::migrate(&tx)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;
@@ -618,7 +618,7 @@ impl Store {
                 tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
-                tx.execute_batch(dictionary_schedule::SCHEMA).map_err(db_error)?;
+                dictionary_schedule::migrate(&tx)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;

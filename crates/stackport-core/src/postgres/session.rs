@@ -92,6 +92,12 @@ pub struct PostgresSessionInfo {
     credential_warning: Option<String>,
 }
 
+enum DictionarySelection<'a> {
+    Catalog(i64, Option<i64>),
+    Review(i64, Option<&'a str>),
+    Scheduled(&'a str, Option<&'a str>),
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostgresDisconnect {
@@ -1143,24 +1149,63 @@ impl PostgresManager {
     }
 
     pub async fn schema_dictionary(&self, id: &str, schema: i64, object: Option<i64>) -> Result<crate::SchemaDictionary> {
+        self.read_dictionary(id, DictionarySelection::Catalog(schema, object)).await.map(|(_, document)| document)
+    }
+
+    pub async fn review_dictionary_source(&self, id: &str, schema: i64, object: Option<String>) -> Result<crate::dictionary_schedule::ReviewedDictionarySource> {
+        use crate::dictionary_schedule::{DictionaryScope, ReviewedDictionarySource};
+        let session = self.session(id)?;
+        let profile = session.profile.clone();
+        let store = self.store.clone();
+        let credential = tokio::task::spawn_blocking(move || store.postgres_credential_status(&profile)).await
+            .map_err(|_| "저장된 PostgreSQL 인증 상태를 확인할 수 없습니다.")??;
+        if !credential.usable { return Err("예약 실행에는 이 연결의 Windows 저장 암호가 필요합니다.".into()); }
+        let (schema, document) = self.read_dictionary(id, DictionarySelection::Review(schema, object.as_deref())).await?;
+        Ok(ReviewedDictionarySource { profile_id: session.profile.id.clone(), revision: session.profile.revision,
+            scope: DictionaryScope::Postgres { schema, tunnel: session.tunnel.as_ref().map(DatabaseTunnel::backup_route) }, object, document })
+    }
+
+    pub(crate) async fn read_scheduled_dictionary(&self, profile_id: &str, revision: i64, schema: &str, object: Option<&str>,
+        manager: Option<&SshTunnelManager>, route: Option<&crate::BackupTunnelRoute>) -> Result<crate::SchemaDictionary> {
+        let profile = self.store.postgres_profile(profile_id)?;
+        if profile.revision != revision { return Err("PostgreSQL 연결이 변경되었습니다. 예약을 다시 검토하세요.".into()); }
+        let tls = self.authorize(&profile, "PROD").await?;
+        let tunnel = crate::dictionary_schedule::reviewed_tunnel(&self.store, manager, route, &profile.project_id,
+            &profile.settings.host, profile.settings.port)?;
+        let password = self.resolve_password(&profile, PostgresAuthentication::Saved).await?;
+        let session = self.connect(profile, password, tls, tunnel, false, None).await?;
+        let document = self.read_dictionary(&session.id, DictionarySelection::Scheduled(schema, object)).await;
+        let closed = self.close(&session.id);
+        document.and_then(|(_, document)| closed.map(|()| document))
+    }
+
+    async fn read_dictionary(&self, id: &str, selection: DictionarySelection<'_>) -> Result<(String, crate::SchemaDictionary)> {
         use crate::schema_dictionary::DictionarySource;
         let session = self.session(id)?;
         if session.monitor_of.is_some() { return Err("데이터베이스 작업 공간의 PostgreSQL 연결을 선택하세요.".into()); }
         self.validate_model_profile(&session.profile).await?;
-        let (scope, objects) = timeout(QUERY_TIMEOUT, async {
+        let (schema_name, scope, objects) = timeout(QUERY_TIMEOUT, async {
             let mut client = session.client.lock().await;
             let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
                 .start().await.map_err(pg_error)?;
+            let (schema, object) = match selection {
+                DictionarySelection::Catalog(schema, object) => (schema, object),
+                DictionarySelection::Review(schema, object) => (schema, catalog::dictionary_object_id(&tx, schema, object).await?),
+                DictionarySelection::Scheduled(name, object) => {
+                    let schema = catalog::dictionary_schema_id(&tx, name).await?;
+                    (schema, catalog::dictionary_object_id(&tx, schema, object).await?)
+                }
+            };
             let entries = catalog::dictionary(&tx, schema, object).await?;
             tx.commit().await.map_err(pg_error)?;
             Ok::<_, String>(entries)
         }).await.map_err(|_| "PostgreSQL 데이터 사전을 읽는 시간이 초과되었습니다.")??;
         let profile = &session.profile;
-        Ok(crate::SchemaDictionary { source: DictionarySource {
+        Ok((schema_name, crate::SchemaDictionary { source: DictionarySource {
             engine: "PostgreSQL", operation: "postgres.schema.export", connection: profile.settings.name.clone(),
             environment: profile.settings.environment.clone(), scope, project: profile.project_id.clone(), profile: profile.id.clone(),
             note: "현재 역할에 SELECT 권한이 있는 테이블과 뷰의 구조입니다.",
-        }, objects })
+        }, objects }))
     }
 
     pub async fn model_baseline(&self, id: &str, project_id: &str, schema: Option<i64>) -> Result<PostgresModelBaseline> {

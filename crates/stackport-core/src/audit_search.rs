@@ -18,6 +18,8 @@ const CANCELLED: &[&str] = &[
     "sqlite.backup.sql.cancel",
     "sqlite.backup.cancel",
     "sqlite.dictionary.schedule.cancel",
+    "postgres.dictionary.schedule.cancel",
+    "mysql.dictionary.schedule.cancel",
     "redis.backup.schedule.cancel",
     "mongo.backup.schedule.cancel",
     "sql_server.backup.schedule.cancel",
