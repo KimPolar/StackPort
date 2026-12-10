@@ -139,6 +139,7 @@ pub use sftp::{
     SftpEditDocument, SftpEditSave, SftpEntrySource, SftpFolderInspection,
     RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
     SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SftpRecoveredEdit,
+    SftpQueueHealth,
     SftpTransferProgress, SftpTransferReport,
     SavedSyncProfile, SyncPlan, SyncProfileInput, SyncProgress, SyncReport,
     SyncDeleteInput, SyncDeletePreview,

@@ -122,6 +122,7 @@ pub(crate) struct SshRoute {
     pub(crate) hops: Vec<SshConnection>,
     pub(crate) public_key: String,
     pub(crate) target: String,
+    pub(crate) hop_identities: Vec<(String, String, i64)>,
 }
 
 pub(crate) async fn connect_route(
@@ -145,6 +146,7 @@ pub(crate) async fn connect_route(
         }
     }
     let mut connections = Vec::with_capacity(hops.len());
+    let mut hop_identities = Vec::with_capacity(hops.len());
     for (index, hop) in hops.into_iter().enumerate() {
         let stage = format!("경유 {} · {}", index + 1, hop.profile.name);
         match connect_endpoint(
@@ -158,7 +160,14 @@ pub(crate) async fn connect_route(
         .await
         .map_err(|error| format!("{stage} — {error}"))?
         {
-            Endpoint::Authenticated { connection, .. } => connections.push(connection),
+            Endpoint::Authenticated { connection, public_key } => {
+                connections.push(connection);
+                hop_identities.push((
+                    SshAddress::from(&hop.profile).target(),
+                    public_key,
+                    hop.profile.revision,
+                ));
+            }
             Endpoint::TrustRequired(host) => {
                 return Ok(SshRouteResult::TrustRequired { stage, host })
             }
@@ -182,6 +191,7 @@ pub(crate) async fn connect_route(
                 hops: connections,
                 public_key,
                 target: SshAddress::from(destination).target(),
+                hop_identities,
             },
         }),
         Endpoint::TrustRequired(host) => Ok(SshRouteResult::TrustRequired { stage, host }),
@@ -221,6 +231,7 @@ impl SshRoute {
                 hops: Vec::new(),
                 public_key,
                 target: address.target(),
+                hop_identities: self.hop_identities.clone(),
             }),
             Endpoint::TrustRequired(_) => Err("SSH 호스트 키 지문을 다시 확인하세요.".into()),
         }
@@ -325,7 +336,9 @@ pub(crate) async fn connect_pinned(
     authentication: SshCredentials,
 ) -> Result<SshRoute> {
     match connect_endpoint(manager, address, authentication, None, false, None).await? {
-        Endpoint::Authenticated { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key, target: address.target() }),
+        Endpoint::Authenticated { connection, public_key } => Ok(SshRoute {
+            connection, hops: Vec::new(), public_key, target: address.target(), hop_identities: Vec::new(),
+        }),
         Endpoint::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     }
 }
@@ -368,7 +381,9 @@ pub(crate) async fn handshake_pinned_socket(
     socket: tokio::net::TcpStream,
 ) -> Result<SshRoute> {
     match handshake(manager, address, credentials, ConnectionSource::OpenSocket(socket), false, None, None).await? {
-        Handshake::Verified { connection, public_key } => Ok(SshRoute { connection, hops: Vec::new(), public_key, target: address.target() }),
+        Handshake::Verified { connection, public_key } => Ok(SshRoute {
+            connection, hops: Vec::new(), public_key, target: address.target(), hop_identities: Vec::new(),
+        }),
         Handshake::TrustRequired(_) => Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     }
 }

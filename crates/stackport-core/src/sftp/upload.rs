@@ -208,7 +208,7 @@ pub(super) async fn upload_file(
                 ensure_current_directory(files, &directory).await?;
                 replacement.verify_remote(files, &destination).await?;
                 transfer.begin_publication()?;
-                publish_replacement(files, temporary, destination.clone()).await
+                publish_replacement(files, temporary, &destination, transfer).await
             },
         )
         .await

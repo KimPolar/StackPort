@@ -227,6 +227,12 @@ function sftpChannel(channel, uploads) {
     const open = handles.get(handle.toString('hex'));
     if (!open?.fixture) return channel.status(id, code.FAILURE);
     const { data, delay } = open.fixture;
+    if (open.fixture.disconnectOnRead) {
+      const disconnect = open.fixture.disconnectOnRead;
+      delete open.fixture.disconnectOnRead;
+      disconnect();
+      return;
+    }
     if (offset >= data.length) return channel.status(id, code.EOF);
     const respond = () => {
       if (!channel.destroyed) channel.data(id, data.subarray(offset, offset + Math.min(length, 7000)));
@@ -245,7 +251,7 @@ function sftpChannel(channel, uploads) {
     if (uploads.holdWrite) {
       const hold = uploads.holdWrite;
       uploads.holdWrite = null;
-      hold(respond);
+      hold(respond, channel);
       return;
     }
     if (fixture.behavior === 'slow') setTimeout(respond, 90);
@@ -279,6 +285,7 @@ function sftpChannel(channel, uploads) {
         objects.delete(name);
       }
     }
+    if (uploads.beforeRenameReply?.(to, channel)) return;
     channel.status(id, code.OK);
   });
   channel.on('REMOVE', (id, remotePath) => {
@@ -572,6 +579,10 @@ async function verifyRoutedSftp(page, command, identity) {
     await dialog.waitFor({ state: 'detached' });
     await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
     await page.getByText('경유 첫 경유 서버 → 둘째 경유 서버', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_ROUTE_RECOVERY_ONLY === '1') {
+      await verifyRoutedQueueRecovery(page, target);
+      return;
+    }
     if (resumeFiles) {
       await verifySftpResume(page, command, project, alternate, profile, resumeProfile, firstProfile, secondProfile, first, second, target);
       return;
@@ -998,9 +1009,13 @@ async function main() {
       console.log('Windows SSH group selection, distinct host keys, production approval, terminal and file tabs, skip, and group cancellation passed.');
       return;
     }
-    if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
+    if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1' || process.env.STACKPORT_SFTP_ROUTE_RECOVERY_ONLY === '1') {
       await verifyRoutedSftp(page, command, identity);
       assert.deepEqual(errors, []);
+      if (process.env.STACKPORT_SFTP_ROUTE_RECOVERY_ONLY === '1') {
+        console.log('SFTP queue recovery over the same two SSH jumps passed.');
+        return;
+      }
       console.log('Two SSH jumps, per-host verification, automatic separate SFTP, replacement-key rejection, routed PTY input/output, resizing, exit and disconnect passed.');
       if (process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS === '1') console.log('All three routed credentials saved after success, rejected stale pins before authentication, and reused after opening a new terminal.');
       return;
@@ -1057,6 +1072,12 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_QUEUE_RECOVERY_ONLY === '1') {
+      await verifyQueueRecovery(page, command, profile, authentication, remote, local, server);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP queue recovery passed (upload, download, interrupted publication, preserved results, and original endpoint binding).');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_BATCH_DELETE_ONLY === '1') {
       await verifyBatchDelete(page, command, profile, authentication, remote, server.uploads);
       assert.deepEqual(errors, []);
@@ -1469,6 +1490,205 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.deepEqual(fs.readFileSync(slowPath), downloadFixtures.get(slow).data);
   assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
   await close(cancelledHash);
+}
+
+async function verifyQueueRecovery(page, command, profile, authentication, remote, folder, server) {
+  const { uploads } = server;
+  const rootPath = '/home/stackport';
+  const remotePath = name => `${rootPath}/${name}`;
+  const disconnect = () => { for (const client of server.clients) client.end(); };
+  const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+  const setup = () => local.getByLabel('로컬 파일 경로').fill(folder);
+  const go = () => local.getByRole('button', { name: '이동', exact: true }).click();
+
+  const first = '복구한 첫 업로드.txt';
+  const interrupted = '업로드 중 연결 단절.txt';
+  const waiting = '복구한 다음 업로드.txt';
+  const unknown = '게시 응답 유실.txt';
+  const afterUnknown = '게시 이후 전송.txt';
+  const payload = Buffer.alloc(75_000, 84);
+  for (const name of [first, interrupted, waiting, unknown, afterUnknown]) fs.writeFileSync(path.join(folder, name), payload);
+  await setup();
+  await go();
+  await local.getByText(first, { exact: true }).waitFor();
+
+  function item(dialog, name) {
+    return dialog.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+  }
+
+  async function openQueue(pane, action, names, collision = 'error') {
+    await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+    for (const name of names) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+    await pane.getByRole('button', { name: `선택 ${names.length}개 ${action}`, exact: true }).click();
+    const queue = page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    await queue.getByLabel('이름 충돌 시', { exact: true }).selectOption(collision);
+    await queue.getByRole('button', { name: `${action} 시작`, exact: true }).click();
+    return queue;
+  }
+
+  async function reconnect(queue) {
+    const retry = queue.getByRole('button', { name: 'SFTP 다시 연결', exact: true });
+    await retry.waitFor();
+    await retry.click();
+    const dialog = page.getByRole('dialog', { name: '전송 대기열 다시 연결', exact: true });
+    await dialog.getByRole('button', { name: 'SSH 호스트 키 확인', exact: true }).click();
+    await dialog.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await dialog.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+    await dialog.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await queue.getByText('원래 SFTP 대상에 다시 연결했습니다.', { exact: true }).waitFor();
+  }
+
+  const startRemaining = queue => queue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+  const close = queue => queue.getByRole('button', { name: '닫기', exact: true }).click();
+  uploads.beforeRenameReply = to => {
+    if (to !== remotePath(first)) return false;
+    uploads.beforeRenameReply = null;
+    uploads.holdWrite = disconnect;
+    return false;
+  };
+  const uploadQueue = await openQueue(local, '업로드', [first, interrupted, waiting]);
+  await item(uploadQueue, first).getByText('완료', { exact: true }).waitFor();
+  await item(uploadQueue, interrupted).getByText('실패', { exact: true }).waitFor();
+  await item(uploadQueue, waiting).getByText('대기', { exact: true }).waitFor();
+  const published = uploads.files.get(remotePath(first));
+  assert.deepEqual(published.data, payload);
+  assert.equal(uploads.files.has(remotePath(interrupted)), false);
+  await reconnect(uploadQueue);
+  assert.equal(uploads.files.has(remotePath(waiting)), false);
+  await startRemaining(uploadQueue);
+  for (const name of [interrupted, waiting]) await item(uploadQueue, name).getByText('완료', { exact: true }).waitFor();
+  assert.strictEqual(uploads.files.get(remotePath(first)), published);
+  assert.deepEqual(uploads.files.get(remotePath(interrupted)).data, payload);
+  assert.deepEqual(uploads.files.get(remotePath(waiting)).data, payload);
+  await close(uploadQueue);
+
+  const previous = Buffer.from('기존 파일');
+  uploads.files.set(remotePath(unknown), { data: previous, attrs: { ...file('').attrs, size: previous.length } });
+  const unknownName = '게시 응답 유실 (2).txt';
+  uploads.beforeRenameReply = to => {
+    if (to !== remotePath(unknownName)) return false;
+    uploads.beforeRenameReply = null;
+    disconnect();
+    return true;
+  };
+  const publicationQueue = await openQueue(local, '업로드', [unknown, afterUnknown], 'rename');
+  await item(publicationQueue, unknown).getByText('저장 미확인', { exact: true }).waitFor();
+  await item(publicationQueue, unknown).getByText(/게시 응답 유실 \(2\)\.txt/).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath(unknownName)).data, payload);
+  assert.deepEqual(uploads.files.get(remotePath(unknown)).data, previous);
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await publicationQueue.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  }
+  await reconnect(publicationQueue);
+  await startRemaining(publicationQueue);
+  await item(publicationQueue, afterUnknown).getByText('완료', { exact: true }).waitFor();
+  await item(publicationQueue, unknown).getByText('저장 미확인', { exact: true }).waitFor();
+  assert.equal(uploads.files.has(remotePath('게시 응답 유실 (3).txt')), false);
+  await close(publicationQueue);
+
+  const downloadNames = ['받은 파일.txt', '읽기 중 연결 단절.txt', '나중에 받을 파일.txt'];
+  for (const name of downloadNames) uploads.files.set(remotePath(name), { data: payload, attrs: { ...file('').attrs, size: payload.length } });
+  uploads.files.get(remotePath(downloadNames[1])).disconnectOnRead = disconnect;
+  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+  await remote.getByText(downloadNames[0], { exact: true }).waitFor();
+  const downloadQueue = await openQueue(remote, '다운로드', downloadNames);
+  await item(downloadQueue, downloadNames[1]).getByText('실패', { exact: true }).waitFor();
+  await item(downloadQueue, downloadNames[2]).getByText('대기', { exact: true }).waitFor();
+  const localFirst = path.join(folder, downloadNames[0]);
+  assert.deepEqual(fs.readFileSync(localFirst), payload);
+  assert.equal(fs.existsSync(path.join(folder, downloadNames[1])), false);
+  fs.writeFileSync(localFirst, 'locally edited after the first download');
+  await reconnect(downloadQueue);
+  await startRemaining(downloadQueue);
+  for (const name of downloadNames.slice(1)) {
+    await item(downloadQueue, name).getByText('완료', { exact: true }).waitFor();
+    assert.deepEqual(fs.readFileSync(path.join(folder, name)), payload);
+  }
+  assert.equal(fs.readFileSync(localFirst, 'utf8'), 'locally edited after the first download');
+  await close(downloadQueue);
+
+  const saved = await command('open_sftp', { profile, authentication, confirmation: 'PROD' });
+  const direct = await command('open_direct_sftp', { host: profile.host, port: profile.port, username: profile.username, authentication });
+  try {
+    const binding = { identity: saved.recovery_identity, location: saved.directory.location };
+    await command('verify_sftp_queue_reconnection', { id: saved.id, ...binding });
+    await assert.rejects(command('verify_sftp_queue_reconnection', { id: direct.id, ...binding }), /호스트 키, 연결 설정 또는 경유 순서/);
+    uploads.aliases.set(rootPath, '/home');
+    await assert.rejects(command('verify_sftp_queue_reconnection', { id: saved.id, ...binding }), /원격 폴더 경로가 바뀌었습니다/);
+  } finally {
+    uploads.aliases.clear();
+    await command('close_sftp', { id: direct.id });
+    await command('close_sftp', { id: saved.id });
+  }
+
+  await page.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
+  await page.getByRole('button', { name: 'SSH 운영 파일 서버 연결', exact: true }).click();
+  const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+  await ssh.getByRole('button', { name: '지문 확인' }).click();
+  await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+  await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+  await ssh.getByRole('button', { name: '연결', exact: true }).click();
+  const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
+  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await page.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  const shared = '공유 채널 복구.txt';
+  fs.writeFileSync(path.join(folder, shared), payload);
+  if (!await local.isVisible()) await page.getByRole('button', { name: '로컬 파일 보기', exact: true }).click();
+  await setup();
+  await go();
+  await local.getByText(shared, { exact: true }).waitFor();
+  const before = { passwords: server.stats.passwords, subsystem: server.stats.subsystem };
+  uploads.holdWrite = (_reply, channel) => channel.end();
+  const sharedQueue = await openQueue(local, '업로드', [shared]);
+  await sharedQueue.getByRole('button', { name: 'SFTP 다시 연결', exact: true }).click();
+  await sharedQueue.getByText('원래 SFTP 대상에 다시 연결했습니다.', { exact: true }).waitFor();
+  assert.equal(server.stats.passwords, before.passwords);
+  assert.equal(server.stats.subsystem, before.subsystem + 1);
+  await startRemaining(sharedQueue);
+  await item(sharedQueue, shared).getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(uploads.files.get(remotePath(shared)).data, payload);
+  await close(sharedQueue);
+  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+}
+
+async function verifyRoutedQueueRecovery(page, target) {
+  const folder = path.join(root, 'routed-recovered-downloads');
+  fs.mkdirSync(folder);
+  const name = '경유 전송 복구.txt';
+  const bytes = Buffer.alloc(70_000, 62);
+  target.uploads.files.set(`/home/stackport/${name}`, {
+    data: bytes, attrs: { ...file('').attrs, size: bytes.length },
+    disconnectOnRead() { for (const client of target.clients) client.end(); },
+  });
+  const remote = page.getByRole('region', { name: '원격 파일', exact: true });
+  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+  await remote.getByText(name, { exact: true }).waitFor();
+  await remote.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+  await remote.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+  await remote.getByRole('button', { name: '선택 1개 다운로드', exact: true }).click();
+  const queue = page.getByRole('dialog', { name: '파일 일괄 다운로드', exact: true });
+  await queue.getByLabel('로컬 저장 폴더').fill(folder);
+  await queue.getByRole('button', { name: '다운로드 시작', exact: true }).click();
+  await queue.getByRole('button', { name: 'SFTP 다시 연결', exact: true }).click();
+  const reconnect = page.getByRole('dialog', { name: 'SSH 경유로 SFTP 연결', exact: true });
+  await reconnect.getByRole('group', { name: '경유 1', exact: true }).getByText(/첫 경유 서버/).waitFor();
+  await reconnect.getByRole('group', { name: '경유 2', exact: true }).getByText(/둘째 경유 서버/).waitFor();
+  assert.equal(await reconnect.getByLabel('경유 1 서버').count(), 0);
+  await reconnect.getByRole('group', { name: '경유 1', exact: true }).getByLabel('SSH 암호', { exact: true }).fill('fixture-first');
+  await reconnect.getByRole('group', { name: '경유 2', exact: true }).getByLabel('SSH 암호', { exact: true }).fill('fixture-second');
+  await reconnect.getByRole('group', { name: '대상 · 경유 대상', exact: true }).getByLabel('SSH 암호', { exact: true }).fill(password);
+  await reconnect.getByLabel('운영 환경 확인').fill('PROD');
+  await reconnect.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+  await reconnect.waitFor({ state: 'hidden' });
+  await queue.getByText('원래 SFTP 대상에 다시 연결했습니다.', { exact: true }).waitFor();
+  assert.equal(fs.existsSync(path.join(folder, name)), false);
+  await queue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+  await queue.getByRole('listitem').getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(folder, name)), bytes);
+  await queue.getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByText('경유 첫 경유 서버 → 둘째 경유 서버', { exact: true }).waitFor();
 }
 
 async function verifyFolderInspection(page, remote, uploads) {

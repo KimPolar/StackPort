@@ -28,14 +28,15 @@ import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDi
 import type { ResumeSftpSelection } from "./WorkspaceResume";
 import { emptySftpRecoveryStatus, type SftpRecoveryEntry, type SftpRecoveryStatus } from "./useSftpDraftCheckpoint";
 
-type Session = { id: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
+type Session = { id: string; recovery_identity: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
-type FileConnection = Session & { endpoint: string; profile?: SshProfile; route: string[]; projectName: string; terminalId?: string; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
+type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
 type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
 type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
+type QueueReconnect = { connection: FileConnection; queue: TransferQueueSelection; target: SshProfile | SshEndpoint; sharedError?: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair; result: Promise<FolderComparison> }
   | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
 type FileSort = { key: "name" | "size" | "modified"; direction: "ascending" | "descending" };
@@ -91,6 +92,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [showSyncProfiles, setShowSyncProfiles] = useState(false);
   const [transfer, setTransfer] = useState<TransferSelection | null>(null);
   const [queue, setQueue] = useState<TransferQueueSelection | null>(null);
+  const [queueReconnect, setQueueReconnect] = useState<QueueReconnect | null>(null);
   const [dropTarget, setDropTarget] = useState<FileDropTarget | null>(null);
   const [finished, setFinished] = useState<TransferResult | null>(null);
   const [nameAction, setNameAction] = useState<SftpNameAction | null>(null);
@@ -196,7 +198,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         }
         ownedSessions.current.add(session.id);
         setLinkedConnections(current => new Map(current).set(terminalId, { ...session, ...terminal,
-          route: terminal.route.map(hop => hop.name), projectName: terminalProjectName, separate: session.separate_transport }));
+          projectName: terminalProjectName, separate: session.separate_transport }));
       } catch (error) {
         if (!mounted.current || !currentTerminals.current.has(terminalId)) return;
         const detail = error as { retry_separately?: boolean; message?: string } | null;
@@ -228,7 +230,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     }
     ownedSessions.current.add(session.id);
     setLinkedConnections(current => new Map(current).set(terminal.terminalId, {
-      ...session, ...terminal, projectName, route: terminal.route.map(hop => hop.name), separate: true,
+      ...session, ...terminal, projectName, separate: true,
     }));
     setSeparate(null);
   }
@@ -236,7 +238,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   function standaloneOpened(connection: Omit<FileConnection, "route">, hops: SshProfile[]) {
     const { profile } = connection;
     ownedSessions.current.add(connection.id);
-    setStandalone({ ...connection, route: hops.map(hop => hop.name) });
+    setStandalone({ ...connection, route: hops });
     onResumeChange(profile ? { project_id: profile.project_id, profile_id: profile.id, name: profile.name, hop_ids: hops.map(hop => hop.id) } : null);
     setActivePane("remote");
   }
@@ -285,6 +287,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
     }
     standaloneOpened({ ...session, directory, initial_directory_error: directoryError, profile,
+      target: profile ? undefined : { host: address.host, port: address.port, username },
       endpoint: `${username}@${networkAddressText(address)}`, projectName, preferStandalone: true }, route);
     onQuickTargetHandled();
   }
@@ -362,10 +365,64 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function chooseQueue(files: FileSelection[], destination: TransferDestination) {
-    if (!remote) return;
+    if (!remote?.directory) return;
     setFinished(null);
     setNameResult(null);
-    setQueue({ ...destination, files, id: remote.id, target: remoteDetails });
+    setQueue({ ...destination, files, id: remote.id, target: remoteDetails,
+      remoteDirectory: destination.kind === "upload" ? destination.remoteDirectory : remote.directory.location });
+  }
+
+  async function acceptQueueConnection(session: Session, request: QueueReconnect, shared: boolean) {
+    const { connection, queue: interrupted } = request;
+    try {
+      await invoke("verify_sftp_queue_reconnection", {
+        id: session.id, identity: connection.recovery_identity, location: interrupted.remoteDirectory,
+      });
+      if (!mounted.current) {
+        await closeOwnedSession(session.id);
+        return;
+      }
+      await closeOwnedSession(connection.id);
+    } catch (cause) {
+      await closeOwnedSession(session.id).catch(() => {});
+      throw cause;
+    }
+    const next = { ...connection, ...session, separate: !shared || session.separate_transport, refresh: 0 };
+    ownedSessions.current.add(session.id);
+    const terminalId = connection.terminalId;
+    if (terminalId && !currentTerminals.current.has(terminalId) && !standalone) {
+      setLinkedConnections(current => {
+        const remaining = new Map(current);
+        remaining.delete(terminalId);
+        return remaining;
+      });
+      standaloneOpened({ ...next, terminalId: undefined, preferStandalone: true }, connection.route);
+    } else {
+      updateConnection(connection, () => next);
+    }
+    setQueue(current => current?.id === interrupted.id ? { ...current, id: session.id } : current);
+    setQueueReconnect(null);
+  }
+
+  async function reconnectQueue() {
+    if (!remote || !queue || remote.id !== queue.id || connecting || queueReconnect) return;
+    const target = remote.profile ?? remote.target;
+    if (!target) return;
+    const request = { connection: remote, queue, target };
+    if (!remote.terminalId || !currentTerminals.current.has(remote.terminalId)) {
+      setQueueReconnect(request);
+      return;
+    }
+    setConnecting(true);
+    try {
+      const session = await invoke<Session>("open_terminal_sftp", { terminalId: remote.terminalId });
+      await acceptQueueConnection(session, request, true);
+    } catch (cause) {
+      const detail = cause as { message?: string } | null;
+      if (mounted.current) setQueueReconnect({ ...request, sharedError: detail?.message ?? String(cause) });
+    } finally {
+      if (mounted.current) setConnecting(false);
+    }
   }
 
   function startFileDrag(event: DragEvent<HTMLElement>, source: FilePaneSide, files: FileSelection[]) {
@@ -569,7 +626,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           <strong>{remoteProfile?.name ?? remote.endpoint}</strong>
           {remote.terminalId && <span>{remote.separate ? "터미널과 별도 연결" : "SSH 터미널과 공유"}</span>}
           {remoteProfile && <span>{[remote.projectName, remote.endpoint].filter(Boolean).join(" · ")}</span>}
-          {remote.route.length > 0 && <span>경유 {remote.route.join(" → ")}</span>}
+          {remote.route.length > 0 && <span>경유 {remote.route.map(hop => hop.name).join(" → ")}</span>}
         </div>}
       </div>
       <div className="files-header-actions">
@@ -712,10 +769,21 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     {remote && transfer && <SftpTransferDialog id={remote.id} target={remoteDetails}
       file={transfer} onClose={() => setTransfer(null)} onSaved={transferSaved} />}
     {queue && <SftpTransferQueueDialog queue={queue} onClose={() => setQueue(null)} onExitGuard={onExitGuard}
+      reconnecting={connecting || queueReconnect !== null} onReconnect={() => void reconnectQueue()}
       onFilesSaved={() => {
         if (queue.kind === "download") setLocalRefresh(value => value + 1);
         else if (remote?.id === queue.id) refreshRemote();
       }} />}
+    {queueReconnect && (queueReconnect.connection.route.length > 0 && queueReconnect.connection.profile
+      ? <SshRouteDialog<Session> tool="sftp" target={queueReconnect.connection.profile} profiles={queueReconnect.connection.route}
+        initialHops={queueReconnect.connection.route.map(hop => hop.id)} fixedHops queueRecovery
+        onBusy={setConnecting} onClose={() => setQueueReconnect(null)}
+        onOpened={session => acceptQueueConnection(session, queueReconnect, false)} />
+      : <Dialog title="전송 대기열 다시 연결" className="sftp-quick-dialog" busy={connecting} onClose={() => setQueueReconnect(null)}>
+        {queueReconnect.sharedError && <p className="form-note">{queueReconnect.sharedError}</p>}
+        <SftpConnect target={queueReconnect.target} profiles={[]} onConnecting={setConnecting} queueRecovery
+          onOpened={session => acceptQueueConnection(session, queueReconnect, false)} />
+      </Dialog>)}
     {remote && nameAction && <SftpNameDialog id={remote.id} target={remoteDetails}
       action={nameAction} onClose={() => setNameAction(null)} onSaved={(name, warning) => mutationSaved(nameAction.kind, name, warning)} />}
     {remote && destinationSelection && <SftpDestinationDialog id={remote.id} target={remoteDetails}
@@ -745,9 +813,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   </section>;
 }
 
-function SftpConnect({ target, profiles, onConnecting, onOpened }: {
+function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery = false }: {
   target: SshProfile | SshEndpoint; profiles: SshProfile[]; onConnecting: (busy: boolean) => void;
   onOpened: (session: Session, route: SshProfile[], username: string) => void | Promise<void>;
+  queueRecovery?: boolean;
 }) {
   const [routeDialog, setRouteDialog] = useState(false);
   const [info, setInfo] = useState<Host | null>(null);
@@ -785,6 +854,9 @@ function SftpConnect({ target, profiles, onConnecting, onOpened }: {
     void perform(async () => {
       setConnectionTest(null);
       const result = await invoke<Host>("inspect_ssh_host", { host: target.host, port: target.port });
+      if (queueRecovery && result.status !== "trusted") {
+        throw new Error("원래 SSH 호스트 키를 확인할 수 없어 이 대기열에 다시 연결할 수 없습니다.");
+      }
       setInfo(result);
       setSelected(result.keys.length === 1 ? result.keys[0].fingerprint : "");
       setCompared(false);

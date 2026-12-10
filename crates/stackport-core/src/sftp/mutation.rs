@@ -193,25 +193,27 @@ async fn relocate_entry(
         .map_err(file_error)?
         .attrs;
     selected.check_snapshot(&current)?;
-    rename_to_vacant(files, source, destination, unknown_outcome).await
+    rename_to_vacant(files, source, destination, || unknown_outcome.into()).await
 }
 
 pub(super) async fn rename_to_vacant(
     files: &RawSftpSession,
     source: &SftpString,
     destination: &SftpString,
-    unknown_outcome: &'static str,
+    unknown_outcome: impl FnOnce() -> String,
 ) -> Result<()> {
     // The standard SFTP v3 rename rejects occupied destinations on the server.
     match request(files.rename(source.clone(), destination.clone())).await {
         Ok(_) => Ok(()),
-        Err(SftpError::Status(status)) => {
+        Err(SftpError::Status(status))
+            if !matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost) =>
+        {
             if status.status_code == StatusCode::Failure {
                 ensure_vacant(files, destination).await?;
             }
             Err(file_error(SftpError::Status(status)))
         }
-        Err(_) => Err(unknown_outcome.into()),
+        Err(_) => Err(unknown_outcome()),
     }
 }
 

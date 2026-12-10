@@ -62,6 +62,7 @@ pub(super) struct Transfer {
     pub(super) id: String,
     phase: AtomicU8,
     started: Instant,
+    unconfirmed_publication: Mutex<Option<String>>,
 }
 
 impl Transfer {
@@ -70,6 +71,7 @@ impl Transfer {
             id: Uuid::new_v4().to_string(),
             phase: AtomicU8::new(RUNNING),
             started: Instant::now(),
+            unconfirmed_publication: Mutex::new(None),
         }
     }
 
@@ -112,12 +114,19 @@ impl Transfer {
             .map(|_| ())
             .map_err(|_| "SFTP 전송을 중단했습니다.".into())
     }
+
+    pub(super) fn publication_unconfirmed(&self, path: &russh_sftp::protocol::SftpString) {
+        if let Ok(mut unconfirmed) = self.unconfirmed_publication.lock() {
+            *unconfirmed = Some(path.to_string_lossy().into_owned());
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct TransferState {
     closing: bool,
     active: Option<Arc<Transfer>>,
+    unconfirmed_publication: Option<String>,
 }
 
 pub(super) struct Registration<'a> {
@@ -145,6 +154,7 @@ impl FilesSession {
             return Err("SFTP 연결이 닫혔습니다. 다시 연결하세요.".into());
         }
         let transfer = Arc::new(Transfer::new());
+        state.unconfirmed_publication = None;
         state.active = Some(Arc::clone(&transfer));
         Ok(Registration {
             state: &self.transfers,
@@ -159,6 +169,10 @@ impl FilesSession {
                 active.cancel();
             }
         }
+    }
+
+    pub(super) fn take_unconfirmed_publication(&self) -> Option<String> {
+        self.transfers.lock().ok()?.unconfirmed_publication.take()
     }
 }
 
@@ -186,6 +200,13 @@ impl SftpManager {
         )
         .await?;
         let result = run(Arc::clone(&session), Arc::clone(&active.transfer)).await;
+        if let Ok(mut publication) = active.transfer.unconfirmed_publication.lock() {
+            if let Some(path) = publication.take() {
+                if let Ok(mut state) = session.transfers.lock() {
+                    state.unconfirmed_publication = Some(path);
+                }
+            }
+        }
         let result = match result {
             Err(_) if active.transfer.cancelled() => Ok(SftpTransferOutcome::Cancelled {
                 cleanup_warning: None,

@@ -13,6 +13,7 @@ mod mutation;
 mod overwrite;
 mod permissions;
 mod preview;
+mod queue_recovery;
 mod remote_stage;
 mod sync;
 mod sync_delete;
@@ -31,6 +32,7 @@ pub use mutation::{SftpEntrySource, SftpMutationReport};
 pub use overwrite::{SftpOverwriteInput, SftpOverwritePreview};
 pub use permissions::SftpPermissionChange;
 pub use preview::{preview_local_file, FilePreview};
+pub use queue_recovery::SftpQueueHealth;
 pub use sync::{SyncPlan, SyncProgress, SyncReport};
 pub use sync_delete::{SyncDeleteInput, SyncDeletePreview};
 pub use sync_profile::{SavedSyncProfile, SyncProfileInput};
@@ -116,6 +118,7 @@ pub struct BrowseEntry {
 #[derive(Serialize)]
 pub struct SftpOpened {
     pub id: String,
+    pub recovery_identity: String,
     pub directory: Option<BrowseDirectory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_directory_error: Option<String>,
@@ -295,6 +298,7 @@ impl SftpManager {
 
     fn insert_session(&self, (session, initial): (FilesSession, Result<BrowseDirectory>)) -> Result<SftpOpened> {
         let id = Uuid::new_v4().to_string();
+        let recovery_identity = session.recovery_identity();
         self.sessions
             .lock()
             .map_err(|_| "SFTP 연결 목록을 열 수 없습니다.")?
@@ -303,7 +307,7 @@ impl SftpManager {
             Ok(directory) => (Some(directory), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(SftpOpened { id, directory, initial_directory_error, separate_transport: false })
+        Ok(SftpOpened { id, recovery_identity, directory, initial_directory_error, separate_transport: false })
     }
 
     pub async fn list(&self, id: &str, requested: RemotePath) -> Result<BrowseDirectory> {

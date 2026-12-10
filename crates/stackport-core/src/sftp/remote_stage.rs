@@ -46,11 +46,15 @@ pub(super) async fn preserve_permissions(files: &RawSftpSession, handle: SftpHan
     Ok(())
 }
 
-pub(super) async fn publish_replacement(files: &RawSftpSession, temporary: SftpString, destination: SftpString) -> Result<()> {
-    match request(files.posix_rename(temporary, destination)).await {
+pub(super) async fn publish_replacement(files: &RawSftpSession, temporary: SftpString, destination: &SftpString, transfer: &Transfer) -> Result<()> {
+    match request(files.posix_rename(temporary, destination.clone())).await {
         Ok(_) => Ok(()),
-        Err(SftpError::Status(status)) => Err(file_error(SftpError::Status(status))),
-        Err(_) => Err("교체 응답을 받지 못했습니다. 원격 파일을 다시 확인하세요.".into()),
+        Err(SftpError::Status(status)) if !matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost) =>
+            Err(file_error(SftpError::Status(status))),
+        Err(_) => {
+            transfer.publication_unconfirmed(destination);
+            Err("교체 응답을 받지 못했습니다. 원격 파일을 다시 확인하세요.".into())
+        }
     }
 }
 
@@ -89,7 +93,10 @@ where
             files,
             &temporary,
             target.path,
-            "원격 서버에서 게시 응답을 받지 못했습니다. 재시도하기 전에 원격 폴더를 새로고침하세요.",
+            || {
+                transfer.publication_unconfirmed(target.path);
+                "원격 서버에서 게시 응답을 받지 못했습니다. 재시도하기 전에 원격 폴더를 새로고침하세요.".into()
+            },
         )
         .await
     }).await

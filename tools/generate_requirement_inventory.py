@@ -78,7 +78,7 @@ PARTIAL = {
     "SP-FL-003": "SFTP 원격 폴더 생성, 일반 파일·폴더 이름 변경·이동, 일반 파일 복사, 파일·빈 폴더의 단일 및 검토 후 일괄 삭제, 다중 선택과 드래그앤드롭 전송",
     "SP-FL-004": "확인한 호스트 키로 SFTP v3 연결, 암호와 암호화된 개인 키 인증",
     "SP-FL-006": "SFTP 업·다운로드의 다중 선택·순차 대기열, 진행 바이트·평균 속도·예상 잔여 시간, 파일별 결과 및 중단",
-    "SP-FL-007": "SFTP 전송 실패·중단 시 임시 파일 정리, 완료 파일 게시와 미완료 대기 항목 수동 재시도",
+    "SP-FL-007": "SFTP 검증 후 게시·실패 시 임시 파일 정리, 원래 대상·경유·폴더로 재연결한 뒤 대기·실패 파일을 처음부터 재전송, 게시 미확인 항목 재시도 제외",
     "SP-FL-008": "전송·복사·원격 이름 변경·이동에서 기존 대상 보존, SFTP 대기열에서 충돌 실패·건너뛰기·다른 이름 저장·일치 확인·파일별 검토 후 덮어쓰기, 파일별 결과",
     "SP-FL-009": "로컬·SFTP 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
@@ -388,7 +388,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/network.rs; tests/ports-smoke.cjs; src/NetworkDiagnosticsPanel.tsx; src-tauri/"
             elif requirement_id == "SP-NW-003":
                 evidence = "crates/stackport-core/tests/web_check.rs; tests/ports-smoke.cjs; src/WebDiagnosticResult.tsx; src-tauri/"
-            elif requirement_id in {"SP-FL-006", "SP-FL-007", "SP-FL-021"}:
+            elif requirement_id == "SP-FL-007":
+                evidence = "crates/stackport-core/src/sftp/queue_recovery.rs; crates/stackport-core/src/sftp/transfer.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpWorkspace.tsx; src/SftpTransferQueueDialog.tsx; tests/sftp-smoke.cjs"
+            elif requirement_id in {"SP-FL-006", "SP-FL-021"}:
                 evidence = "crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; crates/stackport-core/src/sftp/copy.rs; tests/sftp-smoke.cjs; src/SftpTransferStatus.tsx; src/SftpTransferQueueDialog.tsx; src-tauri/"
             elif requirement_id == "SP-FL-010":
                 evidence = "src/SftpPermissionsDialog.tsx; crates/stackport-core/src/sftp/permissions.rs; tests/sftp-smoke.cjs"

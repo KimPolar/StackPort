@@ -10,7 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
-use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection};
+use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection, SftpQueueHealth};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
 use stackport_core::{MysqlManager, SchemaDictionary, SchemaDictionaryPreview};
 use stackport_core::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
@@ -3352,6 +3352,25 @@ async fn list_sftp_directory(
 }
 
 #[tauri::command]
+async fn sftp_queue_health(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    location: String,
+) -> Result<SftpQueueHealth, String> {
+    sftp.queue_health(&id, location).await
+}
+
+#[tauri::command]
+async fn verify_sftp_queue_reconnection(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    identity: String,
+    location: String,
+) -> Result<(), String> {
+    sftp.verify_queue_reconnection(&id, identity, location).await
+}
+
+#[tauri::command]
 async fn preview_sftp_file(
     sftp: State<'_, SftpManager>,
     id: String,
@@ -4598,6 +4617,8 @@ fn main() {
             open_direct_sftp,
             open_routed_sftp,
             list_sftp_directory,
+            sftp_queue_health,
+            verify_sftp_queue_reconnection,
             preview_sftp_file,
             open_sftp_editor,
             sftp_recovery_status,

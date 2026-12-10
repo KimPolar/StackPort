@@ -22,7 +22,7 @@ function authenticationArguments({ method, path, secret, passwordChoice }: Crede
   return { authentication: { kind: "password", password: secret }, passwordChoice };
 }
 
-export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, onBusy, onClose, onOpened }: ({
+export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, queueRecovery = false, onBusy, onClose, onOpened }: ({
   tool: "sftp" | "terminal";
   tunnel?: never;
 } | {
@@ -34,6 +34,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   initialHops?: string[];
   fixedHops?: boolean;
   initialFiles?: boolean;
+  queueRecovery?: boolean;
   onBusy: (value: boolean) => void;
   onClose: () => void;
   onOpened: (session: Session, route: SshProfile[], withFiles: boolean) => void | Promise<void>;
@@ -106,6 +107,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
         ...(tunnel ? { tunnel, scopeConfirmed } : {}),
       });
       if (result.status === "open") await onOpened(result.session, hops.map(hop => hop.profile), tool === "terminal" && withFiles);
+      else if (queueRecovery) throw new Error(`${result.stage}의 원래 호스트 키를 확인할 수 없어 대기열을 이어갈 수 없습니다.`);
       else { setNotice(""); setCompared(false); setTrust(result); }
     });
   }
