@@ -4,12 +4,13 @@ import { Dialog } from "./Dialog";
 import { compareSchemaModels, type ChangeOrigin, type ModelDdlChange, type ModelDifference, type ModelMergeChange } from "./modelComparison";
 import { prepareModelImport, toImportedModel } from "./modelImport";
 import { mergeSchemaModel } from "./modelMerge";
+import { mysqlDiagramTables, mysqlIdentifierKey, type MysqlDiagramTable } from "./mysqlDiagram";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./PostgresModelSyncReview";
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
-import { modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
-import type { ModelPostgresConnection } from "./schemaModelNavigation";
+import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
+import type { ModelMysqlConnection, ModelPostgresConnection } from "./schemaModelNavigation";
 import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
@@ -18,11 +19,14 @@ type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; rev
 type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; review_token: string };
 type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
-type Source = "model" | "sqlite" | "postgres";
+type MysqlDatabasesPage = { items: string[]; has_next: boolean };
+type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string };
+type Source = "model" | "sqlite" | "postgres" | "mysql";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
-  checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string> };
+  checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
+  mysqlSnapshot?: { id: string; database: string; fingerprint: string } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
@@ -32,7 +36,7 @@ const countConflicts = (item: ModelDifference) => item.members.filter(member => 
 const pageSize = 100;
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
-  const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : sqliteNameKey);
+  const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey);
   const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
   const model = toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine);
   const omittedDefaults = new Map<string, Set<string>>();
@@ -43,8 +47,9 @@ function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults };
 }
 
-export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
   document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
+  mysqlConnections: ModelMysqlConnection[];
   onMerge: (document: ModelDocument) => Promise<void>; onSchemaBusy: (busy: boolean) => void;
   onSchemaApplied: (profile: string) => void; onClose: () => void;
 }) {
@@ -59,6 +64,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [connection, setConnection] = useState("");
   const [schemas, setSchemas] = useState<{ connection: string; items: PostgresSchema[] } | null>(null);
   const [scope, setScope] = useState<{ connection: string; schema: number | null } | null>(null);
+  const [mysqlDatabases, setMysqlDatabases] = useState<{ connection: string; items: string[] } | null>(null);
+  const [mysqlScope, setMysqlScope] = useState<{ connection: string; database: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [comparison, setResult] = useState<Result | null>(null);
@@ -81,7 +88,15 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const postgresId = postgres?.id;
   const postgresSchemas = schemas && schemas.connection === postgresId ? schemas.items : null;
   const postgresSchema = scope?.connection === postgresId ? scope?.schema ?? null : null;
-  const result = comparison?.postgresSession && comparison.postgresSession !== postgresId ? null : comparison;
+  const mysqlOptions = mysqlConnections.filter(item => item.engine === document.engine);
+  const mysql = mysqlOptions.find(item => item.id === connection) ?? mysqlOptions[0];
+  const mysqlId = mysql?.id;
+  const databases = mysqlDatabases?.connection === mysqlId ? mysqlDatabases?.items ?? null : null;
+  const preferredDatabase = mysqlScope?.connection === mysqlId ? mysqlScope?.database : mysql?.database;
+  const mysqlDatabase = preferredDatabase && databases?.includes(preferredDatabase) ? preferredDatabase : databases?.[0];
+  const result = comparison?.postgresSession && comparison.postgresSession !== postgresId
+    || comparison?.mysqlSnapshot && (comparison.mysqlSnapshot.id !== mysqlId || comparison.mysqlSnapshot.database !== mysqlDatabase)
+    ? null : comparison;
   const sqliteToken = result?.sqliteToken;
   const reviewToken = review?.plan.token;
   const comparedPostgresId = comparison?.postgresSession;
@@ -92,7 +107,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const commonVersions = versions?.model === id ? versions.items : null;
   const canCompare = source === "model" ? !!version && versions?.model === model
     : (!commonVersion || !!commonVersions?.some(item => item.revision === commonVersion))
-      && (source === "sqlite" ? !!profile : !!postgresId && postgresSchemas !== null);
+      && (source === "sqlite" ? !!profile : source === "mysql" ? !!mysqlId && !!mysqlDatabase : !!postgresId && postgresSchemas !== null);
 
   useEffect(() => () => {
     if (sqliteToken) void invoke("cancel_schema_sync", { token: sqliteToken }).catch(() => {});
@@ -147,6 +162,23 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void readSchemas(postgresId).catch(cause => { if (live) setError(String(cause)); });
     return () => { live = false; };
   }, [source, postgresId]);
+
+  useEffect(() => {
+    if (source !== "mysql" || !mysqlId) return;
+    let live = true;
+    async function readDatabases(id: string) {
+      const items: string[] = [];
+      for (let page = 0; live; page++) {
+        const result = await invoke<MysqlDatabasesPage>("mysql_databases", { id, search: "", page });
+        if (!live) return;
+        items.push(...result.items);
+        if (!result.has_next) break;
+      }
+      if (live) setMysqlDatabases({ connection: id, items });
+    }
+    void readDatabases(mysqlId).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [source, mysqlId]);
 
   function clear() {
     setResult(null);
@@ -204,6 +236,19 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       postgresApplyEntities: new Set(compared.matches.filter(match => owned.has(match.baseline)).map(match => match.current)) };
   }
 
+  async function readMysqlComparison(connectionId: string, database: string, checkpoint?: Checkpoint) {
+    const snapshot = await invoke<MysqlBaseline>("mysql_model_baseline", { projectId, id: connectionId, database });
+    const tables = mysqlDiagramTables(snapshot.tables);
+    const { model, omittedDefaults, ...warnings } = diagramModel(tables, snapshot.engine);
+    const blockedDefaults = new Map(model.entities.map((entity, index) => [entity.id, new Set(tables[index].columns
+      .filter(column => column.has_unmodeled_options || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name))]));
+    const compared = compareSchemaModels(model, document, { sameModel: false,
+      live: { schema: database, blockedAdds: new Set(), blockedDefaults, omittedDefaults, common: checkpoint?.document,
+        limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
+    return { ...compared, baseline: model, ...warnings, checkpoint,
+      mysqlSnapshot: { id: connectionId, database, fingerprint: snapshot.fingerprint } };
+  }
+
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
     const checkpoint = result?.checkpoint;
     clear();
@@ -235,11 +280,13 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       }
       const checkpoint = commonVersion ? { revision: commonVersion,
         document: await invoke<ModelDocument>("read_schema_model_version", { projectId, id, revision: commonVersion }) } : undefined;
-      if (checkpoint?.document.engine && checkpoint.document.engine !== source) {
+      const expectedEngine = source === "mysql" ? mysql?.engine : source;
+      if (checkpoint?.document.engine && checkpoint.document.engine !== expectedEngine) {
         throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
       }
       if (source === "sqlite") setResult(await readSqliteComparison(profile, checkpoint));
-      else if (postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
+      else if (source === "mysql" && mysqlId && mysqlDatabase) setResult(await readMysqlComparison(mysqlId, mysqlDatabase, checkpoint));
+      else if (source === "postgres" && postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
     });
   }
 
@@ -313,6 +360,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           <option value="model">저장된 모델 버전</option>
           {(!document.engine || document.engine === "sqlite") && <option value="sqlite">SQLite 연결</option>}
           {(!document.engine || document.engine === "postgres") && <option value="postgres">PostgreSQL 연결</option>}
+          {isMysqlModel(document.engine) && <option value="mysql">{modelEngines[document.engine]} 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>
@@ -329,7 +377,24 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           onChange={event => { clear(); setProfile(event.target.value); }}>
           {!profiles.length && <option value="">현재 프로젝트에 SQLite 연결이 없습니다</option>}
           {profiles.map(item => <option key={item.id} value={item.id}>{item.name} · {item.environment}</option>)}
-        </select></div> : <>
+        </select></div> : source === "mysql" ? <>
+          <div className="field"><label htmlFor={field + "-mysql"}>기준 연결</label>
+            <select id={field + "-mysql"} value={mysqlId ?? ""} disabled={busy || !mysqlId} onChange={event => {
+              clear(); setConnection(event.target.value); setMysqlScope(null);
+            }}>
+              {!mysqlId && <option value="">연결된 데이터베이스가 없습니다</option>}
+              {mysqlOptions.map(item => <option key={item.id} value={item.id}>{item.name} · {item.environment}</option>)}
+            </select>
+          </div>
+          {mysqlId && <div className="field"><label htmlFor={field + "-mysql-database"}>기준 데이터베이스</label>
+            <select id={field + "-mysql-database"} value={mysqlDatabase ?? ""} disabled={busy || !mysqlDatabase} onChange={event => {
+              clear(); setMysqlScope({ connection: mysqlId, database: event.target.value });
+            }}>
+              {!mysqlDatabase && <option value="">{databases ? "조회 가능한 데이터베이스가 없습니다" : "데이터베이스를 불러오는 중…"}</option>}
+              {databases?.map(database => <option key={database} value={database}>{database}</option>)}
+            </select>
+          </div>}
+        </> : <>
           <div className="field"><label htmlFor={field + "-postgres"}>기준 PostgreSQL 연결</label>
             <select id={field + "-postgres"} value={postgresId ?? ""} disabled={busy || !postgresId} onChange={event => {
               clear(); setConnection(event.target.value); setScope(null);
@@ -360,6 +425,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       </form>
       {source !== "model" && <p className="form-note" id={field + "-common-help"}>DB와 모델이 같았던 저장 버전을 선택하면 양쪽의 변경과 충돌을 구분할 수 있습니다.</p>}
       {source === "postgres" && !postgresId && <p className="form-note">데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.</p>}
+      {source === "mysql" && !mysqlId && <p className="form-note">데이터베이스 작업 공간에서 모델과 같은 엔진에 연결한 뒤 데이터베이스를 선택하세요.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {applied && <div className="success-banner" role="status">
         <strong>테이블 {applied.objects}개 변경 적용 및 검증 완료</strong>
@@ -369,11 +435,13 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       {result && <>
         <p className="form-note model-compare-summary" role="status">
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
-            {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}</span>
+            {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}
+            {result.mysqlSnapshot && ` · ${result.mysqlSnapshot.database}`}</span>
           {result.checkpoint && <strong>충돌 {conflicts}개</strong>}
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
+        {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 새 열과 기본값을 SQL로 저장하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
           <button type="button" className="secondary small" aria-pressed={mergeMode} disabled={busy} onClick={() => setMode("merge")}>모델 병합</button>
@@ -409,10 +477,15 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.{engine === "postgres" && " 기존 열의 기본값도 변경할 수 있습니다."}</p>
+              <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
+                {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
+                {result.mysqlSnapshot && " 실행 시 각 ALTER TABLE 문이 개별 반영됩니다."}</p>
               <div className="model-actions">
                 <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
-                  setSql(await invoke<string>("preview_schema_model_changes", { document, engine, changes: selectedSqlChanges }));
+                  setSql("");
+                  const target = result.mysqlSnapshot;
+                  setSql(target ? await invoke<string>("preview_mysql_model_changes", { projectId, ...target, document, changes: selectedSqlChanges })
+                    : await invoke<string>("preview_schema_model_changes", { document, engine, changes: selectedSqlChanges }));
                 })}>변경 DDL 미리보기{selectedChanges.size > 0 && ` (${selectedChanges.size}개)`}</button>
                 {sqliteToken && <button type="button" className="secondary small" disabled={busy || !selectedChanges.size || selectedChanges.size > 32}
                   onClick={() => void run(async () => {

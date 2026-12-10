@@ -14,10 +14,10 @@ type TableKey = (String, String);
 
 #[derive(Serialize)]
 pub struct MysqlDiagramTable {
-    schema: String,
-    object: MysqlObject,
+    pub(super) schema: String,
+    pub(super) object: MysqlObject,
     #[serde(flatten)]
-    diagram: DiagramTable,
+    pub(super) diagram: DiagramTable,
 }
 
 impl MysqlDiagramTable {
@@ -75,7 +75,7 @@ fn canonical_column(table: &MysqlDiagramTable, name: &str) -> String {
         .map_or_else(|| name.to_owned(), |column| column.name.clone())
 }
 
-async fn read_diagram(
+pub(super) async fn read_diagram(
     connection: &mut Conn,
     database: &str,
     maria: bool,

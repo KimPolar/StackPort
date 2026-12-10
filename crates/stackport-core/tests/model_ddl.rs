@@ -292,3 +292,26 @@ fn change_ddl_validates_selected_column_additions_and_defaults() {
             .contains("SET DEFAULT (5)")
     );
 }
+
+#[test]
+fn mysql_family_change_ddl_adds_nullable_columns_and_sets_or_drops_defaults() {
+    for engine in [ModelEngine::Mysql, ModelEngine::MariaDb] {
+        let mut model = manual_model();
+        let table = &mut model.entities[0];
+        table.schema = Some("sales".into());
+        table.columns[0].name = "value".into();
+        table.columns[0].primary_key = false;
+        table.columns[0].required = false;
+        let entity = table.id;
+        let column = table.columns[0].id;
+        let add = [ModelDdlChange::AddColumn { entity, column }];
+        let alter = [ModelDdlChange::ChangeDefault { entity, column }];
+        let sql = preview_schema_model_changes(&model, engine, &add).unwrap();
+        assert!(sql.contains("ALTER TABLE `sales`.`Order` ADD COLUMN `value` INTEGER NULL;"));
+        assert!(!sql.contains("BEGIN;"));
+        assert!(preview_schema_model_changes(&model, engine, &alter).unwrap().contains("ALTER COLUMN `value` DROP DEFAULT;"));
+        model.entities[0].columns[0].default_sql = Some("7".into());
+        assert!(preview_schema_model_changes(&model, engine, &alter).unwrap().contains("ALTER COLUMN `value` SET DEFAULT 7;"));
+        assert!(preview_schema_model_changes(&model, engine, &add).is_err());
+    }
+}

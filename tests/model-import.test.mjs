@@ -20,6 +20,34 @@ const foreignKey = (id, sequence, target_table, from_column, to_column = null) =
   id, sequence, target_table, from_column, to_column, on_update: "RESTRICT", on_delete: "CASCADE",
 });
 
+test("compares MySQL references across the chosen database and preserves model actions when catalog rules are hidden", () => {
+  const tables = [
+    { name: "sale.order", source: { schema: "sale", name: "order" },
+      columns: [column("id", 1, true), column("parent_id"), column("note", 0, false, "NULL")],
+      foreign_keys: [foreignKey(1, 0, "archive.parent", "parent_id", "id")] },
+    { name: "archive.parent", source: { schema: "archive", name: "parent" },
+      columns: [column("id", 1, true)], foreign_keys: [] },
+  ];
+  const snapshot = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships,
+    new Set(tables.map(table => table.name))), "Live", "mysql");
+  const model = structuredClone(snapshot);
+  delete model.entities[0].columns[2].default_sql;
+  model.relationships[0].on_delete = "SET NULL";
+  const compare = (baseline, current = model) => compareSchemaModels(baseline, current, { sameModel: false,
+    live: { schema: "sale", blockedAdds: new Set(), keyNamesKnown: true, limitedCatalog: true, common: snapshot } });
+  const known = compare(snapshot);
+  assert.equal(known.matches.length, 2);
+  assert.deepEqual(known.differences[0].members.map(member => member.category), ["관계"]);
+  assert.match(known.differences[0].members[0].name, /archive\.parent/);
+  assert.ok(known.differences[0].members[0].merge);
+  const limited = structuredClone(snapshot);
+  delete limited.relationships[0].on_delete;
+  const unknown = compare(limited).differences[0].members[0];
+  assert.match(unknown.before, /삭제 확인 필요/);
+  assert.equal(unknown.origin.kind, "uncertain");
+  assert.equal(unknown.merge, undefined);
+});
+
 test("compares independently imported models by SQLite names and preserves stored-version renames", () => {
   const tables = [{ name: "Entry", columns: [column("name", 1)], foreign_keys: [] }];
   const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Entry"])), "Fixture", "sqlite");

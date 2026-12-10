@@ -1,0 +1,144 @@
+use super::{
+    diagram::read_diagram, quoted, require_identifier, Conn, MysqlDiagramTable, MysqlManager,
+    Queryable, ReadError, ReadResult,
+};
+use crate::{
+    model_ddl_export::{model_ddl_steps, mysql_change_script, ModelDdlOperation},
+    ModelDdlChange, ModelDefinition, ModelEngine, Result,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Serialize)]
+pub struct MysqlModelBaseline {
+    engine: ModelEngine,
+    tables: Vec<MysqlDiagramTable>,
+    fingerprint: String,
+}
+
+impl MysqlManager {
+    async fn model_session_engine(&self, id: &str, project: &str) -> Result<ModelEngine> {
+        let session = self.session(id)?;
+        if session.project_id != project {
+            return Err("현재 프로젝트의 MySQL 또는 MariaDB 연결을 선택하세요.".into());
+        }
+        let store = self.store.clone();
+        let profile = session.profile_id.clone();
+        let revision = session.profile_revision;
+        tokio::task::spawn_blocking(move || store.mysql_profile(&profile, revision))
+            .await
+            .map_err(|_| "연결 설정을 확인할 수 없습니다.")??;
+        Ok(if session.engine == "MariaDB" {
+            ModelEngine::MariaDb
+        } else {
+            ModelEngine::Mysql
+        })
+    }
+
+    pub async fn model_baseline(
+        &self,
+        id: &str,
+        project: &str,
+        database: String,
+    ) -> Result<MysqlModelBaseline> {
+        require_identifier(&database)?;
+        let engine = self.model_session_engine(id, project).await?;
+        self.read(id, |connection| {
+            Box::pin(async move { snapshot(connection, &database, engine).await })
+        })
+        .await
+    }
+
+    pub async fn preview_model_changes(
+        &self,
+        id: &str,
+        project: &str,
+        database: String,
+        fingerprint: String,
+        document: ModelDefinition,
+        changes: Vec<ModelDdlChange>,
+    ) -> Result<String> {
+        require_identifier(&database)?;
+        let engine = self.model_session_engine(id, project).await?;
+        let steps = model_ddl_steps(&document, engine, &changes)?;
+        if steps.iter().any(|step| step.schema != database) {
+            return Err("비교한 데이터베이스에 속한 열을 선택하세요.".into());
+        }
+        self.read(id, |connection| Box::pin(async move {
+            let actual = snapshot(connection, &database, engine).await?;
+            if actual.fingerprint != fingerprint {
+                return Err(ReadError::InvalidQuery("비교 이후 데이터베이스 구조가 바뀌었습니다. 다시 비교하세요.".into()));
+            }
+            let tables: HashMap<_, _> = actual.tables.iter().filter(|table| table.schema == database)
+                .map(|table| (table.object.name.as_str(), table)).collect();
+            let entities: HashMap<_, _> = document.entities.iter().filter(|entity| entity.schema.as_deref() == Some(&database))
+                .map(|entity| (entity.name.as_str(), entity)).collect();
+            let mut checked_tables = HashSet::new();
+            for step in &steps {
+                let table = tables.get(step.table.as_str()).ok_or_else(|| ReadError::InvalidQuery("선택한 테이블을 현재 계정에서 확인할 수 없습니다.".into()))?;
+                if checked_tables.insert(step.table.as_str()) {
+                    let qualified = format!("{}.{}", quoted(&database), quoted(&step.table));
+                    // Confirm column access without reading any rows. Column grants can hide columns from INFORMATION_SCHEMA.
+                    if let Err(error) = connection.query_drop(format!("SELECT * FROM {qualified} LIMIT 0")).await {
+                        if matches!(&error, super::Error::Server(server) if matches!(server.code, 1142 | 1143)) {
+                            return Err(ReadError::InvalidQuery(format!("{qualified}의 전체 열을 조회할 수 있는 계정에서 다시 비교하세요.")));
+                        }
+                        return Err(error.into());
+                    }
+                }
+                let current = table.diagram.columns.iter().find(|column| column.name.to_lowercase() == step.column.to_lowercase());
+                match (&step.operation, current) {
+                    (ModelDdlOperation::AddColumn, None) => {}
+                    (ModelDdlOperation::ChangeDefault { .. }, Some(previous)) => {
+                        let desired = entities[step.table.as_str()].columns.iter().find(|column| column.name == step.column)
+                            .ok_or(ReadError::Shape)?;
+                        if previous.name != desired.name || previous.declared_type != desired.data_type.trim()
+                            || previous.not_null != desired.required || (previous.primary_key_position > 0) != desired.primary_key
+                            || previous.has_unmodeled_options == Some(true)
+                            || previous.default_sql.as_ref().is_some_and(|value| value.chars().count() > 4096)
+                        {
+                            return Err(ReadError::InvalidQuery(format!("{}.{}의 원본 열 속성을 확인하세요. 열 이름·자료형·필수 여부가 같고 생성 옵션에 의존하지 않는 열의 기본값을 변경할 수 있습니다.", step.table, step.column)));
+                        }
+                        if same_default(previous.default_sql.as_deref(), desired.default_sql.as_deref(), !previous.not_null) {
+                            return Err(ReadError::InvalidQuery(format!("{}.{}의 기본값이 이미 같습니다.", step.table, step.column)));
+                        }
+                    }
+                    _ => return Err(ReadError::InvalidQuery(format!("{}.{}의 현재 열 구성에서 선택한 변경을 준비할 수 없습니다.", step.table, step.column))),
+                }
+            }
+            mysql_change_script(steps.into_iter().map(|step| step.sql)).map_err(ReadError::InvalidQuery)
+        })).await
+    }
+}
+
+async fn snapshot(
+    connection: &mut Conn,
+    database: &str,
+    engine: ModelEngine,
+) -> ReadResult<MysqlModelBaseline> {
+    let visible = connection.exec_first::<u8, _, _>(
+        "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? AND CAST(SCHEMA_NAME AS BINARY) = CAST(? AS BINARY)",
+        (database, database),
+    ).await?;
+    if visible.is_none() {
+        return Err(ReadError::InvalidQuery(
+            "현재 계정에서 선택한 데이터베이스를 조회할 수 없습니다.".into(),
+        ));
+    }
+    let tables = read_diagram(connection, database, engine == ModelEngine::MariaDb).await?;
+    let encoded = serde_json::to_vec(&(engine, database, &tables)).map_err(|_| ReadError::Shape)?;
+    let fingerprint = format!("{:x}", Sha256::digest(encoded));
+    Ok(MysqlModelBaseline {
+        engine,
+        tables,
+        fingerprint,
+    })
+}
+
+fn same_default(previous: Option<&str>, desired: Option<&str>, nullable: bool) -> bool {
+    let normalize =
+        |value: Option<&str>| value.is_none_or(|value| value.trim().eq_ignore_ascii_case("NULL"));
+    previous.map(str::trim) == desired.map(str::trim)
+        || nullable && normalize(previous) && normalize(desired)
+}

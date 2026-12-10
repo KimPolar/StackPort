@@ -8,14 +8,15 @@ import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
 import { ModelGlossaryDialog } from "./ModelGlossaryDialog";
 import { ModelNamingRulesDialog } from "./ModelNamingDialogs";
 import { modelKinds, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
-import type { ModelPostgresConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelPostgresConnection } from "./schemaModelNavigation";
 import "./modelWorkspace.css";
 
 type Project = { id: string; name: string };
 
-export function ModelWorkspace({ project, postgresConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
+export function ModelWorkspace({ project, postgresConnections, mysqlConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
   project: Project | undefined;
   postgresConnections: ModelPostgresConnection[];
+  mysqlConnections: ModelMysqlConnection[];
   request: ModelTarget | null;
   onRequestHandled: () => void;
   onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
@@ -123,6 +124,7 @@ export function ModelWorkspace({ project, postgresConnections, request, onReques
       </aside>
       {active ? <ModelDocumentEditor key={active.target.id} target={active.target} initial={active.initial}
         postgresConnections={active.target.projectId === projectId ? postgresConnections : []}
+        mysqlConnections={active.target.projectId === projectId ? mysqlConnections : []}
         onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied}
         setExitGuard={setGuard} onUpdated={updated} onClose={closeDocument}
         onOpenCopy={id => { updated(); void openModel({ ...active.target, id }); }} />

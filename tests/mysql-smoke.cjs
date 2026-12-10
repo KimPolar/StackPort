@@ -158,6 +158,7 @@ async function fixture() {
       );
       INSERT INTO visible_db.wide_filter(id, col_128) VALUES (1, 100), (2, 200);
       CREATE USER 'catalog_reader'@'%' IDENTIFIED BY '${secret}' REQUIRE SSL;
+      CREATE USER 'column_reader'@'%' IDENTIFIED BY '${secret}' REQUIRE SSL;
       CREATE USER 'monitor_reader'@'%' IDENTIFIED BY '${secret}' REQUIRE SSL;
       CREATE USER 'certificate_reader'@'%' IDENTIFIED BY '${secret}' REQUIRE X509;
       CREATE DATABASE script_db CHARACTER SET utf8mb4;
@@ -165,6 +166,7 @@ async function fixture() {
       CREATE USER 'script_writer'@'%' IDENTIFIED BY '${secret}' REQUIRE SSL;
       GRANT SELECT, INSERT, CREATE ROUTINE, EXECUTE ON script_db.* TO 'script_writer'@'%';
       GRANT SELECT ON visible_db.* TO 'catalog_reader'@'%';
+      GRANT SELECT (id) ON visible_db.catalog_child TO 'column_reader'@'%';
       GRANT UPDATE ON visible_db.grid_edit_records TO 'catalog_reader'@'%';
       GRANT SELECT ON visible_db.* TO 'monitor_reader'@'%';
       GRANT SELECT ON visible_db.* TO 'certificate_reader'@'%';
@@ -254,6 +256,7 @@ async function verify(page, server, scope = 'full') {
         assert.deepEqual([key.on_update, key.on_delete], ['CASCADE', 'SET NULL']);
       } finally { await command('close_mysql', { id: authorized.id }); }
     }
+    await verifyRestrictedModelChanges(command, project.id, profile);
     await connectWorkspace();
     await verifyDiagramControls(page, workspace);
     await verifyDiagramModelImport(page, workspace, command, project.id, server);
@@ -504,6 +507,7 @@ async function verifyDiagramModelImport(page, workspace, command, projectId, ser
     columns: metadata.columns.map(column => column.name === 'title' ? { ...column, comment } : column) });
   assert.deepEqual(updated.relationships, model.relationships);
   await verifyGeneratedModelDdl(page, editor, server.port, comment);
+  await verifyLiveModelComparison(page, editor, updated, server.port);
 }
 
 async function verifyGeneratedModelDdl(page, editor, port, comment) {
@@ -544,6 +548,97 @@ async function verifyGeneratedModelDdl(page, editor, port, comment) {
     '1', "O'Reilly\t0007\tcategory_00_option\t1", Buffer.from(comment).toString('hex').toUpperCase(),
     'parent_part\tmodel_replay_linked\tpart_id', 'parent_tenant\tmodel_replay_linked\ttenant_id', 'catalog_child',
   ]);
+}
+
+async function verifyRestrictedModelChanges(command, projectId, profile) {
+  const limited = await command('create_mysql_profile', { projectId, input: {
+    ...profile.settings, name: '일부 열만 조회', username: 'column_reader',
+  } });
+  const session = await command('open_mysql', { profileId: limited.id, revision: limited.revision, password: secret, confirmation: 'PROD' });
+  const args = { id: session.id, projectId, database: 'visible_db' };
+  try {
+    await assert.rejects(command('mysql_model_baseline', { ...args, projectId: randomUUID() }), /현재 프로젝트/);
+    await assert.rejects(command('mysql_model_baseline', { ...args, database: 'hidden_db' }), /조회할 수 없습니다/);
+    const snapshot = await command('mysql_model_baseline', args);
+    assert.deepEqual(snapshot.tables.find(table => table.object.name === 'catalog_child').columns.map(column => column.name), ['id']);
+    const entity = randomUUID();
+    const column = randomUUID();
+    const document = { format: 2, name: '조회 범위 검증', kind: 'physical', engine: snapshot.engine,
+      entities: [{ id: entity, schema: 'visible_db', name: 'catalog_child', columns: [
+        { id: column, name: 'review_text', data_type: 'VARCHAR(24)', primary_key: false, required: false },
+      ] }], relationships: [] };
+    await assert.rejects(command('preview_mysql_model_changes', { ...args, fingerprint: snapshot.fingerprint, document,
+      changes: [{ operation: 'add_column', entity, column }] }), /전체 열을 조회할 수 있는 계정/);
+  } finally { await command('close_mysql', { id: session.id }); }
+}
+
+async function verifyLiveModelComparison(page, editor, document, port) {
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+  const child = document.entities.find(entity => entity.name === 'catalog_child');
+  await editor.getByLabel('편집할 엔터티', { exact: true }).selectOption(child.id);
+  const inspector = editor.getByRole('region', { name: '엔터티 속성', exact: true });
+  const amount = inspector.getByRole('group', { name: `속성 ${child.columns.findIndex(column => column.name === 'amount') + 1}`, exact: true });
+  await amount.getByLabel(/^기본값 표현식/).fill('9');
+  await inspector.getByRole('button', { name: '속성 추가', exact: true }).click();
+  const added = inspector.getByRole('group', { name: `속성 ${child.columns.length + 1}`, exact: true });
+  await added.getByLabel('속성 이름', { exact: true }).fill('review_text');
+  await added.getByLabel('자료형', { exact: true }).fill('VARCHAR(24)');
+  admin(port, "ALTER TABLE visible_db.catalog_child ALTER COLUMN amount SET DEFAULT 7; INSERT INTO visible_db.catalog_child(id, amount) VALUES (401, 3);");
+
+  await editor.getByRole('button', { name: '모델 비교', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '모델 비교', exact: true });
+  await dialog.getByLabel('비교 기준', { exact: true }).selectOption('mysql');
+  const database = dialog.getByLabel('기준 데이터베이스', { exact: true });
+  await database.selectOption('linked_db');
+  const compare = dialog.getByRole('button', { name: '비교', exact: true });
+  await compare.click();
+  await dialog.getByRole('status').getByText(/차이 0개 · 같은 엔터티 1개 · linked_db/).waitFor();
+  await database.selectOption('visible_db');
+  await dialog.getByLabel('공통 기준 버전', { exact: true }).selectOption('2');
+  const childDifference = dialog.getByRole('complementary', { name: '차이가 있는 엔터티', exact: true }).getByRole('button', { name: /visible_db\.catalog_child/ });
+  const selectChanges = async () => {
+    await compare.click();
+    await childDifference.click();
+    const details = dialog.getByRole('region', { name: '선택한 엔터티의 차이', exact: true });
+    await details.getByRole('row', { name: /열 · amount/ }).getByText('충돌', { exact: true }).waitFor();
+    await details.getByRole('checkbox', { name: 'visible_db.catalog_child amount 변경 SQL에 포함', exact: true }).check();
+    await details.getByRole('checkbox', { name: 'visible_db.catalog_child review_text 변경 SQL에 포함', exact: true }).check();
+  };
+  await selectChanges();
+  admin(port, "SET NAMES utf8mb4; ALTER TABLE visible_db.catalog_child ADD COLUMN fixture_drift INT NULL COMMENT '회수할 주석';");
+  const preview = dialog.getByRole('button', { name: '변경 DDL 미리보기 (2개)', exact: true });
+  await preview.click();
+  await dialog.getByRole('alert').getByText(/구조가 바뀌었습니다/).waitFor();
+  await selectChanges();
+  await preview.click();
+  const definition = dialog.getByRole('region', { name: `${engine} 변경 SQL`, exact: true });
+  const sql = await definition.locator('pre').textContent();
+  assert.match(sql, /ALTER TABLE `visible_db`\.`catalog_child` ALTER COLUMN `amount` SET DEFAULT 9;/);
+  assert.match(sql, /ALTER TABLE `visible_db`\.`catalog_child` ADD COLUMN `review_text` VARCHAR\(24\) NULL;/);
+  assert.doesNotMatch(sql, /^\s*(?:BEGIN|COMMIT|ALTER TABLE.*DROP COLUMN)\b/im);
+  assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='catalog_child' AND COLUMN_NAME='review_text';").trim(), '0');
+  if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
+    await dialog.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-model-changes.png`) });
+  }
+  await definition.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const save = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+  const destination = path.join(root, `${engine}-model-changes.sql`);
+  await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(destination);
+  await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await save.waitFor({ state: 'hidden' });
+  const exported = fs.readFileSync(destination, 'utf8');
+  const rows = admin(port, `${exported}\nINSERT INTO visible_db.catalog_child(id) VALUES (402);\nSELECT id, amount, review_text IS NULL FROM visible_db.catalog_child WHERE id IN (401,402) ORDER BY id;`);
+  assert.deepEqual(rows.trim().split(/\r?\n/), ['401\t3\t1', '402\t9\t1']);
+
+  await compare.click();
+  await childDifference.click();
+  await dialog.getByRole('checkbox', { name: 'visible_db.catalog_child fixture_drift 병합에 포함', exact: true }).check();
+  await dialog.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+  await dialog.getByRole('region', { name: '초안에 반영할 항목', exact: true }).getByText(/회수할 주석/).waitFor();
+  await dialog.getByRole('button', { name: '초안에 반영', exact: true }).click();
+  await editor.getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
+  assert.ok((await inspector.getByLabel('속성 이름', { exact: true }).evaluateAll(inputs => inputs.map(input => input.value))).includes('fixture_drift'));
 }
 
 async function verifyBackup(page, server) {
@@ -2136,7 +2231,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
       await verify(page, server, 'diagram');
-      console.log(`${engine} diagram, physical model import and DDL replay passed (cross-database keys, defaults, comments and model versioning).`);
+      console.log(`${engine} diagram, model import, DDL replay and live comparison passed (scoped changes, stale catalogs, merge and column permissions).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

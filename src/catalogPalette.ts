@@ -13,7 +13,8 @@ export type RedisCatalogKey = { id: string; display: RedisBytes };
 export type RedisCatalogPage = { keys: RedisCatalogKey[]; cursor: string; total: number | null };
 
 export type CatalogSource = { id: string; profileId: string; revision: number } &
-  ({ engine: "postgres" | RelationalEngine } | { engine: "mysql" | "mongo"; database: string } | { engine: "redis"; database: number });
+  ({ engine: "postgres" | RelationalEngine } | { engine: "mysql"; database: string; product: "MySQL" | "MariaDB" }
+    | { engine: "mongo"; database: string } | { engine: "redis"; database: number });
 
 export type PublishCatalogSource = Dispatch<SetStateAction<CatalogSource | null>>;
 

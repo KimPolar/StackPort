@@ -296,6 +296,12 @@ function App() {
   const [redisAction, setRedisAction] = useState<RedisProfileAction | null>(null);
   const redisProfile = redisProfiles.find(item => item.id === redisId && item.project_id === projectId);
   const [mysqlProfiles, setMysqlProfiles] = useState<MysqlProfile[]>([]);
+  const modelMysqlConnections = useMemo(() => mysqlProfiles.flatMap(profile => {
+    const connection = catalogSources[profile.id];
+    if (profile.project_id !== projectId || connection?.engine !== "mysql" || profile.revision !== connection.revision) return [];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment,
+      database: connection.database, engine: connection.product === "MariaDB" ? "maria_db" as const : "mysql" as const }];
+  }), [catalogSources, mysqlProfiles, projectId]);
   const mysqlId = networkProfile?.engine === "mysql" ? networkProfile.id : "";
   const [mysqlAction, setMysqlAction] = useState<MysqlProfileAction | null>(null);
   const [databasePicker, setDatabasePicker] = useState(false);
@@ -2631,7 +2637,7 @@ function App() {
   const toolPanes: Record<WorkspacePage, React.ReactNode> = {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
-      <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} request={modelRequest}
+      <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} mysqlConnections={modelMysqlConnections} request={modelRequest}
         onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard}
         onSchemaBusy={busy => { localFileBusy.current = busy; }} onSchemaApplied={id => { if (id === profileId) void refreshObjects(); }} />
     </React.Suspense>,

@@ -16,15 +16,16 @@ import { ModelDictionaryDialog } from "./ModelDictionaryDialog";
 import { ModelNameCheckDialog } from "./ModelNamingDialogs";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
-import type { ModelPostgresConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelPostgresConnection } from "./schemaModelNavigation";
 
 export type ModelTarget = { projectId: string; projectName: string; id: string };
 const timestamp = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function ModelDocumentEditor({ target, initial, postgresConnections, setExitGuard, onUpdated, onClose, onOpenCopy, onSchemaBusy, onSchemaApplied }: {
+export function ModelDocumentEditor({ target, initial, postgresConnections, mysqlConnections, setExitGuard, onUpdated, onClose, onOpenCopy, onSchemaBusy, onSchemaApplied }: {
   target: ModelTarget;
   initial: OpenSchemaModel;
   postgresConnections: ModelPostgresConnection[];
+  mysqlConnections: ModelMysqlConnection[];
   setExitGuard: (guard: GridEditExitGuard | null) => void;
   onUpdated: () => void;
   onClose: () => void;
@@ -255,7 +256,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
         <button type="button" className="secondary small" disabled={busy || dirty} onClick={() => { setError(""); setConfirmDelete(true); }}>모델 삭제</button>
       </div>
     </section>
-    {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections}
+    {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections} mysqlConnections={mysqlConnections}
       revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {showDictionary && <ModelDictionaryDialog document={document} revision={base.revision} dirty={dirty} versions={versions}

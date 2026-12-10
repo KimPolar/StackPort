@@ -10,7 +10,7 @@ export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET N
 export type ModelKind = keyof typeof modelKinds;
 export type ModelEngine = keyof typeof modelEngines;
 export type ModelSqlEngine = keyof typeof modelSqlEngines;
-export const isMysqlModel = (engine?: ModelEngine) => engine === "mysql" || engine === "maria_db";
+export const isMysqlModel = (engine?: ModelEngine): engine is "mysql" | "maria_db" => engine === "mysql" || engine === "maria_db";
 export const modelTypeLimit = (engine?: ModelEngine) => isMysqlModel(engine) ? 65_536 : 256;
 export type ModelReferenceAction = typeof modelReferenceActions[number];
 export type ModelColumn = {

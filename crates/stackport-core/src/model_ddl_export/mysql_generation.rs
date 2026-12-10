@@ -48,11 +48,10 @@ fn clean_fragment(dialect: &dyn Dialect, value: &str) -> Option<()> {
     .then_some(())
 }
 
-pub(super) fn column(
+pub(super) fn column_name(
     column: &ModelColumn,
     table: &str,
     engine: ModelEngine,
-    dialect: &dyn Dialect,
 ) -> Result<String> {
     let name = quoted_for(&column.name, engine);
     if column.name.chars().count() > 64 || column.name.ends_with(' ') {
@@ -60,6 +59,16 @@ pub(super) fn column(
             "{table}.{name}의 열 이름은 64자까지 사용할 수 있으며 공백으로 끝날 수 없습니다."
         ));
     }
+    Ok(name)
+}
+
+pub(super) fn column(
+    column: &ModelColumn,
+    table: &str,
+    engine: ModelEngine,
+    dialect: &dyn Dialect,
+) -> Result<String> {
+    let name = column_name(column, table, engine)?;
     let declared = column.data_type.trim();
     clean_fragment(dialect, declared)
         .and_then(|()| fragment(dialect, declared, Parser::parse_data_type))
@@ -68,57 +77,8 @@ pub(super) fn column(
     let nullability = if required { "NOT NULL" } else { "NULL" };
     let mut sql = format!("{name} {declared} {nullability}");
     if let Some(value) = &column.default_sql {
-        let value = value.trim();
-        let expr = clean_fragment(dialect, value)
-            .and_then(|()| fragment(dialect, value, Parser::parse_expr))
-            .ok_or_else(|| format!("{table}.{name}의 기본값 표현식을 확인하세요."))?;
-        let null_default = matches!(&expr, Expr::Value(value) if value.value == Value::Null);
-        if required && null_default {
-            return Err(format!(
-                "{table}.{name}은 필수 열이라 기본값을 NULL로 설정할 수 없습니다."
-            ));
-        }
-        let type_name = declared
-            .split(|ch: char| ch.is_whitespace() || ch == '(')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        let default_needs_expression = engine == ModelEngine::Mysql
-            && matches!(
-                type_name.as_str(),
-                "TINYBLOB"
-                    | "BLOB"
-                    | "MEDIUMBLOB"
-                    | "LONGBLOB"
-                    | "TINYTEXT"
-                    | "TEXT"
-                    | "MEDIUMTEXT"
-                    | "LONGTEXT"
-                    | "JSON"
-                    | "GEOMETRY"
-                    | "POINT"
-                    | "LINESTRING"
-                    | "POLYGON"
-                    | "MULTIPOINT"
-                    | "MULTILINESTRING"
-                    | "MULTIPOLYGON"
-                    | "GEOMETRYCOLLECTION"
-            );
-        let timestamp =
-            matches!(type_name.as_str(), "TIMESTAMP" | "DATETIME") && current_timestamp(value);
-        let literal = matches!(&expr, Expr::Value(_) | Expr::Prefixed { .. })
-            || matches!(&expr, Expr::UnaryOp { op: UnaryOperator::Plus | UnaryOperator::Minus, expr }
-                if matches!(expr.as_ref(), Expr::Value(value) if matches!(&value.value, Value::Number(..))));
-        let default = if null_default
-            || timestamp
-            || matches!(expr, Expr::Nested(_))
-            || (literal && !default_needs_expression)
-        {
-            value.to_owned()
-        } else {
-            format!("({value})")
-        };
-        sql.push_str(&format!(" DEFAULT {default}"));
+        let (value, _) = default_value(column, table, engine, dialect, value)?;
+        sql.push_str(&format!(" DEFAULT {value}"));
     }
     if let Some(comment) = &column.comment {
         if comment.chars().count() > 1024 {
@@ -130,6 +90,69 @@ pub(super) fn column(
         sql.push_str(&format!(" COMMENT '{literal}'"));
     }
     Ok(sql)
+}
+
+pub(super) fn default_value(
+    column: &ModelColumn,
+    table: &str,
+    engine: ModelEngine,
+    dialect: &dyn Dialect,
+    value: &str,
+) -> Result<(String, bool)> {
+    let name = column_name(column, table, engine)?;
+    let value = value.trim();
+    let expr = clean_fragment(dialect, value)
+        .and_then(|()| fragment(dialect, value, Parser::parse_expr))
+        .ok_or_else(|| format!("{table}.{name}의 기본값 표현식을 확인하세요."))?;
+    let null_default = matches!(&expr, Expr::Value(value) if value.value == Value::Null);
+    if (column.required || column.primary_key) && null_default {
+        return Err(format!(
+            "{table}.{name}은 필수 열이라 기본값을 NULL로 설정할 수 없습니다."
+        ));
+    }
+    let type_name = column
+        .data_type
+        .trim()
+        .split(|ch: char| ch.is_whitespace() || ch == '(')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let default_needs_expression = engine == ModelEngine::Mysql
+        && matches!(
+            type_name.as_str(),
+            "TINYBLOB"
+                | "BLOB"
+                | "MEDIUMBLOB"
+                | "LONGBLOB"
+                | "TINYTEXT"
+                | "TEXT"
+                | "MEDIUMTEXT"
+                | "LONGTEXT"
+                | "JSON"
+                | "GEOMETRY"
+                | "POINT"
+                | "LINESTRING"
+                | "POLYGON"
+                | "MULTIPOINT"
+                | "MULTILINESTRING"
+                | "MULTIPOLYGON"
+                | "GEOMETRYCOLLECTION"
+        );
+    let timestamp =
+        matches!(type_name.as_str(), "TIMESTAMP" | "DATETIME") && current_timestamp(value);
+    let literal = matches!(&expr, Expr::Value(_) | Expr::Prefixed { .. })
+        || matches!(&expr, Expr::UnaryOp { op: UnaryOperator::Plus | UnaryOperator::Minus, expr }
+                if matches!(expr.as_ref(), Expr::Value(value) if matches!(&value.value, Value::Number(..))));
+    let default = if null_default
+        || timestamp
+        || matches!(expr, Expr::Nested(_))
+        || (literal && !default_needs_expression)
+    {
+        value.to_owned()
+    } else {
+        format!("({value})")
+    };
+    Ok((default, !null_default))
 }
 
 fn current_timestamp(value: &str) -> bool {

@@ -275,7 +275,16 @@ pub fn preview_schema_model_changes(
     changes: &[ModelDdlChange],
 ) -> Result<String> {
     let steps = model_ddl_steps(document, engine, changes)?;
-    transaction_sql(engine, steps.into_iter().map(|step| step.sql))
+    let statements = steps.into_iter().map(|step| step.sql);
+    if engine.mysql_family() {
+        return mysql_change_script(statements);
+    }
+    transaction_sql(engine, statements)
+}
+
+pub(crate) fn mysql_change_script(statements: impl IntoIterator<Item = String>) -> Result<String> {
+    let statements = std::iter::once("-- DDL statements commit independently.".into()).chain(statements).collect();
+    mysql_generation::script(statements, &mut Vec::new())
 }
 
 pub(crate) fn model_ddl_steps(
@@ -284,7 +293,7 @@ pub(crate) fn model_ddl_steps(
     changes: &[ModelDdlChange],
 ) -> Result<Vec<ModelDdlStep>> {
     document.encode(false)?;
-    if engine.mysql_family() || document.engine.is_some_and(|source| source != engine)
+    if document.engine.is_some_and(|source| source != engine)
         || changes.is_empty()
         || changes.len() > 30_000
     {
@@ -355,27 +364,29 @@ pub(crate) fn model_ddl_steps(
                 ModelDdlOperation::AddColumn,
             )
         } else {
-            if engine != ModelEngine::Postgres {
-                return Err("기본값 변경 SQL은 PostgreSQL에서 사용할 수 있습니다.".into());
+            if engine == ModelEngine::Sqlite {
+                return Err("기본값 변경 SQL은 PostgreSQL·MySQL·MariaDB에서 사용할 수 있습니다.".into());
             }
-            if column.name.len() > 63 {
+            if engine == ModelEngine::Postgres && column.name.len() > 63 {
                 return Err(format!(
                     "{name}.{}의 이름은 PostgreSQL에서 63바이트까지 사용할 수 있습니다.",
                     quoted(&column.name)
                 ));
             }
+            let column_name = if engine.mysql_family() { mysql_generation::column_name(column, name, engine)? } else { quoted(&column.name) };
             let (update, present) = if let Some(value) = &column.default_sql {
-                let expression = default_sql(dialect, column, name, value)?;
-                let present = !expression.eq_ignore_ascii_case("(NULL)");
+                let (expression, present) = if engine.mysql_family() { mysql_generation::default_value(column, name, engine, dialect, value)? }
+                    else {
+                        let expression = default_sql(dialect, column, name, value)?;
+                        let present = !expression.eq_ignore_ascii_case("(NULL)");
+                        (expression, present)
+                    };
                 (format!("SET DEFAULT {expression}"), present)
             } else {
                 ("DROP DEFAULT".into(), false)
             };
             (
-                format!(
-                    "ALTER TABLE {name} ALTER COLUMN {} {update};",
-                    quoted(&column.name)
-                ),
+                format!("ALTER TABLE {name} ALTER COLUMN {column_name} {update};"),
                 ModelDdlOperation::ChangeDefault { present },
             )
         };

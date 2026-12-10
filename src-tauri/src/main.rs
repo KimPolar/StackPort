@@ -2435,6 +2435,16 @@ async fn mysql_schema_diagram(mysql: State<'_, stackport_core::MysqlManager>, id
     -> Result<Vec<stackport_core::MysqlDiagramTable>, String> { mysql.schema_diagram(&id, database).await }
 
 #[tauri::command]
+async fn mysql_model_baseline(mysql: State<'_, stackport_core::MysqlManager>, id: String, project_id: String, database: String)
+    -> Result<stackport_core::MysqlModelBaseline, String> { mysql.model_baseline(&id, &project_id, database).await }
+
+#[tauri::command]
+async fn preview_mysql_model_changes(mysql: State<'_, stackport_core::MysqlManager>, id: String, project_id: String, database: String,
+    fingerprint: String, document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>) -> Result<String, String> {
+    mysql.preview_model_changes(&id, &project_id, database, fingerprint, document, changes).await
+}
+
+#[tauri::command]
 async fn resolve_mysql_catalog_object(mysql: State<'_, stackport_core::MysqlManager>, id: String, profile_id: String, database: String, name: String)
     -> Result<stackport_core::MysqlObject, String> { mysql.resolve_catalog_object(&id, &profile_id, &database, &name).await }
 
@@ -4311,6 +4321,8 @@ fn main() {
             mysql_databases,
             mysql_objects,
             mysql_schema_diagram,
+            mysql_model_baseline,
+            preview_mysql_model_changes,
             resolve_mysql_catalog_object,
             mysql_table,
             preview_mysql_grid_edit,

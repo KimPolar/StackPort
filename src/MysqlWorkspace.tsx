@@ -102,7 +102,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const monitorOpen = mode === "monitor";
   const nativeToolsUnavailable = session?.tunnel ? "백업과 복원은 직접 연결에서 사용할 수 있습니다." : undefined;
   const source = useMemo<CatalogSource | null>(() => session && database ? {
-    id: session.id, engine: "mysql", profileId: profile.id, revision: profile.revision, database,
+    id: session.id, engine: "mysql", product: session.engine, profileId: profile.id, revision: profile.revision, database,
   } : null, [session, database, profile.id, profile.revision]);
   useCatalogSource(source, publishCatalogSource);
   const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "mysql"
