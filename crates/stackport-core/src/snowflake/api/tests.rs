@@ -266,6 +266,65 @@ async fn resolves_favorite_objects_by_bound_schema_and_name() {
 }
 
 #[tokio::test]
+async fn schema_dictionary_reads_scope_keys_rules_and_rejects_a_changed_preview() {
+    let (fixture, api) = fixture(Auth::Pat, true).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, _) = test_session(directory.path(), api, "dictionary", "Quoted Db");
+    let schema = "Team's \"Reports\"";
+    let table = "Order Daily";
+    let object = serde_json::to_string(&[schema, table]).unwrap();
+    let server = tokio::spawn(async move {
+        for comment in ["<sample & comment>", "updated after preview"] {
+            let responses = [
+                ("INFORMATION_SCHEMA.TABLES", json!([[table, "BASE TABLE", comment]])),
+                ("INFORMATION_SCHEMA.COLUMNS", json!([
+                    [table, "tenant", "NUMBER", "NO", null, "Tenant", null, "38", "0", "NO", null, null],
+                    [table, "account", "TEXT", "NO", "'main'", "=1+1", "24", null, null, "NO", null, null]
+                ])),
+                ("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", json!([
+                    [table, "ORDER_PK", "PRIMARY KEY", "NO", "Composite", null, null, null, null, null],
+                    [table, "ORDER_FK", "FOREIGN KEY", "NO", null, "Other DB", "PUBLIC", "ACCOUNTS_PK", "NO ACTION", "CASCADE"],
+                    [table, "TENANT_CHECK", "CHECK", null, "tenant > 0", null, null, null, null, null]
+                ])),
+                ("SHOW PRIMARY KEYS IN TABLE", json!([[table, "ORDER_PK", "account", "1"], [table, "ORDER_PK", "tenant", "2"]])),
+                ("SHOW IMPORTED KEYS IN TABLE", json!([[table, "ORDER_FK", "account", "Other DB", "PUBLIC", "Accounts", "id"]])),
+            ];
+            for (index, (query, data)) in responses.into_iter().enumerate() {
+                let (_, body, stream) = fixture.request("PROGRAMMATIC_ACCESS_TOKEN").await;
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let statement = body["statement"].as_str().unwrap();
+                assert!(statement.contains(query), "{statement}");
+                if index < 3 {
+                    assert!(statement.contains("TABLE_SCHEMA = ? AND TABLE_NAME = ?"));
+                    assert!(!statement.contains(schema));
+                    assert_eq!(body["bindings"]["1"]["value"], schema);
+                    assert_eq!(body["bindings"]["2"]["value"], table);
+                } else {
+                    assert!(statement.contains(r#""Quoted Db"."Team's ""Reports"""."Order Daily" ->>"#));
+                }
+                let data: Vec<Vec<Value>> = serde_json::from_value(data).unwrap();
+                reply(stream, "200 OK", "", &part(data.len(), &[data.len()], data)).await;
+            }
+        }
+    });
+    assert!(manager.schema_dictionary("dictionary", "Other".into(), Some(object.clone())).await.is_err());
+    let dictionary = manager.schema_dictionary("dictionary", schema.into(), Some(object.clone())).await.unwrap();
+    let preview = dictionary.preview().unwrap();
+    assert_eq!((preview.objects, preview.columns, preview.rules), (1, 2, 3));
+    assert!(preview.text.contains("&lt;sample &amp; comment&gt;"));
+    assert!(preview.text.contains("VARCHAR(24)") || preview.text.contains("TEXT(24)"));
+    assert!(preview.text.contains("tenant &gt; 0"));
+    assert!(preview.text.contains("ON DELETE CASCADE"));
+    assert_eq!(dictionary.objects[0].columns[0].key_position, Some(2));
+    assert_eq!(dictionary.objects[0].columns[1].key_position, Some(1));
+    let csv = dictionary.render(crate::ModelDictionaryFormat::Csv, Some(&preview.fingerprint)).unwrap();
+    assert!(csv.contains("'=1+1"));
+    let updated = manager.schema_dictionary("dictionary", schema.into(), Some(object)).await.unwrap();
+    assert!(updated.render(crate::ModelDictionaryFormat::Csv, Some(&preview.fingerprint)).unwrap_err().contains("미리보기 이후"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_redirects_and_untrusted_certificates() {
     let (service, api) = fixture(Auth::Oauth, true).await;
     let server = tokio::spawn(async move {

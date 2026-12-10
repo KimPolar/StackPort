@@ -343,13 +343,13 @@ fn search_clause(search: &str, column: &str) -> Result<String> {
     })
 }
 
-fn identifier(value: Option<String>) -> Result<String> {
+pub(super) fn identifier(value: Option<String>) -> Result<String> {
     value
         .filter(|text| valid_identifier(text))
         .ok_or_else(|| INVALID_RESULT.into())
 }
 
-fn exact<const N: usize>(row: Row) -> Result<[Option<String>; N]> {
+pub(super) fn exact<const N: usize>(row: Row) -> Result<[Option<String>; N]> {
     row.try_into().map_err(|_| INVALID_RESULT.into())
 }
 

@@ -1,5 +1,6 @@
 mod api;
 mod catalog;
+mod dictionary;
 mod export;
 mod profiles;
 mod query;

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { RelationalEngine } from "./catalogPalette";
 import { Dialog } from "./Dialog";
 import { dictionaryFormats, dictionaryPath, type DictionaryFormat } from "./dictionaryFormat";
 import "./documentExport.css";
@@ -7,13 +8,14 @@ import "./documentExport.css";
 export type LiveSchemaDictionaryTarget = { connection: string; environment: string } & (
   { engine: "postgres"; id: string; schema: number; scopeName: string; object: { id: number; name: string } | null }
   | { engine: "mysql"; id: string; database: string; product: "MySQL" | "MariaDB"; object: string | null }
+  | { engine: RelationalEngine; id: string; schema: string; product: string; object: { id: number | string; name: string } | null }
 );
 type Preview = { text: string; fingerprint: string; objects: number; columns: number; rules: number };
 type Report = { objects: number; size_bytes: number; audit_warning: string | null };
 const number = new Intl.NumberFormat("ko-KR");
 
 export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClose }: {
-  target: LiveSchemaDictionaryTarget; unavailable?: string; onBusy: (busy: boolean) => void; onClose: () => void;
+  target: LiveSchemaDictionaryTarget; unavailable?: string; onBusy?: (busy: boolean) => void; onClose: () => void;
 }) {
   const [scope, setScope] = useState(target.object !== null ? "selected" : "all");
   const [revision, setRevision] = useState(0);
@@ -27,11 +29,14 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
   const pending = useRef(false);
   const field = useId();
   const engine = target.engine === "postgres" ? "PostgreSQL" : target.product;
-  const scopeName = target.engine === "postgres" ? target.scopeName : target.database;
-  const objectName = target.engine === "postgres" ? target.object?.name : target.object;
-  const request = useMemo(() => target.engine === "postgres"
-    ? { engine: target.engine, id: target.id, schema: target.schema, object: scope === "selected" ? target.object?.id ?? null : null }
-    : { engine: target.engine, id: target.id, database: target.database, object: scope === "selected" ? target.object : null }, [target, scope]);
+  const scopeName = target.engine === "postgres" ? target.scopeName : target.engine === "mysql" ? target.database : target.schema;
+  const objectName = target.engine === "mysql" ? target.object : target.object?.name;
+  const request = useMemo(() => {
+    const { engine, id } = target;
+    return target.engine === "mysql"
+      ? { engine, id, database: target.database, object: scope === "selected" ? target.object : null }
+      : { engine, id, schema: target.schema, object: scope === "selected" ? target.object?.id ?? null : null };
+  }, [target, scope]);
 
   useEffect(() => {
     if (unavailable) return;
@@ -50,11 +55,11 @@ export function LiveSchemaDictionaryDialog({ target, unavailable, onBusy, onClos
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
-    onBusy(true);
+    onBusy?.(true);
     clearSave();
     try { await action(); }
     catch (cause) { setError(String(cause)); }
-    finally { pending.current = false; setBusy(false); onBusy(false); }
+    finally { pending.current = false; setBusy(false); onBusy?.(false); }
   }
 
   const loading = !unavailable && !preview && !previewError;

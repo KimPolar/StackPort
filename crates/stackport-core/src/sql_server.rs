@@ -1,5 +1,6 @@
 mod backup;
 mod catalog;
+mod dictionary;
 mod definition;
 mod export;
 mod profiles;

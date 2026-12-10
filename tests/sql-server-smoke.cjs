@@ -11,6 +11,7 @@ const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
 const { comparison, range, sort, verifyGridFilter } = require('./relational-grid.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
+const { verifyDictionary } = require('./relational-dictionary.cjs');
 
 const port = Number(process.env.STACKPORT_SQL_SERVER_PORT);
 const ca = process.env.STACKPORT_SQL_SERVER_CA;
@@ -212,6 +213,8 @@ async function verify(page, hiddenObject, exportFolder) {
   await detail.getByRole('button', { name: '열 구조', exact: true }).click();
   await detail.getByRole('table', { name: 'SQL Server 열 구조', exact: true }).getByText('decimal(30,6)', { exact: true }).waitFor();
   await verifyStructurePanel(workspace, detail);
+  await verifyDictionary(page, workspace, 'SQL Server', { columns: ['exact_value', 'decimal(30,6)'],
+    metadata: /fixture_pk/, absent: /hidden_data|9223372036854775807/, allObjects: 3 });
   await workspace.getByRole('button', { name: 'recent 뷰', exact: true }).click();
   await detail.getByText('기본 키가 없어 최대 50행을 한 번에 표시합니다.', { exact: true }).waitFor();
   assert.match(await verifyDefinitionPanel(page, detail, 'SQL Server'), /AS\r\nSELECT/);

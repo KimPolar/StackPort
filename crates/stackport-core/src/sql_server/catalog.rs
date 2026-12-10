@@ -40,8 +40,8 @@ pub struct Object {
 pub struct Column {
     pub(super) name: String,
     pub(super) data_type: String,
-    nullable: bool,
-    identity: bool,
+    pub(super) nullable: bool,
+    pub(super) identity: bool,
     #[serde(skip)]
     pub(super) native_type: String,
     #[serde(skip)]

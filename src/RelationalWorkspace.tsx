@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
+import { Archive, BookOpen, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
   type RelationalCatalogObject as ServerObject, type RelationalEngine } from "./catalogPalette";
 import { Dialog } from "./Dialog";
+import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { OracleDataPumpDialog } from "./OracleDataPumpDialog";
@@ -219,13 +220,15 @@ function RelationalViews(props: {
   </>;
 }
 
-function Browse({ session, profile, engine, prefix, revision, refresh, catalogObject, visible, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
+function Browse({ session, profile, engine, prefix, revision, refresh, catalogObject, visible, onFileBusy, favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
   session: Session; profile: Profile; revision: number; refresh: () => void; catalogObject: ServerObject | null; visible: boolean;
+  onFileBusy?: (busy: boolean) => void;
 } & Adapter & Favorites) {
   const [schema, setSchema] = useState("");
   const [object, setObject] = useState<ServerObject | null>(null);
   const [view, setView] = useState<ObjectView>("data");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [dictionary, setDictionary] = useState<LiveSchemaDictionaryTarget | null>(null);
   const [favoriteError, setFavoriteError] = useState("");
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
@@ -254,6 +257,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
     onError: setFavoriteError, onHandled: onFavoriteHandled });
 
   return <div className="mysql-layout">
+    {dictionary && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
     {searchOpen && <ObjectSearchDialog session={session} schema={schema} engine={engine} prefix={prefix}
       onOpen={openObject} onClose={() => {
         pendingFocus.current = "trigger";
@@ -269,6 +273,10 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
         </button>} />
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
+        actions={<button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
+          id: session.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
+          <BookOpen size={14} aria-hidden /> 데이터 사전
+        </button>}
         detail={item => objectKind[item.kind]} onSelect={next => {
           setFavoriteError("");
           if (next.id !== object?.id) setView("data");

@@ -6,6 +6,7 @@ const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwrigh
 const { chooseDatabase } = require('./database-picker.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
+const { verifyDictionary } = require('./relational-dictionary.cjs');
 
 const account = process.env.STACKPORT_SNOWFLAKE_TEST_ACCOUNT;
 const database = process.env.STACKPORT_SNOWFLAKE_TEST_DATABASE;
@@ -57,6 +58,8 @@ async function verify(page) {
     if (testExport) await verifyExport(page, detail);
     await detail.getByRole('button', { name: '열 구조', exact: true }).click();
     await detail.getByRole('table', { name: 'Snowflake 열 구조' }).getByRole('rowheader').first().waitFor();
+    const firstColumn = await detail.getByRole('table', { name: 'Snowflake 열 구조' }).getByRole('rowheader').first().innerText();
+    await verifyDictionary(page, workspace, 'Snowflake', { columns: [firstColumn] });
     if (testDefinition) await verifyDefinitionPanel(page, detail, 'Snowflake');
     const mode = workspace.getByRole('group', { name: 'Snowflake 작업 보기' });
     await mode.getByRole('button', { name: 'SQL 편집기', exact: true }).click();

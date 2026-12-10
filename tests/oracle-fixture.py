@@ -55,13 +55,14 @@ with oracledb.connect(user=owner, password=owner_password, params=dsn) as connec
                 id NUMBER(20,0) NOT NULL,
                 exact_value NUMBER(30,6) NOT NULL,
                 payload RAW(256),
-                title VARCHAR2(2000 BYTE),
+                title VARCHAR2(2000 BYTE) DEFAULT 'new order',
                 logged_at TIMESTAMP(6),
                 long_note CLOB,
                 attachments BLOB,
                 PRIMARY KEY (tenant, id)
             )
         ''')
+        cur.execute('COMMENT ON TABLE "Order Daily" IS \'주문 사전 검증\'')
         cur.execute(r'''
             INSERT INTO "Order Daily"
             SELECT 1, 9223372036854775808 - LEVEL, 123456789012345678901234.567891,

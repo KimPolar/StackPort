@@ -11,6 +11,7 @@ const { chooseDatabase } = require('./database-picker.cjs');
 const { comparison, range, sort, verifyGridFilter } = require('./relational-grid.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
+const { verifyDictionary } = require('./relational-dictionary.cjs');
 
 const port = Number(process.env.STACKPORT_ORACLE_PORT);
 const service = process.env.STACKPORT_ORACLE_SERVICE || 'FREEPDB1';
@@ -77,12 +78,14 @@ async function verify(page, hiddenObject, exportFolder) {
   const session = await open(profile);
   assert.equal(session.database.toUpperCase(), service.toUpperCase());
   const { id } = session;
+  let catalogCountForReader;
   try {
     const schemas = await command('oracle_schemas', { id, search: 'sp_owner_', page: 0 });
     assert.deepEqual(schemas.items, [owner]);
     assert.deepEqual((await command('oracle_schemas', { id, search: '%', page: 0 })).items, []);
     await verifyOracleExecution(command, id);
     const catalog = (await command('oracle_objects', { id, schema: owner, search: '', page: 0 })).items;
+    catalogCountForReader = catalog.length;
     const objects = catalog.filter(item => ['Daily Summary', 'Order Daily', 'Recent View'].includes(item.name));
     assert.deepEqual(objects.map(item => [item.name, item.kind]), [
       ['Daily Summary', 'materialized_view'], ['Order Daily', 'table'], ['Recent View', 'view'],
@@ -198,6 +201,8 @@ async function verify(page, hiddenObject, exportFolder) {
   assert.deepEqual(exportedRow.slice(6), ['a'.repeat(700), '00FF11']);
   await detail.getByRole('button', { name: '열 구조', exact: true }).click();
   await detail.getByRole('table', { name: engine + ' 열 구조', exact: true }).getByText('NUMBER(30,6)', { exact: true }).waitFor();
+  await verifyDictionary(page, workspace, engine, { columns: ['EXACT_VALUE', 'NUMBER(30,6)'],
+    metadata: /주문 사전 검증[\s\S]*new order/, absent: /HIDDEN_DATA|9223372036854775807/i, allObjects: catalogCountForReader });
   await workspace.getByRole('button', { name: 'Daily Summary 구체화 뷰', exact: true }).click();
   await grid.getByText('61', { exact: true }).waitFor();
   await detail.getByRole('button', { name: '정의 SQL', exact: true }).click();

@@ -1,4 +1,5 @@
 mod catalog;
+mod dictionary;
 mod data_pump;
 mod export;
 mod profiles;

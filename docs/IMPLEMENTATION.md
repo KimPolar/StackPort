@@ -931,6 +931,10 @@ MySQL·MariaDB의 `BIGINT UNSIGNED`는 PostgreSQL에서 `NUMERIC(20,0)`, SQLite�
 
 PostgreSQL·MySQL·MariaDB 작업 공간의 **데이터 사전**에서 선택한 테이블·뷰 또는 현재 스키마·데이터베이스 전체를 미리 보고 HTML·Markdown·Windows PDF·CSV로 저장합니다. 서버가 공개한 객체와 열의 주석, 자료형, 기본값, 기본 키 순서 및 생성 열 속성과 제약·인덱스·트리거·뷰 정의를 읽습니다. 외래 키에 나타나는 참조가 조회 범위 밖이면 이를 표시하고, 행 데이터는 쿼리하지 않습니다. 저장할 때 다시 읽은 구조를 미리보기와 대조하고, 새 파일 생성 결과를 작업 기록에 남깁니다. CSV에는 객체와 열의 주석, 키 및 규칙을 행으로 담고 스프레드시트 수식으로 해석될 수 있는 값에 텍스트 표시를 추가합니다. [PostgreSQL 카탈로그 주석](https://www.postgresql.org/docs/current/catalog-pg-description.html) · [MySQL 열 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)
 
+SQL Server·Oracle·Snowflake의 **테이블과 뷰** 목록에서도 같은 미리보기와 저장 기능을 사용합니다. SQL Server는 `MS_Description`과 계산 열, Oracle은 테이블·열·구체화 뷰 주석과 가상 열을 문서에 포함합니다. 두 엔진 모두 공개된 기본 키·고유 키·외래 키와 CHECK 규칙을 표시합니다. Snowflake는 역할에 공개된 키와 CHECK, 키의 강제 여부를 표시하고, Snowflake 카탈로그에서 읽은 기본 키 순서와 외래 키의 열 대응을 기록합니다. [SQL Server 객체 카탈로그](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/object-catalog-views-transact-sql) · [Oracle 열 카탈로그](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_TAB_COLS.html) · [Snowflake 제약 카탈로그](https://docs.snowflake.com/en/sql-reference/info-schema/table_constraints)
+
+Snowflake 루프백 검사는 식별자를 인용한 조회, 기본 키 순서, 교차 데이터베이스 참조, 주석 이스케이프, 미리보기 이후 구조 변경 차단을 확인합니다. 세 엔진의 실제 서버용 Windows 스모크 테스트는 선택 객체의 미리보기와 CSV 저장을 확인합니다. SQL Server·Oracle은 제한 계정에서 현재 스키마 전체의 범위도 확인합니다. 실제 서버와 계정에서의 실행은 별도 검증이 남아 있습니다.
+
 모델 편집기와 SQLite·PostgreSQL·MySQL·MariaDB의 관계도에서 **관계도 내보내기**를 엽니다. **자동 배치**에서는 전체 또는 선택한 테이블과 직접 연결된 관계를 미리 보고, 스키마를 포함한 이름과 전체 열, 기본 키 순서, 외래 키 및 참조 열 대응을 저장합니다. SVG는 벡터로, PNG는 1~4배율 이미지로 저장합니다. 자동 배치의 Windows PDF는 두 열로 배치하고 A4 가로 페이지로 나누어 벡터로 출력합니다. 모델 생성·변경 SQL은 **DDL 미리보기**에서 저장합니다.
 
 모델 편집기의 버전 이력에서 **모델 파일 내보내기**를 선택합니다. 전체 이력이나 저장 버전 하나를 JSON으로 저장하고 최신 버전을 포함할 때 현재 초안을 함께 내보낼 수 있습니다. 대상 프로젝트의 **모델 파일 가져오기**에서 모델 이름과 버전별 저장 시각·엔터티·관계 수를 확인한 후 새 모델로 추가합니다. 새 문서에서 원래 버전 번호와 저장 시각, 모델 내부 식별자와 연결 관계를 이어 쓸 수 있습니다. 파일 사양 v1은 모델 문서 v1·v2를 읽으며, 최대 64 MiB와 저장 버전 1,024개를 지원합니다. 미리보기와 가져오기에서 파일 내용이 같은지 확인하고, 버전 이력과 선택한 초안을 한 트랜잭션으로 저장합니다.

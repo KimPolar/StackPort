@@ -15,10 +15,10 @@ const COLUMN_LIMIT: i64 = 64;
 const VALUE_LIMIT: i64 = 256;
 const DEFINITION_CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFINITION_DEADLINE: Duration = Duration::from_secs(60);
-const OBJECTS: &str = "o.oracle_maintained = 'N' AND o.subobject_name IS NULL
+pub(super) const OBJECTS: &str = "o.oracle_maintained = 'N' AND o.subobject_name IS NULL
     AND o.object_type IN ('TABLE','VIEW')";
 // A grantee can see the underlying table in ALL_OBJECTS even when its materialized-view row is hidden.
-const OBJECT_KIND: &str = "CASE WHEN o.object_type = 'TABLE' AND EXISTS (
+pub(super) const OBJECT_KIND: &str = "CASE WHEN o.object_type = 'TABLE' AND EXISTS (
     SELECT 1 FROM all_mviews m WHERE m.owner = o.owner AND m.mview_name = o.object_name
     ) THEN 'MATERIALIZED VIEW' ELSE o.object_type END";
 
@@ -40,8 +40,8 @@ pub struct Object {
 pub struct Column {
     pub(super) name: String,
     pub(super) data_type: String,
-    nullable: bool,
-    identity: bool,
+    pub(super) nullable: bool,
+    pub(super) identity: bool,
     #[serde(skip)]
     pub(super) native_type: String,
     #[serde(skip)]
@@ -239,7 +239,7 @@ fn definition_error(error: oracledb::Error) -> String {
     }
 }
 
-fn rows(connection: &Connection, sql: &str, values: &[&dyn ToDbValue]) -> Result<Vec<Row>> {
+pub(super) fn rows(connection: &Connection, sql: &str, values: &[&dyn ToDbValue]) -> Result<Vec<Row>> {
     connection
         .query(sql, values)
         .map_err(query_error)?
@@ -526,7 +526,7 @@ fn decode_object(row: &Row) -> Result<Object> {
     })
 }
 
-fn decode_column(row: &Row) -> Result<Column> {
+pub(super) fn decode_column(row: &Row) -> Result<Column> {
     let native_type = row.get::<String>(1).map_err(query_error)?;
     let byte_length = row.get::<Option<i64>>(8).map_err(query_error)?.unwrap_or(0);
     let data_type = match native_type.as_str() {

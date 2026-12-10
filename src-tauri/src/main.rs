@@ -561,24 +561,30 @@ enum SchemaDictionaryRequest {
     Sqlite { profile_id: String, object: Option<String> },
     Postgres { id: String, schema: i64, object: Option<i64> },
     Mysql { id: String, database: String, object: Option<String> },
+    SqlServer { id: String, schema: String, object: Option<i32> },
+    Oracle { id: String, schema: String, object: Option<i64> },
+    Snowflake { id: String, schema: String, object: Option<String> },
 }
 
-async fn read_schema_dictionary(scope: SchemaDictionaryRequest, store: &Store, postgres: &PostgresManager, mysql: &MysqlManager)
+async fn read_schema_dictionary(scope: SchemaDictionaryRequest, app: &tauri::AppHandle, store: &Store)
     -> Result<SchemaDictionary, String> {
     match scope {
         SchemaDictionaryRequest::Sqlite { profile_id, object } => {
             let store = store.clone();
             worker(move || store.sqlite_schema_dictionary(&profile_id, object.as_deref())).await
         }
-        SchemaDictionaryRequest::Postgres { id, schema, object } => postgres.schema_dictionary(&id, schema, object).await,
-        SchemaDictionaryRequest::Mysql { id, database, object } => mysql.schema_dictionary(&id, database, object).await,
+        SchemaDictionaryRequest::Postgres { id, schema, object } => app.state::<PostgresManager>().schema_dictionary(&id, schema, object).await,
+        SchemaDictionaryRequest::Mysql { id, database, object } => app.state::<MysqlManager>().schema_dictionary(&id, database, object).await,
+        SchemaDictionaryRequest::SqlServer { id, schema, object } => app.state::<sql_server::Manager>().schema_dictionary(&id, schema, object).await,
+        SchemaDictionaryRequest::Oracle { id, schema, object } => app.state::<oracle::Manager>().schema_dictionary(&id, schema, object).await,
+        SchemaDictionaryRequest::Snowflake { id, schema, object } => app.state::<snowflake::Manager>().schema_dictionary(&id, schema, object).await,
     }
 }
 
 #[tauri::command]
-async fn preview_schema_dictionary(store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, MysqlManager>,
+async fn preview_schema_dictionary(app: tauri::AppHandle, store: State<'_, Store>,
     scope: SchemaDictionaryRequest) -> Result<SchemaDictionaryPreview, String> {
-    let document = read_schema_dictionary(scope, &store, &postgres, &mysql).await?;
+    let document = read_schema_dictionary(scope, &app, &store).await?;
     worker(move || document.preview()).await
 }
 
@@ -593,9 +599,9 @@ async fn choose_schema_dictionary_path(format: ModelDictionaryFormat) -> Result<
 }
 
 #[tauri::command]
-async fn export_schema_dictionary(app: tauri::AppHandle, store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, MysqlManager>,
+async fn export_schema_dictionary(app: tauri::AppHandle, store: State<'_, Store>,
     scope: SchemaDictionaryRequest, fingerprint: Option<String>, format: ModelDictionaryFormat, destination: String) -> Result<SchemaDocumentReport, String> {
-    let document = read_schema_dictionary(scope, &store, &postgres, &mysql).await?;
+    let document = read_schema_dictionary(scope, &app, &store).await?;
     let (document, text) = worker(move || {
         let text = document.render(format, fingerprint.as_deref())?;
         Ok((document, text))
