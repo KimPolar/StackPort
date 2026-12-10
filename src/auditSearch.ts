@@ -172,6 +172,7 @@ export const auditOperationNames: Record<string, string> = {
   "sftp.move": "SFTP 이동",
   "sftp.copy": "SFTP 복사", "sftp.copy.cancel": "SFTP 복사",
   "sftp.delete": "SFTP 삭제",
+  "sftp.delete.batch": "SFTP 일괄 삭제",
   "sftp.edit": "SFTP 편집 저장", "sftp.edit.cancel": "SFTP 편집 저장",
   "sftp.edit.copy": "SFTP 편집본 새 이름 저장", "sftp.edit.copy.cancel": "SFTP 편집본 새 이름 저장",
 };

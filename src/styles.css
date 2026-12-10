@@ -476,6 +476,7 @@ textarea:focus { outline-offset: -2px; }
 .files-table .files-selection-cell { width: 28px; padding-inline: 8px 2px; }
 .files-table .files-selection-cell input { margin: 0; vertical-align: middle; }
 .files-table tr[data-transfer-selected="true"] { background: var(--surface-selected); }
+.files-table tr[data-delete-selected="true"] { background: var(--danger-surface); }
 .files-sort { display: inline-flex; align-items: center; gap: 5px; padding: 2px 3px; margin: -2px -3px; border: 0; border-radius: 4px; color: inherit; background: transparent; font-size: inherit; font-weight: inherit; }
 .files-sort:hover { background: var(--surface-selected); }
 .files-sort svg { color: var(--text-muted); }
@@ -628,6 +629,16 @@ textarea:focus { outline-offset: -2px; }
 .sftp-queue-footer .files-transfer { margin: 4px 0; }
 .sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .sftp-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
+.dialog.sftp-batch-delete-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: hidden; }
+.sftp-batch-delete-dialog[open], .sftp-batch-delete-dialog form { display: flex; flex-direction: column; }
+.sftp-batch-delete-dialog .dialog-heading { flex: none; padding: 8px 18px; border-bottom: 1px solid var(--divider); }
+.dialog.sftp-batch-delete-dialog form { min-height: 0; padding: 0; }
+.sftp-batch-delete-dialog .sftp-queue-list { min-block-size: 0; }
+.sftp-batch-delete-context, .sftp-batch-delete-footer { padding: 10px 18px; overflow-wrap: anywhere; }
+.sftp-batch-delete-context p, .sftp-batch-delete-footer p, .sftp-batch-delete-footer .field { margin: 0; }
+.sftp-batch-delete-context p + p, .sftp-batch-delete-footer p + :is(p, .field) { margin-top: 6px; }
+.sftp-batch-delete-footer .dialog-actions { flex-wrap: wrap; margin-top: 10px; }
+.sftp-batch-delete-dialog li[data-status="unknown"] > :is(span, p) { color: var(--warning-text); }
 .dialog.sftp-overwrite-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
 .sftp-overwrite-dialog .dialog-heading { padding: 8px 18px; border-bottom: 1px solid var(--divider); }
 .sftp-overwrite-dialog form { padding: 10px 18px 16px; }

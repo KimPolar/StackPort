@@ -10,7 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
-use stackport_core::SftpFolderInspection;
+use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
 use stackport_core::{MysqlManager, SchemaDictionary, SchemaDictionaryPreview};
 use stackport_core::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
@@ -3534,6 +3534,26 @@ async fn delete_sftp_entry(
 }
 
 #[tauri::command]
+async fn preview_sftp_batch_delete(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    parent: String,
+    sources: Vec<SftpEntrySource>,
+) -> Result<SftpBatchDeletePreview, String> {
+    sftp.preview_batch_delete(&id, parent, sources).await
+}
+
+#[tauri::command]
+async fn delete_sftp_batch(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    token: String,
+    confirmation: String,
+) -> Result<SftpBatchDeleteReport, String> {
+    sftp.delete_batch(&id, token, confirmation).await
+}
+
+#[tauri::command]
 async fn copy_sftp_file(
     sftp: State<'_, SftpManager>,
     id: String,
@@ -4601,6 +4621,8 @@ fn main() {
             preview_sftp_delete,
             discard_sftp_delete,
             delete_sftp_entry,
+            preview_sftp_batch_delete,
+            delete_sftp_batch,
             copy_sftp_file,
             preview_local_browse_file,
             download_sftp_file,

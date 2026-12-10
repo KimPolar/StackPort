@@ -11,6 +11,7 @@ import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type Fold
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { networkAddressText, type QuickSftpTarget } from "./quickConnect";
 import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
+import { SftpBatchDeleteDialog, maxSftpBatchDeleteItems, type BatchDeletePreview, type BatchDeleteSelection } from "./SftpBatchDeleteDialog";
 import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } from "./SftpDeleteDialog";
 import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDestinationDialog";
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
@@ -95,6 +96,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [nameAction, setNameAction] = useState<SftpNameAction | null>(null);
   const [destinationSelection, setDestinationSelection] = useState<SftpDestinationSelection | null>(null);
   const [deleteSelection, setDeleteSelection] = useState<SftpDeleteSelection | null>(null);
+  const [batchDelete, setBatchDelete] = useState<BatchDeleteSelection | null>(null);
   const [editorSelection, setEditorSelection] = useState<SftpEditorSelection | null>(null);
   const [recoveryStatus, setRecoveryStatus] = useState(emptySftpRecoveryStatus);
   const [permissionSelection, setPermissionSelection] = useState<PermissionSelection | null>(null);
@@ -109,7 +111,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingAttachments = useRef(new Set<string>());
   const fileDrag = useRef<FileDrag | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || editorSelection || recoveryOpen || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -334,6 +336,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       setNameAction(null);
       setDestinationSelection(null);
       setDeleteSelection(null);
+      setBatchDelete(null);
       setEditorSelection(null);
       setPermissionSelection(null);
       setSavedDraftPath("");
@@ -451,6 +454,28 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }).catch(() => {});
     }
     setDeleteSelection(null);
+  }
+
+  function chooseBatchDelete(connection: FileConnection, parent: Directory, items: SftpListedItem[]) {
+    const result = invoke<BatchDeletePreview>("preview_sftp_batch_delete", {
+      id: connection.id, parent: parent.location, sources: items.map(listedItemSnapshot),
+    });
+    setFinished(null);
+    setNameResult(null);
+    setBatchDelete({
+      id: connection.id, target: remoteDetails, parent: parent.path, names: items.map(item => item.name),
+      result: result.then(preview => ({ preview }), error => ({ error: String(error) })),
+    });
+  }
+
+  function closeBatchDelete() {
+    const selection = batchDelete;
+    if (selection) void selection.result.then(result => {
+      if ("preview" in result && result.preview.token) {
+        return invoke("discard_sftp_delete", { id: selection.id, token: result.preview.token });
+      }
+    }).catch(() => {});
+    setBatchDelete(null);
   }
 
   function chooseEditor(parent: Directory, item: SftpListedItem) {
@@ -640,6 +665,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           onNameAction={chooseNameAction}
           onDestination={chooseDestination}
           onDelete={chooseDelete}
+          onBatchDelete={(parent, items) => chooseBatchDelete(connection, parent, items)}
           onEdit={chooseEditor}
           onInspect={directory => inspectFolder(connection, directory)}
           onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
@@ -697,6 +723,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       onMoved={(path, warning) => mutationSaved("move", path, warning)} onCopied={transferSaved} />}
     {remote && deleteSelection && <SftpDeleteDialog id={remote.id} target={remoteDetails}
       selection={deleteSelection} onClose={closeDelete} onDeleted={(path, warning) => mutationSaved("delete", path, warning)} />}
+    {batchDelete && <SftpBatchDeleteDialog selection={batchDelete} onClose={closeBatchDelete} onExitGuard={onExitGuard}
+      onApplied={() => { if (remote?.id === batchDelete.id) refreshRemote(); }} />}
     {remote && editorSelection && <SftpEditorDialog id={remote.id} target={remoteDetails}
       selection={editorSelection} onClose={closeEditor} onSaved={transferSaved} onDraftSaved={setSavedDraftPath}
       recoveryEnabled={recoveryStatus.enabled} onRecoveryError={setError}
@@ -865,7 +893,7 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onEdit, onInspect, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
+function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onBatchDelete, onEdit, onInspect, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
   initialError?: string; chooseFolder?: boolean;
   onPreview: (file: FileSelection) => void;
@@ -873,6 +901,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   onInspect?: (directory: Directory) => void;
   onDestination?: (selection: SftpDestinationSelection) => void;
   onDelete?: (directory: Directory, item: SftpListedItem) => void;
+  onBatchDelete?: (directory: Directory, items: SftpListedItem[]) => void;
   onEdit?: (directory: Directory, item: SftpListedItem) => void;
   onPermissions?: (selection: PermissionSelection) => void;
   onFileDrag?: (event: DragEvent<HTMLElement>, files: FileSelection[]) => void;
@@ -893,7 +922,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? "");
   const [following, setFollowing] = useState(false);
-  const [selection, setSelection] = useState<{ key: string; files: Map<string, FileSelection> } | null>(null);
+  const [selection, setSelection] = useState<{ key: string; mode: "transfer" | "delete"; items: Map<string, SftpListedItem> } | null>(null);
   const lastTerminalPath = useRef<string | null>(null);
   const pending = useRef(false);
   const filterInput = useRef<HTMLInputElement>(null);
@@ -905,14 +934,19 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
     return { available: entries.length, shown: shown.sort((left, right) => compareEntries(left, right, sort)) };
   }, [directory, filter, hidden, sort]);
   const actionLabel = action?.kind === "upload" ? "업로드" : "다운로드";
-  const batch = selection?.key === action?.selectionKey ? selection : null;
+  const batch = selection?.mode === "transfer" && selection.key === action?.selectionKey ? selection : null;
+  const deletion = selection?.mode === "delete" && selection.key === directory?.location ? selection : null;
+  const selectedItems = deletion?.items ?? batch?.items;
 
-  function toggleSelected(file: FileSelection) {
+  function toggleSelected(item: SftpListedItem) {
     setSelection(current => {
       if (!current) return null;
-      const files = new Map(current.files);
-      if (!files.delete(file.location)) files.set(file.location, file);
-      return { key: current.key, files };
+      const items = new Map(current.items);
+      if (!items.delete(item.location)) {
+        if (current.mode === "delete" && items.size >= maxSftpBatchDeleteItems) return current;
+        items.set(item.location, item);
+      }
+      return { ...current, items };
     });
   }
 
@@ -966,10 +1000,10 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
       lastTerminalPath.current = null;
       return;
     }
-    if (busy || followPaused) return;
+    if (busy || followPaused || deletion) return;
     const timer = window.setTimeout(() => follow(terminalPath), 180);
     return () => window.clearTimeout(timer);
-  }, [visible, following, terminalPath, busy, followPaused]);
+  }, [visible, following, terminalPath, busy, followPaused, deletion]);
 
   function go(event: FormEvent) {
     event.preventDefault();
@@ -1046,18 +1080,24 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
       </div>
       <label className="files-check"><input type="checkbox" checked={hidden} onChange={event => setHidden(event.target.checked)} /> 숨김 파일 표시</label>
       {action && <button type="button" className="secondary small" aria-pressed={Boolean(batch)} disabled={busy}
-        onClick={() => setSelection(batch ? null : { key: action.selectionKey, files: new Map() })}>여러 파일 선택</button>}
+        onClick={() => setSelection(batch ? null : { key: action.selectionKey, mode: "transfer", items: new Map() })}>여러 파일 선택</button>}
+      {onBatchDelete && <button type="button" className="secondary small" aria-pressed={Boolean(deletion)} disabled={busy}
+        onClick={() => setSelection(deletion ? null : { key: directory.location, mode: "delete", items: new Map() })}>삭제 항목 선택</button>}
       {action && batch && <button type="button" className="primary small"
-        disabled={busy || !batch.files.size} onClick={() => {
-          action.queue(Array.from(batch.files.values()));
+        disabled={busy || !batch.items.size} onClick={() => {
+          action.queue(Array.from(batch.items.values()));
           setSelection(null);
-        }}>선택 {batch.files.size}개 {actionLabel}</button>}
+        }}>선택 {batch.items.size}개 {actionLabel}</button>}
+      {onBatchDelete && deletion && <button type="button" className="primary small" aria-haspopup="dialog"
+        disabled={busy || !deletion.items.size}
+        onClick={() => onBatchDelete(directory, Array.from(deletion.items.values()))}>삭제 검토 {deletion.items.size}개</button>}
     </div>}
+    {deletion && <p className="form-note files-note">파일과 빈 폴더를 한 번에 {maxSftpBatchDeleteItems}개까지 선택할 수 있습니다.</p>}
     {busy && <p className="form-note files-note" role="status">폴더를 읽는 중…</p>}
     {error && <p className="form-error files-note" role="alert">{error}</p>}
     {directory?.truncated && <p className="form-note files-note">처음 2,000개 항목을 표시합니다. 하위 폴더는 경로를 입력해 열 수 있습니다.</p>}
     {directory && <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
-      <thead><tr>{batch && <th scope="col" className="files-selection-cell"><span className="sr-only">전송 선택</span></th>}
+      <thead><tr>{selectedItems && <th scope="col" className="files-selection-cell"><span className="sr-only">{deletion ? "삭제 선택" : "전송 선택"}</span></th>}
         {fileColumns.map(([key, label]) => {
         const active = sort.key === key;
         const SortIcon = active ? sort.direction === "ascending" ? ArrowUp : ArrowDown : ArrowUpDown;
@@ -1072,19 +1112,23 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
         const kind = entry.kind;
         const rights = `${entry.mode === null ? "—" : entry.mode.toString(8).padStart(4, "0")} · ${entry.uid ?? "—"}/${entry.gid ?? "—"}`;
         const icon = entry.kind === "directory" ? <FolderOpen size={14} /> : entry.kind === "symlink" ? <Link size={14} /> : <File size={14} />;
-        const checked = Boolean(location && batch?.files.has(location));
-        const draggable = Boolean(onFileDrag && kind === "file" && location && !entry.name_is_lossy && !busy);
-        return <tr key={entry.location ?? index} data-transfer-selected={checked ? "true" : undefined}>
-          {batch && <td className="files-selection-cell">{kind === "file" && location && !entry.name_is_lossy &&
-            <input type="checkbox" aria-label={`${entry.name} 선택`} checked={checked} disabled={busy}
-              onChange={() => toggleSelected({ name: entry.name, location })} />}</td>}
+        const checked = Boolean(location && selectedItems?.has(location));
+        const selectable = location && !entry.name_is_lossy && (kind === "file" || (deletion && kind === "directory"))
+          ? { ...entry, kind, location } : null;
+        const draggable = Boolean(onFileDrag && kind === "file" && location && !entry.name_is_lossy && !busy && !deletion);
+        return <tr key={entry.location ?? index} data-transfer-selected={checked && batch ? "true" : undefined}
+          data-delete-selected={checked && deletion ? "true" : undefined}>
+          {selectedItems && <td className="files-selection-cell">{selectable &&
+            <input type="checkbox" aria-label={`${entry.name} ${deletion ? "삭제 선택" : "선택"}`} checked={checked}
+              disabled={busy || (!checked && deletion?.items.size === maxSftpBatchDeleteItems)}
+              onChange={() => toggleSelected(selectable)} />}</td>}
           <td>{entry.kind === "directory" && location ? <button type="button" className="files-entry" disabled={busy}
             {...(!busy && !entry.name_is_lossy ? drop({ name: entry.name, location }) : {})}
             onClick={() => void navigate({ kind: "token", value: location })}>{icon}{entry.name}</button>
             : <span className="files-entry" draggable={draggable} title={draggable ? "반대쪽 폴더로 끌어 전송" : undefined}
               onDragStart={event => {
                 if (!draggable || !location || !onFileDrag) return;
-                const files = checked && batch ? Array.from(batch.files.values()) : [{ name: entry.name, location }];
+                const files = checked && batch ? Array.from(batch.items.values()) : [{ name: entry.name, location }];
                 onFileDrag(event, files);
               }}>{icon}{entry.name}</span>}</td>
           <td>{entry.kind !== "directory" && entry.size !== null ? `${numbers.format(BigInt(entry.size))} B` : "—"}</td>

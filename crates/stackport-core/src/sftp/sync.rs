@@ -487,7 +487,7 @@ impl SftpManager {
                 && !items
                     .iter()
                     .any(|item| matches!(item.outcome, ItemOutcome::Failed { .. })));
-        let audit_warning = audit.finish_sync(successful, applied, stopped).await;
+        let audit_warning = audit.finish_batch(successful, applied, stopped).await;
         Ok(SyncReport {
             items,
             audit_warning,

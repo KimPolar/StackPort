@@ -21,6 +21,7 @@ pub(super) enum FileOperation {
     Move,
     Copy,
     Delete,
+    DeleteBatch,
     Edit,
     EditedCopy,
     Synchronize,
@@ -44,6 +45,7 @@ impl FileOperation {
             (Self::Copy, false) => "sftp.copy",
             (Self::Copy, true) => "sftp.copy.cancel",
             (Self::Delete, _) => "sftp.delete",
+            (Self::DeleteBatch, _) => "sftp.delete.batch",
             (Self::Edit, false) => "sftp.edit",
             (Self::Edit, true) => "sftp.edit.cancel",
             (Self::EditedCopy, false) => "sftp.edit.copy",
@@ -135,7 +137,7 @@ impl FileAudit {
         }
     }
 
-    pub(super) async fn finish_sync(
+    pub(super) async fn finish_batch(
         self,
         success: bool,
         applied: usize,
@@ -151,7 +153,7 @@ impl FileAudit {
             .await,
             Ok(Ok(()))
         );
-        (!written).then_some("동기화 결과의 기록을 저장하지 못했습니다.")
+        (!written).then_some("작업 결과의 기록을 저장하지 못했습니다.")
     }
 
     fn record(&self, outcome: &'static str, cancelled: bool, count: Option<i64>) -> Result<()> {

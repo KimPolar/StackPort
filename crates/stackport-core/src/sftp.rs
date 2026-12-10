@@ -23,7 +23,7 @@ mod upload;
 pub use audit::SftpTransferReport;
 pub use collision::SftpCollisionPolicy;
 pub use compare::{save_merged_text, ComparedFile, FileContentComparison};
-pub use delete::SftpDeletePreview;
+pub use delete::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpDeletePreview};
 pub use editor::{SftpEditDocument, SftpEditSave, SftpRecoveredEdit};
 pub use folder_tree::{list_local_tree, FolderTree};
 pub use inspection::SftpFolderInspection;

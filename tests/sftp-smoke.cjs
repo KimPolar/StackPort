@@ -285,6 +285,7 @@ function sftpChannel(channel, uploads) {
     const name = path.posix.basename(remotePath);
     if (!name.startsWith('.stackport-upload-')) uploads.deletions++;
     if (name === '삭제 금지.bin') return channel.status(id, code.PERMISSION_DENIED);
+    if (name === '삭제 응답만.bin') return channel.status(id, code.OK);
     channel.status(id, uploads.files.delete(remotePath) ? code.OK : code.NO_SUCH_FILE);
   });
   channel.on('RMDIR', (id, remotePath) => {
@@ -1056,6 +1057,12 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_BATCH_DELETE_ONLY === '1') {
+      await verifyBatchDelete(page, command, profile, authentication, remote, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP batch deletion passed (review, PROD, changed targets, empty folders, verified and partial results, token scope, and audit).');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_INSPECT_ONLY === '1') {
       await verifyFolderInspection(page, remote, server.uploads);
       assert.deepEqual(errors, []);
@@ -3057,6 +3064,164 @@ async function verifyDeletes(page, remote, uploads) {
   await done(fileName);
   assert.equal(uploads.files.has(`${parent}/${fileName}`), false);
   assert.equal(uploads.deletions, 4);
+}
+
+async function verifyBatchDelete(page, command, profile, authentication, remote, uploads) {
+  const parent = '/home/stackport/일괄 정리';
+  const fullPath = name => `${parent}/${name}`;
+  const write = name => uploads.files.set(fullPath(name), { data: Buffer.from('keep'), attrs: { ...file('').attrs, size: 4 } });
+  const empty = '비어 있는 폴더';
+  const occupied = '숨김이 있는 폴더';
+  const changed = '변경한 파일.bin';
+  const saved = '보존 확인.bin';
+  const first = '첫 번째 삭제.bin';
+  const denied = '삭제 금지.bin';
+  const unknown = '삭제 응답만.bin';
+  const direct = '승인 재사용 검증.bin';
+  const normal = '지울 파일.bin';
+  for (const folder of [parent, fullPath(empty), fullPath(occupied)]) uploads.comparisonDirectories.set(folder, []);
+  for (const name of [changed, saved, first, denied, unknown, direct, normal, `${occupied}/.숨김`]) write(name);
+  await remote.getByLabel('원격 파일 경로').fill(parent);
+  await remote.getByRole('button', { name: '이동', exact: true }).click();
+  await remote.getByText(normal, { exact: true }).waitFor();
+
+  const selecting = remote.getByRole('button', { name: '삭제 항목 선택', exact: true });
+  const dialog = page.getByRole('alertdialog', { name: '원격 항목 일괄 삭제', exact: true });
+  const apply = dialog.getByRole('button', { name: '영구 삭제', exact: true });
+  const approval = dialog.getByLabel('운영 환경 삭제 확인', { exact: true });
+  const row = name => dialog.getByRole('listitem').filter({ has: page.getByText(fullPath(name), { exact: true }) });
+  const select = name => remote.getByRole('checkbox', { name: `${name} 삭제 선택`, exact: true });
+  const review = count => remote.getByRole('button', { name: `삭제 검토 ${count}개`, exact: true });
+  const cancel = dialog.getByRole('button', { name: '취소', exact: true });
+  const closeResult = async () => {
+    await dialog.getByRole('button', { name: '결과 닫기', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await remote.getByRole('button', { name: '삭제 항목 선택', exact: true, pressed: false }).waitFor();
+  };
+  async function openReview(names) {
+    await selecting.click();
+    for (const name of names) await select(name).check();
+    await review(names.length).click();
+    await dialog.getByText(fullPath(names[0]), { exact: true }).waitFor();
+  }
+  async function approve() {
+    await approval.fill('PROD');
+    await apply.click();
+    await dialog.getByRole('list', { name: '일괄 삭제 결과', exact: true }).waitFor();
+  }
+
+  await openReview([normal, occupied]);
+  await row(occupied).getByText(/빈 폴더만 삭제/).waitFor();
+  assert.equal(await apply.isDisabled(), true);
+  assert.equal(await cancel.evaluate(button => button === document.activeElement), true);
+  await cancel.click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await select(normal).isChecked(), true);
+  assert.equal(await review(2).evaluate(button => button === document.activeElement), true);
+  assert.equal(uploads.deletions, 0);
+  assert.equal(uploads.files.get(fullPath(`${occupied}/.숨김`)).data.toString(), 'keep');
+  await selecting.click();
+
+  await openReview([saved, changed]);
+  await approval.fill('prod');
+  assert.equal(await apply.isDisabled(), true);
+  uploads.files.get(fullPath(changed)).attrs.mtime++;
+  await approve();
+  await row(saved).getByText('실행 안 함', { exact: true }).waitFor();
+  await row(changed).getByText(/삭제 확인 이후 원격 항목이 변경/).waitFor();
+  assert.equal(uploads.deletions, 0);
+  assert.equal(uploads.files.has(fullPath(changed)), true);
+  await closeResult();
+
+  await openReview([saved, empty]);
+  const added = `${empty}/.검토 후 생긴 파일`;
+  write(added);
+  await approve();
+  await row(saved).getByText('실행 안 함', { exact: true }).waitFor();
+  await row(empty).getByText(/빈 폴더만 삭제/).waitFor();
+  assert.equal(uploads.deletions, 0);
+  assert.equal(uploads.files.has(fullPath(added)), true);
+  assert.equal(uploads.files.has(fullPath(saved)), true);
+  await closeResult();
+  uploads.files.delete(fullPath(added));
+
+  await openReview([normal, empty]);
+  await row(empty).getByText('빈 폴더', { exact: true }).waitFor();
+  assert.equal(await apply.isDisabled(), true);
+  if (process.env.STACKPORT_TEST_SCREENSHOT) await dialog.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 360, deviceScaleFactor: 1, mobile: false });
+    await page.waitForFunction(() => innerWidth === 400 && innerHeight === 360);
+    const frame = await dialog.boundingBox();
+    const button = await apply.boundingBox();
+    assert.ok(frame && button && button.y + button.height <= frame.y + frame.height && button.y + button.height < 360,
+      `The approval button stays visible in a short window. ${JSON.stringify({ frame, button })}`);
+    assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), 'The dialog fits a narrow window.');
+  } finally {
+    await client.send('Emulation.clearDeviceMetricsOverride');
+    await client.detach();
+  }
+  await approve();
+  for (const name of [normal, empty]) await row(name).getByText('삭제 확인', { exact: true }).waitFor();
+  assert.equal(uploads.files.has(fullPath(normal)), false);
+  assert.equal(uploads.comparisonDirectories.has(fullPath(empty)), false);
+  assert.equal(uploads.deletions, 2);
+  await closeResult();
+
+  await openReview([first, denied, saved]);
+  await approve();
+  await row(first).getByText('삭제 확인', { exact: true }).waitFor();
+  await row(denied).getByText(/접근을 거부/).waitFor();
+  await row(saved).getByText('실행 안 함', { exact: true }).waitFor();
+  assert.equal(uploads.files.has(fullPath(first)), false);
+  assert.equal(uploads.files.has(fullPath(saved)), true);
+  assert.equal(uploads.deletions, 4);
+  await closeResult();
+
+  await openReview([unknown, saved]);
+  await approve();
+  await row(unknown).getByText('결과 미확인', { exact: true }).waitFor();
+  await row(saved).getByText('실행 안 함', { exact: true }).waitFor();
+  assert.equal(uploads.files.has(fullPath(unknown)), true);
+  assert.equal(uploads.deletions, 5);
+  await closeResult();
+
+  const connect = () => command('open_sftp', { profile, confirmation: 'PROD', authentication });
+  const session = await connect();
+  const otherSession = await connect();
+  const id = session.id;
+  try {
+    const listing = await command('list_sftp_directory', { id, path: { kind: 'text', value: parent } });
+    const { location, size, modified, kind } = listing.entries.find(entry => entry.name === direct);
+    const source = { location, size, modified, kind };
+    const preview = (sources = [source], folder = listing.location) => command('preview_sftp_batch_delete', { id, parent: folder, sources });
+    const run = (token, confirmation = 'PROD', connection = id) => command('delete_sftp_batch', { id: connection, token, confirmation });
+    await assert.rejects(preview([source, source]), /중복된 경로/);
+    await assert.rejects(preview([source], listing.parent), /현재 원격 폴더/);
+    await assert.rejects(preview(Array(65).fill(source)), /64개/);
+    const discarded = await preview();
+    await command('discard_sftp_delete', { id, token: discarded.token });
+    await assert.rejects(run(discarded.token), /만료되었거나/);
+    const { token } = await preview();
+    await assert.rejects(run(token, ''), /PROD/);
+    await assert.rejects(run(token, 'PROD', otherSession.id), /만료되었거나/);
+    await assert.rejects(command('delete_sftp_entry', { id, token, confirmation: 'PROD' }), /만료되었거나/);
+    assert.equal(uploads.files.has(fullPath(direct)), true);
+    const result = await run(token);
+    assert.deepEqual(result.items, [{ path: fullPath(direct), status: 'deleted' }]);
+    await assert.rejects(run(token), /이미 사용/);
+    assert.equal(uploads.files.has(fullPath(direct)), false);
+    const audit = await command('list_audit_events', { before: null });
+    const batchEvents = audit.events.filter(event => event.operation === 'sftp.delete.batch' && event.profile_id === profile.id);
+    assert.ok(batchEvents.some(event => event.environment === 'PROD' && event.outcome === 'succeeded' && event.affected_count === 2));
+    assert.ok(batchEvents.some(event => event.environment === 'PROD' && event.outcome === 'failed' && event.affected_count === 1));
+    assert.ok(batchEvents.some(event => event.outcome === 'failed' && event.affected_count === 0));
+    assert.doesNotMatch(JSON.stringify(batchEvents), /일괄 정리|보존 확인/);
+  } finally {
+    await command('close_sftp', { id: otherSession.id });
+    await command('close_sftp', { id });
+  }
 }
 
 async function verifyDeleteToken(command, profile, authentication, uploads) {

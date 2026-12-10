@@ -75,7 +75,7 @@ PARTIAL = {
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
     "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 폴더 실패 시 다른 경로 탐색, 공유 SFTP 시작 거부·채널 종료 시 호스트 키를 검증하는 별도 파일 연결 자동 시도",
     "SP-FL-002": "로컬·SFTP 이중 패널, 이름 검색과 독립 정렬·방문 기록, 경로·상위/하위 폴더 이동과 새로고침, 좁은 창에서 패널 전환",
-    "SP-FL-003": "SFTP 원격 폴더 생성, 일반 파일·폴더 이름 변경·이동, 일반 파일 복사와 단일 파일·빈 폴더 삭제, 다중 파일 선택과 로컬·원격 폴더 간 드래그앤드롭 전송",
+    "SP-FL-003": "SFTP 원격 폴더 생성, 일반 파일·폴더 이름 변경·이동, 일반 파일 복사, 파일·빈 폴더의 단일 및 검토 후 일괄 삭제, 다중 선택과 드래그앤드롭 전송",
     "SP-FL-004": "확인한 호스트 키로 SFTP v3 연결, 암호와 암호화된 개인 키 인증",
     "SP-FL-006": "SFTP 업·다운로드의 다중 선택·순차 대기열, 진행 바이트·평균 속도·예상 잔여 시간, 파일별 결과 및 중단",
     "SP-FL-007": "SFTP 전송 실패·중단 시 임시 파일 정리, 완료 파일 게시와 미완료 대기 항목 수동 재시도",
@@ -90,10 +90,10 @@ PARTIAL = {
     "SP-FL-016": "로컬·SFTP 하위 구조·크기·수정 시각과 미확인 상태, 선택한 쌍의 SHA-256 비교, 동기화 작업 미리보기",
     "SP-FL-017": "단방향·양방향 dry-run·실행, 검증 후 갱신과 단방향 삭제 반영, 제외·충돌 표시, 남은 작업 중단과 작업 기록",
     "SP-FL-018": "활성 Windows PowerShell의 드라이브 경로와 같은 저장된 SSH 연결의 OSC 7 경로를 파일 창별 선택으로 반영",
-    "SP-FL-019": "SFTP 하위 폴더의 빈 폴더·심볼릭 링크 표시와 SHA-256 중복 내용 검사, 확인하지 못한 항목 표시, 단일 빈 폴더 삭제 전 확인",
+    "SP-FL-019": "SFTP 하위 폴더의 빈 폴더·심볼릭 링크와 SHA-256 중복 내용 검사, 확인하지 못한 항목 표시, 일반 파일·빈 폴더 대량 삭제의 범위 검토·변경 차단·결과 검증",
     "SP-FL-021": "SFTP 업로드·원격 복사·편집본의 원격 SHA-256 검증, 다운로드의 수신 SHA-256과 원격 크기·수정 시간 검증",
     "SP-FL-022": "SSH 연결별 폴더 동기화 프로필 저장·삭제, 폴더와 옵션 불러오기 및 최신 목록으로 수동 실행 계획 생성",
-    "SP-FL-023": "SFTP 전송·편집·파일 관리·권한 및 소유자 변경·동기화의 시작과 결과를 시각 및 연결 ID와 함께 로컬에 기록",
+    "SP-FL-023": "SFTP 전송·편집·파일 관리·권한 및 소유자 변경·동기화와 일괄 삭제의 시작·결과 및 확인한 삭제 수를 로컬에 기록",
     "SP-FL-024": "SFTP 경로의 누락과 접근 거부, 새 폴더·파일 이름 충돌 및 전송 오류 표시",
     "SP-RG-001": "Windows 네이티브 RDP 실행, 열린 클라이언트 목록, 창·전체 화면·다중 모니터, 펼칠 수 있는 해상도·색 깊이 설정",
     "SP-RG-002": "사용자·도메인 및 관리 콘솔, Windows CredSSP 사용과 서버 인증 실패 시 연결 거부 설정",
@@ -229,7 +229,7 @@ PARTIAL = {
     "SP-ST-014": "Windows 작업 공간과 선택한 SSH 신뢰 파일을 검증하여 새 폴더에 백업",
     "SP-SEC-007": "Tauri 콘텐츠 보안 정책",
     "SP-SEC-008": "메타데이터·셀 변경 값 바인딩, 일반 SQL 읽기 전용 검사와 SSH 인자 분리·대상 검증",
-    "SP-SEC-003": "SFTP 원격 삭제와 SQLite 셀 변경의 영향·운영 확인, 쓰기 SQL의 범위·연결·환경·위험 유형 표시, MySQL 계열 복원의 원본·새 DB·환경 확인과 기존 이름 충돌 방지",
+    "SP-SEC-003": "SFTP 원격 단일·일괄 삭제와 SQLite 셀 변경의 영향·운영 확인, 쓰기 SQL의 범위·연결·환경·위험 유형 표시, MySQL 계열 복원의 원본·새 DB·환경 확인과 기존 이름 충돌 방지",
     "SP-SEC-004": "SSH 호스트 키 지문 확인·변경 차단과 이력, 웹 TLS 인증서 검증, RDP 서버 인증 실패 시 연결 거부 설정",
     "SP-SEC-006": "SSH·SFTP와 PostgreSQL, MySQL·MariaDB, Redis, MongoDB, SQL Server 로그인, Oracle 연결 암호 및 Snowflake 토큰의 Windows 사용자별 자격 증명 저장, 작업 공간·프로필 설정과 SSH 호스트 키 검증, 임시 버퍼 정리",
     "SP-SEC-009": "작업 기록에서 SQL·행 데이터·경로·자격 증명 제외, 감사 기록 검색에서 객체·작업 ID·정책 세부 정보 제외",
@@ -413,7 +413,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-FL-022":
                 evidence = "crates/stackport-core/src/sftp/sync_profile.rs; crates/stackport-core/tests/migration.rs; src/FolderSyncProfilesDialog.tsx; src/FolderSyncPlanDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-019":
-                evidence = "crates/stackport-core/src/sftp/delete.rs; crates/stackport-core/src/sftp/inspection.rs; crates/stackport-core/src/sftp/folder_tree.rs; src/SftpDeleteDialog.tsx; src/SftpFolderInspectionDialog.tsx; tests/sftp-smoke.cjs"
+                evidence = "crates/stackport-core/src/sftp/delete.rs; crates/stackport-core/src/sftp/inspection.rs; crates/stackport-core/src/sftp/folder_tree.rs; src/SftpDeleteDialog.tsx; src/SftpBatchDeleteDialog.tsx; src/SftpFolderInspectionDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-008":
                 evidence = "crates/stackport-core/src/sftp/collision.rs; crates/stackport-core/src/sftp/compare.rs; crates/stackport-core/src/sftp/overwrite.rs; crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpTransferQueueDialog.tsx; src/SftpOverwriteDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id.startswith("SP-FL-"):

@@ -135,7 +135,8 @@ mod ssh_tunnel;
 pub use ssh_tunnel::{BackupTunnelRoute, LocalTunnelEndpoint, SavedSshTunnel, SshTunnelInput, SshTunnelKind, SshTunnelManager, SshTunnelStatus};
 pub use sftp::{
     list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, FileContentComparison, FilePreview, FolderTree, RemotePath,
-    SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpFolderInspection,
+    SftpAuthentication, SftpBatchDeletePreview, SftpBatchDeleteReport, SftpCollisionPolicy, SftpDeletePreview,
+    SftpEditDocument, SftpEditSave, SftpEntrySource, SftpFolderInspection,
     RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
     SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SftpRecoveredEdit,
     SftpTransferProgress, SftpTransferReport,
