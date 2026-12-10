@@ -33,6 +33,7 @@ pub struct DiagramTable {
 pub struct SqliteModelBaseline {
     tables: Vec<DiagramTable>,
     restricted_tables: Vec<String>,
+    occupied_names: Vec<String>,
     pub review_token: String,
 }
 
@@ -109,10 +110,15 @@ impl Store {
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;
+        let mut catalog = db.prepare("SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view', 'index') ORDER BY name")
+            .map_err(db_error)?;
+        let occupied_names = catalog.query_map([], |row| row.get(0)).map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
         let review_token = self.record_sqlite_model_baseline(profile, file, &db)?;
         Ok(SqliteModelBaseline {
             tables,
             restricted_tables,
+            occupied_names,
             review_token,
         })
     }

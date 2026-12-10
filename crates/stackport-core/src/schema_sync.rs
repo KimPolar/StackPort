@@ -3,7 +3,7 @@ use super::{
     snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, ColumnInfo, ModelDdlChange,
     ModelDefinition, ModelEngine, Profile, Result, Store,
 };
-use crate::model_ddl_export::model_ddl_steps;
+use crate::model_ddl_export::sqlite_model_steps;
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
     Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -63,7 +63,10 @@ enum SyncSource {
         identity: Handle,
         digest: [u8; 32],
     },
-    Model(BTreeMap<String, ModelTableAddition>),
+    Model {
+        additions: BTreeMap<String, ModelTableAddition>,
+        created: BTreeMap<String, String>,
+    },
     View(ViewChange),
 }
 
@@ -225,15 +228,13 @@ impl Store {
     ) -> Result<SchemaSyncPreview> {
         if changes.is_empty()
             || changes.len() > MAX_OBJECTS
-            || changes
-                .iter()
-                .any(|change| !matches!(change, ModelDdlChange::AddColumn { .. }))
+            || changes.iter().any(|change| matches!(change, ModelDdlChange::ChangeDefault { .. }))
         {
             return Err(format!(
-                "적용할 일반 열 추가를 1~{MAX_OBJECTS}개 선택하세요."
+                "테이블 생성 또는 일반 열 추가를 1~{MAX_OBJECTS}개 선택하세요."
             ));
         }
-        let planned = model_ddl_steps(document, ModelEngine::Sqlite, changes)?;
+        let (tables, planned) = sqlite_model_steps(document, changes)?;
         let (target, target_identity, target_digest) = {
             let mut baselines = self
                 .schema_sync
@@ -260,7 +261,33 @@ impl Store {
         }
         ensure_identity(&target_identity, &target.path)?;
         let mut additions = BTreeMap::<String, ModelTableAddition>::new();
-        let mut steps = Vec::with_capacity(planned.len());
+        let mut created = BTreeMap::new();
+        let mut steps = Vec::with_capacity(changes.len());
+        if !tables.is_empty() {
+            let names: BTreeSet<_> = tables.iter().map(|table| table.table.to_ascii_lowercase()).collect();
+            let staging = Connection::open_in_memory().map_err(db_error)?;
+            for table in tables {
+                if db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE AND type IN ('table', 'view', 'index'))",
+                    [&table.table], |row| row.get::<_, bool>(0),
+                ).map_err(db_error)? {
+                    return Err(format!("{} 이름을 사용하는 객체가 이미 있습니다. 다시 비교하세요.", table.table));
+                }
+                for parent in table.references {
+                    if !names.contains(&parent.to_ascii_lowercase()) && !db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name = ?1 COLLATE NOCASE)",
+                        [&parent], |row| row.get::<_, bool>(0),
+                    ).map_err(db_error)? {
+                        return Err(format!("{}의 외래 키가 참조하는 {parent} 테이블을 함께 선택하세요.", table.table));
+                    }
+                }
+                let step = Step { kind: StepKind::Table, object: table.table, sql: table.sql };
+                execute_step(&staging, &step)?;
+                let ddl = Self::read_object(&staging, &step.object)?.ddl.ok_or("새 테이블 정의를 확인할 수 없습니다.")?;
+                created.insert(step.object.clone(), ddl);
+                steps.push(step);
+            }
+        }
         for planned in planned {
             if planned.schema != "main" {
                 return Err("SQLite 기본 스키마의 일반 테이블을 선택하세요.".into());
@@ -301,13 +328,12 @@ impl Store {
                 sql,
             });
         }
-        let objects = additions
-            .keys()
+        let objects = created.keys().chain(additions.keys())
             .map(|name| (name.clone(), "table".into()))
             .collect();
         self.register_schema_review(PendingSync {
             created: Instant::now(),
-            source: SyncSource::Model(additions),
+            source: SyncSource::Model { additions, created },
             target,
             target_identity,
             target_digest,
@@ -395,7 +421,7 @@ impl Store {
             correlation_id: token,
             operation: match &review.source {
                 SyncSource::Database { .. } => "sqlite.schema.sync",
-                SyncSource::Model(_) => "sqlite.model.sync",
+                SyncSource::Model { .. } => "sqlite.model.sync",
                 SyncSource::View(_) => "sqlite.view.save",
             },
             project_id: Some(&review.target.project_id),
@@ -459,7 +485,7 @@ fn apply_review(
             }
             Some(db)
         }
-        SyncSource::Model(_) | SyncSource::View(_) => {
+        SyncSource::Model { .. } | SyncSource::View(_) => {
             ensure_active_model_profile(store, &review.target)?;
             None
         }
@@ -522,7 +548,13 @@ fn apply_review(
                 }
             }
         }
-        if let SyncSource::Model(additions) = &review.source {
+        if let SyncSource::Model { additions, created } = &review.source {
+            for (table, expected) in created {
+                let actual = Store::read_object(&tx, table)?;
+                if actual.kind != "table" || actual.ddl.as_ref() != Some(expected) {
+                    return Err(format!("{table}의 생성 SQL이 검토한 정의와 일치하지 않습니다."));
+                }
+            }
             for (table, expected) in additions {
                 let actual = Store::object_columns(&tx, table)?;
                 if actual.len() != expected.previous.len() + expected.added.len()

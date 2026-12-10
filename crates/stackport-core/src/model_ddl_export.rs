@@ -1,6 +1,6 @@
 use crate::{
     model_naming::POSTGRES_IDENTIFIER_BYTES,
-    schema_model::{ModelCardinality, ModelColumn, ModelEntity},
+    schema_model::{ModelCardinality, ModelColumn, ModelEntity, ModelRelation},
     sql_file::validate_definition,
     ModelDefinition, ModelEngine, Result,
 };
@@ -39,11 +39,12 @@ struct DdlDependency {
     target_columns: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelDdlChange {
     AddColumn { entity: Uuid, column: Uuid },
     ChangeDefault { entity: Uuid, column: Uuid },
+    CreateTable { entity: Uuid },
 }
 
 pub(crate) struct ModelDdlStep {
@@ -195,20 +196,8 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
     ))
 }
 
-fn create_table<'a>(
-    entity: &'a ModelEntity,
-    engine: ModelEngine,
-    dialect: &dyn Dialect,
-) -> Result<Table<'a>> {
+fn table_metadata(entity: &ModelEntity, engine: ModelEngine) -> Result<Table<'_>> {
     let (schema, name) = qualified_table(entity, engine)?;
-    if entity.columns.is_empty() {
-        return Err(format!("{name}에 열을 추가하세요."));
-    }
-    let mut definitions = entity
-        .columns
-        .iter()
-        .map(|column| column_sql(column, &name, engine, dialect, false))
-        .collect::<Result<Vec<_>>>()?;
     let columns = entity
         .columns
         .iter()
@@ -220,21 +209,26 @@ fn create_table<'a>(
         .filter(|column| column.primary_key)
         .collect();
     primary.sort_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX));
-    if !primary.is_empty() {
+    Ok(Table { name, schema, columns, primary, definitions: Vec::new() })
+}
+
+fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn Dialect) -> Result<Table<'a>> {
+    let mut table = table_metadata(entity, engine)?;
+    if entity.columns.is_empty() {
+        return Err(format!("{}에 열을 추가하세요.", table.name));
+    }
+    table.definitions = entity.columns.iter()
+        .map(|column| column_sql(column, &table.name, engine, dialect, false))
+        .collect::<Result<Vec<_>>>()?;
+    if !table.primary.is_empty() {
         let prefix = if engine.mysql_family() { String::new() }
-            else { constraint_prefix(entity.primary_key_name.as_deref(), engine, &name)? };
-        definitions.push(format!(
+            else { constraint_prefix(entity.primary_key_name.as_deref(), engine, &table.name)? };
+        table.definitions.push(format!(
             "{prefix}PRIMARY KEY ({})",
-            names(primary.iter().copied(), engine)
+            names(table.primary.iter().copied(), engine)
         ));
     }
-    Ok(Table {
-        name,
-        schema,
-        columns,
-        primary,
-        definitions,
-    })
+    Ok(table)
 }
 
 fn default_sql(
@@ -283,6 +277,10 @@ pub fn preview_schema_model_changes(
     engine: ModelEngine,
     changes: &[ModelDdlChange],
 ) -> Result<String> {
+    if engine == ModelEngine::Sqlite && changes.iter().any(|change| matches!(change, ModelDdlChange::CreateTable { .. })) {
+        let (tables, columns) = sqlite_model_steps(document, changes)?;
+        return transaction_sql(engine, tables.into_iter().map(|table| table.sql).chain(columns.into_iter().map(|step| step.sql(engine))));
+    }
     let steps = model_ddl_steps(document, engine, changes)?;
     let statements = steps.into_iter().map(|step| step.sql(engine));
     if engine.mysql_family() {
@@ -333,6 +331,7 @@ pub(crate) fn model_ddl_steps(
         let (entity_id, column_id, add) = match *change {
             ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
             ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
+            ModelDdlChange::CreateTable { .. } => return Err("새 테이블 변경은 SQLite 모델 비교에서 적용할 수 있습니다.".into()),
         };
         if !seen.insert((entity_id, column_id)) {
             return Err("같은 열을 한 번만 선택하세요.".into());
@@ -410,6 +409,134 @@ pub(crate) fn model_ddl_steps(
     Ok(statements)
 }
 
+pub(crate) struct SqliteModelCreate {
+    pub(crate) table: String,
+    pub(crate) sql: String,
+    pub(crate) references: BTreeSet<String>,
+}
+
+pub(crate) fn sqlite_model_steps(
+    document: &ModelDefinition,
+    changes: &[ModelDdlChange],
+) -> Result<(Vec<SqliteModelCreate>, Vec<ModelDdlStep>)> {
+    let mut requested = HashSet::new();
+    let mut alterations = Vec::new();
+    for change in changes {
+        match *change {
+            ModelDdlChange::CreateTable { entity } => {
+                if !requested.insert(entity) {
+                    return Err("같은 테이블을 한 번만 선택하세요.".into());
+                }
+            }
+            _ => alterations.push(*change),
+        }
+    }
+    let engine = ModelEngine::Sqlite;
+    let columns = if alterations.is_empty() {
+        document.encode(false)?;
+        if document.engine.is_some_and(|source| source != engine) {
+            return Err("대상 엔진과 변경 항목을 확인하세요.".into());
+        }
+        Vec::new()
+    } else {
+        model_ddl_steps(document, engine, &alterations)?
+    };
+    if requested.is_empty() {
+        return Ok((Vec::new(), columns));
+    }
+    let entities: HashMap<_, _> = document.entities.iter().map(|entity| (entity.id, entity)).collect();
+    let mut names = HashSet::new();
+    let mut tables = Vec::with_capacity(requested.len());
+    for entity in document.entities.iter().filter(|entity| requested.contains(&entity.id)) {
+        let mut table = create_table(entity, engine, engine_dialect(engine))?;
+        let name = entity.name.to_ascii_lowercase();
+        if table.schema != "main" || name.starts_with("sqlite_") {
+            return Err(format!("{}은 SQLite 기본 스키마에 만들 수 없는 이름입니다.", table.name));
+        }
+        if !names.insert(name) {
+            return Err(format!("출력 스키마에서 {} 이름이 중복됩니다.", table.name));
+        }
+        for (column, definition) in entity.columns.iter().zip(&mut table.definitions) {
+            if let Some(comment) = &column.comment {
+                let lines = comment.replace("\r\n", "\n").replace('\r', "\n");
+                let lines = lines.split('\n').map(|line| format!("-- {line}\n  ")).collect::<String>();
+                definition.insert_str(0, &lines);
+            }
+        }
+        let mut references = BTreeSet::new();
+        for relation in document.relationships.iter().filter(|relation| relation.source == entity.id) {
+            let target_entity = entities[&relation.target];
+            let target = table_metadata(target_entity, engine)?;
+            let (from, to) = foreign_key_columns(&table, &target, relation, engine)?;
+            let definition = foreign_key_sql(&table, &quoted(&target_entity.name), relation, &from, &to, engine)?;
+            table.definitions.push(definition);
+            references.insert(target_entity.name.clone());
+        }
+        tables.push(SqliteModelCreate {
+            table: entity.name.clone(),
+            sql: create_table_sql(&table, ""),
+            references,
+        });
+    }
+    if tables.len() != requested.len() {
+        return Err("생성할 테이블을 찾을 수 없습니다.".into());
+    }
+    Ok((tables, columns))
+}
+
+fn foreign_key_columns<'a>(
+    source: &Table<'a>,
+    target: &Table<'a>,
+    relation: &ModelRelation,
+    engine: ModelEngine,
+) -> Result<(Vec<&'a ModelColumn>, Vec<&'a ModelColumn>)> {
+    let label = format!("{} → {}", source.name, target.name);
+    if relation.fields.is_empty() {
+        return Err(format!("{label} 관계의 외래 키 열을 연결하세요."));
+    }
+    if engine == ModelEngine::Sqlite && source.schema != target.schema {
+        return Err(format!("{label} 관계의 두 테이블을 같은 SQLite 스키마에 두세요."));
+    }
+    if relation.fields.len() != target.primary.len() || relation.fields.iter().any(|pair| !target.columns[&pair.target].primary_key) {
+        return Err(format!("{label} 관계가 대상 테이블의 전체 기본 키를 참조하도록 열을 연결하세요."));
+    }
+    let mut pairs: Vec<_> = relation.fields.iter().collect();
+    if engine.mysql_family() {
+        // InnoDB requires the referenced columns in index order.
+        pairs.sort_by_key(|pair| target.primary.iter().position(|column| column.id == pair.target));
+    }
+    let from = pairs.iter().map(|pair| source.columns[&pair.source]).collect();
+    let to = pairs.iter().map(|pair| target.columns[&pair.target]).collect();
+    Ok((from, to))
+}
+
+fn foreign_key_sql(
+    source: &Table<'_>,
+    target: &str,
+    relation: &ModelRelation,
+    from: &[&ModelColumn],
+    to: &[&ModelColumn],
+    engine: ModelEngine,
+) -> Result<String> {
+    let prefix = constraint_prefix(relation.name.as_deref(), engine, &source.name)?;
+    let mut sql = format!(
+        "{prefix}FOREIGN KEY ({}) REFERENCES {target} ({})",
+        names(from.iter().copied(), engine),
+        names(to.iter().copied(), engine),
+    );
+    if let Some(action) = &relation.on_delete {
+        sql.push_str(&format!(" ON DELETE {action}"));
+    }
+    if let Some(action) = &relation.on_update {
+        sql.push_str(&format!(" ON UPDATE {action}"));
+    }
+    Ok(sql)
+}
+
+fn create_table_sql(table: &Table<'_>, options: &str) -> String {
+    format!("CREATE TABLE {} (\n  {}\n){options};", table.name, table.definitions.join(",\n  "))
+}
+
 pub fn preview_schema_model_ddl(
     document: &ModelDefinition,
     engine: ModelEngine,
@@ -476,37 +603,7 @@ pub fn preview_schema_model_ddl(
         let source = &tables[source_index];
         let target = &tables[indexes[&relation.target]];
         let label = format!("{} → {}", source.name, target.name);
-        if relation.fields.is_empty() {
-            return Err(format!("{label} 관계의 외래 키 열을 연결하세요."));
-        }
-        if engine == ModelEngine::Sqlite && source.schema != target.schema {
-            return Err(format!(
-                "{label} 관계의 두 테이블을 같은 SQLite 스키마에 두세요."
-            ));
-        }
-        if relation.fields.len() != target.primary.len()
-            || relation
-                .fields
-                .iter()
-                .any(|pair| !target.columns[&pair.target].primary_key)
-        {
-            return Err(format!(
-                "{label} 관계가 대상 테이블의 전체 기본 키를 참조하도록 열을 연결하세요."
-            ));
-        }
-        let mut pairs: Vec<_> = relation.fields.iter().collect();
-        if engine.mysql_family() {
-            // InnoDB requires the referenced columns in index order.
-            pairs.sort_by_key(|pair| target.primary.iter().position(|column| column.id == pair.target));
-        }
-        let from: Vec<_> = pairs
-            .iter()
-            .map(|pair| source.columns[&pair.source])
-            .collect();
-        let to: Vec<_> = pairs
-            .iter()
-            .map(|pair| target.columns[&pair.target])
-            .collect();
+        let (from, to) = foreign_key_columns(source, target, relation, engine)?;
         let unique_source =
             source.primary.len() == from.len() && from.iter().all(|column| column.primary_key);
         if !matches!(
@@ -542,18 +639,7 @@ pub fn preview_schema_model_ddl(
         } else {
             quoted(&document.entities[indexes[&relation.target]].name)
         };
-        let prefix = constraint_prefix(relation.name.as_deref(), engine, &source.name)?;
-        let mut definition = format!(
-            "{prefix}FOREIGN KEY ({}) REFERENCES {target_name} ({})",
-            names(from.iter().copied(), engine),
-            names(to.iter().copied(), engine)
-        );
-        if let Some(action) = &relation.on_delete {
-            definition.push_str(&format!(" ON DELETE {action}"));
-        }
-        if let Some(action) = &relation.on_update {
-            definition.push_str(&format!(" ON UPDATE {action}"));
-        }
+        let definition = foreign_key_sql(source, &target_name, relation, &from, &to, engine)?;
         foreign_keys.push(DdlDependency {
             source: source.name.clone(),
             target: target.name.clone(),
@@ -586,13 +672,7 @@ pub fn preview_schema_model_ddl(
         _ => format!("CREATE SCHEMA IF NOT EXISTS {};", quoted(schema)),
     }));
     let table_options = if engine.mysql_family() { " ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4" } else { "" };
-    statements.extend(tables.iter().map(|table| {
-        format!(
-            "CREATE TABLE {} (\n  {}\n){table_options};",
-            table.name,
-            table.definitions.join(",\n  ")
-        )
-    }));
+    statements.extend(tables.iter().map(|table| create_table_sql(table, table_options)));
     statements.extend(alter);
     for (entity, table) in document.entities.iter().zip(&tables) {
         for column in &entity.columns {

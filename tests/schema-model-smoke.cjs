@@ -988,6 +988,101 @@ async function verifyModelGlossary(command, projectId) {
   });
 }
 
+async function verifySqliteModelCreate(command, page, projectId) {
+  const dbPath = path.join(root, 'sqlite-model-create.sqlite');
+  const beforePath = path.join(root, 'sqlite-model-before-create.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const conflictPath = path.join(root, 'sqlite-model-mismatched-parent.sqlite');
+  const mismatch = new DatabaseSync(conflictPath);
+  try {
+    db.exec("PRAGMA foreign_keys=ON; CREATE TABLE warehouse(code TEXT NOT NULL PRIMARY KEY); INSERT INTO warehouse VALUES ('main'); CREATE VIEW name_collision AS SELECT code FROM warehouse;");
+    mismatch.exec("CREATE TABLE warehouse(code TEXT NOT NULL); INSERT INTO warehouse VALUES ('main');");
+    const profile = await command('create_sqlite_profile', { projectId, name: '새 테이블 적용 대상', path: dbPath, environment: 'PROD' });
+    const badProfile = await command('create_sqlite_profile', { projectId, name: '외래 키 불일치 대상', path: conflictPath, environment: 'DEV' });
+    const field = (name, type, extra = {}) => ({ id: randomUUID(), name, data_type: type, required: false, primary_key: false, ...extra });
+    const entity = (name, columns) => ({ id: randomUUID(), name, columns });
+    const warehouse = entity('warehouse', [field('code', 'TEXT', { required: true, primary_key: true }), field('notes', 'TEXT')]);
+    const parent = entity('batch', [field('sku', 'TEXT', { required: true, primary_key: true, primary_key_position: 2 }),
+      field('number', 'INTEGER', { primary_key: true, primary_key_position: 1 }), field('warehouse_code', 'TEXT', { required: true }),
+      field('status', 'TEXT', { required: true, default_sql: "'대기'", comment: '처리 상태\n운영 메모' })]);
+    const child = entity('batch_item', [field('sku', 'TEXT', { required: true }), field('number', 'INTEGER', { required: true })]);
+    const unselected = entity('optional_batch', [field('id', 'INTEGER')]);
+    const collision = entity('name_collision', [field('code', 'TEXT')]);
+    const relation = (source, target, columns, name, on_delete) => ({ id: randomUUID(), source: source.id, target: target.id, name,
+      cardinality: 'many_to_one', identifying: false, optional: false, on_delete,
+      fields: columns.map(([from, to]) => ({ source: source.columns[from].id, target: target.columns[to].id })) });
+    const document = { format: 2, name: '신규 배치 물리 모델', kind: 'physical', engine: 'sqlite',
+      entities: [warehouse, child, parent, unselected, collision], relationships: [
+        relation(parent, warehouse, [[2, 0]], 'fk_batch_warehouse', 'RESTRICT'),
+        relation(child, parent, [[0, 0], [1, 1]], 'fk_batch_item', 'CASCADE'),
+      ] };
+    await command('create_schema_model', { projectId, document });
+    const badBaseline = await command('sqlite_model_baseline', { projectId, profileId: badProfile.id });
+    const mismatchPlan = await command('preview_sqlite_model_sync', { baseline: badBaseline.review_token, document,
+      changes: [{ operation: 'create_table', entity: parent.id }] });
+    const mismatchBackup = path.join(root, 'sqlite-model-before-rejected.sqlite');
+    await assert.rejects(command('apply_schema_sync', { token: mismatchPlan.token, destination: mismatchBackup, confirmed: true, production: '' }), /foreign key mismatch.*대상 변경을 되돌렸습니다/s);
+    assert.equal(fs.existsSync(mismatchBackup), true);
+    assert.equal(mismatch.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'batch'").get().count, 0);
+
+    await page.reload();
+    await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+    await enterModels(page);
+    await library(page).getByRole('button', { name: /^신규 배치 물리 모델/ }).click();
+    await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
+    const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+    const review = page.getByRole('dialog', { name: 'SQLite 모델 변경 적용', exact: true });
+    const select = name => comparison.getByRole('button', { name: new RegExp(`^${name} `) }).click();
+    const include = name => comparison.getByRole('checkbox', { name: `${name} 테이블 생성에 포함`, exact: true });
+    await comparison.getByLabel('비교 기준').selectOption('sqlite');
+    await comparison.getByLabel('기준 SQLite 연결').selectOption(profile.id);
+    await comparison.getByRole('button', { name: '비교', exact: true }).click();
+    await select('name_collision');
+    assert.equal(await include('name_collision').count(), 0);
+    await select('batch_item');
+    await include('batch_item').check();
+    const apply = comparison.getByRole('button', { name: 'SQLite 적용 검토', exact: true });
+    await apply.click();
+    await comparison.getByRole('alert').getByText(/참조하는 batch 테이블을 함께 선택/).waitFor();
+    await select('batch');
+    await include('batch').check();
+    await select('warehouse');
+    await comparison.getByRole('checkbox', { name: 'warehouse notes 변경 SQL에 포함', exact: true }).check();
+    await comparison.getByRole('button', { name: '변경 DDL 미리보기 (3개)', exact: true }).click();
+    const sql = await comparison.getByLabel('변경 SQL 원문', { exact: true }).innerText();
+    assert.match(sql, /CREATE TABLE "main"\."batch_item"[\s\S]*CREATE TABLE "main"\."batch"[\s\S]*-- 처리 상태[\s\S]*ALTER TABLE "main"\."warehouse" ADD COLUMN "notes"/);
+    assert.doesNotMatch(sql, /CREATE TABLE[^\n]*(?:optional_batch|warehouse|name_collision)/);
+    await apply.click();
+    await review.getByText(/테이블 2개 생성 · 열 1개 추가/).waitFor();
+    await review.getByLabel('대상 사전 백업 경로').fill(beforePath);
+    await review.getByLabel('선택한 대상 백업과 SQL을 검토했습니다.').check();
+    const commit = review.getByRole('button', { name: '백업 후 적용', exact: true });
+    assert.equal(await commit.isDisabled(), true);
+    await review.getByLabel('운영 환경 확인').fill('PROD');
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await review.screenshot({ path: process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT });
+    }
+    await commit.click();
+    await comparison.getByRole('status').getByText('테이블 3개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+    const stored = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'batch'").get().sql;
+    assert.match(stored, /-- 처리 상태\s+-- 운영 메모/);
+    assert.deepEqual(db.prepare('PRAGMA table_info(batch)').all().map(column => column.pk), [2, 1, 0, 0]);
+    assert.equal(db.prepare('SELECT code FROM warehouse').get().code, 'main');
+    assert.equal(db.prepare('SELECT notes FROM warehouse').get().notes, null);
+    assert.throws(() => db.exec("INSERT INTO batch_item VALUES ('A', 1)"), /FOREIGN KEY/);
+    db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('A', 1, 'main'); INSERT INTO batch_item VALUES ('A', 1);");
+    assert.equal(db.prepare('SELECT status FROM batch').get().status, '대기');
+    db.exec('DELETE FROM batch');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM batch_item').get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'optional_batch'").get().count, 0);
+    const before = new DatabaseSync(beforePath, { readOnly: true });
+    try {
+      assert.deepEqual(before.prepare('PRAGMA table_info(warehouse)').all().map(column => column.name), ['code']);
+      assert.equal(before.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name IN ('batch', 'batch_item')").get().count, 0);
+    } finally { before.close(); }
+  } finally { db.close(); mismatch.close(); }
+}
+
 async function main() {
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const primary = browser.contexts()[0].pages()[0];
@@ -995,6 +1090,13 @@ async function main() {
   const errors = [];
   try {
     const { id: projectId } = await command('create_project', { name: '모델 검증 프로젝트' });
+    if (process.env.STACKPORT_SQLITE_MODEL_CREATE_ONLY === '1') {
+      primary.on('pageerror', error => errors.push(String(error)));
+      await verifySqliteModelCreate(command, primary, projectId);
+      assert.deepEqual(errors, []);
+      console.log('Windows SQLite model table creation passed (comparison, selected DDL, mixed changes, backup, keys, defaults, comments and rollback).');
+      return;
+    }
     let id;
     await withSecondDesktopInstance(root, async (invoke, page) => {
       page.on('pageerror', error => errors.push(String(error)));

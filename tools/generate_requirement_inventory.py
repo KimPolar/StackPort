@@ -109,6 +109,7 @@ PARTIAL = {
     "SP-DB-007": "한 프로젝트에 여러 SQLite·PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 연결 정의",
     "SP-DB-009": "SQLite 테이블·뷰 목록, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 스키마 및 테이블·뷰의 지연 조회와 접근 불가 표시, Oracle·Snowflake 구체화 뷰 표시",
     "SP-DB-010": "SQLite 테이블·뷰의 열·기본 키·외래 키·인덱스, PostgreSQL 테이블·파티션 테이블·뷰·구체화 뷰의 열·제약조건·인덱스·트리거·파티션, MySQL·MariaDB·SQL Server 열·인덱스·제약조건·양방향 외래 키, Oracle·Snowflake 열 타입·NULL·IDENTITY",
+    "SP-DB-011": "SQLite 모델 비교에서 새 테이블 선택 및 생성. 모델의 열·자료형·NULL·기본값·복합 PK·FK 정의와 열 주석을 보존하고 SQL 검토·사전 백업 후 적용",
     "SP-DB-014": "SQLite 테이블·뷰의 생성 SQL 열람, PostgreSQL 뷰·인덱스·트리거·일부 속성 정의 열람·복사·저장, MySQL·MariaDB·Oracle·Snowflake 테이블·뷰 정의, SQL Server 일반 테이블 생성 SQL과 뷰 정의 열람·복사·저장. Snowflake 실제 계정 검증 대기",
     "SP-DB-015": "SQLite 쿼리 빌더의 테이블·뷰 선택, 조인·조건·집계·정렬로 뷰를 생성하거나 기존 뷰의 조회를 다시 구성. 적용 SQL 검토, 사전 백업, 기존 열 이름·순서와 트리거 유지",
     "SP-DB-017": "PostgreSQL 트리거의 생성 SQL로 실행 시점 확인 및 활성 상태 열람",
@@ -311,6 +312,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/backup.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id in {"SP-DB-010", "SP-DB-014", "SP-DB-018"}:
                 evidence = "crates/stackport-core/tests/schema.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
+            elif requirement_id == "SP-DB-011":
+                evidence = "src/ModelComparisonDialog.tsx; src/modelComparison.ts; crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/src/schema_sync.rs; tests/schema-model-smoke.cjs"
             elif requirement_id == "SP-DB-015":
                 evidence = "src/SqlQueryBuilderDialog.tsx; src/SqliteViewSave.tsx; src/sqlQueryBuilder.ts; crates/stackport-core/src/schema_sync/view.rs; tests/desktop-smoke.cjs"
             elif requirement_id in {"SP-DB-017", "SP-DB-020"}:

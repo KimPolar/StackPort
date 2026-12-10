@@ -1,7 +1,8 @@
 import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity } from "./schemaModel";
 import { sqliteNameKey } from "./sqlCompletion";
 
-export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string };
+export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string }
+  | { operation: "create_table"; entity: string };
 export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
@@ -11,7 +12,8 @@ export type ModelMergeChange =
   | { kind: "model_kind" };
 export type ChangeOrigin = { kind: "database" | "model" | "conflict" | "uncertain"; common: string | null };
 type Member = { category: string; name: string; before: string | null; after: string | null; change?: ModelDdlChange; merge?: ModelMergeChange; origin?: ChangeOrigin };
-export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[]; merge?: ModelMergeChange };
+export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[];
+  create?: ModelDdlChange; merge?: ModelMergeChange };
 export type ModelMatch = { baseline: string; current: string; columns: [string, string][] };
 type LiveBaseline = {
   schema?: string;
@@ -22,6 +24,7 @@ type LiveBaseline = {
   limitedCatalog?: boolean;
   unresolvedRelations?: boolean;
   keyNamesKnown?: boolean;
+  sqliteOccupiedNames?: ReadonlySet<string>;
 };
 type ComparisonOptions = { sameModel: boolean; live?: LiveBaseline };
 
@@ -279,8 +282,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     for (const links of available.values()) for (const link of links) {
       appendRelation(link, undefined);
     }
+    const create = !before && after?.columns.length && live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
+      && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name))
+      ? { operation: "create_table" as const, entity: after.id } : undefined;
     if (before && after && !members.length) unchanged++;
     else differences.push({ id: JSON.stringify([before?.id, after?.id]), name: title, status: !before ? "added" : !after ? "removed" : "changed", members,
+      ...(create && { create }),
       ...((!after && !omittedDefaults?.size || !before && !live) && { merge: { kind: "entity", baseline: before?.id, current: after?.id } }) });
   }
   const kindChange = current.kind !== baseline.kind && !live ? [modelKinds[baseline.kind], modelKinds[current.kind]] : null;

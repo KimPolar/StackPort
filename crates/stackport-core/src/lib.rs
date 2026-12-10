@@ -1165,7 +1165,7 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sqlite.export.csv" => "sqlite-readonly-csv-no-overwrite",
         "sqlite.export.json" => "sqlite-readonly-json-no-overwrite",
         "sqlite.schema.export" => "sqlite-readonly-schema-no-overwrite",
-        "sqlite.schema.sync" | "sqlite.view.save" => "sqlite-reviewed-schema-sync-with-backup",
+        "sqlite.schema.sync" | "sqlite.view.save" | "sqlite.model.sync" => "sqlite-reviewed-schema-sync-with-backup",
         "sqlite.data.sync" => "sqlite-reviewed-data-sync-with-backup",
         "project.duplicate" => "local-project-metadata-only",
         "workspace.copy" => "local-verified-copy-no-overwrite",

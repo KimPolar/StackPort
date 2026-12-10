@@ -36,6 +36,7 @@
 .schema-compare-pages { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 .schema-compare-body .schema-sync-review { padding: 0; font-size: 12px; }
 .schema-sync-review pre { max-height: 34vh; overflow: auto; background: var(--surface-inset); padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+.model-ddl-preview .schema-sync-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px) { .schema-compare-grid { grid-template-columns: 1fr; } .schema-compare-list ul { max-height: 135px; } }
 @media (forced-colors: active) { .schema-compare-list button[aria-pressed="true"] { outline: 1px solid Highlight; } }
 

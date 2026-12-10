@@ -66,6 +66,18 @@ test("compares independently imported models by SQLite names and preserves store
     merge: { kind: "identity", baseline: baseline.entities[0].id, current: renamed.entities[0].id } }]);
 });
 
+test("offers creation only for complete SQLite main tables with available names", () => {
+  const database = { format: 2, name: "Database", kind: "physical", engine: "sqlite", entities: [], relationships: [] };
+  const entity = (name, schema) => ({ id: name, name, schema, columns: [{ id: `id-${name}`, name: "id",
+    data_type: "INTEGER", required: false, primary_key: true }] });
+  const model = { ...database, name: "Model", entities: [entity("Available", "MAIN"), entity("TAKEN"), entity("Transient", "temp"),
+    entity("sqlite_internal"), { ...entity("Unfinished"), columns: [] }] };
+  const options = { sameModel: false, live: { blockedAdds: new Set(), sqliteOccupiedNames: new Set(["taken"]) } };
+  assert.deepEqual(compareSchemaModels(database, model, options).differences.flatMap(item => item.create ? [item.create] : []),
+    [{ operation: "create_table", entity: "Available" }]);
+  assert.equal(compareSchemaModels(database, model, { sameModel: false }).differences.some(item => item.create), false);
+});
+
 test("merges related entities from another document and remaps references without replacing the current draft", () => {
   const baselineTables = [{ name: "Parent", columns: [column("id", 1)], foreign_keys: [] },
     { name: "Child", columns: [column("parent_ref")], foreign_keys: [foreignKey(0, 0, "Parent", "parent_ref", "id")] }];

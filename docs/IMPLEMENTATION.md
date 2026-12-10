@@ -953,6 +953,8 @@ MySQL·MariaDB 생성 SQL은 모델에 지정된 데이터베이스와 InnoDB �
 
 모델 편집기의 **모델 비교**에서 현재 편집본과 같은 프로젝트의 저장 모델 버전 또는 SQLite·PostgreSQL·MySQL·MariaDB 읽기 스냅샷을 비교합니다. 엔터티·열·기본 키·관계의 차이를 표시하며 같은 모델의 버전을 비교할 때는 식별자가 유지된 이름 변경을 알아봅니다. 일반 테이블에서는 키 제약과 기본값 없이 NULL을 허용하는 열 추가를 선택해 변경 SQL로 저장할 수 있습니다. PostgreSQL·MySQL·MariaDB는 기존 열의 기본값 변경도 지원합니다. SQLite의 가상 테이블과 STRICT 테이블은 차이 검토에 포함됩니다. [SQLite ALTER TABLE](https://www.sqlite.org/lang_altertable.html) · [PostgreSQL 테이블 수정](https://www.postgresql.org/docs/current/ddl-alter.html)
 
+SQLite 연결과 비교할 때 새 엔터티의 **테이블 생성에 포함**을 선택하면 현재 SQLite 파일의 `main` 스키마에 테이블을 만들 수 있습니다. 모델의 열 타입, NULL 허용 여부, 기본값, 복합 기본 키와 외래 키를 적용하며 열 주석은 생성 SQL에 보존합니다. 대상 DB에 없는 참조 테이블은 같은 변경에 포함합니다. 새 테이블 생성과 기존 테이블의 일반 열 추가를 함께 검토할 수 있습니다. 적용 전에 대상 파일을 백업하고, 트랜잭션 안에서 생성 정의와 외래 키를 검증합니다. [SQLite CREATE TABLE](https://www.sqlite.org/lang_createtable.html) · [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html)
+
 PostgreSQL 비교에서는 같은 프로젝트에 열려 있는 연결을 고른 뒤 전체 또는 개별 스키마를 선택합니다. 서버가 현재 역할에 `USAGE`와 `SELECT`를 허용한 최대 512개 테이블 및 그 사이의 외래 키를 하나의 읽기 전용 스냅샷에서 읽습니다. 개별 스키마를 선택하면 모델 쪽도 같은 스키마로 맞춥니다. 생성 열과 IDENTITY 열은 기본값 변경 SQL 선택에서 제외하고, 파티션·상속·타입 테이블은 열 추가 SQL 선택에서 제외합니다. [PostgreSQL 트랜잭션 격리](https://www.postgresql.org/docs/current/transaction-iso.html) · [PostgreSQL 접근 권한 함수](https://www.postgresql.org/docs/current/functions-info.html)
 
 MySQL·MariaDB 비교에서는 같은 프로젝트에 열려 있는 동일 엔진의 연결과 기준 데이터베이스를 고릅니다. 선택한 데이터베이스에 대해 현재 계정이 볼 수 있는 테이블과 열을 읽습니다. 교차 데이터베이스 참조를 표시하고 보이지 않는 참조 동작은 확인이 필요함을 표시합니다. NULL을 허용하는 열의 추가와 기존 열의 기본값 설정·제거를 선택해 SQL 파일로 저장할 수 있습니다. 변경 SQL을 만들기 전에 스키마가 비교 시점과 같은지 다시 읽고, 영향을 받는 테이블의 전체 열 조회 권한을 행을 반환하지 않는 쿼리로 확인합니다. SQL을 실행하면 DDL 문장이 각각 반영됩니다. [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html) · [MariaDB ALTER TABLE](https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table)
@@ -1068,6 +1070,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/desktop-smoke.cjs`: 독립된 테스트 앱과 실제 SQLite 파일에서 그리드 필터·정렬·페이지 이동, 조회 중단·재조회, 단일·다중 행의 셀 편집 미리보기와 적용, 뒤쪽 행의 동시 수정에 따른 일괄 롤백, 행 추가·삭제, 운영 환경 확인, 별도 파일 복원 후 원본 보존·재조회 및 작업 기록을 검사합니다.
 - `STACKPORT_SQLITE_SEARCH_ONLY=1`은 SQLite 객체 검색의 종류, 생성 열, 주석과 문자열 리터럴 구분, 읽을 수 없는 뷰, 페이지 이동 및 결과의 키보드 포커스를 검사합니다.
 - `STACKPORT_SQLITE_VIEW_ONLY=1`은 쿼리 빌더의 뷰 생성과 변경, 조건 값과 조인·집계, 사전 백업, 열과 트리거 보존 및 순환 참조 시 롤백을 검사합니다.
+- `tests/schema-model-smoke.cjs`에 `STACKPORT_SQLITE_MODEL_CREATE_ONLY=1`을 지정하면 SQLite 모델의 테이블 생성과 열 추가를 함께 적용하고 사전 백업, 기본값, 주석, 복합 키와 외래 키 불일치 시 롤백을 검사합니다.
 - `STACKPORT_SQLITE_FILE_ONLY=1`은 SQLite의 2 MiB 이상 텍스트 덤프, 트리거와 외래 키, 다른 DB 연결 차단, 진행률·중단·롤백·재실행을 검사합니다. 빈 테스트 SQLite 파일 경로를 `STACKPORT_TEST_DATABASE`에 지정합니다.
 - `STACKPORT_SQLITE_BACKUP_SQL_ONLY=1`은 SQLite 백업 이력과 로컬 파일 변환, 세 변환 범위, 지문 대조와 새 DB 왕복 복원을 검사합니다.
 - `tests/structured-preview.test.mjs`, `crates/stackport-core/tests/edit.rs`, `tests/desktop-smoke.cjs`: 탭 구분 입력의 따옴표·빈 셀·범위를 확인하고, SQLite의 제목 매핑, 큰 정수 보존과 중복 오류 시 전체 붙여넣기 롤백을 검사합니다.

@@ -16,7 +16,7 @@ import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
-type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; review_token: string };
+type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; occupied_names: string[]; review_token: string };
 type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; review_token: string };
 type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
@@ -79,7 +79,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mode, setMode] = useState<"sql" | "merge">("sql");
   const [selectedMerge, setSelectedMerge] = useState<Set<string>>(new Set());
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
-  const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; columns: number } | null>(null);
+  const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; columns: number; tables: number } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string } | null>(null);
   const [mysqlReview, setMysqlReview] = useState<{ plan: SchemaSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -220,7 +220,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
     const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
     return { ...compareSchemaModels(model, document, { sameModel: false,
-      live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0 } }),
+      live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0,
+        sqliteOccupiedNames: new Set(baseline.occupied_names.map(sqliteNameKey)) } }),
       baseline: model, ...warnings, checkpoint, sqliteToken: baseline.review_token };
   }
 
@@ -361,7 +362,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   }
 
   const engine = result?.engine;
-  const eligible = result?.differences.flatMap(item => item.members.flatMap(member => member.change ? [member.change] : [])) ?? [];
+  const eligible = result?.differences.flatMap(item => item.create ? [item.create]
+    : item.members.flatMap(member => member.change ? [member.change] : [])) ?? [];
   const selectedSqlChanges = eligible.filter(change => selectedChanges.has(changeKey(change)));
   const canReviewPostgres = eligible.some(change => result?.postgresApplyEntities?.has(change.entity));
   const unsupportedPostgresSelection = selectedSqlChanges.some(change => !result?.postgresApplyEntities?.has(change.entity));
@@ -508,7 +510,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
+              <p className="form-note">{sqliteToken && "새 테이블은 모델의 외래 키와 함께 생성합니다. 대상 DB에 없는 참조 테이블은 함께 선택하세요. "}
+                제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.mysqlSnapshot && " 실행 시 각 ALTER TABLE 문이 개별 반영됩니다."}</p>
               <div className="model-actions">
@@ -521,7 +524,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                 {sqliteToken && <button type="button" className="secondary small" disabled={busy || !selectedChanges.size || selectedChanges.size > 32}
                   onClick={() => void run(async () => {
                     const plan = await invoke<SchemaSyncPreview>("preview_sqlite_model_sync", { baseline: sqliteToken, document, changes: selectedSqlChanges });
-                    setReview({ plan, profile, columns: selectedSqlChanges.length });
+                    const tables = selectedSqlChanges.filter(change => change.operation === "create_table").length;
+                    setReview({ plan, profile, tables, columns: selectedSqlChanges.length - tables });
                   })}>SQLite 적용 검토</button>}
                 {postgres && result.postgresToken && canReviewPostgres && <button type="button" className="secondary small"
                   disabled={busy || !selectedChanges.size || selectedChanges.size > 32 || unsupportedPostgresSelection}
@@ -540,7 +544,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     setMysqlReview({ plan, connection: mysql, database: target.database });
                   })}>{modelEngines[mysql.engine]} 적용 검토</button>}
               </div>
-              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 열의 변경을 적용할 수 있습니다.</p>}
+              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
               {result.mysqlSnapshot && unsupportedMysqlSelection && <p className="form-note">직접 적용할 변경은 InnoDB 일반 테이블에서 선택하세요.</p>}
               {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">직접 적용하려면 소유 권한이 있는 일반 테이블의 열을 선택하세요.</p>}
               {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
@@ -552,7 +556,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     {review && <Dialog title="SQLite 모델 변경 적용" className="model-ddl-preview" busy={reviewBusy} onClose={() => setReview(null)}>
       <div className="schema-compare-body">
         <SchemaSyncReviewForm review={review.plan} target={target ? `${target.name} · ${target.environment}` : "SQLite"}
-          impact={`열 ${review.columns}개 추가 · 기존 행은 새 열에서 NULL로 읽힙니다.`} backup={backup} onBackup={setBackup}
+          impact={[review.tables ? `테이블 ${review.tables}개 생성` : "",
+            review.columns ? `열 ${review.columns}개 추가 · 기존 행은 새 열에서 NULL로 읽힙니다.` : ""].filter(Boolean).join(" · ")}
+          backup={backup} onBackup={setBackup}
           onBack={() => setReview(null)} onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }}
           onApplied={report => reportSchemaApplied(report, review.profile)} />
       </div>
@@ -568,7 +574,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   </Dialog>;
 }
 
-const changeKey = (change: ModelDdlChange) => JSON.stringify([change.entity, change.column, change.operation]);
+const changeKey = (change: ModelDdlChange) => JSON.stringify([change.entity, change.operation, "column" in change ? change.column : null]);
 const mergeKey = (change: ModelMergeChange) => JSON.stringify(change);
 
 function Difference({ item, busy, selected, onSelect, checkpoint, conflictsOnly, mergeMode, selectedMerge, onSelectMerge }: {
@@ -581,9 +587,13 @@ function Difference({ item, busy, selected, onSelect, checkpoint, conflictsOnly,
   const members = conflictsOnly ? item.members.filter(member => member.origin?.kind === "conflict") : item.members;
   const pages = Math.ceil(members.length / pageSize);
   const entityMerge = item.merge;
+  const create = item.create;
   return <section className="schema-compare-details" aria-label="선택한 엔터티의 차이">
     <h3>{item.name}</h3>
     <p className="form-note">{status[item.status]}</p>
+    {!mergeMode && create && <label className="files-check"><input type="checkbox" disabled={busy}
+      checked={selected.has(changeKey(create))} aria-label={`${item.name} 테이블 생성에 포함`}
+      onChange={event => onSelect(create, event.target.checked)} /> 테이블 생성에 포함</label>}
     {mergeMode && entityMerge && <label className="files-check"><input type="checkbox" disabled={busy}
       checked={selectedMerge.has(mergeKey(entityMerge))} aria-label={`${item.name} 엔터티 병합에 포함`}
       onChange={event => onSelectMerge(entityMerge, event.target.checked)} />
