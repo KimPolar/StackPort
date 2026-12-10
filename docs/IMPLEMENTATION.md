@@ -895,6 +895,8 @@ SQLite·PostgreSQL **관계도 → 모델로 가져오기**에서 테이블을 �
 
 모델 편집기의 **DDL 미리보기**에서 현재 편집 중인 초안 또는 저장본으로 새 테이블을 만드는 SQL을 확인하고 UTF-8 `.sql` 파일로 저장할 수 있습니다. 모델의 자료형, 필수 여부, 기본값, 기본 키 순서 및 복합 외래 키의 열 대응과 삭제·갱신 동작을 사용합니다. PostgreSQL은 스키마와 테이블을 만든 뒤 외래 키를 추가하고, SQLite는 테이블 정의에 외래 키를 포함합니다. 미리보기에서 생성 범위, 참조 방향과 카디널리티 경고를 확인합니다. 출력은 모델에 기록된 열과 키를 대상으로 합니다. 사용자 정의 자료형이나 기본값의 참조 객체는 대상 DB에 필요합니다. [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html) · [PostgreSQL 제약 조건](https://www.postgresql.org/docs/current/ddl-constraints.html)
 
+MySQL·MariaDB 생성 SQL은 모델에 지정된 데이터베이스와 InnoDB 테이블을 먼저 만들고, 이후 교차 데이터베이스 외래 키와 자기 참조를 추가합니다. 복합 참조 열은 대상 기본 키 순서에 맞춰 대응 관계를 유지합니다. 선언 자료형, 기본값과 열 주석을 출력하며, `SET DEFAULT`나 필수 열의 `SET NULL`처럼 대상 엔진에서 적용할 수 없는 관계에는 수정이 필요한 이유를 표시합니다. DDL은 문장별로 반영됩니다. 따옴표와 백슬래시의 해석에 필요한 경우 세션 SQL 모드를 조정하고 정상적으로 끝난 뒤 기존 값을 복구합니다. [MySQL 테이블 생성과 외래 키](https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html) · [MariaDB DDL의 암시적 커밋](https://mariadb.com/docs/server/reference/sql-statements/transactions/sql-statements-that-cause-an-implicit-commit)
+
 모델 편집기의 **모델 비교**에서 현재 편집본과 같은 프로젝트의 저장 모델 버전 또는 SQLite·PostgreSQL 읽기 스냅샷을 비교합니다. 엔터티·열·기본 키·관계의 차이를 표시하며 같은 모델의 버전을 비교할 때는 식별자가 유지된 이름 변경을 알아봅니다. 일반 테이블에서는 키 제약과 기본값 없이 NULL을 허용하는 열 추가를 선택해 변경 SQL로 저장할 수 있습니다. PostgreSQL은 기존 열의 기본값 변경도 지원합니다. SQLite의 가상 테이블과 STRICT 테이블은 차이 검토에 포함됩니다. [SQLite ALTER TABLE](https://www.sqlite.org/lang_altertable.html) · [PostgreSQL 테이블 수정](https://www.postgresql.org/docs/current/ddl-alter.html)
 
 PostgreSQL 비교에서는 같은 프로젝트에 열려 있는 연결을 고른 뒤 전체 또는 개별 스키마를 선택합니다. 서버가 현재 역할에 `USAGE`와 `SELECT`를 허용한 최대 512개 테이블 및 그 사이의 외래 키를 하나의 읽기 전용 스냅샷에서 읽습니다. 개별 스키마를 선택하면 모델 쪽도 같은 스키마로 맞춥니다. 생성 열과 IDENTITY 열은 기본값 변경 SQL 선택에서 제외하고, 파티션·상속·타입 테이블은 열 추가 SQL 선택에서 제외합니다. [PostgreSQL 트랜잭션 격리](https://www.postgresql.org/docs/current/transaction-iso.html) · [PostgreSQL 접근 권한 함수](https://www.postgresql.org/docs/current/functions-info.html)
@@ -1136,7 +1138,7 @@ MySQL 계열 E2E는 `tests/mysql-smoke.cjs`를 사용합니다. `STACKPORT_TEST_
 
 구조 검사는 인덱스 순서·접두 길이·가시성, 권한별 제약조건 조회, 전체 101개 제약조건의 두 페이지, 교차 데이터베이스 복합 외래 키와 자기 참조, 공개되지 않은 참조 대상, 뷰 정의 권한과 SQL 파일 저장을 다룹니다.
 
-`STACKPORT_MYSQL_DIAGRAM_ONLY=1`을 지정하면 관계도와 물리 모델 가져오기를 검증합니다. 교차 데이터베이스의 복합 키와 자기 참조, 계정에 공개되지 않은 참조, 스키마 분석, 선택 범위 SVG 저장과 연결된 테이블 열기를 확인합니다. 선택한 테이블에서 물리 모델을 만들고 긴 ENUM 자료형, 기본값, 열 주석, 복합 키를 확인한 뒤 수정 내용을 새 버전으로 저장합니다.
+`STACKPORT_MYSQL_DIAGRAM_ONLY=1`을 지정하면 관계도와 물리 모델 가져오기를 검증합니다. 교차 데이터베이스의 복합 키와 자기 참조, 계정에 공개되지 않은 참조, 스키마 분석, 선택 범위 SVG 저장과 연결된 테이블 열기를 확인합니다. 선택한 테이블에서 물리 모델을 만들고 긴 ENUM 자료형, 기본값, 열 주석, 복합 키를 확인한 뒤 수정 내용을 새 버전으로 저장합니다. 생성 DDL을 격리된 데이터베이스에 실행해 참조 순서, 기본값, 따옴표·백슬래시가 있는 주석과 세션 SQL 모드 복구를 확인합니다.
 
 모니터 검사는 두 엔진에서 실제 행 잠금 대기를 만들고 차단 ID, 실행 시간 필터, SQL 표시 한도 및 권한 제한을 확인합니다. MySQL에서는 잠금 테이블을 읽을 수 있지만 다른 계정의 세션이 보이지 않는 계정도 검증합니다. Windows 화면은 SQL 표시 옵션, 자동 갱신, 모니터를 나간 뒤 객체 화면 복귀를 확인합니다.
 

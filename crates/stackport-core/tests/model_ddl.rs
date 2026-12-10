@@ -215,6 +215,45 @@ fn forward_ddl_checks_target_types_identifiers_and_default_fragments() {
 }
 
 #[test]
+fn mysql_family_generation_validates_fragments_and_innodb_actions() {
+    for engine in [ModelEngine::Mysql, ModelEngine::MariaDb] {
+        let mut model = manual_model();
+        let table = &mut model.entities[0];
+        table.name = "order`entry".into();
+        table.schema = Some("sales".into());
+        table.columns[0].name = "key_id".into();
+        table.columns[0].data_type = "BIGINT UNSIGNED".into();
+        let preview = |model: &ModelDefinition| -> Value {
+            serde_json::to_value(preview_schema_model_ddl(model, engine).unwrap()).unwrap()
+        };
+        let output = preview(&model);
+        let sql = output["sql"].as_str().unwrap();
+        assert!(sql.contains("CREATE DATABASE IF NOT EXISTS `sales`"));
+        assert!(sql.contains("CREATE TABLE `sales`.`order``entry`"));
+        assert!(sql.contains("BIGINT UNSIGNED NOT NULL"));
+        assert!(!sql.contains("SET SESSION sql_mode"));
+        assert!(!sql.contains("BEGIN;"));
+
+        let table_id = model.entities[0].id;
+        let column_id = model.entities[0].columns[0].id;
+        model.relationships.push(serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4(), "source": table_id, "target": table_id,
+            "cardinality": "one_to_one", "identifying": true, "optional": false,
+            "fields": [{"source": column_id, "target": column_id}], "on_delete": "SET DEFAULT"
+        })).unwrap());
+        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("SET DEFAULT"));
+        model.relationships[0].on_delete = Some("SET NULL".into());
+        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("NULL을 허용"));
+        model.relationships[0].on_delete = None;
+        let output = preview(&model);
+        let sql = output["sql"].as_str().unwrap();
+        assert!(sql.find("CREATE TABLE").unwrap() < sql.find("ALTER TABLE").unwrap());
+        model.entities[0].columns[0].default_sql = Some("1, 2".into());
+        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("기본값"));
+    }
+}
+
+#[test]
 fn change_ddl_validates_selected_column_additions_and_defaults() {
     let mut model = manual_model();
     let entity = model.entities[0].id;

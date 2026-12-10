@@ -256,7 +256,7 @@ async function verify(page, server, scope = 'full') {
     }
     await connectWorkspace();
     await verifyDiagramControls(page, workspace);
-    await verifyDiagramModelImport(page, workspace, command, project.id);
+    await verifyDiagramModelImport(page, workspace, command, project.id, server);
     assert.deepEqual(errors, []);
     return;
   }
@@ -440,7 +440,7 @@ async function verifyDiagramControls(page, workspace) {
   await workspace.getByRole('region', { name: 'MySQL 데이터베이스 목록' }).getByRole('button', { name: 'visible_db', exact: true }).click();
 }
 
-async function verifyDiagramModelImport(page, workspace, command, projectId) {
+async function verifyDiagramModelImport(page, workspace, command, projectId, server) {
   const objects = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰', exact: true });
   await objects.getByRole('button', { name: '관계도', exact: true }).click();
   const diagram = page.getByRole('dialog', { name: `${engine} 관계도`, exact: true });
@@ -492,11 +492,58 @@ async function verifyDiagramModelImport(page, workspace, command, projectId) {
   const inspector = editor.getByRole('region', { name: '엔터티 속성', exact: true });
   assert.equal(await inspector.getByLabel('데이터베이스', { exact: true }).inputValue(), 'visible_db');
   await inspector.getByLabel('엔터티 이름', { exact: true }).fill('diagram_metadata_review');
+  const comment = "모델 주석 \\ 공유 '인용'";
+  const titleIndex = metadata.columns.findIndex(column => column.name === 'title');
+  const titleField = inspector.getByRole('group', { name: `속성 ${titleIndex + 1}`, exact: true });
+  assert.equal(await titleField.getByLabel('속성 이름', { exact: true }).inputValue(), 'title');
+  await titleField.getByLabel(/^열 주석/).fill(comment);
   await editor.getByRole('button', { name: '새 버전 저장', exact: true }).click();
   await editor.getByText('버전 2 저장 완료', { exact: true }).waitFor();
   const updated = (await command('open_schema_model', { projectId, id })).document;
-  assert.deepEqual(updated.entities.find(entity => entity.id === metadata.id), { ...metadata, name: 'diagram_metadata_review' });
+  assert.deepEqual(updated.entities.find(entity => entity.id === metadata.id), { ...metadata, name: 'diagram_metadata_review',
+    columns: metadata.columns.map(column => column.name === 'title' ? { ...column, comment } : column) });
   assert.deepEqual(updated.relationships, model.relationships);
+  await verifyGeneratedModelDdl(page, editor, server.port, comment);
+}
+
+async function verifyGeneratedModelDdl(page, editor, port, comment) {
+  await editor.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await preview.getByText('데이터베이스 준비 2개 · 테이블 생성 3개 · 외래 키 2개', { exact: true }).waitFor();
+  await preview.getByText('외래 키 의존 관계', { exact: true }).click();
+  await preview.getByText('`linked_db`.`catalog_parent`', { exact: true }).waitFor();
+  await preview.getByText('데이터베이스·테이블 생성과 외래 키 추가는 각각 반영됩니다.', { exact: false }).waitFor();
+  if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
+    await preview.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-model-ddl.png`) });
+  }
+  await preview.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const save = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+  const destination = path.join(root, `${engine}-generated-model.sql`);
+  await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(destination);
+  await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await save.waitFor({ state: 'hidden' });
+  const exported = fs.readFileSync(destination, 'utf8');
+  assert.doesNotMatch(exported, /\b(?:BEGIN|COMMIT|FOREIGN_KEY_CHECKS)\b/i);
+  assert.ok(exported.lastIndexOf('CREATE TABLE') < exported.indexOf('ALTER TABLE'));
+  const replay = exported.replaceAll('`linked_db`', '`model_replay_linked`').replaceAll('`visible_db`', '`model_replay_visible`');
+  const rows = admin(port, `SET NAMES utf8mb4;
+    SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES');
+    SET @expected_mode = @@SESSION.sql_mode;
+    ${replay}
+    SELECT @@SESSION.sql_mode = @expected_mode;
+    INSERT INTO model_replay_visible.diagram_metadata_review(id) VALUES (1);
+    SELECT title, digits, category, changed_at IS NOT NULL FROM model_replay_visible.diagram_metadata_review;
+    SELECT HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = 'model_replay_visible' AND TABLE_NAME = 'diagram_metadata_review' AND COLUMN_NAME = 'title';
+    SELECT COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = 'model_replay_visible' AND TABLE_NAME = 'catalog_child' AND CONSTRAINT_NAME = 'fk_catalog_parent'
+      ORDER BY ORDINAL_POSITION;
+    SELECT REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = 'model_replay_visible' AND TABLE_NAME = 'catalog_child' AND CONSTRAINT_NAME = 'fk_catalog_self';`).trim().split(/\r?\n/);
+  assert.deepEqual(rows, [
+    '1', "O'Reilly\t0007\tcategory_00_option\t1", Buffer.from(comment).toString('hex').toUpperCase(),
+    'parent_part\tmodel_replay_linked\tpart_id', 'parent_tenant\tmodel_replay_linked\ttenant_id', 'catalog_child',
+  ]);
 }
 
 async function verifyBackup(page, server) {
@@ -2089,7 +2136,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
       await verify(page, server, 'diagram');
-      console.log(`${engine} diagram and physical model import passed (cross-database keys, defaults, comments, SVG and model versioning).`);
+      console.log(`${engine} diagram, physical model import and DDL replay passed (cross-database keys, defaults, comments and model versioning).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

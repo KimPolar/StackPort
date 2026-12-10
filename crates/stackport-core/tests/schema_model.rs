@@ -49,7 +49,8 @@ fn mysql_family_models_preserve_case_sensitive_tables_and_round_trip_through_arc
         model.entities[1].columns.push(serde_json::from_value(duplicate).unwrap());
         assert!(model.validate_for_save().unwrap_err().contains("중복된 속성"));
         model.entities[1].columns.pop();
-        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("SQLite와 PostgreSQL"));
+        let ddl = serde_json::to_value(preview_schema_model_ddl(&model, engine).unwrap()).unwrap();
+        assert!(ddl["sql"].as_str().unwrap().contains("ENGINE=InnoDB"));
 
         let expected = serde_json::to_string(&model).unwrap();
         let id = store.create_schema_model(&project, model).unwrap();

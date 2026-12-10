@@ -163,7 +163,7 @@ PARTIAL = {
     "SP-MD-005": "SQLite·PostgreSQL 물리 모델의 선언 자료형, 필수 여부, 기본값, 기본 키 순서와 외래 키 동작 보존",
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
-    "SP-MD-008": "SQLite·PostgreSQL 모델의 생성 DDL과 참조 의존 관계 미리보기, 선택한 NULL 허용 열 추가 및 PostgreSQL 기본값 변경 DDL 저장",
+    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, SQLite·PostgreSQL의 NULL 허용 열 추가 및 PostgreSQL 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL과 저장 버전의 3자 비교로 열·기본 키·외래 키 동작의 충돌 검토, 선택 병합·변경 SQL 저장, SQLite 열 추가와 PostgreSQL 소유 테이블의 열 추가·기본값 변경 적용 및 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL 물리 모델과 SQLite↔PostgreSQL 변환, 열 자료형 선택, 이름 충돌·기본값·제약 손실 보고와 원본 초안을 보존하는 별도 모델 저장",
@@ -462,9 +462,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/model_ddl.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlImportDialog.tsx; src/SchemaModelImportDialog.tsx; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
+                evidence += "; crates/stackport-core/src/model_ddl_export/mysql_generation.rs; tests/mysql-smoke.cjs"
                 if requirement_id == "SP-MD-017":
                     evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/src/diagram_export/saved_layout.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
-                    evidence += "; src/MysqlSchemaDiagramDialog.tsx; tests/mysql-smoke.cjs"
+                    evidence += "; src/MysqlSchemaDiagramDialog.tsx"
             elif requirement_id in {"SP-MD-009", "SP-MD-010"}:
                 evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":

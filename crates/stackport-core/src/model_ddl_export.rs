@@ -13,6 +13,8 @@ use sqlparser::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
+mod mysql_generation;
+
 #[derive(Serialize)]
 pub struct ModelDdlPreview {
     sql: String,
@@ -68,6 +70,10 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+fn quoted_for(name: &str, engine: ModelEngine) -> String {
+    if engine.mysql_family() { crate::mysql::quoted(name) } else { quoted(name) }
+}
+
 fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Result<String> {
     let Some(name) = name else {
         return Ok(String::new());
@@ -75,13 +81,16 @@ fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Re
     if engine == ModelEngine::Postgres && name.len() > POSTGRES_IDENTIFIER_BYTES {
         return Err(format!("{table}의 키 이름은 PostgreSQL에서 {POSTGRES_IDENTIFIER_BYTES}바이트까지 사용할 수 있습니다. {}", quoted(name)));
     }
-    Ok(format!("CONSTRAINT {} ", quoted(name)))
+    if engine.mysql_family() && name.chars().count() > 64 {
+        return Err(format!("{table}의 외래 키 이름은 64자까지 사용할 수 있습니다. {}", quoted_for(name, engine)));
+    }
+    Ok(format!("CONSTRAINT {} ", quoted_for(name, engine)))
 }
 
-fn names<'a>(columns: impl IntoIterator<Item = &'a ModelColumn>) -> String {
+fn names<'a>(columns: impl IntoIterator<Item = &'a ModelColumn>, engine: ModelEngine) -> String {
     columns
         .into_iter()
-        .map(|column| quoted(&column.name))
+        .map(|column| quoted_for(&column.name, engine))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -106,6 +115,9 @@ fn column_sql(
     dialect: &dyn Dialect,
     adding_to_existing: bool,
 ) -> Result<String> {
+    if engine.mysql_family() {
+        return mysql_generation::column(column, table, engine, dialect);
+    }
     if engine == ModelEngine::Postgres && column.name.len() > 63 {
         return Err(format!(
             "{table}.{}의 이름은 PostgreSQL에서 63바이트까지 사용할 수 있습니다.",
@@ -166,7 +178,7 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
                 ))
             }
         },
-        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
+        ModelEngine::Mysql | ModelEngine::MariaDb => return mysql_generation::qualified_table(entity, engine),
     };
     Ok((
         schema,
@@ -200,10 +212,11 @@ fn create_table<'a>(
         .collect();
     primary.sort_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX));
     if !primary.is_empty() {
-        let prefix = constraint_prefix(entity.primary_key_name.as_deref(), engine, &name)?;
+        let prefix = if engine.mysql_family() { String::new() }
+            else { constraint_prefix(entity.primary_key_name.as_deref(), engine, &name)? };
         definitions.push(format!(
             "{prefix}PRIMARY KEY ({})",
-            names(primary.iter().copied())
+            names(primary.iter().copied(), engine)
         ));
     }
     Ok(Table {
@@ -381,9 +394,6 @@ pub fn preview_schema_model_ddl(
     document: &ModelDefinition,
     engine: ModelEngine,
 ) -> Result<ModelDdlPreview> {
-    if engine.mysql_family() {
-        return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into());
-    }
     document.encode(false)?;
     if document.engine.is_some_and(|source| source != engine) {
         return Err("모델의 원본 DB 엔진을 선택하세요.".into());
@@ -411,6 +421,9 @@ pub fn preview_schema_model_ddl(
         if engine == ModelEngine::Postgres && table.schema != "public" {
             schemas.insert(table.schema);
         }
+        if engine.mysql_family() && !table.schema.is_empty() {
+            schemas.insert(table.schema);
+        }
     }
     if engine == ModelEngine::Postgres {
         for (entity, table) in document.entities.iter().zip(&tables) {
@@ -436,6 +449,8 @@ pub fn preview_schema_model_ddl(
     let mut foreign_keys = Vec::new();
     let mut unmapped_cardinality = 0;
     let mut inconsistent_actions = 0;
+    let mut mysql_keys = HashSet::new();
+    let mut duplicate_maria_keys = false;
     for relation in &document.relationships {
         let source_index = indexes[&relation.source];
         let source = &tables[source_index];
@@ -459,13 +474,16 @@ pub fn preview_schema_model_ddl(
                 "{label} 관계가 대상 테이블의 전체 기본 키를 참조하도록 열을 연결하세요."
             ));
         }
-        let from: Vec<_> = relation
-            .fields
+        let mut pairs: Vec<_> = relation.fields.iter().collect();
+        if engine.mysql_family() {
+            // InnoDB requires the referenced columns in index order.
+            pairs.sort_by_key(|pair| target.primary.iter().position(|column| column.id == pair.target));
+        }
+        let from: Vec<_> = pairs
             .iter()
             .map(|pair| source.columns[&pair.source])
             .collect();
-        let to: Vec<_> = relation
-            .fields
+        let to: Vec<_> = pairs
             .iter()
             .map(|pair| target.columns[&pair.target])
             .collect();
@@ -478,6 +496,17 @@ pub fn preview_schema_model_ddl(
             unmapped_cardinality += 1;
         }
         let actions = [&relation.on_delete, &relation.on_update];
+        if engine.mysql_family() {
+            mysql_generation::validate_foreign_key(engine, &label, &from, actions)?;
+            if let Some(name) = &relation.name {
+                if !mysql_keys.insert((source.schema, name.to_lowercase())) {
+                    if engine == ModelEngine::Mysql {
+                        return Err(format!("같은 데이터베이스에 외래 키 이름이 중복됩니다. {}", quoted_for(name, engine)));
+                    }
+                    duplicate_maria_keys = true;
+                }
+            }
+        }
         if actions
             .into_iter()
             .flatten()
@@ -488,7 +517,7 @@ pub fn preview_schema_model_ddl(
         {
             inconsistent_actions += 1;
         }
-        let target_name = if engine == ModelEngine::Postgres {
+        let target_name = if engine != ModelEngine::Sqlite {
             target.name.clone()
         } else {
             quoted(&document.entities[indexes[&relation.target]].name)
@@ -496,8 +525,8 @@ pub fn preview_schema_model_ddl(
         let prefix = constraint_prefix(relation.name.as_deref(), engine, &source.name)?;
         let mut definition = format!(
             "{prefix}FOREIGN KEY ({}) REFERENCES {target_name} ({})",
-            names(from.iter().copied()),
-            names(to.iter().copied())
+            names(from.iter().copied(), engine),
+            names(to.iter().copied(), engine)
         );
         if let Some(action) = &relation.on_delete {
             definition.push_str(&format!(" ON DELETE {action}"));
@@ -511,7 +540,7 @@ pub fn preview_schema_model_ddl(
             source_columns: from.iter().map(|column| column.name.clone()).collect(),
             target_columns: to.iter().map(|column| column.name.clone()).collect(),
         });
-        if engine == ModelEngine::Postgres {
+        if engine != ModelEngine::Sqlite {
             alter.push(format!("ALTER TABLE {} ADD {definition};", source.name));
         } else {
             tables[source_index].definitions.push(definition);
@@ -528,15 +557,18 @@ pub fn preview_schema_model_ddl(
     if engine == ModelEngine::Sqlite && tables.iter().any(|table| table.schema == "temp") {
         warnings.push("temp 스키마에 생성되는 테이블은 SQLite 연결을 닫으면 사라집니다.".into());
     }
+    if engine.mysql_family() {
+        mysql_generation::warnings(document, &tables, duplicate_maria_keys, &mut warnings);
+    }
     let mut statements = Vec::new();
-    statements.extend(
-        schemas
-            .iter()
-            .map(|schema| format!("CREATE SCHEMA IF NOT EXISTS {};", quoted(schema))),
-    );
+    statements.extend(schemas.iter().map(|schema| match engine {
+        ModelEngine::Mysql | ModelEngine::MariaDb => format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4;", quoted_for(schema, engine)),
+        _ => format!("CREATE SCHEMA IF NOT EXISTS {};", quoted(schema)),
+    }));
+    let table_options = if engine.mysql_family() { " ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4" } else { "" };
     statements.extend(tables.iter().map(|table| {
         format!(
-            "CREATE TABLE {} (\n  {}\n);",
+            "CREATE TABLE {} (\n  {}\n){table_options};",
             table.name,
             table.definitions.join(",\n  ")
         )
@@ -551,15 +583,16 @@ pub fn preview_schema_model_ddl(
                     let literal = comment.replace('\\', "\\\\").replace('\'', "''");
                     statements.push(format!("COMMENT ON COLUMN {name} IS E'{literal}';"));
                 }
-                _ => {
+                ModelEngine::Sqlite => {
                     let text = comment.replace("\r\n", "\n").replace('\r', "\n");
                     let lines = text.split('\n').map(|line| format!("-- {line}")).collect::<Vec<_>>();
                     statements.push(format!("-- {name}\n{}", lines.join("\n")));
                 }
+                ModelEngine::Mysql | ModelEngine::MariaDb => {}
             }
         }
     }
-    let sql = transaction_sql(engine, statements)?;
+    let sql = if engine.mysql_family() { mysql_generation::script(statements, &mut warnings)? } else { transaction_sql(engine, statements)? };
     Ok(ModelDdlPreview {
         sql,
         schemas: schemas.len(),

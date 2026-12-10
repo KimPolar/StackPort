@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
-import { modelSqlEngines, type ModelDocument, type ModelSqlEngine } from "./schemaModel";
+import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine } from "./schemaModel";
 
 type Preview = {
   sql: string;
@@ -11,7 +11,7 @@ type Preview = {
   foreign_keys: { source: string; target: string; source_columns: string[]; target_columns: string[] }[];
   warnings: string[];
 };
-type Result = { engine: ModelSqlEngine } & ({ preview: Preview } | { error: string });
+type Result = { engine: ModelEngine } & ({ preview: Preview } | { error: string });
 
 export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
   document: ModelDocument;
@@ -19,11 +19,12 @@ export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
   dirty: boolean;
   onClose: () => void;
 }) {
-  const [engine, setEngine] = useState<ModelSqlEngine>(document.engine === "postgres" ? "postgres" : "sqlite");
+  const [target, setTarget] = useState<ModelEngine>("sqlite");
+  const engine = document.engine ?? target;
   const [result, setResult] = useState<Result | null>(null);
   const current = result?.engine === engine ? result : null;
   const preview = current && "preview" in current ? current.preview : null;
-  const engineName = modelSqlEngines[engine];
+  const engineName = modelEngines[engine];
 
   useEffect(() => {
     let live = true;
@@ -39,14 +40,14 @@ export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
     <div className="model-ddl-content" aria-busy={!current}>
       <p className="form-note"><strong>{document.name}</strong> · {dirty ? "편집 중인 초안" : `버전 ${revision}`}{document.engine && ` · ${engineName}`}</p>
       {!document.engine && <label className="field">대상 DB 엔진
-        <select value={engine} onChange={event => { setResult(null); setEngine(event.target.value as ModelSqlEngine); }}>
-          {Object.entries(modelSqlEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <select value={engine} onChange={event => { setResult(null); setTarget(event.target.value as ModelEngine); }}>
+          {Object.entries(modelEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>}
       {!current && <p className="form-note" role="status">생성 SQL을 준비하는 중…</p>}
       {current && "error" in current && <p className="form-error" role="alert">{current.error}</p>}
       {preview && <>
-        <p className="form-note">{preview.schemas > 0 && `스키마 준비 ${preview.schemas}개 · `}테이블 생성 {preview.tables.length}개 · 외래 키 {preview.foreign_keys.length}개</p>
+        <p className="form-note">{preview.schemas > 0 && `${isMysqlModel(engine) ? "데이터베이스" : "스키마"} 준비 ${preview.schemas}개 · `}테이블 생성 {preview.tables.length}개 · 외래 키 {preview.foreign_keys.length}개</p>
         {preview.foreign_keys.length > 0 && <details className="model-ddl-dependencies">
           <summary>외래 키 의존 관계</summary>
           <ul>{preview.foreign_keys.map((key, index) => <li key={index}>
