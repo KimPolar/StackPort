@@ -147,6 +147,7 @@ export const auditOperationNames: Record<string, string> = {
   "postgres.backup.sql.timeout": "PostgreSQL 백업 SQL 변환",
   "postgres.backup.schedule": "PostgreSQL 계획 백업",
   "postgres.backup.schedule.cancel": "PostgreSQL 계획 백업", "sqlite.backup.cancel": "SQLite 백업",
+  "sqlite.dictionary.schedule.cancel": "SQLite 데이터 사전 예약 실행",
   "postgres.backup.schedule.timeout": "PostgreSQL 계획 백업", "sqlite.backup.timeout": "SQLite 백업",
   "postgres.backup.delete": "만료된 PostgreSQL 백업 삭제",
   "postgres.restore": "PostgreSQL 백업 복원",

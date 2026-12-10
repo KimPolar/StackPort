@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup_schedule;
+mod dictionary_schedule;
 mod database_folders;
 mod connection_delete;
 mod connection_rename;
@@ -4156,6 +4157,13 @@ fn main() {
             choose_model_dictionary_path,
             export_model_dictionary,
             preview_schema_dictionary,
+            dictionary_schedule::sqlite_dictionary_plans,
+            dictionary_schedule::save_sqlite_dictionary_plan,
+            dictionary_schedule::pause_sqlite_dictionary_plan,
+            dictionary_schedule::sqlite_dictionary_runs,
+            dictionary_schedule::cancel_sqlite_dictionary_run,
+            dictionary_schedule::run_sqlite_dictionary_plan,
+            dictionary_schedule::choose_dictionary_directory,
             choose_schema_dictionary_path,
             export_schema_dictionary,
             preview_diagram_export,

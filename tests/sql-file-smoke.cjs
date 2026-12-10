@@ -59,7 +59,7 @@ async function main() {
       await page.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
       await verifySqlSchemaDocument(page, editor);
       assert.deepEqual(errors, []);
-      console.log('Windows SQLite data dictionary passed (scope, HTML, Markdown, CSV and PDF).');
+      console.log('Windows SQLite data dictionary passed (scope, HTML, Markdown, CSV, PDF and scheduled PDF).');
       return;
     }
     if (process.env.STACKPORT_SCHEMA_SYNC_ONLY === '1') {
@@ -1231,6 +1231,7 @@ async function verifySqlSchemaDocument(page, editor) {
   await save.click();
   await success.getByText(/객체 1개/).waitFor();
   assert.match(fs.readFileSync(pdf).subarray(0, 12).toString('ascii'), /^%PDF-/);
+  if (process.env.STACKPORT_SCHEMA_DICTIONARY_ONLY === '1') await verifyScheduledDictionary(page, dialog, root);
   await dialog.getByRole('button', { name: '데이터 사전 닫기', exact: true }).click();
   await dialog.waitFor({ state: 'detached' });
   await diagram.getByRole('button', { name: '관계도 닫기', exact: true }).click();
@@ -1244,6 +1245,29 @@ async function verifySqlSchemaDocument(page, editor) {
   assert.equal(await scope.inputValue(), 'selected');
   await dialog.getByRole('button', { name: '데이터 사전 닫기', exact: true }).click();
   await dialog.waitFor({ state: 'detached' });
+}
+
+async function verifyScheduledDictionary(page, dictionary, root) {
+  const directory = fs.mkdtempSync(path.join(root, 'dictionary-schedule-'));
+  await dictionary.getByRole('button', { name: '예약 설정', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'SQLite 데이터 사전 예약', exact: true });
+  await dialog.getByLabel('예약 이름', { exact: true }).fill('부서 사전 예약');
+  await dialog.getByLabel('저장 폴더', { exact: true }).fill(directory);
+  assert.equal(await dialog.getByRole('combobox', { name: '파일 형식', exact: true }).inputValue(), 'pdf');
+  const first = new Date(Date.now() + 12_000);
+  const local = new Date(first.getTime() - first.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+  await dialog.getByLabel('첫 실행 (이 장치 시각)', { exact: true }).fill(local);
+  await dialog.getByRole('button', { name: '예약 저장', exact: true }).click();
+  await dialog.getByText('예약을 저장했습니다.', { exact: true }).waitFor();
+  const history = dialog.getByRole('region', { name: '데이터 사전 실행 이력', exact: true });
+  await history.getByText(/저장 완료 · 예약 실행/).waitFor({ timeout: 65_000 });
+  const files = fs.readdirSync(directory);
+  assert.equal(files.length, 1);
+  assert.match(fs.readFileSync(path.join(directory, files[0])).subarray(0, 12).toString('ascii'), /^%PDF-/);
+  await dialog.getByText(/다음 실행 · 예약 없음/).waitFor();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await dictionary.getByRole('button', { name: '예약 설정', exact: true }).waitFor();
 }
 
 async function verifySqlSchemaComparison(page, editor, invoke, source) {

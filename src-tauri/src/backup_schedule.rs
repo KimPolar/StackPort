@@ -36,6 +36,15 @@ impl Scheduler {
                 })?;
             workers.push(stop);
         }
+        let (stop, stopped) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("dictionary-scheduler".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(2)) {
+                    super::dictionary_schedule::run_due(&app, &store);
+                }
+            })?;
+        workers.push(stop);
         Ok(Self(workers))
     }
 

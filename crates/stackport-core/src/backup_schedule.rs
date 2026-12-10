@@ -26,7 +26,7 @@ pub use history::{BackupHistoryCursor, BackupHistoryFilter, BackupHistoryPage};
 pub use validation::BackupPlanValidation;
 pub use variables::{BackupVariables, BackupWorkspaceVariables};
 use validation::{validate_settings, ValidatedSettings};
-use calendar::CalendarSchedule;
+pub(crate) use calendar::CalendarSchedule;
 use crate::{
     backup_artifact::{self, ArtifactSummary},
     db_error, db_profiles, mongo, mysql, open_user_db, oracle, postgres, redis, sql_server, BackupTunnelRoute,
@@ -48,7 +48,7 @@ const DEFAULT_POSTGRES_TIMEOUT_SECONDS: u32 = 30 * 60;
 const MAX_TIMEOUT_SECONDS: u32 = 86_400;
 pub const MAX_CONCURRENT_BACKUPS: u8 = 4;
 const BACKUP_CAPACITY_REACHED: &str = "작업 공간의 동시 백업 실행 한도에 도달했습니다. 완료된 뒤 다시 시도하세요.";
-const LATEST_START: i64 = 4_102_444_800; // 2100-01-01 UTC
+pub(crate) const LATEST_START: i64 = 4_102_444_800; // 2100-01-01 UTC
 const NO_CALENDAR_OCCURRENCE: &str = "2100년까지 실행할 수 있는 달력 일정이 없습니다.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1663,19 +1663,19 @@ fn worker_lock_path(workspace: &Path, slot: u8) -> PathBuf {
     path.into()
 }
 
-fn backup_lock(path: &Path, shared: bool) -> Result<Option<File>> {
+pub(crate) fn backup_lock(path: &Path, shared: bool) -> Result<Option<File>> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path)
-        .map_err(|_| "백업 실행 잠금 파일을 열 수 없습니다.")?;
+        .map_err(|_| "작업 실행 잠금 파일을 열 수 없습니다.")?;
     let result = if shared { lock.try_lock_shared() } else { lock.try_lock() };
     match result {
         Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(_)) => Err("다른 앱과 백업 실행을 조정할 수 없습니다.".into()),
+        Err(TryLockError::Error(_)) => Err("다른 앱과 작업 실행을 조정할 수 없습니다.".into()),
     }
 }
 

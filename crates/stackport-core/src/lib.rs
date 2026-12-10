@@ -208,6 +208,7 @@ pub use relational_object_search::RelationalObjectSearch;
 mod native_table_filter;
 mod tls;
 pub mod backup_schedule;
+pub mod dictionary_schedule;
 pub mod backup_artifact;
 
 mod schema_model;
@@ -232,7 +233,7 @@ pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 73;
+const SCHEMA_VERSION: i64 = 74;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -539,6 +540,7 @@ impl Store {
                 sql_templates::migrate_personal_favorite(&tx)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
+                tx.execute_batch(dictionary_schedule::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;
@@ -616,6 +618,7 @@ impl Store {
                 tx.execute_batch(postgres::TRANSFER_PROFILE_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(mongo::PIPELINE_SCHEMA).map_err(db_error)?;
                 backup_schedule::migrate(&tx)?;
+                tx.execute_batch(dictionary_schedule::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::TASK_SCHEMA).map_err(db_error)?;
                 tx.execute_batch(table_query_presets::shortcuts::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(workspace_favorites::SQL_SCRIPTS_SCHEMA).map_err(db_error)?;

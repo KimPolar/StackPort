@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { X } from "lucide-react";
+import { CalendarClock, X } from "lucide-react";
+import { DictionaryScheduleDialog } from "./DictionaryScheduleDialog";
 import { dictionaryFormats, dictionaryPath, type DictionaryFormat } from "./dictionaryFormat";
 
 type DocumentScope = "all" | "selected";
@@ -21,6 +22,7 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<DocumentReport | null>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const fileLabel = dictionaryFormats[format].label;
   const originalFormat = format === "markdown" || format === "html";
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -47,7 +49,7 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
     }
   }
 
-  return <dialog ref={dialog} className="dialog" aria-labelledby="sqlite-schema-document-title" onClose={onClose}
+  return <><dialog ref={dialog} className="dialog" aria-labelledby="sqlite-schema-document-title" onClose={onClose}
     onCancel={event => { if (pending.current) event.preventDefault(); }}>
     <div className="dialog-heading">
       <h2 id="sqlite-schema-document-title">SQLite 데이터 사전</h2>
@@ -103,9 +105,15 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
         {report.audit_warning && <span className="audit-warning">{report.audit_warning}</span>}
       </div>}
       <div className="dialog-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={() => setScheduleOpen(true)}>
+          <CalendarClock size={15} aria-hidden /> 예약 설정
+        </button>
         <button type="button" className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>닫기</button>
         <button type="submit" className="primary" disabled={busy || !destination.trim()}>{busy ? "처리 중…" : "새 파일에 저장"}</button>
       </div>
     </form>
-  </dialog>;
+  </dialog>
+    {scheduleOpen && <DictionaryScheduleDialog profile={profile} object={scope === "selected" ? object : null} format={format}
+      onBusy={onBusy} onClose={() => setScheduleOpen(false)} />}
+  </>;
 }

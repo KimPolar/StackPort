@@ -1,0 +1,10 @@
+.dictionary-schedule-dialog { width: min(720px, calc(100vw - 32px)); }
+.dictionary-schedule-dialog > form, .dictionary-run-history { padding: 16px 20px; }
+.dictionary-schedule-dialog > form > .form-note { margin-block: 10px; }
+.dictionary-schedule-dialog > form > .form-note:first-child { margin-top: 0; }
+.dictionary-run-history { border-top: 1px solid var(--border); }
+.dictionary-run-history h3 { margin: 0 0 10px; font-size: 14px; }
+.dictionary-run-history details { padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.dictionary-run-history details:last-child { border-bottom: 0; }
+.dictionary-run-history summary { cursor: pointer; font-variant-numeric: tabular-nums; }
+.dictionary-run-history p { margin: 6px 0; color: var(--text-muted); }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 const MAX_EXCEPTIONS: usize = 366;
 const BAD_TIME: &str = "예약 시각을 계산할 수 없습니다.";
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BackupCalendar {
     expression: String,
@@ -37,14 +37,14 @@ pub fn preview_backup_calendar(input: BackupCalendar) -> Result<Vec<CalendarOccu
     Ok(preview)
 }
 
-pub(super) struct CalendarSchedule {
+pub(crate) struct CalendarSchedule {
     cron: Crontab,
     zone: TimeZone,
     excluded: Vec<Date>,
 }
 
 impl CalendarSchedule {
-    pub(super) fn parse(input: &BackupCalendar) -> Result<Self> {
+    pub(crate) fn parse(input: &BackupCalendar) -> Result<Self> {
         let expression = input.expression.trim();
         if expression.len() > 160 || expression.split_ascii_whitespace().count() != 5 || !expression.is_ascii() {
             return Err("cron은 분, 시, 일, 월, 요일의 5개 필드로 입력하세요.".into());
@@ -72,7 +72,7 @@ impl CalendarSchedule {
         Ok(Self { cron, zone: timezone, excluded })
     }
 
-    pub(super) fn is_excluded(&self, at: i64) -> Result<bool> {
+    pub(crate) fn is_excluded(&self, at: i64) -> Result<bool> {
         Ok(self.excluded.binary_search(&self.local_date(at)?).is_ok())
     }
 
@@ -96,7 +96,7 @@ impl CalendarSchedule {
         Ok(excluded)
     }
 
-    pub(super) fn next_after(&self, at: i64) -> Result<Option<CalendarOccurrence>> {
+    pub(crate) fn next_after(&self, at: i64) -> Result<Option<CalendarOccurrence>> {
         let mut cursor = at;
         while let Some(next) = self.next_tick(cursor, LATEST_START)? {
             if self.excluded.binary_search(&next.date()).is_err() {
