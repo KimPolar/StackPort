@@ -2988,6 +2988,28 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(convertedFile, 'model_output');
+  const mysqlConversion = await command('preview_schema_model_conversion', { engine: 'postgres', overrides: [], document: {
+    format: 2, name: 'MySQL 변환 실행 검증', kind: 'physical', engine: 'mysql', relationships: [],
+    entities: [{ id: randomUUID(), schema: 'from_mysql', name: 'orders', columns: [
+      { id: randomUUID(), name: 'id', data_type: 'bigint unsigned', required: true, primary_key: true,
+        default_sql: '18446744073709551615' },
+      { id: randomUUID(), name: 'stage', data_type: "enum('준비','완료')", required: true, primary_key: false, default_sql: "'준비'" },
+      { id: randomUUID(), name: 'created', data_type: 'timestamp(3)', required: false, primary_key: false,
+        default_sql: 'current_timestamp(3)' },
+    ] }],
+  } });
+  assert.ok(mysqlConversion.document, JSON.stringify(mysqlConversion.issues));
+  const mysqlDdl = await command('preview_schema_model_ddl', { document: mysqlConversion.document, engine: 'postgres' });
+  const mysqlFile = path.join(root, 'mysql-converted-model.sql');
+  fs.writeFileSync(mysqlFile, mysqlDdl.sql + `
+    INSERT INTO from_mysql.orders DEFAULT VALUES;
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT FROM from_mysql.orders WHERE id = 18446744073709551615 AND stage = '준비' AND created IS NOT NULL) THEN
+        RAISE EXCEPTION 'MySQL conversion did not preserve the unsigned value, text default and timestamp';
+      END IF;
+    END $$;
+  `);
+  fixture.runScript(mysqlFile, 'model_output');
   await ddl.getByRole('button', { name: '닫기', exact: true }).click();
   await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'report.meta_child' });
   const inspector = modelPane.getByRole('region', { name: '엔터티 속성', exact: true });
@@ -3193,7 +3215,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL live model comparison, draft merge and reviewed apply passed, including a stale review and preserved rows.');
+      console.log('PostgreSQL model conversion DDL replay, live comparison, draft merge and reviewed apply passed.');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

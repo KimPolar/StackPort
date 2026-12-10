@@ -12,12 +12,17 @@ use sqlparser::{
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+mod mysql;
+
 const SQLITE_TYPES: &[&str] = &["INTEGER", "BIGINT", "REAL", "NUMERIC", "TEXT", "BLOB"];
 const POSTGRES_TYPES: &[&str] = &[
+    "SMALLINT",
+    "INTEGER",
     "BIGINT",
     "BIGSERIAL",
     "DOUBLE PRECISION",
     "NUMERIC",
+    "NUMERIC(20,0)",
     "TEXT",
     "BYTEA",
     "BOOLEAN",
@@ -43,7 +48,7 @@ pub struct ModelConversion {
     pub document: Option<ModelDefinition>,
     pub mappings: Vec<ColumnMapping>,
     pub issues: Vec<ConversionIssue>,
-    pub target_types: &'static [&'static str],
+    pub target_types: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -232,23 +237,26 @@ fn logical_postgres_type(declared: &str) -> Option<String> {
     }
 }
 
-fn fits_text(value: &str, target: &str) -> bool {
-    target == "TEXT"
-        || ["VARCHAR(", "CHAR("].iter().any(|prefix| {
-            target
-                .strip_prefix(prefix)
-                .and_then(|length| length.strip_suffix(')'))
-                .and_then(|length| length.parse::<usize>().ok())
-                .is_some_and(|length| value.chars().count() <= length)
-        })
+fn fits_text(value: &str, target: &mysql::Declaration<'_>) -> bool {
+    match target.base.as_str() {
+        "TEXT" | "TINYTEXT" | "MEDIUMTEXT" | "LONGTEXT" => true,
+        "VARCHAR" | "CHAR" | "CHARACTER" | "NCHAR" | "NVARCHAR" => target
+            .length()
+            .or_else(|| matches!(target.base.as_str(), "CHAR" | "NCHAR" | "CHARACTER").then_some(1))
+            .is_some_and(|length| value.chars().count() <= length as usize),
+        _ => false,
+    }
 }
 
-fn fits_exact_numeric(sql: &str, target: &str) -> bool {
+fn fits_exact_numeric(sql: &str, target: &mysql::Declaration<'_>, mysql: bool) -> bool {
+    if !matches!(target.base.as_str(), "NUMERIC" | "DECIMAL" | "DEC")
+        || target.unsigned() && sql.starts_with('-')
+    {
+        return false;
+    }
     let Some((precision, scale)) = target
-        .strip_prefix("NUMERIC(")
-        .and_then(|limits| limits.strip_suffix(')'))
-        .and_then(|limits| limits.split_once(','))
-        .and_then(|(p, s)| Some((p.parse::<usize>().ok()?, s.parse::<usize>().ok()?)))
+        .decimal()
+        .or_else(|| (mysql && target.arguments.is_none()).then_some((10, 0)))
     else {
         return false;
     };
@@ -258,11 +266,21 @@ fn fits_exact_numeric(sql: &str, target: &str) -> bool {
         .bytes()
         .chain(fraction.bytes())
         .all(|digit| digit.is_ascii_digit())
-        && whole.trim_start_matches('0').len() <= precision.saturating_sub(scale)
-        && fraction.trim_end_matches('0').len() <= scale
+        && whole.trim_start_matches('0').len() <= precision.saturating_sub(scale) as usize
+        && fraction.trim_end_matches('0').len() <= scale as usize
 }
 
-fn portable_default(sql: &str, source: ModelEngine, target: &str) -> Option<String> {
+fn portable_default(
+    sql: &str,
+    source: ModelEngine,
+    engine: ModelEngine,
+    target: &str,
+    required: bool,
+) -> Option<String> {
+    let target = target.to_ascii_uppercase();
+    let target = target.as_str();
+    let declared = mysql::Declaration::parse(target);
+    let mysql = engine.mysql_family();
     let mut value = fragment(engine_dialect(source), sql, Parser::parse_expr)?;
     loop {
         value = match value {
@@ -272,7 +290,14 @@ fn portable_default(sql: &str, source: ModelEngine, target: &str) -> Option<Stri
                 expr,
                 format: None,
                 ..
-            } if target == "TEXT" && data_type.to_string().eq_ignore_ascii_case("TEXT") => *expr,
+            } if {
+                let source_type = data_type.to_string().to_ascii_uppercase();
+                (target == "TEXT" || mysql && fits_text("", &declared)) && source_type == "TEXT"
+                    || mysql && target == "JSON" && matches!(source_type.as_str(), "JSON" | "JSONB")
+            } =>
+            {
+                *expr
+            }
             _ => break,
         };
     }
@@ -290,24 +315,49 @@ fn portable_default(sql: &str, source: ModelEngine, target: &str) -> Option<Stri
                 _ => return None,
             }
         }
+        expression if source.mysql_family() || mysql => {
+            return mysql::temporal_default(&expression, engine, &declared)
+        }
         _ => return None,
     };
     match value {
-        Value::Null if target != "BIGSERIAL" => Some("NULL".into()),
-        Value::SingleQuotedString(value) if !value.contains('\0') && fits_text(&value, target) => {
-            Some(format!("'{}'", value.replace('\'', "''")))
+        Value::Null if target != "BIGSERIAL" && !(mysql && required) => Some("NULL".into()),
+        Value::SingleQuotedString(value)
+            if !value.contains('\0')
+                && (fits_text(&value, &declared)
+                    || mysql
+                        && (matches!(declared.base.as_str(), "ENUM" | "SET")
+                            || target == "JSON"
+                                && serde_json::from_str::<serde::de::IgnoredAny>(&value)
+                                    .is_ok())) =>
+        {
+            let value = value.replace('\'', "''");
+            let value = if mysql {
+                value.replace('\\', "\\\\")
+            } else {
+                value
+            };
+            Some(format!("'{value}'"))
         }
         Value::Boolean(value) if target == "BOOLEAN" => {
             Some(if value { "TRUE" } else { "FALSE" }.into())
         }
-        Value::Boolean(value) if matches!(target, "INTEGER" | "BIGINT") => {
+        Value::Boolean(value)
+            if matches!(target, "INTEGER" | "BIGINT") || mysql && declared.integer().is_some() =>
+        {
             Some(if value { "1" } else { "0" }.into())
         }
         Value::Number(value, false) => {
             let sql = format!("{sign}{value}");
             match target {
-                "INTEGER" | "BIGINT" if sql.parse::<i64>().is_ok() => Some(sql),
-                "REAL" | "DOUBLE PRECISION" | "NUMERIC"
+                "SMALLINT" if sql.parse::<i16>().is_ok() => Some(sql),
+                "INTEGER" if engine == ModelEngine::Postgres && sql.parse::<i32>().is_ok() => {
+                    Some(sql)
+                }
+                "INTEGER" | "BIGINT" if engine != ModelEngine::Postgres || target == "BIGINT" => {
+                    sql.parse::<i64>().ok().map(|_| sql)
+                }
+                "REAL" | "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "NUMERIC"
                     if sql.parse::<f64>().is_ok_and(f64::is_finite) =>
                 {
                     Some(sql)
@@ -315,7 +365,12 @@ fn portable_default(sql: &str, source: ModelEngine, target: &str) -> Option<Stri
                 "BOOLEAN" if sql == "0" || sql == "1" => {
                     Some(if sql == "1" { "TRUE" } else { "FALSE" }.into())
                 }
-                _ if fits_exact_numeric(&sql, target) => Some(sql),
+                _ if mysql && mysql::integer_default(&sql, &declared) => Some(sql),
+                _ if fits_exact_numeric(&sql, &declared, mysql) => Some(sql),
+                "TEXT" if source.mysql_family() => sql
+                    .parse::<u64>()
+                    .ok()
+                    .map(|integer| format!("'{integer}'")),
                 _ => None,
             }
         }
@@ -347,6 +402,9 @@ fn relation_problem(
         return Some("대상의 전체 기본 키를 참조하지 않는 관계를 제외합니다.");
     }
     let type_key = |value: &str| {
+        if engine.mysql_family() {
+            return mysql::key_type(value);
+        }
         let upper = value.to_ascii_uppercase();
         match upper.split('(').next().unwrap_or(&upper) {
             "BIGSERIAL" => "BIGINT".into(),
@@ -365,7 +423,23 @@ fn relation_problem(
         .iter()
         .map(|column| (column.id, type_key(&column.data_type)))
         .collect();
-    if engine == ModelEngine::Postgres
+    if engine.mysql_family()
+        && relation.fields.iter().any(|pair| {
+            source
+                .columns
+                .iter()
+                .find(|column| column.id == pair.source)
+                .is_some_and(|column| !mysql::can_index(&column.data_type))
+                || target
+                    .columns
+                    .iter()
+                    .find(|column| column.id == pair.target)
+                    .is_some_and(|column| !mysql::can_index(&column.data_type))
+        })
+    {
+        return Some("대상에서 외래 키에 사용할 수 없는 자료형이 있어 관계를 제외합니다.");
+    }
+    if engine != ModelEngine::Sqlite
         && relation
             .fields
             .iter()
@@ -388,11 +462,16 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
-    let target_types = match engine {
+    let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
-        ModelEngine::Mysql | ModelEngine::MariaDb => return Err("변환 대상 엔진은 SQLite와 PostgreSQL에서 선택하세요.".into()),
-    };
+        ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
+    }
+    .to_vec();
+    if engine == ModelEngine::MariaDb {
+        target_types.extend_from_slice(mysql::MARIADB_TYPES);
+    }
+    let mysql_route = engine.mysql_family() || source.is_some_and(ModelEngine::mysql_family);
     let mut choices = HashMap::new();
     for entry in overrides {
         if !target_types.contains(&entry.data_type.as_str())
@@ -404,14 +483,27 @@ pub fn preview_schema_model_conversion(
         }
     }
     let mut issues = Vec::new();
-    if source == Some(ModelEngine::Sqlite) && engine == ModelEngine::Postgres {
-        issues.push(issue("SQLite → PostgreSQL", "열의 선언 자료형을 바탕으로 변환합니다. PostgreSQL에 데이터를 옮길 때는 실제 값의 자료형을 확인하세요.", false));
+    if source == Some(ModelEngine::Sqlite) && engine != ModelEngine::Sqlite {
+        let label = format!("SQLite → {}", engine.label());
+        issues.push(issue(&label, "열의 선언 자료형을 바탕으로 변환합니다. 데이터를 옮길 때는 실제 값의 자료형을 확인하세요.", false));
     }
     if engine == ModelEngine::Sqlite && source != Some(engine) {
         issues.push(issue("SQLite", "열의 저장 형식을 지정합니다. SQLite의 자료형 동작은 원본 엔진의 값 검증과 다를 수 있습니다.", false));
     }
     let mut mappings = Vec::new();
     let mut table_names = HashSet::new();
+    let foreign_key_fields: HashSet<_> = document
+        .relationships
+        .iter()
+        .flat_map(|relation| {
+            relation.fields.iter().flat_map(move |pair| {
+                [
+                    (relation.source, pair.source),
+                    (relation.target, pair.target),
+                ]
+            })
+        })
+        .collect();
     for entity in &mut document.entities {
         let table = label(entity);
         match engine {
@@ -438,7 +530,7 @@ pub fn preview_schema_model_conversion(
                     ));
                 }
             }
-            ModelEngine::Postgres if source == Some(ModelEngine::Sqlite) => {
+            _ if source == Some(ModelEngine::Sqlite) && engine != ModelEngine::Sqlite => {
                 if entity
                     .schema
                     .take()
@@ -446,12 +538,30 @@ pub fn preview_schema_model_conversion(
                 {
                     issues.push(issue(
                         &table,
-                        "임시 스키마를 대상의 public 스키마로 옮깁니다.",
+                        if engine.mysql_family() {
+                            "임시 스키마의 테이블을 대상의 기본 데이터베이스로 옮깁니다."
+                        } else {
+                            "임시 스키마를 대상의 public 스키마로 옮깁니다."
+                        },
                         false,
                     ));
                 }
             }
             _ => {}
+        }
+        if engine.mysql_family()
+            && source != Some(engine)
+            && entity
+                .primary_key_name
+                .as_ref()
+                .is_some_and(|name| !name.eq_ignore_ascii_case("PRIMARY"))
+        {
+            entity.primary_key_name = Some("PRIMARY".into());
+            issues.push(issue(
+                &table,
+                "대상 엔진의 기본 키 이름을 PRIMARY로 바꿉니다.",
+                false,
+            ));
         }
         let table_key = match engine {
             ModelEngine::Sqlite => (
@@ -462,8 +572,12 @@ pub fn preview_schema_model_conversion(
                     .to_ascii_lowercase(),
                 entity.name.to_ascii_lowercase(),
             ),
-            _ => (
+            ModelEngine::Postgres => (
                 entity.schema.as_deref().unwrap_or("public").to_owned(),
+                entity.name.clone(),
+            ),
+            ModelEngine::Mysql | ModelEngine::MariaDb => (
+                entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
             ),
         };
@@ -488,6 +602,13 @@ pub fn preview_schema_model_conversion(
             let original = column.data_type.clone();
             let single_primary = primary == 1 && column.primary_key;
             let family = family(&original, source);
+            let mysql_mapping = if mysql_route && source != Some(engine) {
+                let key =
+                    column.primary_key || foreign_key_fields.contains(&(entity.id, column.id));
+                mysql::convert(&original, source, engine, key, single_primary)
+            } else {
+                None
+            };
             let automatic = (source == Some(engine) && !original.trim().is_empty())
                 .then(|| original.clone())
                 .or_else(|| {
@@ -498,17 +619,28 @@ pub fn preview_schema_model_conversion(
                     }
                 })
                 .or_else(|| {
-                    family.and_then(|family| mapped_type(family, engine, single_primary)).map(str::to_owned)
+                    if mysql_route {
+                        mysql_mapping
+                            .as_ref()
+                            .map(|mapping| mapping.data_type.clone())
+                    } else {
+                        family
+                            .and_then(|family| mapped_type(family, engine, single_primary))
+                            .map(str::to_owned)
+                    }
                 });
             let proposed = choices
                 .remove(&(entity.id, column.id))
                 .or_else(|| automatic.clone());
-            if engine == ModelEngine::Sqlite
+            if (engine == ModelEngine::Sqlite || engine.mysql_family())
                 && !column_names.insert(column.name.to_ascii_lowercase())
             {
                 issues.push(issue(
                     &object,
-                    "SQLite에서 대소문자를 무시하면 열 이름이 중복됩니다.",
+                    &format!(
+                        "{}에서 대소문자를 무시하면 열 이름이 중복됩니다.",
+                        engine.label()
+                    ),
                     true,
                 ));
             }
@@ -528,11 +660,33 @@ pub fn preview_schema_model_conversion(
                 ));
                 continue;
             };
+            if engine.mysql_family() && column.primary_key && !mysql::can_index(&proposed) {
+                issues.push(issue(&object, "대상의 기본 키에 이 자료형을 사용할 수 없습니다. 키에 맞는 대상 자료형을 지정하세요.", true));
+            }
             if source != Some(engine) || proposed != original {
                 if automatic.as_deref() != Some(proposed.as_str()) {
                     issues.push(issue(&object, "직접 지정한 자료형을 사용합니다. 원본 자료형의 값 제한과 연산을 검토하세요.", false));
                 }
-                if original.contains('(') && !proposed.contains('(') {
+                if let Some(mapping) = mysql_mapping.filter(|mapping| mapping.data_type == proposed)
+                {
+                    issues.extend(
+                        mapping
+                            .warnings
+                            .iter()
+                            .map(|warning| issue(&object, warning, false)),
+                    );
+                }
+                let sized_source = if mysql_route {
+                    mysql::Declaration::parse(&original)
+                        .arguments
+                        .is_some_and(|args| {
+                            args.bytes()
+                                .all(|ch| ch.is_ascii_digit() || b" ,+-".contains(&ch))
+                        })
+                } else {
+                    original.contains('(')
+                };
+                if sized_source && !proposed.contains('(') {
                     issues.push(issue(
                         &object,
                         "대상 자료형에서 선언된 길이·정밀도·스케일 옵션이 제거됩니다.",
@@ -540,8 +694,13 @@ pub fn preview_schema_model_conversion(
                     ));
                 }
                 if let Some(default) = column.default_sql.take() {
-                    column.default_sql =
-                        portable_default(&default, source.unwrap_or(engine), &proposed);
+                    column.default_sql = portable_default(
+                        &default,
+                        source.unwrap_or(engine),
+                        engine,
+                        &proposed,
+                        column.required || column.primary_key,
+                    );
                     if column.default_sql.is_none() {
                         issues.push(issue(
                             &object,
@@ -594,6 +753,17 @@ pub fn preview_schema_model_conversion(
                         false,
                     ));
                 }
+                if engine.mysql_family()
+                    && source == Some(ModelEngine::Sqlite)
+                    && single_primary
+                    && original.eq_ignore_ascii_case("INTEGER")
+                {
+                    issues.push(issue(
+                        &object,
+                        "SQLite의 INTEGER 기본 키 행 ID 자동 생성을 제외합니다.",
+                        false,
+                    ));
+                }
                 if (column.primary_key && source != Some(engine) || proposed == "BIGSERIAL")
                     && !column.required
                 {
@@ -618,13 +788,23 @@ pub fn preview_schema_model_conversion(
             .iter()
             .map(|entity| (entity.id, entity))
             .collect();
-        document.relationships.retain(|relation| {
+        document.relationships.retain_mut(|relation| {
             let source = tables[&relation.source];
             let target = tables[&relation.target];
             let object = format!("{} → {}", label(source), label(target));
             if let Some(problem) = relation_problem(relation, source, target, engine) {
                 issues.push(issue(&object, problem, false));
                 return false;
+            }
+            if engine.mysql_family() {
+                let required_source = source.columns.iter().any(|column| (column.required || column.primary_key)
+                    && relation.fields.iter().any(|pair| pair.source == column.id));
+                for (event, action) in [("삭제", &mut relation.on_delete), ("갱신", &mut relation.on_update)] {
+                    if let Some(previous) = action.as_deref().filter(|value| *value == "SET DEFAULT" || (required_source && *value == "SET NULL")) {
+                        issues.push(issue(&object, &format!("대상 InnoDB에서 지원하지 않는 {event} 동작 {previous}을 RESTRICT로 바꿉니다."), false));
+                        *action = Some("RESTRICT".into());
+                    }
+                }
             }
             if let ModelCardinality::ManyToMany = relation.cardinality {
                 issues.push(issue(

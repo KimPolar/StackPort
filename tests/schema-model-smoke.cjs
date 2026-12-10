@@ -370,6 +370,35 @@ async function verifyModelConversion(command, projectId) {
       const record = database.prepare('SELECT amount, caption FROM invoice').get();
       assert.deepEqual([record.amount, record.caption], [-1.25, '송장']);
     } finally { database.close(); }
+
+    await open.click();
+    await dialog.getByLabel('대상 DB 엔진').selectOption('mysql');
+    await dialog.getByLabel('변환 모델 이름').fill('MySQL 변환본');
+    await prepare.click();
+    assert.equal(await dialog.getByLabel('invoice.caption 대상 자료형', { exact: true }).locator('option').first().textContent(), 'LONGTEXT · 자동');
+    await review.check();
+    if (process.env.STACKPORT_TEST_MODEL_MYSQL_CONVERSION_SCREENSHOT) {
+      await dialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_MYSQL_CONVERSION_SCREENSHOT });
+    }
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'MySQL 변환본', exact: true }).waitFor();
+    const mysqlEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'MySQL 변환본');
+    const mysql = (await invoke('open_schema_model', { projectId, id: mysqlEntry.id })).document;
+    assert.equal(mysql.engine, 'mysql');
+    assert.deepEqual(mysql.entities[0].columns.map(column => column.data_type), ['BIGINT', 'DECIMAL(65,30)', 'LONGTEXT']);
+    assert.equal(mysql.entities[0].columns[2].default_sql, "'송장'");
+
+    await open.click();
+    await dialog.getByLabel('대상 DB 엔진').selectOption('maria_db');
+    await dialog.getByLabel('변환 모델 이름').fill('MariaDB 변환본');
+    await prepare.click();
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'MariaDB 변환본', exact: true }).waitFor();
+    const mariaEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'MariaDB 변환본');
+    const maria = (await invoke('open_schema_model', { projectId, id: mariaEntry.id })).document;
+    assert.equal(maria.engine, 'maria_db');
+    assert.deepEqual(maria.entities[0].columns, mysql.entities[0].columns);
   });
 }
 

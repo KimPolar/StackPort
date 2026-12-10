@@ -261,6 +261,7 @@ async function verify(page, server, scope = 'full') {
     await verifyDiagramControls(page, workspace);
     await verifyDiagramModelImport(page, workspace, command, project.id, server);
     await verifyPartialModelSync(command, project.id, profile, server.port);
+    await verifyConvertedModelDdl(command, server.port);
     assert.deepEqual(errors, []);
     return;
   }
@@ -720,6 +721,44 @@ async function verifyPartialModelSync(command, projectId, profile, port) {
     assert.equal(admin(port, "SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND COLUMN_NAME='reviewed_column';").trim(), names[0]);
     await assert.rejects(command('apply_mysql_model_sync', apply), /이미 실행/);
   } finally { await command('close_mysql', { id }); }
+}
+
+async function verifyConvertedModelDdl(command, port) {
+  const database = 'model_conversion_fixture';
+  const target = maria ? 'maria_db' : 'mysql';
+  const uuid = 'ec7dec54-9d21-4e87-b89a-0e3d3259df09';
+  const caption = "서식\\경로 '확인'";
+  const field = (name, data_type, default_sql, primary_key = false) => ({
+    id: randomUUID(), name, data_type, default_sql, primary_key, required: primary_key,
+  });
+  const table = (name, columns) => ({ id: randomUUID(), schema: database, name, columns });
+  const parent = table('parent_item', [field('id', 'UUID', undefined, true)]);
+  const child = table('child_item', [field('parent_id', 'UUID'), field('amount', 'NUMERIC(12,3)', '-1.250'),
+    field('caption', 'TEXT', "'" + caption.replaceAll("'", "''") + "'"),
+    field('created_at', 'TIMESTAMPTZ(3)', 'CURRENT_TIMESTAMP(3)'), field('payload', 'JSONB', "'{\"ok\":true}'::jsonb")]);
+  const relationship = { id: randomUUID(), source: child.id, target: parent.id, name: 'fk_model_conversion',
+    cardinality: 'many_to_one', identifying: false, optional: true, on_delete: 'SET DEFAULT',
+    fields: [{ source: child.columns[0].id, target: parent.columns[0].id }] };
+  const convert = async (source, entities, relationships) => {
+    const result = await command('preview_schema_model_conversion', { engine: target, overrides: [], document: {
+      format: 2, name: '실제 서버 변환 검증', kind: 'physical', engine: source, entities, relationships,
+    } });
+    assert.ok(result.document, JSON.stringify(result.issues));
+    return command('preview_schema_model_ddl', { engine: target, document: result.document });
+  };
+  const ddl = await convert('postgres', [parent, child], [relationship]);
+  const rows = admin(port, `SET NAMES utf8mb4;\n${ddl.sql}
+    INSERT INTO ${database}.parent_item (id) VALUES ('${uuid}');
+    INSERT INTO ${database}.child_item (parent_id) VALUES ('${uuid}');
+    SELECT parent_id, amount, HEX(caption), created_at IS NOT NULL, JSON_UNQUOTE(JSON_EXTRACT(payload,'$.ok')) FROM ${database}.child_item;
+    SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='${database}' AND CONSTRAINT_NAME='fk_model_conversion';`);
+  assert.deepEqual(rows.trim().split(/\r?\n/), [`${uuid}\t-1.250\t${Buffer.from(caption).toString('hex').toUpperCase()}\t1\ttrue`, 'RESTRICT']);
+  const family = table('family_types', [field('amount', 'BIGINT(20) UNSIGNED', '18446744073709551615'),
+    field('stage', "ENUM('한 칸','두  칸')", "'두  칸'")]);
+  const sibling = await convert(maria ? 'mysql' : 'maria_db', [family], []);
+  const familyRows = admin(port, `SET NAMES utf8mb4;\n${sibling.sql}
+    INSERT INTO ${database}.family_types () VALUES (); SELECT amount, stage FROM ${database}.family_types;`);
+  assert.equal(familyRows.trim(), '18446744073709551615\t두  칸');
 }
 
 async function verifyBackup(page, server) {
@@ -2312,7 +2351,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
       await verify(page, server, 'diagram');
-      console.log(`${engine} diagram, model import, DDL replay and live model sync passed (production, stale catalogs, partial application, merge and column permissions).`);
+      console.log(`${engine} diagram, model import, conversion DDL replay and live model sync passed (type and default conversion, production, stale catalogs, partial application, merge and column permissions).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

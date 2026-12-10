@@ -213,3 +213,247 @@ fn converts_sqlite_affinity_and_reports_rowid_behavior() {
         .iter()
         .any(|issue| issue.object == "events.label" && issue.message.contains("길이")));
 }
+
+#[test]
+fn converts_logical_types_to_mysql_and_mariadb_with_portable_defaults() {
+    let record = table(
+        Some("app"),
+        "events",
+        vec![
+            field("id", "UUID", true, None),
+            field("label", "VARCHAR(40)", false, Some("'O''Brien'")),
+            field("charge", "DECIMAL(12,3)", false, Some("-2.125")),
+            field(
+                "received",
+                "TIMESTAMP(3) WITH TIME ZONE",
+                false,
+                Some("CURRENT_TIMESTAMP(3)"),
+            ),
+            field("active", "BOOLEAN", false, Some("TRUE")),
+            field("body", "JSON", false, Some("'{\"active\":true}'")),
+        ],
+    );
+    for (engine, id_type) in [
+        (ModelEngine::Mysql, "CHAR(36)"),
+        (ModelEngine::MariaDb, "UUID"),
+    ] {
+        let result = preview_schema_model_conversion(
+            model(None, vec![record.clone()], vec![]),
+            engine,
+            vec![],
+        )
+        .unwrap();
+        assert!(
+            !result.issues.iter().any(|issue| issue.blocked),
+            "{}",
+            serde_json::to_string(&result.issues).unwrap()
+        );
+        let document = result.document.unwrap();
+        let columns = &document.entities[0].columns;
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.data_type.as_str())
+                .collect::<Vec<_>>(),
+            [
+                id_type,
+                "VARCHAR(40)",
+                "DECIMAL(12,3)",
+                "DATETIME(3)",
+                "BOOLEAN",
+                "JSON"
+            ]
+        );
+        assert_eq!(
+            columns
+                .iter()
+                .skip(1)
+                .filter_map(|column| column.default_sql.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                "'O''Brien'",
+                "-2.125",
+                "CURRENT_TIMESTAMP(3)",
+                "TRUE",
+                "'{\"active\":true}'"
+            ]
+        );
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.object == "app.events.received"
+                    && issue.message.contains("시간대"))
+        );
+        assert!(preview_schema_model_ddl(&document, engine).is_ok());
+    }
+}
+
+#[test]
+fn widens_mysql_unsigned_types_and_keeps_the_largest_default_in_sqlite() {
+    let record = table(
+        Some("orders"),
+        "usage",
+        vec![
+            field(
+                "huge",
+                "BIGINT(20) UNSIGNED",
+                false,
+                Some("18446744073709551615"),
+            ),
+            field("stock", "SMALLINT UNSIGNED", false, Some("65535")),
+            field("quantity", "INT(11)", false, Some("2147483647")),
+            field("cost", "DECIMAL(19, 4) UNSIGNED", false, Some("4.2500")),
+            field(
+                "stage",
+                "ENUM('첫 단계','두 번째')",
+                false,
+                Some("'첫 단계'"),
+            ),
+            field("elapsed", "TIME(6)", false, None),
+        ],
+    );
+    let source = || model(Some(ModelEngine::Mysql), vec![record.clone()], vec![]);
+    let result = preview_schema_model_conversion(source(), ModelEngine::Postgres, vec![]).unwrap();
+    let document = result.document.unwrap();
+    let columns = &document.entities[0].columns;
+    assert_eq!(
+        columns
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "NUMERIC(20,0)",
+            "INTEGER",
+            "INTEGER",
+            "NUMERIC(19,4)",
+            "TEXT",
+            "TEXT"
+        ]
+    );
+    assert_eq!(
+        columns[0].default_sql.as_deref(),
+        Some("18446744073709551615")
+    );
+    assert_eq!(columns[2].default_sql.as_deref(), Some("2147483647"));
+    assert!(result
+        .issues
+        .iter()
+        .any(|issue| issue.object.ends_with(".stage") && issue.message.contains("열거")));
+    let sqlite = preview_schema_model_conversion(source(), ModelEngine::Sqlite, vec![])
+        .unwrap()
+        .document
+        .unwrap();
+    assert_eq!(sqlite.entities[0].name, "orders__usage");
+    let ddl = serde_json::to_value(preview_schema_model_ddl(&sqlite, ModelEngine::Sqlite).unwrap())
+        .unwrap();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(ddl["sql"].as_str().unwrap()).unwrap();
+    db.execute("INSERT INTO orders__usage DEFAULT VALUES", [])
+        .unwrap();
+    let value: String = db
+        .query_row("SELECT huge FROM orders__usage", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(value, "18446744073709551615");
+}
+
+#[test]
+fn preserves_mysql_family_enums_and_requires_a_choice_for_mariadb_scale() {
+    let record = table(
+        None,
+        "events",
+        vec![
+            field("mode", "enum('left )','두  칸')", false, Some("'두  칸'")),
+            field("amount", "DECIMAL(12, 3) UNSIGNED", false, Some("12.125")),
+            field(
+                "exact",
+                "DECIMAL(65,33)",
+                false,
+                Some("0.000000000000000000000000000000001"),
+            ),
+        ],
+    );
+    let source = || model(Some(ModelEngine::MariaDb), vec![record.clone()], vec![]);
+    let result = preview_schema_model_conversion(source(), ModelEngine::Mysql, vec![]).unwrap();
+    assert!(result.document.is_none());
+    assert!(result
+        .issues
+        .iter()
+        .any(|issue| issue.blocked && issue.object == "events.exact"));
+    let choices = serde_json::from_value(json!([{ "entity": record["id"],
+        "column": record["columns"][2]["id"], "data_type": "DECIMAL(65,30)" }]))
+    .unwrap();
+    let result = preview_schema_model_conversion(source(), ModelEngine::Mysql, choices).unwrap();
+    let document = result.document.unwrap();
+    let columns = &document.entities[0].columns;
+    assert_eq!(columns[0].data_type, "enum('left )','두  칸')");
+    assert_eq!(columns[0].default_sql.as_deref(), Some("'두  칸'"));
+    assert_eq!(columns[1].default_sql.as_deref(), Some("12.125"));
+    assert!(columns[2].default_sql.is_none());
+    assert!(result
+        .issues
+        .iter()
+        .any(|issue| issue.object == "events.exact" && issue.message.contains("기본값")));
+}
+
+#[test]
+fn converts_mysql_foreign_key_actions_and_checks_column_case() {
+    let mut parent = table(
+        Some("sales"),
+        "products",
+        vec![field("key", "TEXT", true, None)],
+    );
+    parent["primary_key_name"] = json!("products_pkey");
+    let child = table(
+        Some("sales"),
+        "orders",
+        vec![field("product_key", "TEXT", false, None)],
+    );
+    let relation = json!({
+        "id": Uuid::new_v4(), "source": child["id"], "target": parent["id"], "cardinality": "many_to_one",
+        "identifying": false, "optional": true, "on_delete": "SET DEFAULT",
+        "fields": [{ "source": child["columns"][0]["id"], "target": parent["columns"][0]["id"] }],
+    });
+    let source = model(
+        Some(ModelEngine::Postgres),
+        vec![parent, child],
+        vec![relation],
+    );
+    let result = preview_schema_model_conversion(source, ModelEngine::Mysql, vec![]).unwrap();
+    let document = result.document.unwrap();
+    assert_eq!(
+        document.entities[0].primary_key_name.as_deref(),
+        Some("PRIMARY")
+    );
+    assert!(document
+        .entities
+        .iter()
+        .all(|table| table.columns[0].data_type == "VARCHAR(191)"));
+    assert_eq!(
+        document.relationships[0].on_delete.as_deref(),
+        Some("RESTRICT")
+    );
+    assert!(result
+        .issues
+        .iter()
+        .any(|issue| issue.message.contains("SET DEFAULT을 RESTRICT")));
+    let collision = table(
+        None,
+        "people",
+        vec![
+            field("ID", "BIGINT", true, None),
+            field("id", "BIGINT", false, None),
+        ],
+    );
+    let blocked = preview_schema_model_conversion(
+        model(Some(ModelEngine::Postgres), vec![collision], vec![]),
+        ModelEngine::MariaDb,
+        vec![],
+    )
+    .unwrap();
+    assert!(blocked.document.is_none());
+    assert!(blocked
+        .issues
+        .iter()
+        .any(|issue| issue.blocked && issue.message.contains("열 이름이 중복")));
+}

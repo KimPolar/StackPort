@@ -166,7 +166,7 @@ PARTIAL = {
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가 및 PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite·PostgreSQL과 MySQL·MariaDB InnoDB의 지원되는 열 변경 적용 및 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
-    "SP-MD-011": "논리→SQLite·PostgreSQL 물리 모델과 SQLite↔PostgreSQL 변환, 열 자료형 선택, 이름 충돌·기본값·제약 손실 보고와 원본 초안을 보존하는 별도 모델 저장",
+    "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB 물리 모델 및 네 엔진 간 변환, 부호 없는 정수·길이와 정밀도 매핑, 이름 충돌·기본값·제약 변경 검토와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
     "SP-MD-013": "작업 공간 공통·프로젝트별 도메인 용어·정의·자료형·표준명·금지어 관리와 검색, 프로젝트 우선 규칙과 모델 이름 검사 연결",
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
@@ -474,7 +474,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/src/postgres/session.rs; src/postgresDiagram.ts; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/SchemaSyncReviewForm.tsx; crates/stackport-core/src/postgres/model_sync.rs; src/PostgresModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/mysql/model_sync.rs; crates/stackport-core/src/mysql/model_sync/apply.rs; src/mysqlDiagram.ts; src/MysqlModelSyncReview.tsx; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-MD-011":
-                evidence = "crates/stackport-core/src/model_conversion.rs; crates/stackport-core/tests/model_conversion.rs; src/ModelConversionDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
+                evidence = "crates/stackport-core/src/model_conversion.rs; crates/stackport-core/src/model_conversion/mysql.rs; crates/stackport-core/tests/model_conversion.rs; src/ModelConversionDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-MD-012":
                 evidence = "crates/stackport-core/src/model_naming.rs; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/model_ddl.rs; crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_naming.rs; src/ModelNamingDialogs.tsx; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-MD-013":
