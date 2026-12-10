@@ -1,6 +1,7 @@
-//! Review and publish ZIP operations over the authenticated SFTP connection.
+//! Review and publish archive operations over the authenticated SFTP connection.
 
 use super::{
+    archive_package::{self, ArchiveEntry, Format, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ITEMS},
     audit::FileOperation,
     delete::remove_remote_item,
     file_error,
@@ -13,7 +14,6 @@ use super::{
     transfer::{
         check_remote_snapshot, read_chunk, remote_file_size, request, Transfer, CHUNK_SIZE,
     },
-    zip_package::{self, ZipEntry, MAX_ZIP_BYTES, MAX_ZIP_ITEMS},
     RemotePath, SftpEntrySource, SftpError, SftpManager, SftpTransferOutcome, SftpTransferProgress,
     SftpTransferReport, MAX_REMOTE_PATH,
 };
@@ -31,12 +31,12 @@ use std::{
 use uuid::Uuid;
 
 const LIFETIME: Duration = Duration::from_secs(180);
-const EXPIRED: &str = "ZIP 작업 검토가 만료되었거나 이미 사용되었습니다.";
-const PROFILE_CHANGED: &str = "SSH 연결 설정이 바뀌었습니다. 다시 연결하고 ZIP 작업을 검토하세요.";
+const EXPIRED: &str = "보관 작업 검토가 만료되었거나 이미 사용되었습니다.";
+const PROFILE_CHANGED: &str = "SSH 연결 설정이 바뀌었습니다. 다시 연결하고 보관 작업을 검토하세요.";
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SftpZipInput {
+pub enum SftpArchiveInput {
     Create {
         parent: String,
         sources: Vec<SftpEntrySource>,
@@ -48,64 +48,68 @@ pub enum SftpZipInput {
 }
 
 #[derive(Serialize)]
-pub struct SftpZipPreview {
+pub struct SftpArchivePreview {
     token: String,
     directory: String,
     production: bool,
-    items: Vec<ZipPreviewItem>,
+    items: Vec<ArchivePreviewItem>,
 }
 
 #[derive(Serialize)]
-struct ZipPreviewItem {
+struct ArchivePreviewItem {
     path: String,
     size: Option<String>,
 }
 
-struct ZipSource {
+struct ArchiveSource {
     path: SftpString,
     attributes: FileAttributes,
 }
 
-enum ZipPlan {
-    Create(BTreeMap<String, ZipSource>),
+enum ArchivePlan {
+    Create(BTreeMap<String, ArchiveSource>),
     Extract {
-        source: ZipSource,
+        source: ArchiveSource,
         digest: [u8; 32],
-        contents: Vec<ZipEntry>,
+        contents: Vec<ArchiveEntry>,
     },
 }
 
-pub(super) struct PendingZip {
+pub(super) struct PendingArchive {
     token: String,
     expires: Instant,
     parent: SftpString,
-    plan: ZipPlan,
+    plan: ArchivePlan,
 }
 
 impl SftpManager {
-    pub async fn preview_zip(&self, id: &str, input: SftpZipInput) -> Result<SftpZipPreview> {
+    pub async fn preview_archive(
+        &self,
+        id: &str,
+        input: SftpArchiveInput,
+    ) -> Result<SftpArchivePreview> {
         let session = self.session(id)?;
         let _operation = session
             .operation
             .try_lock()
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
-        session.pending_zip.lock().map_err(|_| EXPIRED)?.take();
+        session.pending_archive.lock().map_err(|_| EXPIRED)?.take();
         session.verify_profile(&self.store, PROFILE_CHANGED).await?;
         let (location, sources, extract) = match input {
-            SftpZipInput::Create { parent, sources } => (parent, sources, false),
-            SftpZipInput::Extract { parent, source } => (parent, vec![source], true),
+            SftpArchiveInput::Create { parent, sources } => (parent, sources, false),
+            SftpArchiveInput::Extract { parent, source } => (parent, vec![source], true),
         };
         let parent = RemotePath::Token(location).into_path()?;
         ensure_current_directory(&session.files, &parent).await?;
-        if sources.is_empty() || sources.len() > MAX_ZIP_ITEMS {
-            return Err("ZIP 작업에 넣을 항목 수를 확인하세요.".into());
+        if sources.is_empty() || sources.len() > MAX_ARCHIVE_ITEMS {
+            return Err("보관 작업에 넣을 항목 수를 확인하세요.".into());
         }
         let mut items = BTreeMap::new();
         for source in sources {
             let path = RemotePath::Token(source.location.clone()).into_path()?;
             let leaf = direct_child_name(&parent, &path)?;
             let name = String::from_utf8(leaf.to_vec())
-                .map_err(|_| "ZIP에 넣을 파일 이름을 읽을 수 없습니다.")?;
+                .map_err(|_| "보관 파일에 넣을 파일 이름을 읽을 수 없습니다.")?;
             let attributes = stat(&session.files, &path).await?;
             source.check_snapshot(&attributes)?;
             if !extract && attributes.is_dir() {
@@ -113,7 +117,7 @@ impl SftpManager {
                 for folder in tree.folders {
                     if folder.issue.is_some() {
                         return Err(
-                            "하위 폴더를 모두 읽을 수 없습니다. ZIP에 넣을 폴더를 다시 선택하세요."
+                            "하위 폴더를 모두 읽을 수 없습니다. 보관 파일에 넣을 폴더를 다시 선택하세요."
                                 .into(),
                         );
                     }
@@ -127,11 +131,11 @@ impl SftpManager {
                             return Err("심볼릭 링크, 특수 파일 또는 이름을 확인할 수 없는 항목이 있습니다.".into());
                         }
                         let relative = format!("{prefix}/{}", entry.name);
-                        zip_package::checked_name(&relative)?;
+                        archive_package::checked_name(&relative)?;
                         let source = RemotePath::Token(
                             entry
                                 .location
-                                .ok_or("ZIP 원본 경로를 확인할 수 없습니다.")?,
+                                .ok_or("보관 파일 원본 경로를 확인할 수 없습니다.")?,
                         )
                         .into_path()?;
                         let attrs = stat(&session.files, &source).await?;
@@ -140,12 +144,12 @@ impl SftpManager {
                             || entry.modified != attrs.mtime.map(u64::from)
                             || entry.size != attrs.size.map(|size| size.to_string())
                         {
-                            return Err("ZIP 원본 항목이 목록 조회 후 변경되었습니다.".into());
+                            return Err("보관 파일 원본 항목이 목록 조회 후 변경되었습니다.".into());
                         }
                         insert_source(
                             &mut items,
                             relative,
-                            ZipSource {
+                            ArchiveSource {
                                 path: source,
                                 attributes: attrs,
                             },
@@ -153,28 +157,27 @@ impl SftpManager {
                     }
                 }
             }
-            insert_source(&mut items, name, ZipSource { path, attributes })?;
+            insert_source(&mut items, name, ArchiveSource { path, attributes })?;
         }
 
         let (plan, preview) = if extract {
             let (name, source) = items.into_iter().next().ok_or(EXPIRED)?;
-            if !name.to_ascii_lowercase().ends_with(".zip") {
-                return Err("ZIP 파일을 선택하세요.".into());
-            }
+            let format = Format::from_name(&name)?;
             let data = read_source(&session.files, &source, None).await?;
             let digest = Sha256::digest(&data).into();
-            let contents = tokio::task::spawn_blocking(move || zip_package::decode(data))
-                .await
-                .map_err(|_| "ZIP 목록을 읽지 못했습니다.")??;
+            let contents =
+                tokio::task::spawn_blocking(move || archive_package::decode(format, data))
+                    .await
+                    .map_err(|_| "보관 파일 목록을 읽지 못했습니다.")??;
             let preview = contents
                 .iter()
-                .map(|item| ZipPreviewItem {
+                .map(|item| ArchivePreviewItem {
                     path: item.path.clone(),
                     size: item.bytes.as_ref().map(|bytes| bytes.len().to_string()),
                 })
                 .collect();
             (
-                ZipPlan::Extract {
+                ArchivePlan::Extract {
                     source,
                     digest,
                     contents,
@@ -191,25 +194,25 @@ impl SftpManager {
                     Some(remote_file_size(&item.attributes)?)
                 };
                 total = total.saturating_add(size.unwrap_or(0));
-                if total > MAX_ZIP_BYTES {
-                    return Err("ZIP으로 묶을 파일의 합계가 64 MiB를 초과했습니다.".into());
+                if total > MAX_ARCHIVE_BYTES {
+                    return Err("보관할 파일의 합계가 64 MiB를 초과했습니다.".into());
                 }
-                preview.push(ZipPreviewItem {
+                preview.push(ArchivePreviewItem {
                     path: name.clone(),
                     size: size.map(|bytes| bytes.to_string()),
                 });
             }
-            (ZipPlan::Create(items), preview)
+            (ArchivePlan::Create(items), preview)
         };
         let token = Uuid::new_v4().to_string();
         let directory = parent.to_string_lossy().into_owned();
-        *session.pending_zip.lock().map_err(|_| EXPIRED)? = Some(PendingZip {
+        *session.pending_archive.lock().map_err(|_| EXPIRED)? = Some(PendingArchive {
             token: token.clone(),
             expires: Instant::now() + LIFETIME,
             parent,
             plan,
         });
-        Ok(SftpZipPreview {
+        Ok(SftpArchivePreview {
             token,
             directory,
             production: session.is_production(),
@@ -217,9 +220,9 @@ impl SftpManager {
         })
     }
 
-    pub fn discard_zip(&self, id: &str, token: &str) {
+    pub fn discard_archive(&self, id: &str, token: &str) {
         if let Ok(session) = self.session(id) {
-            if let Ok(mut slot) = session.pending_zip.lock() {
+            if let Ok(mut slot) = session.pending_archive.lock() {
                 if slot.as_ref().is_some_and(|pending| pending.token == token) {
                     slot.take();
                 }
@@ -227,7 +230,7 @@ impl SftpManager {
         }
     }
 
-    pub async fn apply_zip(
+    pub async fn apply_archive(
         &self,
         id: &str,
         token: String,
@@ -237,24 +240,24 @@ impl SftpManager {
         progress: impl Fn(SftpTransferProgress),
     ) -> Result<SftpTransferReport> {
         let operation = if extract {
-            FileOperation::ZipExtract
+            FileOperation::ArchiveExtract
         } else {
-            FileOperation::ZipCreate
+            FileOperation::ArchiveCreate
         };
         self.run_transfer(id, operation, |session, transfer| async move {
             if session.is_production() && confirmation != "PROD" {
-                return Err("운영 환경에서 ZIP 작업을 실행하려면 PROD를 입력하세요.".into());
+                return Err("운영 환경에서 보관 작업을 실행하려면 PROD를 입력하세요.".into());
             }
-            if name.contains('/') || (!extract && !name.to_ascii_lowercase().ends_with(".zip")) {
-                return Err("저장할 폴더 이름 또는 .zip 파일 이름을 확인하세요.".into());
+            if name.contains('/') {
+                return Err("새 파일 또는 폴더 이름에 경로를 넣을 수 없습니다.".into());
             }
-            zip_package::checked_name(&name)?;
+            archive_package::checked_name(&name)?;
             let pending = {
-                let mut slot = session.pending_zip.lock().map_err(|_| EXPIRED)?;
+                let mut slot = session.pending_archive.lock().map_err(|_| EXPIRED)?;
                 if slot.as_ref().is_none_or(|plan| {
                     plan.token != token
                         || plan.expires <= Instant::now()
-                        || matches!(plan.plan, ZipPlan::Extract { .. }) != extract
+                        || matches!(plan.plan, ArchivePlan::Extract { .. }) != extract
                 }) {
                     return Err(EXPIRED.into());
                 }
@@ -270,7 +273,8 @@ impl SftpManager {
                 |bytes, total, verifying| progress(transfer.report(bytes, total, verifying));
             update(0, None, true);
             match pending.plan {
-                ZipPlan::Create(items) => {
+                ArchivePlan::Create(items) => {
+                    let format = Format::from_name(&name)?;
                     let mut entries = Vec::with_capacity(items.len());
                     for (path, source) in items {
                         transfer.check()?;
@@ -280,11 +284,13 @@ impl SftpManager {
                         } else {
                             Some(read_source(files, &source, Some(&transfer)).await?)
                         };
-                        entries.push(ZipEntry { path, bytes });
+                        entries.push(ArchiveEntry { path, bytes });
                     }
-                    let bytes = tokio::task::spawn_blocking(move || zip_package::encode(entries))
-                        .await
-                        .map_err(|_| "ZIP 생성 작업을 마치지 못했습니다.")??;
+                    let bytes = tokio::task::spawn_blocking(move || {
+                        archive_package::encode(format, entries)
+                    })
+                    .await
+                    .map_err(|_| "보관 파일 생성 작업을 마치지 못했습니다.")??;
                     let target = StagingTarget {
                         directory: parent,
                         path: &destination,
@@ -296,7 +302,7 @@ impl SftpManager {
                     })
                     .await
                 }
-                ZipPlan::Extract {
+                ArchivePlan::Extract {
                     source,
                     digest,
                     contents,
@@ -304,9 +310,9 @@ impl SftpManager {
                     let actual =
                         Sha256::digest(read_source(files, &source, Some(&transfer)).await?);
                     if actual[..] != digest {
-                        return Err("검토한 뒤 원격 ZIP의 내용이 변경되었습니다.".into());
+                        return Err("검토한 뒤 원격 보관 파일의 내용이 변경되었습니다.".into());
                     }
-                    extract_zip(
+                    extract_archive(
                         files,
                         parent,
                         &destination,
@@ -325,13 +331,13 @@ impl SftpManager {
 }
 
 fn insert_source(
-    items: &mut BTreeMap<String, ZipSource>,
+    items: &mut BTreeMap<String, ArchiveSource>,
     name: String,
-    source: ZipSource,
+    source: ArchiveSource,
 ) -> Result<()> {
-    zip_package::checked_name(&name)?;
-    if items.len() >= MAX_ZIP_ITEMS || items.contains_key(&name) {
-        return Err("ZIP에 중복 경로가 있거나 512개 항목 한도를 초과했습니다.".into());
+    archive_package::checked_name(&name)?;
+    if items.len() >= MAX_ARCHIVE_ITEMS || items.contains_key(&name) {
+        return Err("보관 파일에 중복 경로가 있거나 512개 항목 한도를 초과했습니다.".into());
     }
     items.insert(name, source);
     Ok(())
@@ -346,14 +352,14 @@ async fn stat(files: &RawSftpSession, path: &SftpString) -> Result<FileAttribute
 
 async fn read_source(
     files: &RawSftpSession,
-    source: &ZipSource,
+    source: &ArchiveSource,
     transfer: Option<&Transfer>,
 ) -> Result<Vec<u8>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let check = || match transfer {
         Some(transfer) => transfer.check(),
         None if Instant::now() >= deadline => {
-            Err("원격 ZIP 미리보기 시간이 초과되었습니다.".into())
+            Err("원격 보관 파일 미리보기 시간이 초과되었습니다.".into())
         }
         None => Ok(()),
     };
@@ -361,8 +367,8 @@ async fn read_source(
     let path = &source.path;
     ensure_current_directory(files, &parent_path(path)?).await?;
     let size = remote_file_size(&source.attributes)?;
-    if size > MAX_ZIP_BYTES {
-        return Err("64 MiB 이하의 원격 파일만 ZIP 작업에서 읽을 수 있습니다.".into());
+    if size > MAX_ARCHIVE_BYTES {
+        return Err("64 MiB 이하의 원격 파일만 보관 작업에서 읽을 수 있습니다.".into());
     }
     check_remote_snapshot(&source.attributes, &stat(files, path).await?, size)?;
     let handle = request(files.open(path.clone(), OpenFlags::READ, FileAttributes::empty()))
@@ -417,17 +423,20 @@ async fn write_bytes(
     Ok(Sha256::digest(&bytes).into())
 }
 
-async fn extract_zip(
+async fn extract_archive(
     files: &RawSftpSession,
     parent: &SftpString,
     destination: &SftpString,
-    contents: Vec<ZipEntry>,
+    contents: Vec<ArchiveEntry>,
     digest: [u8; 32],
     transfer: &Transfer,
     progress: &impl Fn(u64, Option<u64>, bool),
     fsync_supported: bool,
 ) -> Result<SftpTransferOutcome> {
-    let stage = new_child_path(parent, &format!(".stackport-zip-{}.part", Uuid::new_v4()))?;
+    let stage = new_child_path(
+        parent,
+        &format!(".stackport-archive-{}.part", Uuid::new_v4()),
+    )?;
     transfer.check()?;
     request(files.mkdir(
         stage.clone(),
@@ -441,7 +450,7 @@ async fn extract_zip(
     let mut created = vec![(stage.clone(), true)];
     let result = async {
         let mut total = 0u64;
-        for ZipEntry { path, bytes } in contents {
+        for ArchiveEntry { path, bytes } in contents {
             transfer.check()?;
             let child = stage.join(path.as_bytes());
             if child.len() > MAX_REMOTE_PATH {
@@ -500,7 +509,7 @@ async fn extract_zip(
         rename_to_vacant(files, &stage, destination, || {
             transfer.publication_unconfirmed(destination);
             format!(
-                "ZIP 폴더 게시 응답을 확인하지 못했습니다. {}",
+                "압축 해제 폴더 게시 응답을 확인하지 못했습니다. {}",
                 destination.to_string_lossy()
             )
         })
@@ -517,20 +526,26 @@ async fn extract_zip(
     if matches!(result, Ok(SftpTransferOutcome::Saved { .. })) {
         return result;
     }
-    let mut cleanup_failed = false;
-    for (path, directory) in created.into_iter().rev() {
-        if matches!(request(files.lstat(path.clone())).await, Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile)
-        {
-            continue;
+    let cleanup = async {
+        let mut failed = false;
+        for (path, directory) in created.into_iter().rev() {
+            if matches!(request(files.lstat(path.clone())).await, Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile)
+            {
+                continue;
+            }
+            let verified = match parent_path(&path) {
+                Ok(parent) => ensure_current_directory(files, &parent).await.is_ok(),
+                Err(_) => false,
+            };
+            if !verified || remove_remote_item(files, &path, directory).await.is_err() {
+                failed = true;
+            }
         }
-        let verified = match parent_path(&path) {
-            Ok(parent) => ensure_current_directory(files, &parent).await.is_ok(),
-            Err(_) => false,
-        };
-        if !verified || remove_remote_item(files, &path, directory).await.is_err() {
-            cleanup_failed = true;
-        }
-    }
+        failed
+    };
+    let cleanup_failed = tokio::time::timeout(Duration::from_secs(12), cleanup)
+        .await
+        .unwrap_or(true);
     let warning = cleanup_failed.then(|| {
         format!(
             "원격 임시 폴더 정리를 확인하지 못했습니다. {}",

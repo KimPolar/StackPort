@@ -1072,10 +1072,10 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
-    if (process.env.STACKPORT_SFTP_ZIP_ONLY === '1') {
-      await verifyZipOperations(page, remote, server.uploads);
+    if (process.env.STACKPORT_SFTP_ARCHIVE_ONLY === '1') {
+      for (const format of ['zip', 'tar', 'tar.gz']) await verifyArchiveOperations(page, remote, server.uploads, format);
       assert.deepEqual(errors, []);
-      console.log('Windows SFTP ZIP create and extract passed (external ZIP reader, nested files, empty folder, PROD, conflict, and source digest).');
+      console.log('Windows SFTP ZIP, TAR, and TAR.GZ create and extract passed (external readers, nested files, empty folders, PROD, conflict, and source digest).');
       return;
     }
     if (process.env.STACKPORT_SFTP_QUEUE_RECOVERY_ONLY === '1') {
@@ -1498,44 +1498,48 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   await close(cancelledHash);
 }
 
-async function verifyZipOperations(page, remote, uploads) {
+async function verifyArchiveOperations(page, remote, uploads, format) {
   const parent = '/home/stackport';
-  const name = 'ZIP 원본';
-  const archive = '검증.zip';
-  const expanded = '새 압축 해제';
+  const name = '보관 원본 ' + format;
+  const archive = '검증.' + format;
+  const expanded = '새 압축 해제 ' + format;
   const text = Buffer.from('압축 파일 검증');
   const source = `${parent}/${name}`;
   for (const suffix of ['', '/내부', '/빈 폴더']) uploads.comparisonDirectories.set(source + suffix, []);
   uploads.files.set(source + '/내부/문서.txt', { data: text, attrs: { ...file('').attrs, size: text.length } });
-  await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
-  await remote.getByRole('button', { name: `${name} ZIP으로 묶기`, exact: true }).click();
-  const create = page.getByRole('dialog', { name: 'ZIP 만들기', exact: true });
-  const submit = create.getByRole('button', { name: 'ZIP 만들기', exact: true });
+  await remote.getByLabel('원격 파일 경로').fill(parent);
+  await remote.getByRole('button', { name: '이동', exact: true }).click();
+  await remote.getByRole('button', { name: `${name} 보관 파일 만들기`, exact: true }).click();
+  const create = page.getByRole('dialog', { name: '보관 파일 만들기', exact: true });
+  const submit = create.getByRole('button', { name: '보관 파일 만들기', exact: true });
   await create.getByText(`${name}/내부/문서.txt`, { exact: true }).waitFor();
   await create.getByText(`${name}/빈 폴더`, { exact: true }).waitFor();
   assert.equal(await submit.isDisabled(), true);
-  await create.getByLabel('새 ZIP 파일 이름', { exact: true }).fill(archive);
-  await create.getByLabel('운영 환경 ZIP 작업 확인').fill('PROD');
+  await create.getByLabel('새 보관 파일 이름', { exact: true }).fill('검증');
+  await create.getByLabel('보관 형식', { exact: true }).selectOption(format);
+  await create.getByLabel('운영 환경 보관 작업 확인').fill('PROD');
   await submit.click();
   await create.waitFor({ state: 'hidden' });
   const remoteArchive = uploads.files.get(`${parent}/${archive}`);
   assert.ok(remoteArchive);
-  const zipFile = path.join(root, 'created.zip');
-  fs.writeFileSync(zipFile, remoteArchive.data);
+  const archiveFile = path.join(root, 'created.' + format);
+  fs.writeFileSync(archiveFile, remoteArchive.data);
   const python = process.env.STACKPORT_ARCHIVE_PYTHON || 'python';
   const inspected = execFileSync(python, ['-c',
-    'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps({n: None if n.endswith("/") else z.read(n).hex() for n in z.namelist()}))',
-    zipFile], { encoding: 'utf8' });
+    format === 'zip'
+      ? 'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps({n: None if n.endswith("/") else z.read(n).hex() for n in z.namelist()}))'
+      : 'import json,sys,tarfile; t=tarfile.open(sys.argv[1]); print(json.dumps({e.name + ("/" if e.isdir() else ""): None if e.isdir() else t.extractfile(e).read().hex() for e in t.getmembers()}))',
+    archiveFile], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(inspected), {
     [`${name}/`]: null, [`${name}/내부/`]: null, [`${name}/내부/문서.txt`]: text.toString('hex'), [`${name}/빈 폴더/`]: null,
   });
   const preserved = Buffer.from(remoteArchive.data);
 
-  const unzip = remote.getByRole('button', { name: `${archive} ZIP 풀기`, exact: true });
-  const extract = page.getByRole('dialog', { name: 'ZIP 풀기', exact: true });
+  const unzip = remote.getByRole('button', { name: `${archive} 보관 파일 풀기`, exact: true });
+  const extract = page.getByRole('dialog', { name: '보관 파일 풀기', exact: true });
   const destination = extract.getByLabel('새 폴더 이름', { exact: true });
-  const confirm = extract.getByLabel('운영 환경 ZIP 작업 확인', { exact: true });
-  const unpack = extract.getByRole('button', { name: 'ZIP 풀기', exact: true });
+  const confirm = extract.getByLabel('운영 환경 보관 작업 확인', { exact: true });
+  const unpack = extract.getByRole('button', { name: '보관 파일 풀기', exact: true });
   async function review(output) {
     await unzip.click();
     await extract.getByText(`${name}/내부/문서.txt`, { exact: true }).waitFor();
@@ -1552,21 +1556,47 @@ async function verifyZipOperations(page, remote, uploads) {
   await review(expanded);
   remoteArchive.data[40] ^= 1;
   await unpack.click();
-  await extract.getByRole('alert').getByText(/원격 ZIP의 내용이 변경/).waitFor();
+  await extract.getByRole('alert').getByText(/원격 보관 파일의 내용이 변경/).waitFor();
   await page.keyboard.press('Escape');
   await extract.waitFor({ state: 'hidden' });
   remoteArchive.data = preserved;
 
   await review(expanded);
-  if (process.env.STACKPORT_TEST_SCREENSHOT) await extract.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  if (process.env.STACKPORT_TEST_SCREENSHOT && format === 'tar.gz') {
+    await extract.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  }
   await unpack.click();
   await extract.waitFor({ state: 'hidden' });
   assert.deepEqual(uploads.files.get(`${parent}/${expanded}/${name}/내부/문서.txt`).data, text);
-  assert.equal([...uploads.files.keys()].some(file => file.includes('.stackport-zip-')), false);
+  assert.equal([...uploads.files.keys()].some(file => file.includes('.stackport-archive-')), false);
   await remote.getByLabel('원격 파일 경로').fill(`${parent}/${expanded}/${name}`);
   await remote.getByRole('button', { name: '이동', exact: true }).click();
   await remote.getByRole('button', { name: '빈 폴더', exact: true }).waitFor();
   assert.deepEqual(uploads.files.get(`${parent}/${archive}`).data, preserved);
+
+  if (format === 'tar.gz') {
+    const external = '외부 PAX.tar.gz';
+    const externalPath = path.join(root, 'external.tar.gz');
+    execFileSync(python, ['-c', [
+      'import io,sys,tarfile',
+      'with tarfile.open(sys.argv[1], "w:gz", format=tarfile.PAX_FORMAT) as archive:',
+      '    data = "외부에서 만든 자료".encode()',
+      '    member = tarfile.TarInfo("독립/한글.txt")',
+      '    member.size = len(data)',
+      '    archive.addfile(member, io.BytesIO(data))',
+    ].join('\n'), externalPath]);
+    const data = fs.readFileSync(externalPath);
+    uploads.files.set(`${parent}/${external}`, { data, attrs: { ...file('').attrs, size: data.length } });
+    await remote.getByLabel('원격 파일 경로').fill(parent);
+    await remote.getByRole('button', { name: '이동', exact: true }).click();
+    await remote.getByRole('button', { name: `${external} 보관 파일 풀기`, exact: true }).click();
+    await extract.getByText('독립/한글.txt', { exact: true }).waitFor();
+    await destination.fill('외부 압축 해제');
+    await confirm.fill('PROD');
+    await unpack.click();
+    await extract.waitFor({ state: 'hidden' });
+    assert.equal(uploads.files.get(`${parent}/외부 압축 해제/독립/한글.txt`).data.toString(), '외부에서 만든 자료');
+  }
 }
 
 async function verifyQueueRecovery(page, command, profile, authentication, remote, folder, server) {
