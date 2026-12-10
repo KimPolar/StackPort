@@ -4693,6 +4693,8 @@ fn main() {
             close_sftp,
             ftp_commands::open_ftp,
             ftp_commands::list_ftp_directory,
+            ftp_commands::ftp_mutation_folder,
+            ftp_commands::mutate_ftp_entry,
             ftp_commands::download_ftp_file,
             ftp_commands::upload_ftp_file,
             ftp_commands::cancel_ftp_transfer,

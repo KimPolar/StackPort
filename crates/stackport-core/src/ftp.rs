@@ -1,12 +1,14 @@
 //! FTP and FTPS connections for the file browser.
 
 mod download;
+mod mutation;
 mod proxy;
 mod transfer;
 
 pub use download::FtpDownload;
 use crate::download_queue::DownloadQueues;
 use download::{Checkpoint, DownloadOrigin};
+pub use mutation::FtpMutation;
 use proxy::{FtpProxyInput, Proxy};
 pub use transfer::{FtpTransferReport, FtpUpload};
 

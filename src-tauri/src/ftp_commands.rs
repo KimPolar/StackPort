@@ -1,5 +1,8 @@
 use stackport_core::{
-    ftp::{FtpConnectInput, FtpDownload, FtpManager, FtpOpened, FtpTransferReport, FtpUpload},
+    ftp::{
+        FtpConnectInput, FtpDownload, FtpManager, FtpMutation, FtpOpened, FtpTransferReport,
+        FtpUpload,
+    },
     BrowseDirectory, SftpTransferProgress,
 };
 use tauri::{ipc::Channel, State};
@@ -19,6 +22,24 @@ pub async fn list_ftp_directory(
     path: String,
 ) -> Result<BrowseDirectory, String> {
     ftp.list(&id, &path).await
+}
+
+#[tauri::command]
+pub async fn ftp_mutation_folder(
+    ftp: State<'_, FtpManager>,
+    id: String,
+    path: String,
+) -> Result<BrowseDirectory, String> {
+    ftp.mutation_folder(&id, &path).await
+}
+
+#[tauri::command]
+pub async fn mutate_ftp_entry(
+    ftp: State<'_, FtpManager>,
+    id: String,
+    input: FtpMutation,
+) -> Result<String, String> {
+    ftp.mutate(&id, input).await
 }
 
 #[tauri::command]

@@ -75,7 +75,7 @@ PARTIAL = {
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
     "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 폴더 실패 시 다른 경로 탐색, 공유 SFTP 시작 거부·채널 종료 시 호스트 키를 검증하는 별도 파일 연결 자동 시도",
     "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널, 이름 검색과 독립 정렬·방문 기록, 경로·상위/하위 폴더 이동과 새로고침, 좁은 창에서 패널 전환",
-    "SP-FL-003": "SFTP 원격 폴더 생성, 일반 파일·폴더 이름 변경·이동, 일반 파일 복사, 파일·빈 폴더의 단일 및 검토 후 일괄 삭제, 다중 선택과 드래그앤드롭 전송",
+    "SP-FL-003": "SFTP·FTP·FTPS 원격 폴더 생성, 파일·폴더 이름 변경과 이동, 파일·빈 폴더 단일 삭제, SFTP 일반 파일 복사 및 검토 후 일괄 삭제, 다중 선택과 SFTP 드래그앤드롭 전송",
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
     "SP-FL-005": "평문 전송 확인, FTPS 제어·데이터 채널 TLS와 CA 인증서, Active·Passive, 바이너리·ASCII, UTF-8·CP949·Windows-1252, 수동 전송의 SOCKS5 및 선택적 사용자 인증",
     "SP-FL-006": "SFTP·FTP·FTPS 업·다운로드의 다중 선택과 순차 대기열, 파일별 진행 바이트·속도·잔여 시간 및 전송 중단",
@@ -96,7 +96,7 @@ PARTIAL = {
     "SP-FL-021": "SFTP 업로드·원격 복사·편집본의 원격 SHA-256 검증, 다운로드의 수신 SHA-256과 원격 크기·수정 시간 검증",
     "SP-FL-022": "SSH 연결별 폴더 동기화 프로필 저장·삭제, 폴더와 옵션 불러오기 및 최신 목록으로 수동 실행 계획 생성",
     "SP-FL-023": "SFTP 전송·편집·파일 관리·권한 및 소유자 변경·동기화와 일괄 삭제의 시작·결과 및 확인한 삭제 수를 로컬에 기록",
-    "SP-FL-024": "SFTP 경로의 누락과 접근 거부, 새 폴더·파일 이름 충돌 및 전송 오류 표시",
+    "SP-FL-024": "SFTP 경로의 누락과 접근 거부, SFTP·FTP·FTPS 새 폴더·파일 이름 충돌 및 전송 오류 표시",
     "SP-RG-001": "Windows 네이티브 RDP 실행, 열린 클라이언트 목록, 창·전체 화면·다중 모니터, 펼칠 수 있는 해상도·색 깊이 설정",
     "SP-RG-002": "사용자·도메인 및 관리 콘솔, Windows CredSSP 사용과 서버 인증 실패 시 연결 거부 설정",
     "SP-RG-003": "RDP의 클립보드·선택 드라이브·프린터·스마트카드 공유와 Windows 단축키 적용 설정",
@@ -407,7 +407,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-FL-014":
                 evidence = "src/SftpExternalEditor.tsx; src/SftpEditorDialog.tsx; crates/stackport-core/src/sftp/editor/external.rs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-FL-003", "SP-FL-024"}:
-                evidence = "crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/copy.rs; crates/stackport-core/src/sftp/delete.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/"
+                evidence = "crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/copy.rs; crates/stackport-core/src/sftp/delete.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/; crates/stackport-core/src/ftp/mutation.rs; src/FtpMutationDialog.tsx; tests/ftp-smoke.cjs"
             elif requirement_id == "SP-FL-015":
                 evidence = "src/FilePairCompareDialog.tsx; src/FileDifferenceDialog.tsx; src/FileMergeDialog.tsx; src/fileDifference.ts; src/FolderCompareDialog.tsx; crates/stackport-core/src/sftp/compare.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-016":

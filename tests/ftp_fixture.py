@@ -139,7 +139,7 @@ def main():
             (folder / name).write_bytes(random.Random(name).randbytes(640 * 1024))
     logging.getLogger("pyftpdlib").setLevel(logging.CRITICAL)
     authorizer = DummyAuthorizer()
-    authorizer.add_user("fixture", "fixture-secret", str(remote), perm="elrw")
+    authorizer.add_user("fixture", "fixture-secret", str(remote), perm="elrwmdf")
 
     class ThrottledDownload(ThrottledDTPHandler):
         write_limit = 128 * 1024
@@ -198,6 +198,12 @@ def main():
                 self.respond("502 MLSD unavailable for fixture.")
             else:
                 super().ftp_MLSD(path)
+
+        def ftp_MLST(self, path):
+            if args.mode == "active":
+                self.respond("502 MLST unavailable for fixture.")
+            else:
+                super().ftp_MLST(path)
 
     class Secure(QueueFaults, TLS_FTPHandler):
         tls_control_required = True

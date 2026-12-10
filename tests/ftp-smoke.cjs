@@ -118,6 +118,121 @@ async function main() {
       return fs.readFileSync(path.join(folder, uploaded[0]));
     };
 
+    const verifyMutations = async fixture => {
+      const server = path.join(fixture, 'remote', '자료');
+      const original = path.join(server, '다운로드.bin');
+      const folderName = '보관 폴더';
+      const renamed = '새 이름.bin';
+      const target = path.join(server, folderName);
+      const dismiss = dialog => dialog.getByRole('button', { name: '취소', exact: true }).click();
+
+      await remote.getByRole('button', { name: '새 폴더', exact: true }).click();
+      const create = page.getByRole('dialog', { name: '원격 새 폴더', exact: true });
+      await create.getByLabel('폴더 이름').fill('upload.bin');
+      const make = create.getByRole('button', { name: '만들기', exact: true });
+      await make.click();
+      await create.getByRole('alert').getByText(/같은 이름/).waitFor();
+      assert.equal(fs.readFileSync(path.join(server, 'upload.bin'), 'utf8'), 'original');
+      await create.getByLabel('폴더 이름').fill(folderName);
+      await make.click();
+      await create.waitFor({ state: 'hidden' });
+      await remote.getByRole('button', { name: folderName, exact: true }).waitFor();
+      assert.ok(fs.statSync(target).isDirectory());
+
+      const beginRename = () => remote.getByRole('button', { name: '다운로드.bin 이름 변경', exact: true }).click();
+      const rename = page.getByRole('dialog', { name: '원격 이름 변경', exact: true });
+      const applyName = rename.getByRole('button', { name: '이름 변경', exact: true });
+      await beginRename();
+      fs.appendFileSync(original, Buffer.from([9, 8, 7]));
+      const expected = fs.readFileSync(original);
+      await rename.getByLabel('새 이름').fill(renamed);
+      await applyName.click();
+      await rename.getByRole('alert').getByText(/선택한 원격 항목이 바뀌었습니다/).waitFor();
+      assert.equal(fs.existsSync(path.join(server, renamed)), false);
+      await dismiss(rename);
+      await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+      await beginRename();
+      await rename.getByLabel('새 이름').fill('UPLOAD.BIN');
+      await applyName.click();
+      await rename.getByRole('alert').getByText(/같은 이름/).waitFor();
+      await rename.getByLabel('새 이름').fill(renamed);
+      await applyName.click();
+      await rename.waitFor({ state: 'hidden' });
+      await remote.getByText(renamed, { exact: true }).waitFor();
+      assert.equal(fs.existsSync(original), false);
+      assert.deepEqual(fs.readFileSync(path.join(server, renamed)), expected);
+
+      await remote.getByRole('button', { name: `${renamed} 다른 폴더로 이동`, exact: true }).click();
+      const move = page.getByRole('dialog', { name: '원격 이동', exact: true });
+      const applyMove = move.getByRole('button', { name: '이동', exact: true });
+      assert.equal(await applyMove.isDisabled(), true);
+      await move.getByLabel('하위 대상 폴더').selectOption(`/자료/${folderName}`);
+      const confirmed = move.getByLabel('확인한 이동 경로');
+      await confirmed.waitFor();
+      assert.equal(await confirmed.textContent(), `/자료/${folderName}/${renamed}`);
+      assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await move.screenshot({ path: path.join(root, 'ftp-remote-move.png') });
+      fs.writeFileSync(path.join(target, renamed), 'preserve this file');
+      await applyMove.click();
+      await move.getByRole('alert').getByText(/같은 이름/).waitFor();
+      assert.equal(fs.readFileSync(path.join(target, renamed), 'utf8'), 'preserve this file');
+      fs.unlinkSync(path.join(target, renamed));
+      await applyMove.click();
+      await move.waitFor({ state: 'hidden' });
+      await remote.getByText(renamed, { exact: true }).waitFor({ state: 'hidden' });
+      assert.deepEqual(fs.readFileSync(path.join(target, renamed)), expected);
+
+      const remove = page.getByRole('alertdialog', { name: '원격 항목 삭제', exact: true });
+      const beginRemove = name => remote.getByRole('button', { name: `${name} 삭제`, exact: true }).click();
+      const applyRemove = remove.getByRole('button', { name: '영구 삭제', exact: true });
+      await beginRemove(folderName);
+      await applyRemove.click();
+      await remove.getByRole('alert').getByText(/빈 폴더만/).waitFor();
+      assert.ok(fs.existsSync(path.join(target, renamed)));
+      await dismiss(remove);
+      await remote.getByRole('button', { name: folderName, exact: true }).click();
+      await beginRemove(renamed);
+      assert.equal(await remove.getByRole('button', { name: '취소', exact: true }).evaluate(button => button === document.activeElement), true);
+      if (process.env.STACKPORT_TEST_SCREENSHOT) await remove.screenshot({ path: path.join(root, 'ftp-remote-delete.png') });
+      await page.keyboard.press('Escape');
+      await remove.waitFor({ state: 'hidden' });
+      assert.ok(fs.existsSync(path.join(target, renamed)));
+      await beginRemove(renamed);
+      await applyRemove.click();
+      await remove.waitFor({ state: 'hidden' });
+      assert.equal(fs.existsSync(path.join(target, renamed)), false);
+      await remote.getByRole('button', { name: '원격 파일 상위 폴더', exact: true }).click();
+      const renamedFolder = '옮길 폴더';
+      await remote.getByRole('button', { name: `${folderName} 이름 변경`, exact: true }).click();
+      await rename.getByLabel('새 이름').fill(renamedFolder);
+      await applyName.click();
+      await rename.waitFor({ state: 'hidden' });
+      assert.equal(fs.existsSync(target), false);
+      assert.ok(fs.statSync(path.join(server, renamedFolder)).isDirectory());
+
+      const parentName = '대상 폴더';
+      fs.mkdirSync(path.join(server, parentName));
+      await remote.getByRole('button', { name: '원격 파일 새로고침', exact: true }).click();
+      await remote.getByRole('button', { name: parentName, exact: true }).waitFor();
+      await remote.getByRole('button', { name: `${renamedFolder} 다른 폴더로 이동`, exact: true }).click();
+      const chooseChild = move.getByLabel('하위 대상 폴더');
+      await chooseChild.selectOption(`/자료/${renamedFolder}`);
+      await applyMove.click();
+      await move.getByRole('alert').getByText(/자기 자신이나 하위 폴더로 이동할 수 없습니다/).waitFor();
+      await move.getByRole('button', { name: '상위 폴더', exact: true }).click();
+      await chooseChild.selectOption(`/자료/${parentName}`);
+      await applyMove.click();
+      await move.waitFor({ state: 'hidden' });
+      const movedFolder = path.join(server, parentName, renamedFolder);
+      assert.ok(fs.statSync(movedFolder).isDirectory());
+      await remote.getByRole('button', { name: parentName, exact: true }).click();
+      await beginRemove(renamedFolder);
+      await applyRemove.click();
+      await remove.waitFor({ state: 'hidden' });
+      assert.equal(fs.existsSync(movedFolder), false);
+      assert.equal(fs.readFileSync(path.join(server, 'upload.bin'), 'utf8'), 'original');
+    };
+
     const selectQueue = async (pane, names, action) => {
       await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
       for (const name of names) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
@@ -186,6 +301,7 @@ async function main() {
       await enterFolder();
       const text = await upload(fixture, '줄바꿈.txt');
       assert.equal(text.toString().replaceAll('\r\n', '\n'), 'one\ntwo\n');
+      await verifyMutations(fixture);
       await close('FTP');
     });
 
@@ -366,6 +482,7 @@ async function main() {
         await enterFolder(implicit);
         await download(fixture, path.join(folders, `${mode}.bin`));
         assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
+        if (!implicit) await verifyMutations(fixture);
         await close('FTPS');
       });
     }
