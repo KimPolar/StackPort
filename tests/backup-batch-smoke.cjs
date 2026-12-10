@@ -449,7 +449,7 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = emptyState.getByRole('heading');
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = emptyState.getByText('백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.', { exact: true });
+  const emptyCopy = emptyState.getByText('새 백업 배치를 구성한 뒤 ‘템플릿으로 저장’을 누르면 여기에 표시됩니다.', { exact: true });
   assert.equal(await importTemplate.count(), 1);
   const [frame, title, state, importAction, closeAction, copy, emptyTitle] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), emptyState.boundingBox(),
@@ -458,16 +458,31 @@ async function verifyBackupFavorites(page, command, define) {
   assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && frame.height <= 215 &&
     title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
     Math.abs(emptyTitle.x - copy.x) <= 1 &&
-    importAction.y >= state.y + state.height && importAction.y - copy.y - copy.height <= 40 &&
+    importAction.y >= copy.y + copy.height && importAction.y - copy.y - copy.height <= 18 &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    Math.abs(importAction.x + importAction.width - closeAction.x - closeAction.width) <= 1 &&
+    Math.abs(importAction.x - emptyTitle.x) <= 1 &&
     importAction.y + importAction.height < frame.y + frame.height,
-  `The empty library keeps its message and primary footer action in separate rows. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
+  `The empty library keeps its import action next to its explanation. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
   if (process.env.STACKPORT_TEST_SCREENSHOT) {
     await library.screenshot({ path: path.join(root, 'backup-template-empty.png') });
+  }
+  const emptyMetrics = await page.context().newCDPSession(page);
+  try {
+    await emptyMetrics.send('Emulation.setDeviceMetricsOverride', {
+      width: 350, height: 300, deviceScaleFactor: 1, mobile: false,
+    });
+    const [narrowFrame, narrowImport] = await Promise.all([library.boundingBox(), importTemplate.boundingBox()]);
+    assert.ok(narrowFrame && narrowImport && narrowFrame.x >= 16 && narrowFrame.width <= 318 &&
+      narrowImport.x >= narrowFrame.x + 16 && narrowImport.y + narrowImport.height <= narrowFrame.y + narrowFrame.height);
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await library.screenshot({ path: path.join(root, 'backup-template-empty-narrow.png') });
+    }
+  } finally {
+    await emptyMetrics.send('Emulation.clearDeviceMetricsOverride');
+    await emptyMetrics.detach();
   }
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });

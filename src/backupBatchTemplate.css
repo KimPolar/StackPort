@@ -1,6 +1,6 @@
 .dialog.backup-template-dialog {
   --template-inset: 20px;
-  width: min(448px, calc(100vw - 32px));
+  width: min(416px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -65,7 +65,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 14px;
-  padding: 24px var(--template-inset);
+  padding: 22px var(--template-inset);
   overflow: auto;
 }
 
@@ -74,9 +74,9 @@
   inline-size: 40px;
   block-size: 40px;
   place-items: center;
-  border: 1px solid var(--border-accent);
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-selected);
+  background: var(--surface-inset);
   color: var(--text-accent);
 }
 
@@ -86,10 +86,16 @@
 }
 
 .backup-template-empty p {
-  margin: 5px 0 0;
+  margin: 5px 0 14px;
   color: var(--text-muted);
   line-height: 1.55;
   word-break: keep-all;
+}
+
+.backup-template-empty .primary {
+  min-height: 32px;
+  white-space: normal;
+  text-align: start;
 }
 
 .backup-template-browser {
@@ -306,6 +312,13 @@
 
 .backup-template-footer .secondary {
   margin-inline-end: auto;
+}
+
+@media (max-width: 360px) {
+  .backup-template-empty {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
 }
 
 @media (max-width: 600px) {

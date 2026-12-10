@@ -121,7 +121,8 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
         <span className="backup-template-empty-icon"><Archive size={20} aria-hidden /></span>
         <div>
           <h3 id="batch-template-empty-title">저장된 템플릿이 없습니다</h3>
-          <p>백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.</p>
+          <p>새 백업 배치를 구성한 뒤 ‘템플릿으로 저장’을 누르면 여기에 표시됩니다.</p>
+          {importAction}
         </div>
       </section>}
       {hasTemplates && <div className="backup-template-browser">
@@ -208,7 +209,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, initialTemplate }:
           </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
         </section>
       </div>}
-      {(catalog || error) && <footer className="backup-template-footer">
+      {!empty && (hasTemplates || error) && <footer className="backup-template-footer">
         {importAction}
         {hasTemplates && <button type="button" className="primary small" disabled={busy || !preview} onClick={() => {
           if (preview) onApply(preview);
