@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null };
-type Outcome = Saved | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
+type Saved = { status: "saved"; bytes: string; sha256: string; audit_warning: string | null; saved_as?: string };
+type Outcome = Saved
+  | { status: "skipped"; audit_warning: string | null }
+  | { status: "cancelled"; cleanup_warning: string | null; audit_warning: string | null };
 type Progress = { transfer_id: string; transferred: string; total: string | null; elapsed_ms: number; verifying: boolean };
 type ActiveTransfer = { progress: Progress | null; stopping: boolean };
 const integer = new Intl.NumberFormat("ko-KR");

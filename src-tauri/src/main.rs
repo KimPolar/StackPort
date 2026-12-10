@@ -30,7 +30,7 @@ use stackport_core::{
     RestorePreview, RestoreReport, RouteDiagnostic, RouteFamily, RouteTool, SqlCompletionCatalog, SqlDiagnostics, SqlParameterValue, SshAuthentication,
     RowChange, RowChangePreview, RowChangeResult, RowChangeSession, RowInsertField, RowPastePreview, RowPasteResult,
     SshCredentialReview, SshCredentialStatus, SshHostInfo, SshManager, SshPasswordChoice, SshPasswordSave, SshProfile, SshProfileExportReport, SshProfileImportPreview,
-    save_terminal_output, save_text_draft, SftpAuthentication, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpMutationReport, SftpTransferReport, SftpTransferProgress, SftpManager,
+    save_terminal_output, save_text_draft, SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpMutationReport, SftpTransferReport, SftpTransferProgress, SftpManager,
     open_sql_file_with_encoding, save_sql_definition, save_sql_file, sqlite_statement_at, SftpPermissionChange, SqlDocument, SqlFileEncoding, SqlTemplate, SqlTemplateSummary, SqlTemplateWrite,
     SftpOpened, SshCredentials, SshProfileInput, SshRouteHop, SshRouteResult, SshTrustPage, Store, TableQuery, TableQueryClauses, TableQueryPreset, TableQueryPresetWrite, TableQueryTarget, TerminalInfo, MAX_SSH_HOPS,
     SavedSshTunnel, SshTunnelInput, SshTunnelManager, SshTunnelStatus,
@@ -3558,9 +3558,10 @@ async fn download_sftp_file(
     id: String,
     source: RemotePath,
     destination: String,
+    collision: Option<SftpCollisionPolicy>,
     progress: Channel<SftpTransferProgress>,
 ) -> Result<SftpTransferReport, String> {
-    sftp.download(&id, source, destination, |update| {
+    sftp.download_with_collision(&id, source, destination, collision.unwrap_or_default(), |update| {
             let _ = progress.send(update);
         })
         .await
@@ -3573,9 +3574,10 @@ async fn upload_sftp_file(
     source: String,
     directory: RemotePath,
     filename: String,
+    collision: Option<SftpCollisionPolicy>,
     progress: Channel<SftpTransferProgress>,
 ) -> Result<SftpTransferReport, String> {
-    sftp.upload(&id, source, directory, filename, |update| {
+    sftp.upload_with_collision(&id, source, directory, filename, collision.unwrap_or_default(), |update| {
             let _ = progress.send(update);
         })
         .await

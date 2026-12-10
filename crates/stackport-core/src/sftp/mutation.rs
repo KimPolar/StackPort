@@ -277,9 +277,16 @@ pub(super) async fn ensure_current_directory(
 }
 
 pub(super) async fn ensure_vacant(files: &RawSftpSession, path: &SftpString) -> Result<()> {
+    if path_exists(files, path).await? {
+        return Err("원격 폴더에 같은 이름의 파일 또는 폴더가 있습니다.".into());
+    }
+    Ok(())
+}
+
+pub(super) async fn path_exists(files: &RawSftpSession, path: &SftpString) -> Result<bool> {
     match request(files.lstat(path.clone())).await {
-        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(()),
-        Ok(_) => Err("원격 폴더에 같은 이름의 파일 또는 폴더가 있습니다.".into()),
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(false),
+        Ok(_) => Ok(true),
         Err(error) => Err(file_error(error)),
     }
 }

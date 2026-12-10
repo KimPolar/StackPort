@@ -1059,7 +1059,7 @@ async function main() {
     if (process.env.STACKPORT_SFTP_QUEUE_ONLY === '1') {
       await verifyTransferQueue(page, remote, local, server.uploads);
       assert.deepEqual(errors, []);
-      console.log('Windows SFTP multi-file upload and download passed (collision preservation, cancellation, and retry of remaining files).');
+      console.log('Windows SFTP multi-file upload and download passed (collision policies, concurrent publication protection, cancellation, and retry).');
       return;
     }
     if (process.env.STACKPORT_SFTP_DRAG_ONLY === '1') {
@@ -1308,11 +1308,12 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   await local.getByLabel('로컬 파일 경로').fill(folder);
   await local.getByRole('button', { name: '이동', exact: true }).click();
 
-  async function openQueue(pane, action, files) {
+  async function openQueue(pane, action, files, collision = 'error') {
     await pane.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
     for (const name of files) await pane.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
     await pane.getByRole('button', { name: `선택 ${files.length}개 ${action}`, exact: true }).click();
     const dialog = page.getByRole('dialog', { name: `파일 일괄 ${action}`, exact: true });
+    await dialog.getByLabel('이름 충돌 시', { exact: true }).selectOption(collision);
     await dialog.getByRole('button', { name: `${action} 시작`, exact: true }).click();
     return dialog;
   }
@@ -1322,9 +1323,6 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   const upload = await openQueue(local, '업로드', ['로컬 파일.txt', '대시보드.txt', '로컬 문서.json']);
   await row(upload, '로컬 문서.json').getByText('완료', { exact: true }).waitFor();
   await row(upload, '대시보드.txt').getByText('실패', { exact: true }).waitFor();
-  if (process.env.STACKPORT_TEST_SCREENSHOT) {
-    await upload.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
-  }
   for (const name of ['로컬 파일.txt', '로컬 문서.json']) {
     assert.deepEqual(uploads.files.get('/home/stackport/' + name)?.data, fs.readFileSync(path.join(folder, name)));
   }
@@ -1354,6 +1352,49 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
   assert.equal(fs.readdirSync(folder).some(name => name.startsWith('.stackport-download-')), false);
   await close(stopped);
+
+  const skipUpload = await openQueue(local, '업로드', ['대시보드.txt', 'sort-2.txt'], 'skip');
+  await skipUpload.getByText('2개 · 완료 1개 · 건너뜀 1개', { exact: true }).waitFor();
+  await row(skipUpload, '대시보드.txt').getByText('건너뜀', { exact: true }).waitFor();
+  assert.equal(uploads.files.has('/home/stackport/대시보드.txt'), false);
+  assert.equal(uploads.files.get('/home/stackport/sort-2.txt')?.data.toString(), '22');
+  await close(skipUpload);
+
+  const keep = Buffer.from('keep alternate target');
+  const firstRemoteAlternative = '/home/stackport/대시보드 (2).txt';
+  uploads.files.set(firstRemoteAlternative, { data: keep, attrs: { ...file('').attrs, size: keep.length } });
+  const renameUpload = await openQueue(local, '업로드', ['대시보드.txt'], 'rename');
+  await row(renameUpload, '대시보드.txt').getByText('저장 이름 · 대시보드 (3).txt', { exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await renameUpload.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  }
+  assert.deepEqual(uploads.files.get(firstRemoteAlternative)?.data, keep);
+  assert.deepEqual(uploads.files.get('/home/stackport/대시보드 (3).txt')?.data, fs.readFileSync(localConflict));
+  await close(renameUpload);
+
+  const skipDownload = await openQueue(remote, '다운로드', ['대시보드.txt', '미리보기.png'], 'skip');
+  await skipDownload.getByText('2개 · 완료 1개 · 건너뜀 1개', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(localConflict), downloadFixtures.get('대시보드.txt').data);
+  assert.deepEqual(fs.readFileSync(path.join(folder, '미리보기.png')), downloadFixtures.get('미리보기.png').data);
+  await close(skipDownload);
+
+  fs.writeFileSync(path.join(folder, '보고서 (2).html'), keep);
+  const renameDownload = await openQueue(remote, '다운로드', ['보고서.html'], 'rename');
+  await row(renameDownload, '보고서.html').getByText('저장 이름 · 보고서 (3).html', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(folder, '보고서 (2).html')), keep);
+  assert.equal(fs.readFileSync(path.join(folder, '보고서 (3).html'), 'utf8'), htmlSource);
+  await close(renameDownload);
+
+  uploads.behavior = 'collision';
+  const concurrent = await openQueue(local, '업로드', ['sort-10.txt'], 'rename');
+  await row(concurrent, 'sort-10.txt').getByText('실패', { exact: true }).waitFor();
+  assert.equal(uploads.files.get('/home/stackport/sort-10.txt')?.data.toString(), 'keep');
+  await concurrent.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+  await row(concurrent, 'sort-10.txt').getByText('저장 이름 · sort-10 (2).txt', { exact: true }).waitFor();
+  assert.equal(uploads.files.get('/home/stackport/sort-10.txt')?.data.toString(), 'keep');
+  assert.equal(uploads.files.get('/home/stackport/sort-10 (2).txt')?.data.toString(), '1234567890');
+  assert.equal([...uploads.files.keys()].some(name => /\.stackport-upload-/.test(name)), false);
+  await close(concurrent);
 }
 
 async function verifySftpDraftRecovery(command, server, profile) {

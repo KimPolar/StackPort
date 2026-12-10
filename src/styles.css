@@ -602,6 +602,8 @@ textarea:focus { outline-offset: -2px; }
 .sftp-queue-location { padding: 10px 18px; overflow-wrap: anywhere; }
 .sftp-queue-location .field, .sftp-queue-location p { margin: 0; }
 .sftp-queue-location p + :is(.field, p) { margin-top: 7px; }
+.sftp-queue-location .sftp-queue-policy { grid-template-columns: 1fr minmax(0, 190px); align-items: center; margin-top: 8px; }
+.sftp-queue-policy select { height: 32px; }
 .sftp-queue-list { min-height: 0; min-block-size: 40px; max-height: 50dvh; overflow: auto; margin: 0; padding: 0 18px; list-style: none; border-block: 1px solid var(--divider); font-size: 12px; }
 .sftp-queue-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 8px 0; overflow-wrap: anywhere; }
 .sftp-queue-list li + li { border-top: 1px solid var(--divider); }

@@ -37,8 +37,25 @@ pub struct SftpTransferProgress {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SftpTransferOutcome {
-    Saved { bytes: String, sha256: String, #[serde(skip_serializing_if = "Option::is_none")] warning: Option<String> },
+    Saved {
+        bytes: String,
+        sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        saved_as: Option<String>,
+    },
+    Skipped,
     Cancelled { cleanup_warning: Option<String> },
+}
+
+impl SftpTransferOutcome {
+    pub(super) fn with_name(mut self, name: Option<String>) -> Self {
+        if let Self::Saved { saved_as, .. } = &mut self {
+            *saved_as = name;
+        }
+        self
+    }
 }
 
 pub(super) struct Transfer {

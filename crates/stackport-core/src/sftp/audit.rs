@@ -88,7 +88,12 @@ impl FileAudit {
         result: Result<SftpTransferOutcome>,
     ) -> Result<SftpTransferReport> {
         let cancelled = matches!(&result, Ok(SftpTransferOutcome::Cancelled { .. }));
-        let (outcome, audit_warning) = self.finish(result, cancelled).await?;
+        let count = match &result {
+            Ok(SftpTransferOutcome::Saved { .. }) => Some(1),
+            Ok(SftpTransferOutcome::Skipped) => Some(0),
+            _ => None,
+        };
+        let (outcome, audit_warning) = self.finish_with_count(result, cancelled, count).await?;
         Ok(SftpTransferReport {
             outcome,
             audit_warning,
@@ -100,12 +105,21 @@ impl FileAudit {
         result: Result<T>,
         cancelled: bool,
     ) -> Result<(T, Option<&'static str>)> {
+        let count = (result.is_ok() && !cancelled).then_some(1);
+        self.finish_with_count(result, cancelled, count).await
+    }
+
+    async fn finish_with_count<T>(
+        self,
+        result: Result<T>,
+        cancelled: bool,
+        count: Option<i64>,
+    ) -> Result<(T, Option<&'static str>)> {
         let status = if result.is_ok() {
             "succeeded"
         } else {
             "failed"
         };
-        let count = (result.is_ok() && !cancelled).then_some(1);
         let written = matches!(
             tokio::task::spawn_blocking(move || self.record(status, cancelled, count)).await,
             Ok(Ok(()))
@@ -190,6 +204,7 @@ mod tests {
                     bytes: "3".into(),
                     sha256: "fixture".into(),
                     warning: None,
+                    saved_as: None,
                 }))
                 .await
                 .unwrap();

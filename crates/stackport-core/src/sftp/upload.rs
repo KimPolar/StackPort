@@ -2,16 +2,17 @@
 
 use super::{
     audit::FileOperation,
+    collision::{alternative_names, NO_FREE_NAME},
     file_error,
-    mutation::{ensure_current_directory, ensure_directory, new_child_path},
+    mutation::{ensure_current_directory, ensure_directory, new_child_path, path_exists},
     open_local_file,
     remote_stage::{
         preserve_permissions, publish_replacement, stage_and_publish, stage_new_file, StagingTarget,
     },
     sync::SyncCopy,
     transfer::{request, Transfer, CHUNK_SIZE},
-    FilesSession, RemotePath, SftpManager, SftpTransferOutcome, SftpTransferProgress,
-    SftpTransferReport,
+    FilesSession, RemotePath, SftpCollisionPolicy, SftpManager, SftpTransferOutcome,
+    SftpTransferProgress, SftpTransferReport,
 };
 use crate::Result;
 use russh_sftp::protocol::SftpString;
@@ -28,9 +29,53 @@ impl SftpManager {
         filename: String,
         progress: impl Fn(SftpTransferProgress),
     ) -> Result<SftpTransferReport> {
+        self.upload_with_collision(
+            id,
+            source,
+            directory,
+            filename,
+            SftpCollisionPolicy::Error,
+            progress,
+        )
+        .await
+    }
+
+    pub async fn upload_with_collision(
+        &self,
+        id: &str,
+        source: String,
+        directory: RemotePath,
+        filename: String,
+        collision: SftpCollisionPolicy,
+        progress: impl Fn(SftpTransferProgress),
+    ) -> Result<SftpTransferReport> {
         let directory = directory.into_path()?;
         let destination = new_child_path(&directory, &filename)?;
         self.run_transfer(id, FileOperation::Upload, |session, transfer| async move {
+            let mut saved_as = None;
+            let mut destination = destination;
+            if collision != SftpCollisionPolicy::Error {
+                progress(transfer.report(0, None, false));
+                ensure_directory(&session.files, directory.clone()).await?;
+                if path_exists(&session.files, &destination).await? {
+                    if collision == SftpCollisionPolicy::Skip {
+                        transfer.check()?;
+                        return Ok(SftpTransferOutcome::Skipped);
+                    }
+                    for name in alternative_names(&filename) {
+                        transfer.check()?;
+                        let candidate = new_child_path(&directory, &name)?;
+                        if !path_exists(&session.files, &candidate).await? {
+                            destination = candidate;
+                            saved_as = Some(name);
+                            break;
+                        }
+                    }
+                    if saved_as.is_none() {
+                        return Err(NO_FREE_NAME.into());
+                    }
+                }
+            }
             upload_file(
                 &session,
                 source,
@@ -41,6 +86,7 @@ impl SftpManager {
                 None,
             )
             .await
+            .map(|outcome| outcome.with_name(saved_as))
         })
         .await
     }

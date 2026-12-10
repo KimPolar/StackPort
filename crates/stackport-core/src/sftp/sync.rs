@@ -568,6 +568,7 @@ async fn apply_item(session: &FilesSession, item: &ResolvedItem) -> Result<ItemO
                     bytes,
                     sha256,
                     warning,
+                    ..
                 } => Ok(ItemOutcome::Applied {
                     bytes: Some(bytes),
                     sha256: Some(sha256),
@@ -576,6 +577,7 @@ async fn apply_item(session: &FilesSession, item: &ResolvedItem) -> Result<ItemO
                 SftpTransferOutcome::Cancelled { cleanup_warning } => {
                     Err(cleanup_warning.unwrap_or_else(|| "파일 복사가 중단되었습니다.".into()))
                 }
+                SftpTransferOutcome::Skipped => Err("동기화에서 복사를 건너뛰었습니다. 계획을 다시 확인하세요.".into()),
             };
         }
     }

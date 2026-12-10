@@ -1,6 +1,7 @@
 //! SFTP navigation over a connection authenticated to a previously pinned host key.
 
 mod audit;
+mod collision;
 mod compare;
 mod copy;
 mod delete;
@@ -18,6 +19,7 @@ mod sync_replace;
 mod transfer;
 mod upload;
 pub use audit::SftpTransferReport;
+pub use collision::SftpCollisionPolicy;
 pub use compare::{save_merged_text, ComparedFile, FileContentComparison};
 pub use delete::SftpDeletePreview;
 pub use editor::{SftpEditDocument, SftpEditSave, SftpRecoveredEdit};

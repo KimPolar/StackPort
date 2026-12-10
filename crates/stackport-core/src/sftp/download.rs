@@ -2,12 +2,14 @@
 
 use super::{
     audit::FileOperation,
+    collision::{alternative_names, NO_FREE_NAME},
     file_error,
     sync::{ensure_local_parent, SyncCopy},
     transfer::{
         check_remote_snapshot, read_chunk, remote_file_size, request, Transfer, CHUNK_SIZE,
     },
-    RemotePath, SftpManager, SftpTransferOutcome, SftpTransferProgress, SftpTransferReport,
+    RemotePath, SftpCollisionPolicy, SftpManager, SftpTransferOutcome, SftpTransferProgress,
+    SftpTransferReport,
 };
 use crate::{local_file::valid_filename, Result};
 use russh_sftp::{
@@ -31,6 +33,24 @@ impl SftpManager {
         destination: String,
         progress: impl Fn(SftpTransferProgress),
     ) -> Result<SftpTransferReport> {
+        self.download_with_collision(
+            id,
+            source,
+            destination,
+            SftpCollisionPolicy::Error,
+            progress,
+        )
+        .await
+    }
+
+    pub async fn download_with_collision(
+        &self,
+        id: &str,
+        source: RemotePath,
+        destination: String,
+        collision: SftpCollisionPolicy,
+        progress: impl Fn(SftpTransferProgress),
+    ) -> Result<SftpTransferReport> {
         let source = source.into_path()?;
         self.run_transfer(
             id,
@@ -38,7 +58,20 @@ impl SftpManager {
             |session, transfer| async move {
                 let update = |received, total| progress(transfer.report(received, total, false));
                 update(0, None);
-                download_file(&session.files, source, destination, &transfer, update, None).await
+                let selected = if collision == SftpCollisionPolicy::Error {
+                    Some((destination, None))
+                } else {
+                    tokio::task::spawn_blocking(move || choose_destination(&destination, collision))
+                        .await
+                        .map_err(|_| "다운로드 경로를 확인할 수 없습니다.")??
+                };
+                transfer.check()?;
+                let Some((destination, saved_as)) = selected else {
+                    return Ok(SftpTransferOutcome::Skipped);
+                };
+                download_file(&session.files, source, destination, &transfer, update, None)
+                    .await
+                    .map(|outcome| outcome.with_name(saved_as))
             },
         )
         .await
@@ -118,6 +151,7 @@ pub(super) async fn download_file(
         bytes: expected.to_string(),
         sha256: digest,
         warning,
+        saved_as: None,
     })
 }
 
@@ -169,6 +203,24 @@ fn prepare_destination(
     strict_parent: bool,
     replacing: bool,
 ) -> Result<(PathBuf, NamedTempFile)> {
+    let destination = destination_path(destination, strict_parent)?;
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if replacing && metadata.is_file() && !super::local_link(&metadata) => {}
+        Ok(_) => return Err("같은 이름의 파일이 있습니다. 새 파일 이름을 입력하세요.".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && replacing => {
+            return Err("갱신 대상 파일이 사라졌습니다. 다시 비교하세요.".into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("다운로드 경로에 접근할 수 없습니다.".into()),
+    }
+    let temporary = tempfile::Builder::new()
+        .prefix(".stackport-download-")
+        .tempfile_in(destination.parent().ok_or("다운로드 폴더를 지정하세요.")?)
+        .map_err(|_| "다운로드 임시 파일을 만들 수 없습니다.")?;
+    Ok((destination, temporary))
+}
+
+fn destination_path(destination: &str, strict_parent: bool) -> Result<PathBuf> {
     let path = Path::new(destination);
     let name = path
         .file_name()
@@ -189,21 +241,44 @@ fn prepare_destination(
             .canonicalize()
             .map_err(|_| "다운로드 폴더를 열 수 없습니다.")?
     };
-    let destination = parent.join(name);
-    match fs::symlink_metadata(&destination) {
-        Ok(metadata) if replacing && metadata.is_file() && !super::local_link(&metadata) => {}
-        Ok(_) => return Err("같은 이름의 파일이 있습니다. 새 파일 이름을 입력하세요.".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && replacing => {
-            return Err("갱신 대상 파일이 사라졌습니다. 다시 비교하세요.".into())
+    Ok(parent.join(name))
+}
+
+fn choose_destination(
+    destination: &str,
+    collision: SftpCollisionPolicy,
+) -> Result<Option<(String, Option<String>)>> {
+    fn path_exists(path: &Path) -> Result<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err("다운로드 경로에 접근할 수 없습니다.".into()),
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err("다운로드 경로에 접근할 수 없습니다.".into()),
     }
-    let temporary = tempfile::Builder::new()
-        .prefix(".stackport-download-")
-        .tempfile_in(parent)
-        .map_err(|_| "다운로드 임시 파일을 만들 수 없습니다.")?;
-    Ok((destination, temporary))
+
+    let destination = destination_path(destination, false)?;
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or("로컬 경로를 읽을 수 없습니다.")
+    };
+    if !path_exists(&destination)? {
+        return Ok(Some((text(&destination)?, None)));
+    }
+    if collision == SftpCollisionPolicy::Skip {
+        return Ok(None);
+    }
+    let name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("저장할 파일 이름을 입력하세요.")?;
+    for name in alternative_names(name) {
+        let candidate = destination.with_file_name(&name);
+        if !path_exists(&candidate)? {
+            return Ok(Some((text(&candidate)?, Some(name))));
+        }
+    }
+    Err(NO_FREE_NAME.into())
 }
 
 fn publish(temporary: TempPath, destination: PathBuf) -> Result<()> {

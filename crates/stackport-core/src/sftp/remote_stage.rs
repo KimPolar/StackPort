@@ -155,6 +155,7 @@ where
             bytes: target.size.to_string(),
             sha256,
             warning: None,
+            saved_as: None,
         })
     }
     .await;
