@@ -685,7 +685,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <div className="files-title">
         <h1><FolderOpen size={20} aria-hidden /> 파일 탐색</h1>
         {activeFtp && <div className="files-connection" aria-label="FTP 연결 대상">
-          <strong>{activeFtp.endpoint}</strong><span>{ftpProtocol}{activeFtp.security === "ftp" ? " · 평문 전송" : " · TLS 암호화"}</span>
+          <strong>{activeFtp.endpoint}</strong><span>{ftpProtocol}{activeFtp.security === "ftp" ? " · 평문 전송" : " · TLS 암호화"}
+            {activeFtp.proxied && " · SOCKS5 경유"}</span>
         </div>}
         {!activeFtp && remote && <div className="files-connection" aria-label="SFTP 연결 대상">
           {remoteProfile && <span className={`environment ${remoteProfile.environment.toLowerCase()}`}>{remoteProfile.environment}</span>}

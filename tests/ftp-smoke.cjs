@@ -12,9 +12,11 @@ const root = process.env.STACKPORT_TEST_ROOT;
 const data = process.env.STACKPORT_DATA_DIR;
 assert.ok(root && data && path.resolve(data).startsWith(path.resolve(root) + path.sep), 'Use an isolated test workspace.');
 
-async function withFixture(mode, task) {
+async function withFixture(mode, task, proxyMode) {
   const fixture = fs.mkdtempSync(path.join(root, `ftp-${mode}-`));
-  const server = spawn(process.env.STACKPORT_FTP_PYTHON || 'python', [path.join(__dirname, 'ftp_fixture.py'), mode, fixture], {
+  const args = [path.join(__dirname, 'ftp_fixture.py'), mode, fixture];
+  if (proxyMode) args.push('--proxy', proxyMode);
+  const server = spawn(process.env.STACKPORT_FTP_PYTHON || 'python', args, {
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let serverErrors = '';
@@ -22,12 +24,12 @@ async function withFixture(mode, task) {
   const lines = createInterface({ input: server.stdout });
   const exited = once(server, 'close');
   try {
-    const port = await Promise.race([
-      once(lines, 'line').then(([port]) => Number(port)),
+    const { port, proxy } = await Promise.race([
+      once(lines, 'line').then(([configuration]) => JSON.parse(configuration)),
       exited.then(([code]) => { throw new Error(`FTP fixture exited (${code}). ${serverErrors}`); }),
     ]);
     assert.ok(Number.isInteger(port) && port > 0);
-    await task(port, fixture);
+    await task(port, fixture, proxy);
   } finally {
     lines.close();
     server.kill();
@@ -166,8 +168,42 @@ async function main() {
         await close('FTPS');
       });
     }
+
+    for (const auth of ['anonymous', 'authenticated']) {
+      await withFixture('explicit_tls', async (port, fixture, proxy) => {
+        await fill('explicit_tls', port);
+        await connect.getByText('전송 설정', { exact: true }).click();
+        const dataMode = connect.getByRole('combobox', { name: '데이터 연결' });
+        await dataMode.selectOption('active');
+        await connect.getByRole('combobox', { name: '프록시' }).selectOption('socks5');
+        assert.equal(await dataMode.inputValue(), 'passive');
+        assert.equal(await dataMode.isDisabled(), true);
+        await connect.getByLabel('프록시 호스트', { exact: true }).fill('127.0.0.1');
+        await connect.getByLabel('프록시 포트', { exact: true }).fill(String(proxy));
+        await connect.getByLabel('추가 신뢰 CA 인증서 (선택)').fill(path.join(fixture, 'ca.pem'));
+        if (auth === 'authenticated') {
+          await start.click();
+          await connect.getByRole('alert').getByText(/SOCKS5 프록시를 통한 연결이 거부/).waitFor();
+          await connect.getByLabel('프록시 사용자 인증').check();
+          await connect.getByLabel('프록시 사용자 이름', { exact: true }).fill('proxy-fixture');
+          await connect.getByLabel('프록시 암호', { exact: true }).fill('proxy-fixture-secret');
+        }
+        await start.click();
+        await enterFolder();
+        await page.getByText(/SOCKS5 경유/).waitFor();
+        await download(fixture, path.join(folders, `socks5-${auth}.bin`));
+        assert.deepEqual(await upload(fixture, 'upload.bin'), uploadData);
+        if (auth === 'authenticated' && process.env.STACKPORT_TEST_SCREENSHOT) {
+          await page.screenshot({ path: path.join(root, 'ftp-socks5.png') });
+        }
+        await close('FTPS');
+        const ports = fs.readFileSync(path.join(fixture, 'proxy-ports.txt'), 'utf8').trim().split(/\r?\n/).map(Number);
+        assert.equal(ports[0], port, 'The control socket used the proxy.');
+        assert.ok(ports.filter(dataPort => dataPort !== port).length >= 4, 'Lists and transfers used proxied data sockets.');
+      }, auth);
+    }
     assert.deepEqual(pageErrors, []);
-    console.log('Windows FTP and FTPS passed: passive and active data channels, LIST fallback, CP949 and ASCII, verified TLS, cancellation, no-clobber downloads and unique uploads.');
+    console.log('Windows FTP and FTPS passed: active/passive transfers, LIST fallback, CP949 and ASCII, verified TLS, cancellation, collision protection and authenticated/anonymous SOCKS5.');
   } finally {
     await client.close();
   }

@@ -7,7 +7,7 @@ import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 
 type Security = "explicit_tls" | "implicit_tls" | "ftp";
 type Encoding = "utf8" | "korean" | "windows1252";
-export type FtpConnection = { id: string; endpoint: string; directory: Directory; security: Security };
+export type FtpConnection = { id: string; endpoint: string; directory: Directory; security: Security; proxied: boolean };
 export type FtpTransferResult = { path: string; bytes: string; sha256: string; warning?: string; kind: TransferSelection["kind"] };
 
 export function FtpConnectDialog({ onClose, onOpened }: {
@@ -24,6 +24,12 @@ export function FtpConnectDialog({ onClose, onOpened }: {
   const [ascii, setAscii] = useState(false);
   const [encoding, setEncoding] = useState<Encoding>("utf8");
   const [caFile, setCaFile] = useState("");
+  const [useProxy, setUseProxy] = useState(false);
+  const [proxyHost, setProxyHost] = useState("");
+  const [proxyPort, setProxyPort] = useState("1080");
+  const [proxyAuthentication, setProxyAuthentication] = useState(false);
+  const [proxyUser, setProxyUser] = useState("");
+  const [proxyPassword, setProxyPassword] = useState("");
   const [pending, setPending] = useState<"connect" | "certificate" | null>(null);
   const [error, setError] = useState("");
   const insecure = security === "ftp";
@@ -37,8 +43,11 @@ export function FtpConnectDialog({ onClose, onOpened }: {
       const opened = await invoke<Omit<FtpConnection, "security">>("open_ftp", { input: {
         host, port: Number(port), username, password, security, allow_plaintext: allowPlaintext,
         active, ascii, encoding, ca_file: insecure ? null : caFile || null,
+        proxy: useProxy ? { host: proxyHost, port: Number(proxyPort),
+          authentication: proxyAuthentication ? { username: proxyUser, password: proxyPassword } : null } : null,
       } });
       setPassword("");
+      setProxyPassword("");
       onOpened({ ...opened, security });
     } catch (error) { setError(String(error)); }
     finally { setPending(null); }
@@ -83,7 +92,7 @@ export function FtpConnectDialog({ onClose, onOpened }: {
         <details className="ftp-connect-options">
           <summary>전송 설정</summary>
           <div className="ftp-option-fields">
-            <label className="field">데이터 연결<select value={active ? "active" : "passive"} onChange={event => setActive(event.target.value === "active")}>
+            <label className="field">데이터 연결<select value={active ? "active" : "passive"} disabled={useProxy} onChange={event => setActive(event.target.value === "active")}>
               <option value="passive">수동 (Passive)</option><option value="active">능동 (Active)</option>
             </select></label>
             <label className="field">파일 전송 형식<select value={ascii ? "ascii" : "binary"} onChange={event => setAscii(event.target.value === "ascii")}>
@@ -92,7 +101,32 @@ export function FtpConnectDialog({ onClose, onOpened }: {
             <label className="field">경로 인코딩<select value={encoding} onChange={event => setEncoding(event.target.value as Encoding)}>
               <option value="utf8">UTF-8</option><option value="korean">한국어 (CP949)</option><option value="windows1252">서유럽어 (Windows-1252)</option>
             </select></label>
+            <label className="field">프록시<select value={useProxy ? "socks5" : "direct"} onChange={event => {
+              const enabled = event.target.value === "socks5";
+              setUseProxy(enabled);
+              if (enabled) setActive(false);
+              else setProxyPassword("");
+            }}><option value="direct">직접 연결</option><option value="socks5">SOCKS5</option></select></label>
           </div>
+          {useProxy && <>
+            <div className="ftp-host-fields">
+              <label className="field">프록시 호스트<input required value={proxyHost} maxLength={253} autoComplete="off" spellCheck={false} onChange={event => setProxyHost(event.target.value)} /></label>
+              <label className="field">프록시 포트<input required type="number" min={1} max={65535} value={proxyPort} onChange={event => setProxyPort(event.target.value)} /></label>
+            </div>
+            <label className="files-check"><input type="checkbox" checked={proxyAuthentication} onChange={event => {
+              setProxyAuthentication(event.target.checked);
+              if (!event.target.checked) setProxyPassword("");
+            }} /> 프록시 사용자 인증</label>
+            {proxyAuthentication && <>
+              <div className="ftp-option-fields">
+                <label className="field">프록시 사용자 이름<input required value={proxyUser} maxLength={255} autoComplete="off"
+                  onChange={event => setProxyUser(event.target.value)} /></label>
+                <label className="field">프록시 암호<input required type="password" value={proxyPassword} maxLength={255} autoComplete="off"
+                  onChange={event => setProxyPassword(event.target.value)} /></label>
+              </div>
+              <p className="form-note">SOCKS5 인증 정보는 프록시까지 평문으로 전송됩니다.</p>
+            </>}
+          </>}
           {!insecure && <label className="field">추가 신뢰 CA 인증서 (선택)<span className="file-input">
             <input value={caFile} placeholder="시스템 신뢰 인증서 사용" onChange={event => setCaFile(event.target.value)} />
             <button type="button" className="secondary small" onClick={() => void chooseCertificate()}>파일 선택</button>

@@ -3,8 +3,13 @@
 import argparse
 import datetime
 import ipaddress
+import json
 import logging
+import select
+import socket
+from socketserver import StreamRequestHandler, ThreadingTCPServer
 from pathlib import Path
+from threading import Thread
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -55,10 +60,64 @@ def write_certificates(root):
     (root / "server-key.pem").write_bytes(leaf_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
 
 
+def start_proxy(root, auth):
+    class Handler(StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(5)
+            header = self.rfile.read(2)
+            if len(header) != 2 or header[0] != 5:
+                return
+            methods = self.rfile.read(header[1])
+            method = 2 if auth == "authenticated" else 0
+            if method not in methods:
+                self.wfile.write(b"\x05\xff")
+                return
+            self.wfile.write(bytes((5, method)))
+            if method == 2:
+                version, length = self.rfile.read(2)
+                username = self.rfile.read(length)
+                length = self.rfile.read(1)[0]
+                password = self.rfile.read(length)
+                authorized = version == 1 and username == b"proxy-fixture" and password == b"proxy-fixture-secret"
+                self.wfile.write(bytes((1, 0 if authorized else 1)))
+                if not authorized:
+                    return
+
+            # Keep this fixture loopback-only. It exists to assert which FTP sockets were proxied.
+            request = self.rfile.read(10)
+            if len(request) != 10 or request[:8] != b"\x05\x01\x00\x01\x7f\x00\x00\x01":
+                self.wfile.write(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            port = int.from_bytes(request[8:], "big")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as target:
+                self.wfile.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+                with (root / "proxy-ports.txt").open("a", encoding="ascii") as log:
+                    log.write(f"{port}\n")
+                peers = {self.connection: target, target: self.connection}
+                while peers:
+                    readable, _, _ = select.select(list(peers), [], [], 10)
+                    if not readable:
+                        break
+                    for sender in readable:
+                        receiver = peers[sender]
+                        data = sender.recv(64 * 1024)
+                        if data:
+                            receiver.sendall(data)
+                        else:
+                            del peers[sender]
+                            receiver.shutdown(socket.SHUT_WR)
+
+    server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["ftp", "active", "explicit_tls", "implicit_tls"])
     parser.add_argument("root", type=Path)
+    parser.add_argument("--proxy", choices=["anonymous", "authenticated"])
     args = parser.parse_args()
     remote = args.root / "remote"
     remote.mkdir()
@@ -104,7 +163,8 @@ def main():
     if args.mode == "ftp":
         handler.masquerade_address = "192.0.2.10"
     server = FTPServer(("127.0.0.1", 0), handler)
-    print(server.socket.getsockname()[1], flush=True)
+    proxy = start_proxy(args.root, args.proxy) if args.proxy else None
+    print(json.dumps({"port": server.socket.getsockname()[1], "proxy": proxy.server_address[1] if proxy else None}), flush=True)
     server.serve_forever()
 
 

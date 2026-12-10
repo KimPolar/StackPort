@@ -77,7 +77,7 @@ PARTIAL = {
     "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널, 이름 검색과 독립 정렬·방문 기록, 경로·상위/하위 폴더 이동과 새로고침, 좁은 창에서 패널 전환",
     "SP-FL-003": "SFTP 원격 폴더 생성, 일반 파일·폴더 이름 변경·이동, 일반 파일 복사, 파일·빈 폴더의 단일 및 검토 후 일괄 삭제, 다중 선택과 드래그앤드롭 전송",
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
-    "SP-FL-005": "평문 전송 확인, FTPS 제어·데이터 채널 TLS와 CA 인증서, Active·Passive, 바이너리·ASCII, UTF-8·CP949·Windows-1252 인코딩 선택",
+    "SP-FL-005": "평문 전송 확인, FTPS 제어·데이터 채널 TLS와 CA 인증서, Active·Passive, 바이너리·ASCII, UTF-8·CP949·Windows-1252, 수동 전송의 SOCKS5 및 선택적 사용자 인증",
     "SP-FL-006": "SFTP 업·다운로드의 다중 선택·순차 대기열, FTP·FTPS 파일별 업·다운로드, 진행 바이트·속도·잔여 시간과 전송 중단",
     "SP-FL-007": "SFTP 검증 후 게시·실패 시 임시 파일 정리, 원래 대상·경유·폴더로 재연결한 뒤 대기·실패 파일을 처음부터 재전송, 게시 미확인 항목 재시도 제외",
     "SP-FL-008": "SFTP 충돌 정책과 파일별 결과, FTP·FTPS 다운로드의 같은 이름 보호와 서버 고유 이름 업로드",
@@ -425,7 +425,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/ftp/transfer.rs; tests/ftp-smoke.cjs"
             elif requirement_id in {"SP-FL-002", "SP-FL-004", "SP-FL-005", "SP-FL-006", "SP-FL-009"}:
                 evidence = "crates/stackport-core/src/ftp.rs; crates/stackport-core/src/ftp/transfer.rs; src-tauri/src/ftp_commands.rs; src/FtpDialogs.tsx; src/SftpWorkspace.tsx; tests/ftp-smoke.cjs"
-                if requirement_id != "SP-FL-005":
+                if requirement_id == "SP-FL-005":
+                    evidence += "; crates/stackport-core/src/ftp/proxy.rs; tests/ftp_fixture.py"
+                else:
                     evidence += "; crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs"
             elif requirement_id.startswith("SP-FL-"):
                 evidence = "crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/"

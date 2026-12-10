@@ -1,7 +1,9 @@
 //! FTP and FTPS connections for the file browser.
 
+mod proxy;
 mod transfer;
 
+use proxy::{FtpProxyInput, Proxy};
 pub use transfer::{FtpDownload, FtpTransferReport, FtpUpload};
 
 use crate::{
@@ -99,6 +101,7 @@ pub struct FtpConnectInput {
     ascii: bool,
     encoding: FtpEncoding,
     ca_file: Option<String>,
+    proxy: Option<FtpProxyInput>,
 }
 
 fn deserialize_password<'de, D: serde::Deserializer<'de>>(
@@ -112,6 +115,7 @@ pub struct FtpOpened {
     id: String,
     endpoint: String,
     directory: BrowseDirectory,
+    proxied: bool,
 }
 
 pub struct FtpManager {
@@ -149,12 +153,19 @@ impl Default for FtpManager {
 }
 
 impl FtpManager {
-    pub async fn open(&self, input: FtpConnectInput) -> Result<FtpOpened> {
+    pub async fn open(&self, mut input: FtpConnectInput) -> Result<FtpOpened> {
         let host = validate_connection(&input)?;
+        let proxy = input
+            .proxy
+            .take()
+            .map(Proxy::new)
+            .transpose()?
+            .map(Arc::new);
+        let proxied = proxy.is_some();
         let permit = Arc::clone(&self.permits)
             .try_acquire_owned()
             .map_err(|_| "FTP 연결은 한 번에 최대 8개까지 열 수 있습니다.")?;
-        let mut client = timeout(REQUEST_TIMEOUT, connect(&input, &host))
+        let mut client = timeout(REQUEST_TIMEOUT, connect(&input, &host, proxy))
             .await
             .map_err(|_| "FTP 연결 시간이 초과되었습니다.")??;
         let directory = timeout(REQUEST_TIMEOUT, client.list(None))
@@ -179,6 +190,7 @@ impl FtpManager {
             id,
             endpoint,
             directory,
+            proxied,
         })
     }
 
@@ -230,22 +242,14 @@ fn validate_connection(input: &FtpConnectInput) -> Result<String> {
     if input.security == FtpSecurity::Ftp && !input.allow_plaintext {
         return Err("FTP의 암호와 파일은 암호화되지 않습니다. 평문 연결을 확인하세요.".into());
     }
-    let host = input.host.trim();
-    if host.is_empty() || host.len() > 253 || host.chars().any(char::is_control) || input.port == 0
-    {
+    if input.active && input.proxy.is_some() {
+        return Err("SOCKS5 프록시에서는 수동(Passive) 데이터 연결을 선택하세요.".into());
+    }
+    if input.port == 0 {
         return Err("FTP 호스트와 포트를 확인하세요.".into());
     }
-    let host = match host.parse::<IpAddr>() {
-        Ok(address) => address.to_string(),
-        Err(_) => match url::Host::parse(host)
-            .map_err(|_| "FTP 서버의 호스트 이름 또는 IP 주소를 입력하세요.")?
-        {
-            url::Host::Ipv4(address) => address.to_string(),
-            url::Host::Ipv6(address) => address.to_string(),
-            url::Host::Domain(name) if !name.chars().any(char::is_whitespace) => name,
-            _ => return Err("FTP 서버의 호스트 이름 또는 IP 주소를 입력하세요.".into()),
-        },
-    };
+    let host =
+        normalized_host(&input.host).ok_or("FTP 서버의 호스트 이름 또는 IP 주소를 입력하세요.")?;
     if input.username.trim().is_empty()
         || input.username.len() > 1024
         || input.password.len() > MAX_PATH
@@ -262,13 +266,34 @@ fn validate_connection(input: &FtpConnectInput) -> Result<String> {
     Ok(host)
 }
 
-async fn connect(input: &FtpConnectInput, host: &str) -> Result<Client> {
-    let socket = TcpStream::connect((host, input.port))
-        .await
-        .map_err(|_| "FTP 서버에 TCP 연결을 열 수 없습니다.")?;
-    let peer = socket
-        .peer_addr()
-        .map_err(|_| "FTP 서버의 연결 주소를 확인할 수 없습니다.")?;
+fn normalized_host(host: &str) -> Option<String> {
+    let host = host.trim();
+    if host.is_empty() || host.len() > 253 || host.chars().any(char::is_control) {
+        return None;
+    }
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return Some(address.to_string());
+    }
+    match url::Host::parse(host).ok()? {
+        url::Host::Ipv4(address) => Some(address.to_string()),
+        url::Host::Ipv6(address) => Some(address.to_string()),
+        url::Host::Domain(name) if !name.chars().any(char::is_whitespace) => Some(name),
+        _ => None,
+    }
+}
+
+async fn connect(input: &FtpConnectInput, host: &str, proxy: Option<Arc<Proxy>>) -> Result<Client> {
+    let (socket, peer) = if let Some(proxy) = &proxy {
+        proxy.connect_control(host, input.port).await?
+    } else {
+        let socket = TcpStream::connect((host, input.port))
+            .await
+            .map_err(|_| "FTP 서버에 TCP 연결을 열 수 없습니다.")?;
+        let peer = socket
+            .peer_addr()
+            .map_err(|_| "FTP 서버의 연결 주소를 확인할 수 없습니다.")?;
+        (socket, peer)
+    };
     let mut stream = match input.security {
         FtpSecurity::ImplicitTls => {
             let tls = tls_connector(input.ca_file.as_deref()).await?;
@@ -312,12 +337,16 @@ async fn connect(input: &FtpConnectInput, host: &str) -> Result<Client> {
         if peer.is_ipv6() {
             stream.set_mode(Mode::ExtendedPassive);
         }
-        // PASV can advertise an unrelated host. Always connect to the authenticated control peer.
+        // Use the control destination, including when the socket's peer is a proxy.
         stream.passive_stream_builder(move |address| {
+            let proxy = proxy.clone();
             Box::pin(async move {
-                TcpStream::connect(SocketAddr::new(peer.ip(), address.port()))
-                    .await
-                    .map_err(FtpError::ConnectionError)
+                let target = SocketAddr::new(peer.ip(), address.port());
+                match proxy {
+                    Some(proxy) => proxy.connect(target).await,
+                    None => TcpStream::connect(target).await,
+                }
+                .map_err(FtpError::ConnectionError)
             })
         })
     };
