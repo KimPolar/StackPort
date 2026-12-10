@@ -1,6 +1,7 @@
 //! SFTP navigation over a connection authenticated to a previously pinned host key.
 
 mod audit;
+mod archive;
 mod collision;
 mod compare;
 mod copy;
@@ -21,6 +22,8 @@ mod sync_profile;
 mod sync_replace;
 mod transfer;
 mod upload;
+mod zip_package;
+pub use archive::{SftpZipInput, SftpZipPreview};
 pub use audit::SftpTransferReport;
 pub use collision::SftpCollisionPolicy;
 pub use compare::{save_merged_text, ComparedFile, FileContentComparison};
@@ -183,6 +186,7 @@ struct FilesSession {
     pending_sync_delete: Mutex<Option<sync_delete::PendingSyncDelete>>,
     active_sync: Mutex<Option<sync::SyncRun>>,
     pending_edit: Mutex<Option<editor::PendingEdit>>,
+    pending_zip: Mutex<Option<archive::PendingZip>>,
     transfers: Mutex<transfer::TransferState>,
     fsync_supported: bool,
     posix_rename_supported: bool,
@@ -436,6 +440,7 @@ async fn start_session(
             pending_sync_delete: Mutex::new(None),
             active_sync: Mutex::new(None),
             pending_edit: Mutex::new(None),
+            pending_zip: Mutex::new(None),
             transfers: Mutex::new(transfer::TransferState::default()),
             fsync_supported: version.extensions.get("fsync@openssh.com").is_some_and(|value| value == "1"),
             posix_rename_supported: version.extensions.get(russh_sftp::extensions::POSIX_RENAME).is_some_and(|value| value == "1"),

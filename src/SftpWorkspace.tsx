@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FileArchive, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, Trash2, Upload, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { displayFilePath, type BrowsePath, type Directory, type DirectoryLocation, type Entry } from "./fileBrowse";
 import { FilePreviewDialog, type FilePreview, type PreviewSelection } from "./FilePreviewDialog";
@@ -21,6 +21,7 @@ import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissio
 import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
 import { SftpTransferDialog, type FileSelection, type TransferDestination, type TransferResult, type TransferSelection } from "./SftpTransferDialog";
 import { SftpTransferQueueDialog, type TransferQueueSelection } from "./SftpTransferQueueDialog";
+import { SftpZipDialog, type ZipPreview, type ZipSelection } from "./SftpZipDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -53,7 +54,7 @@ const numbers = new Intl.NumberFormat("ko-KR");
 const dates = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 const names = new Intl.Collator("ko-KR", { numeric: true, sensitivity: "base" });
 const fileColumns = [["name", "이름"], ["size", "크기"], ["modified", "수정"]] as const;
-const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료" };
+const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료", zipCreate: "원격 ZIP 생성 완료", zipExtract: "원격 ZIP 풀기 완료" };
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName,
@@ -99,6 +100,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [destinationSelection, setDestinationSelection] = useState<SftpDestinationSelection | null>(null);
   const [deleteSelection, setDeleteSelection] = useState<SftpDeleteSelection | null>(null);
   const [batchDelete, setBatchDelete] = useState<BatchDeleteSelection | null>(null);
+  const [zip, setZip] = useState<ZipSelection | null>(null);
   const [editorSelection, setEditorSelection] = useState<SftpEditorSelection | null>(null);
   const [recoveryStatus, setRecoveryStatus] = useState(emptySftpRecoveryStatus);
   const [permissionSelection, setPermissionSelection] = useState<PermissionSelection | null>(null);
@@ -113,7 +115,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingAttachments = useRef(new Set<string>());
   const fileDrag = useRef<FileDrag | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || editorSelection || recoveryOpen || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || zip || editorSelection || recoveryOpen || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -535,6 +537,25 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setBatchDelete(null);
   }
 
+  function chooseZip(connection: FileConnection, parent: Directory, items: SftpListedItem[], extract: boolean) {
+    const input = extract ? { kind: "extract", parent: parent.location, source: listedItemSnapshot(items[0]) }
+      : { kind: "create", parent: parent.location, sources: items.map(listedItemSnapshot) };
+    const result = invoke<ZipPreview>("preview_sftp_zip", { id: connection.id, input });
+    const stem = items.length === 1 ? items[0].name : "보관 파일";
+    setFinished(null);
+    setNameResult(null);
+    setZip({ id: connection.id, target: remoteDetails, extract,
+      name: extract ? stem.replace(/\.zip$/i, "") : `${stem}.zip`,
+      result: result.then(preview => ({ preview }), error => ({ error: String(error) })) });
+  }
+
+  function closeZip() {
+    if (zip) void zip.result.then(result => {
+      if ("preview" in result) return invoke("discard_sftp_zip", { id: zip.id, token: result.preview.token });
+    }).catch(() => {});
+    setZip(null);
+  }
+
   function chooseEditor(parent: Directory, item: SftpListedItem) {
     if (!remote) return;
     setFinished(null);
@@ -723,6 +744,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           onDestination={chooseDestination}
           onDelete={chooseDelete}
           onBatchDelete={(parent, items) => chooseBatchDelete(connection, parent, items)}
+          onZip={(parent, items, extract) => chooseZip(connection, parent, items, extract)}
           onEdit={chooseEditor}
           onInspect={directory => inspectFolder(connection, directory)}
           onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
@@ -793,6 +815,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       selection={deleteSelection} onClose={closeDelete} onDeleted={(path, warning) => mutationSaved("delete", path, warning)} />}
     {batchDelete && <SftpBatchDeleteDialog selection={batchDelete} onClose={closeBatchDelete} onExitGuard={onExitGuard}
       onApplied={() => { if (remote?.id === batchDelete.id) refreshRemote(); }} />}
+    {zip && <SftpZipDialog selection={zip} onClose={closeZip} onExitGuard={onExitGuard}
+      onSaved={(name, warning) => mutationSaved(zip.extract ? "zipExtract" : "zipCreate", name, warning)} />}
     {remote && editorSelection && <SftpEditorDialog id={remote.id} target={remoteDetails}
       selection={editorSelection} onClose={closeEditor} onSaved={transferSaved} onDraftSaved={setSavedDraftPath}
       recoveryEnabled={recoveryStatus.enabled} onRecoveryError={setError}
@@ -965,7 +989,7 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onBatchDelete, onEdit, onInspect, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
+function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onBatchDelete, onZip, onEdit, onInspect, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
   initialError?: string; chooseFolder?: boolean;
   onPreview: (file: FileSelection) => void;
@@ -974,6 +998,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   onDestination?: (selection: SftpDestinationSelection) => void;
   onDelete?: (directory: Directory, item: SftpListedItem) => void;
   onBatchDelete?: (directory: Directory, items: SftpListedItem[]) => void;
+  onZip?: (directory: Directory, items: SftpListedItem[], extract: boolean) => void;
   onEdit?: (directory: Directory, item: SftpListedItem) => void;
   onPermissions?: (selection: PermissionSelection) => void;
   onFileDrag?: (event: DragEvent<HTMLElement>, files: FileSelection[]) => void;
@@ -1160,6 +1185,8 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
           action.queue(Array.from(batch.items.values()));
           setSelection(null);
         }}>선택 {batch.items.size}개 {actionLabel}</button>}
+      {onZip && batch && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={busy || !batch.items.size}
+        onClick={() => onZip(directory, Array.from(batch.items.values()), false)}>ZIP으로 묶기</button>}
       {onBatchDelete && deletion && <button type="button" className="primary small" aria-haspopup="dialog"
         disabled={busy || !deletion.items.size}
         onClick={() => onBatchDelete(directory, Array.from(deletion.items.values()))}>삭제 검토 {deletion.items.size}개</button>}
@@ -1230,6 +1257,11 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
             {kind === "file" && onDestination && <button type="button" className="icon-button" disabled={busy}
               aria-label={`${entry.name} 복사`} title="복사"
               onClick={() => onDestination({ kind: "copy", parent: directory, item: { ...entry, kind, location } })}><Copy size={14} /></button>}
+            {onZip && !entry.name_is_lossy && (kind === "directory" || /\.zip$/i.test(entry.name)) &&
+              <button type="button" className="icon-button" disabled={busy} aria-haspopup="dialog"
+                aria-label={`${entry.name} ${kind === "directory" ? "ZIP으로 묶기" : "ZIP 풀기"}`}
+                title={kind === "directory" ? "ZIP으로 묶기" : "ZIP 풀기"}
+                onClick={() => onZip(directory, [{ ...entry, kind, location }], kind === "file")}><FileArchive size={14} aria-hidden /></button>}
             {onDelete && <button type="button" className="icon-button" disabled={busy}
               aria-label={`${entry.name} 삭제`} title="삭제"
               onClick={() => onDelete(directory, { ...entry, kind, location })}><Trash2 size={14} /></button>}

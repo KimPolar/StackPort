@@ -10,7 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
-use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection, SftpQueueHealth};
+use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection, SftpQueueHealth, SftpZipInput, SftpZipPreview};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
 use stackport_core::{MysqlManager, SchemaDictionary, SchemaDictionaryPreview};
 use stackport_core::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
@@ -3687,6 +3687,29 @@ async fn inspect_sftp_folder(
 }
 
 #[tauri::command]
+async fn preview_sftp_zip(sftp: State<'_, SftpManager>, id: String, input: SftpZipInput) -> Result<SftpZipPreview, String> {
+    sftp.preview_zip(&id, input).await
+}
+
+#[tauri::command]
+fn discard_sftp_zip(sftp: State<'_, SftpManager>, id: String, token: String) {
+    sftp.discard_zip(&id, &token);
+}
+
+#[tauri::command]
+async fn apply_sftp_zip(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    token: String,
+    name: String,
+    confirmation: String,
+    extract: bool,
+    progress: Channel<SftpTransferProgress>,
+) -> Result<SftpTransferReport, String> {
+    sftp.apply_zip(&id, token, name, confirmation, extract, |update| { let _ = progress.send(update); }).await
+}
+
+#[tauri::command]
 async fn list_sftp_sync_profiles(sftp: State<'_, SftpManager>, id: String) -> Result<Vec<SavedSyncProfile>, String> {
     sftp.saved_sync_profiles(&id).await
 }
@@ -4657,6 +4680,9 @@ fn main() {
             browse_local_folder_tree,
             browse_sftp_folder_tree,
             inspect_sftp_folder,
+            preview_sftp_zip,
+            discard_sftp_zip,
+            apply_sftp_zip,
             list_sftp_sync_profiles,
             save_sftp_sync_profile,
             remove_sftp_sync_profile,

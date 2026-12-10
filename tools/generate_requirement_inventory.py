@@ -91,6 +91,7 @@ PARTIAL = {
     "SP-FL-017": "단방향·양방향 dry-run·실행, 검증 후 갱신과 단방향 삭제 반영, 제외·충돌 표시, 남은 작업 중단과 작업 기록",
     "SP-FL-018": "활성 Windows PowerShell의 드라이브 경로와 같은 저장된 SSH 연결의 OSC 7 경로를 파일 창별 선택으로 반영",
     "SP-FL-019": "SFTP 하위 폴더의 빈 폴더·심볼릭 링크와 SHA-256 중복 내용 검사, 확인하지 못한 항목 표시, 일반 파일·빈 폴더 대량 삭제의 범위 검토·변경 차단·결과 검증",
+    "SP-FL-020": "SFTP 원격 ZIP 생성·해제의 항목과 대상 검토, 경로·파일 유형·확장 크기 검증, 임시 경로 검증 후 새 이름 게시, 원격 압축 도구 없이 동작",
     "SP-FL-021": "SFTP 업로드·원격 복사·편집본의 원격 SHA-256 검증, 다운로드의 수신 SHA-256과 원격 크기·수정 시간 검증",
     "SP-FL-022": "SSH 연결별 폴더 동기화 프로필 저장·삭제, 폴더와 옵션 불러오기 및 최신 목록으로 수동 실행 계획 생성",
     "SP-FL-023": "SFTP 전송·편집·파일 관리·권한 및 소유자 변경·동기화와 일괄 삭제의 시작·결과 및 확인한 삭제 수를 로컬에 기록",
@@ -416,6 +417,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/sftp/sync_profile.rs; crates/stackport-core/tests/migration.rs; src/FolderSyncProfilesDialog.tsx; src/FolderSyncPlanDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-019":
                 evidence = "crates/stackport-core/src/sftp/delete.rs; crates/stackport-core/src/sftp/inspection.rs; crates/stackport-core/src/sftp/folder_tree.rs; src/SftpDeleteDialog.tsx; src/SftpBatchDeleteDialog.tsx; src/SftpFolderInspectionDialog.tsx; tests/sftp-smoke.cjs"
+            elif requirement_id == "SP-FL-020":
+                evidence = "crates/stackport-core/src/sftp/archive.rs; crates/stackport-core/src/sftp/zip_package.rs; src/SftpZipDialog.tsx; src/SftpWorkspace.tsx; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-008":
                 evidence = "crates/stackport-core/src/sftp/collision.rs; crates/stackport-core/src/sftp/compare.rs; crates/stackport-core/src/sftp/overwrite.rs; crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/download.rs; crates/stackport-core/src/sftp/upload.rs; crates/stackport-core/src/sftp/remote_stage.rs; src/SftpTransferQueueDialog.tsx; src/SftpOverwriteDialog.tsx; tests/sftp-smoke.cjs"
             elif requirement_id.startswith("SP-FL-"):

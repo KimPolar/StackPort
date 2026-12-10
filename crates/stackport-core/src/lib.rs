@@ -141,6 +141,7 @@ pub use sftp::{
     SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SftpRecoveredEdit,
     SftpQueueHealth,
     SftpTransferProgress, SftpTransferReport,
+    SftpZipInput, SftpZipPreview,
     SavedSyncProfile, SyncPlan, SyncProfileInput, SyncProgress, SyncReport,
     SyncDeleteInput, SyncDeletePreview,
 };

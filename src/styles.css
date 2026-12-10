@@ -639,6 +639,7 @@ textarea:focus { outline-offset: -2px; }
 .sftp-batch-delete-context p, .sftp-batch-delete-footer p, .sftp-batch-delete-footer .field { margin: 0; }
 .sftp-batch-delete-context p + p, .sftp-batch-delete-footer p + :is(p, .field) { margin-top: 6px; }
 .sftp-batch-delete-footer .dialog-actions { flex-wrap: wrap; margin-top: 10px; }
+.sftp-zip-dialog .field + .field { margin-top: 8px; }
 .sftp-batch-delete-dialog li[data-status="unknown"] > :is(span, p) { color: var(--warning-text); }
 .dialog.sftp-overwrite-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
 .sftp-overwrite-dialog .dialog-heading { padding: 8px 18px; border-bottom: 1px solid var(--divider); }
