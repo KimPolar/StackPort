@@ -219,7 +219,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, setE
           onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDictionary(true)}>데이터 사전</button>
-        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+        <button type="button" className="secondary small" disabled={busy || (!document.entities.length && !document.diagram)}
           aria-haspopup="dialog" onClick={() => setShowDiagramExport(true)}>관계도 내보내기</button>
         <button type="button" className="secondary small" disabled={busy} onClick={requestClose}>모델 닫기</button>
         <button type="button" className="primary small" disabled={busy || !dirty} onClick={() => saveVersion()}>새 버전 저장</button>

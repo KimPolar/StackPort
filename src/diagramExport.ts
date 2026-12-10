@@ -1,11 +1,12 @@
 import type { ModelDocument } from "./schemaModel";
 import { cardinalities, modelDiagram } from "./schemaModel";
+import { modelDiagramLayout, type ModelDiagramLayout } from "./modelDiagramLayout";
 import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
 
 type Node = { id: string; label: string; missing: boolean;
   columns: { name: string; data_type: string; primary: number; foreign: boolean }[] };
 type Edge = { source: string; target: string; label: string; fields: string; unresolved: boolean };
-export type DiagramExportData = { title: string; nodes: Node[]; edges: Edge[] };
+export type DiagramExportData = { title: string; nodes: Node[]; edges: Edge[]; layout?: ModelDiagramLayout; layout_page?: string };
 
 export function diagramExportData(title: string, tables: readonly DiagramTable[], relationships: readonly DiagramRelationship[],
   relationshipLabel: (link: DiagramRelationship) => string[] = () => []): DiagramExportData {
@@ -35,8 +36,10 @@ export function diagramExportData(title: string, tables: readonly DiagramTable[]
 
 export function modelDiagramExport(document: ModelDocument) {
   const { tables, relationships } = modelDiagram(document);
-  return diagramExportData(document.name || "이름 없는 모델", [...tables.values()], relationships, link => {
+  const data = diagramExportData(document.name || "이름 없는 모델", [...tables.values()], relationships, link => {
     const relation = document.relationships[link.id];
     return [cardinalities[relation.cardinality], relation.identifying ? "식별" : "비식별", relation.optional ? "선택" : "필수"];
   });
+  if (document.diagram) data.layout = modelDiagramLayout(document);
+  return data;
 }

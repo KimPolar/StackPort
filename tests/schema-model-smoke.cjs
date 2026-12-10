@@ -762,6 +762,54 @@ async function verifyModelLayout(command, projectId) {
     await open.click();
     await group.waitFor();
     assert.equal(await pages.locator('option').count(), 2);
+    await layout.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor(page).getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+    const mode = dialog.getByLabel('관계도 배치', { exact: true });
+    const outputPage = dialog.getByLabel('출력 페이지', { exact: true });
+    const format = dialog.getByLabel('파일 형식', { exact: true });
+    const image = dialog.getByRole('img', { name: '배치 검증 모델 관계도', exact: true });
+    const artifacts = process.env.STACKPORT_TEST_ERD_DIR;
+    const stats = dialog.getByRole('status').getByText(/테이블 3개 · 관계 2개/);
+    await stats.waitFor();
+    assert.equal(await mode.inputValue(), 'saved');
+    assert.equal(await outputPage.inputValue(), '');
+    await image.evaluate(image => image.decode());
+    if (artifacts) await dialog.screenshot({ path: path.join(artifacts, 'stackport-saved-layout-export.png') });
+    const save = async (extension, name) => {
+      await format.selectOption(extension);
+      const destination = path.join(root, `saved-layout-${name}.${extension}`);
+      await dialog.getByLabel('새 파일 경로', { exact: true }).fill(destination);
+      await dialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+      const saved = dialog.getByText('관계도를 저장했습니다.', { exact: true });
+      await saved.or(dialog.getByRole('alert')).waitFor({ timeout: 70000 });
+      assert.equal(await saved.isVisible(), true, await dialog.ariaSnapshot());
+      if (artifacts) fs.copyFileSync(destination, path.join(artifacts, path.basename(destination)));
+      return fs.readFileSync(destination);
+    };
+    const svg = (await save('svg', 'all')).toString('utf8');
+    assert.match(svg, /translate\(96 48\)/);
+    assert.match(svg, /data-tone="blue"><title>업무 모델<\/title>/);
+    assert.match(svg, />주문 처리 메모<\/text>/);
+    assert.match(svg, />검토 단계<\/text>/);
+    assert.match(svg, /history \(이력 화면\) → orders \(페이지 1\)/);
+    await format.selectOption('pdf');
+    await dialog.getByText('인쇄용 벡터 관계도 · 2페이지', { exact: true }).waitFor();
+    assert.equal((await save('pdf', 'all')).subarray(0, 5).toString(), '%PDF-');
+
+    await outputPage.selectOption(secondPage);
+    await dialog.getByRole('status').getByText(/테이블 1개 · 관계 1개/).waitFor();
+    const single = (await save('svg', 'history')).toString('utf8');
+    assert.match(single, /이력 화면/);
+    assert.doesNotMatch(single, /translate\(96 48\)|업무 모델|주문 처리 메모/);
+    const size = await image.evaluate(async image => { await image.decode(); return [image.naturalWidth, image.naturalHeight]; });
+    const png = await save('png', 'history');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], size.map(dimension => dimension * 2));
+    await mode.selectOption('auto');
+    await stats.waitFor();
+    assert.equal(await outputPage.count(), 0);
+    await dialog.getByLabel('관계도 범위', { exact: true }).selectOption('selected');
+    await dialog.getByRole('status').getByText(/테이블 2개 · 관계 1개/).waitFor();
   });
 }
 

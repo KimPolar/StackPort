@@ -42,6 +42,8 @@ async function encodePng(artwork: Artwork, scale: number) {
 export function DiagramExportDialog({ data, current, onClose }: { data: DiagramExportData; current?: string; onClose: () => void }) {
   const id = useId();
   const currentLabel = data.nodes.find(node => node.id === current)?.label;
+  const [useSavedLayout, setUseSavedLayout] = useState(Boolean(data.layout));
+  const [page, setPage] = useState("");
   const [onlyCurrent, setOnlyCurrent] = useState(false);
   const [artwork, setArtwork] = useState<Artwork | null>(null);
   const [error, setError] = useState("");
@@ -53,15 +55,19 @@ export function DiagramExportDialog({ data, current, onClose }: { data: DiagramE
   const [saved, setSaved] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const scope = onlyCurrent ? current ?? null : null;
+  const layout = useSavedLayout ? data.layout : undefined;
+  const request = useMemo(() => ({
+    data: { ...data, layout, layout_page: layout && page ? page : undefined },
+    scope: !layout && onlyCurrent ? current ?? null : null,
+  }), [data, layout, page, onlyCurrent, current]);
 
   useEffect(() => {
     let live = true;
-    void invoke<Artwork>("preview_diagram_export", { data, scope }).then(next => {
+    void invoke<Artwork>("preview_diagram_export", request).then(next => {
       if (live) setArtwork(next);
     }).catch(cause => { if (live) setPreviewError(String(cause)); });
     return () => { live = false; };
-  }, [data, scope]);
+  }, [request]);
 
   const source = useMemo(() => artwork ? svgUrl(artwork.svg) : "", [artwork]);
   const pngAllowed = !artwork || pngFits(artwork, scale);
@@ -70,6 +76,12 @@ export function DiagramExportDialog({ data, current, onClose }: { data: DiagramE
   function clearResult() {
     setError("");
     setSaved(null);
+  }
+
+  function resetPreview() {
+    setArtwork(null);
+    setPreviewError("");
+    clearResult();
   }
 
   async function run(operation: () => Promise<void>) {
@@ -93,16 +105,32 @@ export function DiagramExportDialog({ data, current, onClose }: { data: DiagramE
             const png = await encodePng(artwork, scale);
             setSaved(await invoke<number>("export_diagram_png", { destination: path, png }));
           } else {
-            setSaved(await invoke<number>("export_diagram", { data, scope, format, destination: path }));
+            setSaved(await invoke<number>("export_diagram", { ...request, format, destination: path }));
           }
         });
       }}>
-        {currentLabel && <label className="field"><span id={`${id}-scope`}>관계도 범위</span>
+        {data.layout && <label className="field"><span id={`${id}-layout`}>관계도 배치</span>
+          <select aria-labelledby={`${id}-layout`} value={useSavedLayout ? "saved" : "auto"} disabled={busy} onChange={event => {
+            setUseSavedLayout(event.target.value === "saved");
+            resetPreview();
+          }}>
+            <option value="saved">저장한 배치</option>
+            <option value="auto" disabled={!data.nodes.length}>자동 배치</option>
+          </select>
+        </label>}
+        {layout && <label className="field"><span id={`${id}-page`}>출력 페이지</span>
+          <select aria-labelledby={`${id}-page`} value={page} disabled={busy} onChange={event => {
+            setPage(event.target.value);
+            resetPreview();
+          }}>
+            <option value="">전체 페이지</option>
+            {layout.pages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
+        {!layout && currentLabel && <label className="field"><span id={`${id}-scope`}>관계도 범위</span>
           <select aria-labelledby={`${id}-scope`} value={onlyCurrent ? "selected" : "all"} disabled={busy} onChange={event => {
             setOnlyCurrent(event.target.value === "selected");
-            setArtwork(null);
-            setPreviewError("");
-            clearResult();
+            resetPreview();
           }}>
             <option value="all">전체 테이블</option>
             <option value="selected">{currentLabel} 및 연결된 테이블</option>

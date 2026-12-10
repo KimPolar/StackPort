@@ -172,7 +172,7 @@ PARTIAL = {
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
     "SP-MD-015": "SQLite·PostgreSQL 인접 ERD 자동 배치와 확대·축소, 모델의 저장 배치·정렬 가이드·그룹·레이어·색상·주석·페이지 편집",
     "SP-MD-016": "SQLite 테이블·뷰 구조 문서 및 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·외래 키·관계 데이터 사전 생성",
-    "SP-MD-017": "모델·SQLite·PostgreSQL 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF 출력과 생성·변경 DDL의 SQL 파일 저장",
+    "SP-MD-017": "모델·SQLite·PostgreSQL 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF, 모델 저장 배치와 페이지 보존 출력, 생성·변경 DDL의 SQL 파일 저장",
     "SP-MD-018": "모델 버전 이력·초안 복구·프로젝트 복제, 모델 문서 v1·v2 호환, 이력 또는 선택 버전·초안의 JSON 파일 교환과 새 모델로 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL·모델의 고립 테이블, 유사·동명 식별자와 참조 문제 탐지 및 위치 이동, SQLite 외래 키 위반 행 검사, PostgreSQL 미검증 외래 키 표시",
     "SP-MD-020": "SQLite 테이블·뷰 데이터 사전의 Markdown·HTML 저장, 모델 초안·버전 및 선택 엔터티 사전의 PDF·HTML·Markdown·CSV 저장",
@@ -463,7 +463,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-017":
-                    evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
+                    evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/src/diagram_export/saved_layout.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
             elif requirement_id in {"SP-MD-009", "SP-MD-010"}:
                 evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":

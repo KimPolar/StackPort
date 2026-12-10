@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod archive;
-mod diagram_layout;
+pub(crate) mod diagram_layout;
 pub use archive::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
 
 const MAX_SIZE: usize = 8 * 1024 * 1024;
@@ -182,7 +182,7 @@ impl ModelDefinition {
             return Err("모델에는 엔터티 512개와 관계 4,096개까지 보관할 수 있습니다.".into());
         }
         if let Some(layout) = &self.diagram {
-            layout.validate(&self.entities)?;
+            layout.validate(self.entities.iter().map(|entity| entity.id))?;
         }
         if !draft {
             self.validate()?;

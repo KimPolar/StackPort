@@ -1,4 +1,3 @@
-use super::ModelEntity;
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -7,31 +6,31 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelDiagramLayout {
-    pages: Vec<NamedItem>,
-    layers: Vec<Layer>,
-    groups: Vec<Group>,
-    nodes: Vec<Node>,
-    notes: Vec<Note>,
+    pub(crate) pages: Vec<NamedItem>,
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) groups: Vec<Group>,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) notes: Vec<Note>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct NamedItem {
-    id: Uuid,
-    name: String,
+pub(crate) struct NamedItem {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Layer {
-    id: Uuid,
+pub(crate) struct Layer {
+    pub(crate) id: Uuid,
     name: String,
-    visible: bool,
+    pub(crate) visible: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Color {
+pub(crate) enum Color {
     Neutral,
     Teal,
     Blue,
@@ -41,42 +40,43 @@ enum Color {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Group {
-    id: Uuid,
-    name: String,
-    page: Uuid,
-    color: Color,
+pub(crate) struct Group {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) page: Uuid,
+    pub(crate) color: Color,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Node {
-    entity: Uuid,
-    page: Uuid,
-    x: u32,
-    y: u32,
-    color: Color,
+pub(crate) struct Node {
+    pub(crate) entity: Uuid,
+    pub(crate) page: Uuid,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) color: Color,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<Uuid>,
+    pub(crate) layer: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    group: Option<Uuid>,
+    pub(crate) group: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Note {
+pub(crate) struct Note {
     id: Uuid,
-    page: Uuid,
-    x: u32,
-    y: u32,
-    text: String,
-    color: Color,
+    pub(crate) page: Uuid,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) text: String,
+    pub(crate) color: Color,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<Uuid>,
+    pub(crate) layer: Option<Uuid>,
 }
 
 impl ModelDiagramLayout {
-    pub(super) fn validate(&self, entities: &[ModelEntity]) -> Result<()> {
+    pub(crate) fn validate(&self, entity_ids: impl IntoIterator<Item = Uuid>) -> Result<()> {
+        let entities: HashSet<_> = entity_ids.into_iter().collect();
         if self.pages.is_empty()
             || self.pages.len() > 32
             || self.layers.len() > 32
@@ -126,7 +126,6 @@ impl ModelDiagramLayout {
                 && x <= 32_000
                 && y <= 32_000
         };
-        let entities: HashSet<_> = entities.iter().map(|entity| entity.id).collect();
         let mut placed = HashSet::new();
         for node in &self.nodes {
             if !entities.contains(&node.entity)

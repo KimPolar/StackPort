@@ -1,3 +1,4 @@
+use crate::schema_model::diagram_layout::ModelDiagramLayout;
 use crate::{local_file::write_new_file, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -5,6 +6,9 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
 };
+use uuid::Uuid;
+
+mod saved_layout;
 
 const CARD: u32 = 300;
 const GAP: u32 = 76;
@@ -36,6 +40,8 @@ pub struct DiagramExportData {
     title: String,
     nodes: Vec<DiagramExportNode>,
     edges: Vec<DiagramExportEdge>,
+    layout: Option<ModelDiagramLayout>,
+    layout_page: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -273,7 +279,7 @@ struct Scene {
 }
 
 pub fn render_diagram(data: DiagramExportData, scope: Option<&str>) -> Result<DiagramArtwork> {
-    if data.nodes.is_empty()
+    if (data.nodes.is_empty() && data.layout.is_none())
         || data.nodes.len() > 1024
         || data.edges.len() > 8192
         || data.title.chars().count() > 512
@@ -292,6 +298,15 @@ pub fn render_diagram(data: DiagramExportData, scope: Option<&str>) -> Result<Di
         })
     {
         return Err("관계도에서 참조할 테이블을 확인하세요.".into());
+    }
+    if let Some(layout) = &data.layout {
+        if scope.is_some() {
+            return Err("저장한 배치에서는 출력할 페이지를 선택하세요.".into());
+        }
+        return saved_layout::render(&data, layout);
+    }
+    if data.layout_page.is_some() {
+        return Err("출력할 관계도 페이지를 확인하세요.".into());
     }
     let edges: Vec<_> = data
         .edges
