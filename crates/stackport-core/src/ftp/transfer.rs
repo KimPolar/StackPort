@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use suppaftp::{Encoding, FtpError, Status};
+use suppaftp::{tokio::AsyncDataStream, Encoding, FtpError, Status};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -252,6 +252,15 @@ impl Client {
         }
         .await
         .map_err(|error| UploadError::after_start(error, remote_name.as_deref()))?;
+        // SuppaFTP treats custom STOU streams as downloads and skips the TLS upload drain.
+        // Read the peer's remaining TLS records before closing the data socket.
+        if matches!(data.get_ref(), AsyncDataStream::Ssl(_)) {
+            let _ = timeout(
+                Duration::from_secs(1),
+                tokio::io::copy(&mut data, &mut tokio::io::sink()),
+            )
+            .await;
+        }
         request("FTP 업로드 완료 확인", data.finish())
             .await
             .map_err(|error| UploadError::after_start(error, remote_name.as_deref()))?;
