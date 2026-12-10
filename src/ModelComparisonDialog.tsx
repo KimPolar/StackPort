@@ -5,6 +5,7 @@ import { compareSchemaModels, type ChangeOrigin, type ModelDdlChange, type Model
 import { prepareModelImport, toImportedModel } from "./modelImport";
 import { mergeSchemaModel } from "./modelMerge";
 import { mysqlDiagramTables, mysqlIdentifierKey, type MysqlDiagramTable } from "./mysqlDiagram";
+import { MysqlModelSyncReview, type MysqlModelSyncReport } from "./MysqlModelSyncReview";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./PostgresModelSyncReview";
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
@@ -26,7 +27,7 @@ type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
-  mysqlSnapshot?: { id: string; database: string; fingerprint: string } };
+  mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string> };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
@@ -34,6 +35,7 @@ const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
 };
 const countConflicts = (item: ModelDifference) => item.members.filter(member => member.origin?.kind === "conflict").length;
 const pageSize = 100;
+const mysqlApplyState = { applied: "적용 및 검증 완료", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey);
@@ -79,9 +81,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; columns: number } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string } | null>(null);
+  const [mysqlReview, setMysqlReview] = useState<{ plan: SchemaSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [backup, setBackup] = useState("");
   const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
+  const [mysqlApplied, setMysqlApplied] = useState<MysqlModelSyncReport | null>(null);
   const pending = useRef(false);
   const field = useId();
   const postgres = postgresConnections.find(item => item.id === connection) ?? postgresConnections[0];
@@ -103,6 +107,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const postgresToken = comparison?.postgresToken;
   const postgresReviewId = postgresReview?.connection.id;
   const postgresReviewToken = postgresReview?.plan.token;
+  const mysqlReviewId = mysqlReview?.connection.id;
+  const mysqlReviewToken = mysqlReview?.plan.token;
   const versionModel = source === "model" ? model : id;
   const commonVersions = versions?.model === id ? versions.items : null;
   const canCompare = source === "model" ? !!version && versions?.model === model
@@ -121,6 +127,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   useEffect(() => () => {
     if (postgresReviewId && postgresReviewToken) void invoke("cancel_postgres_model_sync", { id: postgresReviewId, token: postgresReviewToken }).catch(() => {});
   }, [postgresReviewId, postgresReviewToken]);
+  useEffect(() => () => {
+    if (mysqlReviewId && mysqlReviewToken) void invoke("cancel_mysql_model_sync", { id: mysqlReviewId, token: mysqlReviewToken }).catch(() => {});
+  }, [mysqlReviewId, mysqlReviewToken]);
 
   useEffect(() => {
     let live = true;
@@ -191,6 +200,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setSelectedMerge(new Set());
     setMergePreview(null);
     setApplied(null);
+    setMysqlApplied(null);
     setError("");
   }
 
@@ -245,7 +255,12 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { schema: database, blockedAdds: new Set(), blockedDefaults, omittedDefaults, common: checkpoint?.document,
         limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
+    const instantTables = new Set(model.entities.flatMap((entity, index) => {
+      const table = tables[index];
+      return table.schema === database && table.object.kind === "BASE TABLE" && table.object.engine === "InnoDB" ? [entity.id] : [];
+    }));
     return { ...compared, baseline: model, ...warnings, checkpoint,
+      mysqlApplyEntities: new Set(compared.matches.filter(match => instantTables.has(match.baseline)).map(match => match.current)),
       mysqlSnapshot: { id: connectionId, database, fingerprint: snapshot.fingerprint } };
   }
 
@@ -266,6 +281,14 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setApplied({ objects: report.objects, backup_path: backupPath ?? "", audit_warning: report.audit_warning ? "완료 작업 기록을 저장하지 못했습니다." : null });
     try { setResult(await readPostgresComparison(connectionId, schema, checkpoint)); }
     catch (cause) { setError(String(cause)); }
+  }
+
+  async function reportMysqlApplied(report: MysqlModelSyncReport, connectionId: string, database: string) {
+    const checkpoint = result?.checkpoint;
+    clear();
+    setMysqlReview(null);
+    setMysqlApplied(report);
+    await run(async () => setResult(await readMysqlComparison(connectionId, database, checkpoint)));
   }
 
   function submit(event: FormEvent) {
@@ -342,6 +365,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const selectedSqlChanges = eligible.filter(change => selectedChanges.has(changeKey(change)));
   const canReviewPostgres = eligible.some(change => result?.postgresApplyEntities?.has(change.entity));
   const unsupportedPostgresSelection = selectedSqlChanges.some(change => !result?.postgresApplyEntities?.has(change.entity));
+  const unsupportedMysqlSelection = selectedSqlChanges.some(change => !result?.mysqlApplyEntities?.has(change.entity));
   const mergeMode = mergeItems.length > 0 && (mode === "merge" || eligible.length === 0);
   const conflictCounts = new Map(result?.checkpoint ? result.differences.map(item => [item.id, countConflicts(item)]) : []);
   const conflicts = [...conflictCounts.values()].reduce((sum, count) => sum + count, 0);
@@ -432,6 +456,13 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {applied.backup_path && <span>사전 백업 {applied.backup_path}</span>}
         {applied.audit_warning && <span>{applied.audit_warning}</span>}
       </div>}
+      {mysqlApplied && <section className="model-merge-preview" aria-label="모델 변경 적용 결과" aria-live="polite">
+        <h3>모델 변경 적용 결과</h3>
+        <ul>{mysqlApplied.tables.map(table => <li key={table.table}>
+          <strong>{table.table}</strong> · {mysqlApplyState[table.state]}{table.detail && ` · ${table.detail}`}
+        </li>)}</ul>
+        {mysqlApplied.audit_warning && <p className="form-note" role="status">완료 작업 기록을 저장하지 못했습니다.</p>}
+      </section>}
       {result && <>
         <p className="form-note model-compare-summary" role="status">
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
@@ -441,7 +472,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
-        {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 새 열과 기본값을 SQL로 저장하기 전에 테이블 구조를 다시 확인합니다.</p>}
+        {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
           <button type="button" className="secondary small" aria-pressed={mergeMode} disabled={busy} onClick={() => setMode("merge")}>모델 병합</button>
@@ -500,8 +531,17 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     });
                     setPostgresReview({ plan, connection: postgres, schema: postgresSchema, name: result.postgresScope });
                   })}>PostgreSQL 적용 검토</button>}
+                {mysql && result.mysqlSnapshot && <button type="button" className="secondary small"
+                  disabled={busy || !selectedChanges.size || selectedChanges.size > 32 || unsupportedMysqlSelection}
+                  onClick={() => void run(async () => {
+                    const target = result.mysqlSnapshot;
+                    if (!target) return;
+                    const plan = await invoke<SchemaSyncPreview>("preview_mysql_model_sync", { projectId, ...target, document, changes: selectedSqlChanges });
+                    setMysqlReview({ plan, connection: mysql, database: target.database });
+                  })}>{modelEngines[mysql.engine]} 적용 검토</button>}
               </div>
-              {(sqliteToken || canReviewPostgres) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 열의 변경을 적용할 수 있습니다.</p>}
+              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 열의 변경을 적용할 수 있습니다.</p>}
+              {result.mysqlSnapshot && unsupportedMysqlSelection && <p className="form-note">직접 적용할 변경은 InnoDB 일반 테이블에서 선택하세요.</p>}
               {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">직접 적용하려면 소유 권한이 있는 일반 테이블의 열을 선택하세요.</p>}
               {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
             </div>}
@@ -521,6 +561,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       schemaName={postgresReview.name} unavailable={!postgresConnections.some(item => item.id === postgresReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setPostgresReview(null)}
       onApplied={(report, backup) => reportPostgresApplied(report, postgresReview.connection.id, postgresReview.schema, backup)} />}
+    {mysqlReview && <MysqlModelSyncReview review={mysqlReview.plan} connection={mysqlReview.connection} database={mysqlReview.database}
+      unavailable={!mysqlConnections.some(item => item.id === mysqlReview.connection.id)}
+      onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setMysqlReview(null)}
+      onApplied={report => reportMysqlApplied(report, mysqlReview.connection.id, mysqlReview.database)} />}
   </Dialog>;
 }
 

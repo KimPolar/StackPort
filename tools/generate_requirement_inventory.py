@@ -164,7 +164,7 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가 및 PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
-    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite 열 추가와 PostgreSQL 소유 테이블의 열 추가·기본값 변경 적용 및 재비교",
+    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite·PostgreSQL과 MySQL·MariaDB InnoDB의 지원되는 열 변경 적용 및 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL 물리 모델과 SQLite↔PostgreSQL 변환, 열 자료형 선택, 이름 충돌·기본값·제약 손실 보고와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
@@ -472,7 +472,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":
                     evidence += "; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/src/postgres/session.rs; src/postgresDiagram.ts; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/SchemaSyncReviewForm.tsx; crates/stackport-core/src/postgres/model_sync.rs; src/PostgresModelSyncReview.tsx"
-                    evidence += "; crates/stackport-core/src/mysql/model_sync.rs; src/mysqlDiagram.ts; tests/mysql-smoke.cjs"
+                    evidence += "; crates/stackport-core/src/mysql/model_sync.rs; crates/stackport-core/src/mysql/model_sync/apply.rs; src/mysqlDiagram.ts; src/MysqlModelSyncReview.tsx; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-MD-011":
                 evidence = "crates/stackport-core/src/model_conversion.rs; crates/stackport-core/tests/model_conversion.rs; src/ModelConversionDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-MD-012":

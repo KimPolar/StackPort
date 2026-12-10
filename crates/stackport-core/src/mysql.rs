@@ -19,7 +19,7 @@ pub use credentials::MysqlCredentialStatus;
 pub use diagram::MysqlDiagramTable;
 pub use edit::{MysqlEditChange, MysqlEditOutcome, MysqlEditPreview, MysqlRowStamp};
 pub use export::{MysqlExportOptions, MysqlExportOutcome, MysqlExportSource};
-pub use model_sync::MysqlModelBaseline;
+pub use model_sync::{MysqlModelBaseline, MysqlModelSyncPreview, MysqlModelSyncReport};
 pub use monitor::{MysqlActivityInput, MysqlActivitySnapshot};
 pub use plan::MysqlPlan;
 pub(crate) use profiles::{copy_profiles, SCHEMA};
@@ -177,6 +177,7 @@ struct Session {
     grid_edit: bool,
     pending_edit: AsyncMutex<Option<edit::PendingEdit>>,
     pending_restore: Mutex<Option<restore::Plan>>,
+    pending_model_sync: AsyncMutex<Option<model_sync::Plan>>,
     engine: &'static str,
     profile_id: String,
     profile_revision: i64,
@@ -344,6 +345,7 @@ impl MysqlManager {
                     grid_edit,
                     pending_edit: AsyncMutex::new(None),
                     pending_restore: Mutex::default(),
+                    pending_model_sync: AsyncMutex::new(None),
                     engine,
                     connection: AsyncMutex::new(Some(connection)),
                     profile_id: profile.id,

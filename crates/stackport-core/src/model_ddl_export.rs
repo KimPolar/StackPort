@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 mod mysql_generation;
+pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
 
 #[derive(Serialize)]
 pub struct ModelDdlPreview {
@@ -49,8 +50,16 @@ pub(crate) struct ModelDdlStep {
     pub(crate) schema: String,
     pub(crate) table: String,
     pub(crate) column: String,
-    pub(crate) sql: String,
+    pub(crate) clause: String,
     pub(crate) operation: ModelDdlOperation,
+}
+
+impl ModelDdlStep {
+    pub(crate) fn sql(&self, engine: ModelEngine) -> String {
+        let table = quoted_for(&self.table, engine);
+        let name = if self.schema.is_empty() { table } else { format!("{}.{table}", quoted_for(&self.schema, engine)) };
+        format!("ALTER TABLE {name} {};", self.clause)
+    }
 }
 
 pub(crate) enum ModelDdlOperation {
@@ -275,7 +284,7 @@ pub fn preview_schema_model_changes(
     changes: &[ModelDdlChange],
 ) -> Result<String> {
     let steps = model_ddl_steps(document, engine, changes)?;
-    let statements = steps.into_iter().map(|step| step.sql);
+    let statements = steps.into_iter().map(|step| step.sql(engine));
     if engine.mysql_family() {
         return mysql_change_script(statements);
     }
@@ -349,7 +358,7 @@ pub(crate) fn model_ddl_steps(
         let column = columns
             .get(&column_id)
             .ok_or("변경할 열을 찾을 수 없습니다.")?;
-        let (sql, operation) = if add {
+        let (clause, operation) = if add {
             if column.required
                 || column.primary_key
                 || column.default_sql.is_some()
@@ -360,7 +369,7 @@ pub(crate) fn model_ddl_steps(
             }
             let definition = column_sql(column, name, engine, dialect, true)?;
             (
-                format!("ALTER TABLE {name} ADD COLUMN {definition};"),
+                format!("ADD COLUMN {definition}"),
                 ModelDdlOperation::AddColumn,
             )
         } else {
@@ -386,7 +395,7 @@ pub(crate) fn model_ddl_steps(
                 ("DROP DEFAULT".into(), false)
             };
             (
-                format!("ALTER TABLE {name} ALTER COLUMN {column_name} {update};"),
+                format!("ALTER COLUMN {column_name} {update}"),
                 ModelDdlOperation::ChangeDefault { present },
             )
         };
@@ -394,7 +403,7 @@ pub(crate) fn model_ddl_steps(
             schema: (*schema).into(),
             table: entity.name.clone(),
             column: column.name.clone(),
-            sql,
+            clause,
             operation,
         });
     }

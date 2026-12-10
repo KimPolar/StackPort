@@ -231,22 +231,20 @@ pub(super) fn warnings(
     }
 }
 
-pub(super) fn script(mut statements: Vec<String>, warnings: &mut Vec<String>) -> Result<String> {
-    if statements.iter().any(|sql| sql.contains(['\\', '"'])) {
-        statements.splice(
-            0..0,
-            [
-                "SET @stackport_model_sql_mode = @@SESSION.sql_mode;".into(),
-                "SET SESSION sql_mode = TRIM(BOTH ',' FROM
+pub(crate) const MYSQL_MODEL_MODE: [&str; 2] = [
+    "SET @stackport_model_sql_mode = @@SESSION.sql_mode;",
+    "SET SESSION sql_mode = TRIM(BOTH ',' FROM
   REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
     CONCAT(',', @stackport_model_sql_mode, ','),
     ',NO_BACKSLASH_ESCAPES,', ','), ',ANSI_QUOTES,', ','), ',ANSI,', ','),
     ',ORACLE,', ','), ',MSSQL,', ','), ',DB2,', ','),
     ',MAXDB,', ','), ',POSTGRESQL,', ',')
-);"
-                .into(),
-            ],
-        );
+);",
+];
+
+pub(super) fn script(mut statements: Vec<String>, warnings: &mut Vec<String>) -> Result<String> {
+    if statements.iter().any(|sql| sql.contains(['\\', '"'])) {
+        statements.splice(0..0, MYSQL_MODEL_MODE.map(str::to_owned));
         statements.push("SET SESSION sql_mode = @stackport_model_sql_mode;".into());
         statements.push("SET @stackport_model_sql_mode = NULL;".into());
         warnings.push(

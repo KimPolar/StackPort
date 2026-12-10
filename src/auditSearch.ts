@@ -75,6 +75,8 @@ export const auditOperationNames: Record<string, string> = {
   "sqlite.schema.sync": "SQLite 스키마 변경 적용",
   "sqlite.model.sync": "SQLite 모델 변경 적용",
   "postgres.model.sync": "PostgreSQL 모델 변경 적용",
+  "mysql.model.sync": "MySQL 계열 모델 변경 적용",
+  "mysql.model.sync.unverified": "MySQL 계열 모델 변경 결과 확인 필요",
   "sqlite.data.sync": "SQLite 데이터 동기화",
   "sqlite.restore": "SQLite 복원",
   "sqlite.export.csv": "SQLite CSV 내보내기",

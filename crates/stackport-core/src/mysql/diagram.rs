@@ -75,6 +75,24 @@ fn canonical_column(table: &MysqlDiagramTable, name: &str) -> String {
         .map_or_else(|| name.to_owned(), |column| column.name.clone())
 }
 
+pub(super) async fn read_diagram_table(
+    connection: &mut Conn,
+    database: &str,
+    table: &str,
+    maria: bool,
+) -> ReadResult<MysqlDiagramTable> {
+    let key = (database.to_owned(), table.to_owned());
+    let mut tables = BTreeMap::new();
+    read_columns(
+        connection,
+        &BTreeSet::from([key.clone()]),
+        &mut tables,
+        maria,
+    )
+    .await?;
+    tables.remove(&key).ok_or(ReadError::Missing)
+}
+
 pub(super) async fn read_diagram(
     connection: &mut Conn,
     database: &str,

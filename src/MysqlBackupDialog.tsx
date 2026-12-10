@@ -6,9 +6,9 @@ export type MysqlBackupTarget = { database: string; table: string | null };
 type BackupReport = { path: string; size_bytes: number; sha256: string; server_version: string; tool_version: string; audit_warning: boolean };
 type Contents = "all" | "schema" | "data";
 
-export function MysqlBackupDialog({ id, engine, target, connection, environment, onClose }: {
+export function MysqlBackupDialog({ id, engine, target, connection, environment, onBusy, onClose }: {
   id: string; engine: "MySQL" | "MariaDB"; target: MysqlBackupTarget;
-  connection: string; environment: string; onClose: () => void;
+  connection: string; environment: string; onBusy?: (busy: boolean) => void; onClose: () => void;
 }) {
   const [directory, setDirectory] = useState("");
   const [destination, setDestination] = useState("");
@@ -28,7 +28,7 @@ export function MysqlBackupDialog({ id, engine, target, connection, environment,
   async function save(event: FormEvent) {
     event.preventDefault();
     if (working.current || !directory.trim() || !destination.trim() || (production && confirmation !== "PROD")) return;
-    working.current = true; setRunning(true); setError(""); setPassword("");
+    working.current = true; setRunning(true); onBusy?.(true); setError(""); setPassword("");
     try {
       const token = await invoke<string>("prepare_query");
       request.current = token;
@@ -36,7 +36,7 @@ export function MysqlBackupDialog({ id, engine, target, connection, environment,
         ...target, directory, destination, contents, password, confirmation,
       } }));
     } catch (reason) { setError(String(reason)); }
-    finally { working.current = false; request.current = null; setRunning(false); setCancelling(false); }
+    finally { working.current = false; request.current = null; setRunning(false); setCancelling(false); onBusy?.(false); }
   }
 
   async function cancel() {

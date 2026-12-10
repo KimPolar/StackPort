@@ -2445,6 +2445,24 @@ async fn preview_mysql_model_changes(mysql: State<'_, stackport_core::MysqlManag
 }
 
 #[tauri::command]
+async fn preview_mysql_model_sync(mysql: State<'_, stackport_core::MysqlManager>, id: String, project_id: String, database: String,
+    fingerprint: String, document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>)
+    -> Result<stackport_core::MysqlModelSyncPreview, String> {
+    mysql.preview_model_sync(&id, &project_id, database, fingerprint, document, changes).await
+}
+
+#[tauri::command]
+async fn apply_mysql_model_sync(mysql: State<'_, stackport_core::MysqlManager>, id: String, token: String, confirmed: bool, production: String)
+    -> Result<stackport_core::MysqlModelSyncReport, String> {
+    mysql.apply_model_sync(&id, &token, confirmed, &production).await
+}
+
+#[tauri::command]
+fn cancel_mysql_model_sync(mysql: State<'_, stackport_core::MysqlManager>, id: String, token: String) -> Result<(), String> {
+    mysql.cancel_model_sync(&id, &token)
+}
+
+#[tauri::command]
 async fn resolve_mysql_catalog_object(mysql: State<'_, stackport_core::MysqlManager>, id: String, profile_id: String, database: String, name: String)
     -> Result<stackport_core::MysqlObject, String> { mysql.resolve_catalog_object(&id, &profile_id, &database, &name).await }
 
@@ -4323,6 +4341,9 @@ fn main() {
             mysql_schema_diagram,
             mysql_model_baseline,
             preview_mysql_model_changes,
+            preview_mysql_model_sync,
+            apply_mysql_model_sync,
+            cancel_mysql_model_sync,
             resolve_mysql_catalog_object,
             mysql_table,
             preview_mysql_grid_edit,

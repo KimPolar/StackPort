@@ -288,11 +288,12 @@ impl Store {
                     planned.column
                 ));
             }
+            let sql = planned.sql(ModelEngine::Sqlite);
             entry.added.push(planned.column);
             steps.push(Step {
                 kind: StepKind::AddColumn,
                 object: table,
-                sql: planned.sql,
+                sql,
             });
         }
         let objects = additions

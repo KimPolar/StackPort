@@ -186,7 +186,7 @@ impl Plan {
             .chain(
                 self.targets
                     .iter()
-                    .flat_map(|target| target.steps.iter().map(|step| step.sql.clone())),
+                    .flat_map(|target| target.steps.iter().map(|step| step.sql(ModelEngine::Postgres))),
             )
             .chain(std::iter::once("COMMIT;\n".into()))
             .collect();
@@ -242,7 +242,7 @@ impl Plan {
             self.recheck(&tx).await?;
             for target in &self.targets {
                 for step in &target.steps {
-                    tx.execute(&step.sql, &[]).await.map_err(pg_error)?;
+                    tx.execute(&step.sql(ModelEngine::Postgres), &[]).await.map_err(pg_error)?;
                 }
             }
             let after = self.read_targets(&tx).await?;

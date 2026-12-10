@@ -37,7 +37,7 @@ pub use mysql::{MysqlScriptInput, MysqlScriptOutcome, MysqlScriptScope, MysqlSql
 pub use mysql::{MysqlSqlFileInput, MysqlSqlFileProgress, MysqlSqlFileReport};
 pub use mysql::MysqlPlan;
 pub use mysql::{MysqlEditChange, MysqlEditOutcome, MysqlEditPreview, MysqlRowStamp};
-pub use mysql::{MysqlDiagramTable, MysqlModelBaseline, MysqlStructure, MysqlStructureSection};
+pub use mysql::{MysqlDiagramTable, MysqlModelBaseline, MysqlModelSyncPreview, MysqlModelSyncReport, MysqlStructure, MysqlStructureSection};
 pub use mysql::{MysqlExportOptions, MysqlExportOutcome, MysqlExportSource};
 pub use mysql::{MysqlActivityInput, MysqlActivitySnapshot};
 pub use mongo::{MongoCatalogPage, MongoCollection, MongoDocumentPage, MongoIndex, MongoManager, MongoPassword, MongoProfile, MongoQuery, MongoSchemaSample, MongoSessionInfo, MongoSettings};
