@@ -43,6 +43,7 @@ pub use sync_profile::{SavedSyncProfile, SyncProfileInput};
 pub(crate) use sync_profile::SCHEMA as SYNC_PROFILE_SCHEMA;
 pub use transfer::SftpTransferProgress;
 use transfer::SftpTransferOutcome;
+pub(crate) use transfer::Transfer;
 
 pub use crate::ssh_transport::SshCredentials as SftpAuthentication;
 pub use crate::ssh_transport::SshRouteHop as SftpHop;
@@ -107,16 +108,16 @@ pub struct BrowseDirectory {
 
 #[derive(Serialize)]
 pub struct BrowseEntry {
-    name: String,
-    name_is_lossy: bool,
-    kind: &'static str,
-    location: Option<String>,
-    size: Option<String>,
-    modified: Option<u64>,
-    mode: Option<u32>,
-    uid: Option<u32>,
-    gid: Option<u32>,
-    hidden: bool,
+    pub(crate) name: String,
+    pub(crate) name_is_lossy: bool,
+    pub(crate) kind: &'static str,
+    pub(crate) location: Option<String>,
+    pub(crate) size: Option<String>,
+    pub(crate) modified: Option<u64>,
+    pub(crate) mode: Option<u32>,
+    pub(crate) uid: Option<u32>,
+    pub(crate) gid: Option<u32>,
+    pub(crate) hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -693,7 +694,7 @@ fn local_link(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
-fn open_local_file(value: &str) -> Result<fs::File> {
+pub(crate) fn open_local_file(value: &str) -> Result<fs::File> {
     let path = Path::new(value);
     if !path.is_absolute() || (cfg!(windows) && value.starts_with("\\\\.\\")) {
         return Err("로컬 파일의 절대 경로를 확인하세요.".into());

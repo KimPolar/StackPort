@@ -58,15 +58,15 @@ impl SftpTransferOutcome {
     }
 }
 
-pub(super) struct Transfer {
-    pub(super) id: String,
+pub(crate) struct Transfer {
+    pub(crate) id: String,
     phase: AtomicU8,
     started: Instant,
     unconfirmed_publication: Mutex<Option<String>>,
 }
 
 impl Transfer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             phase: AtomicU8::new(RUNNING),
@@ -90,7 +90,7 @@ impl Transfer {
         }
     }
 
-    fn cancel(&self) -> bool {
+    pub(crate) fn cancel(&self) -> bool {
         self.phase
             .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()

@@ -123,6 +123,7 @@ mod ssh_exchange;
 pub use ssh_exchange::{SshProfileExportReport, SshProfileImportPreview};
 mod profile_exchange_file;
 pub mod database_exchange;
+pub mod ftp;
 mod sftp;
 mod sftp_recovery;
 pub use sftp_recovery::{SftpRecoveryContent, SftpRecoveryEntry, SftpRecoverySource, SftpRecoveryStatus};
