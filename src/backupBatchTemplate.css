@@ -56,16 +56,18 @@
 }
 
 .backup-template-empty {
-  padding: 20px var(--template-inset) 22px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 20px var(--template-inset);
   overflow: auto;
-  text-align: center;
 }
 
 .backup-template-empty-icon {
   display: inline-grid;
   inline-size: 36px;
   block-size: 36px;
-  margin-block-end: 10px;
   place-items: center;
   border: 1px solid var(--border-accent);
   border-radius: 8px;
@@ -74,15 +76,20 @@
 }
 
 .backup-template-empty h3 {
+  margin-top: 1px;
   font-size: 14px;
+  line-height: 1.4;
 }
 
 .backup-template-empty p {
-  max-inline-size: 30ch;
-  margin: 5px auto 0;
+  margin: 4px 0 0;
   color: var(--text-muted);
   line-height: 1.55;
   word-break: keep-all;
+}
+
+.backup-template-empty-content .primary {
+  margin-block-start: 12px;
 }
 
 .backup-template-browser {

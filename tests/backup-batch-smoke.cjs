@@ -55,12 +55,17 @@ async function main() {
     await page.getByRole('button', { name: '백업 실행', exact: true }).click();
     await page.getByRole('button', { name: '백업 배치', exact: true }).click();
     const view = page.getByRole('region', { name: '백업 배치', exact: true });
-    await view.getByRole('button', { name: '작업 공간 일반 변수', exact: true }).click();
+    const settingsToggle = view.getByText('배치 설정', { exact: true });
+    const openVariables = view.getByRole('button', { name: '작업 공간 일반 변수', exact: true });
+    assert.equal(await openVariables.isVisible(), false);
+    await settingsToggle.press('Enter');
+    await openVariables.click();
     const workspaceVariables = page.getByRole('dialog', { name: '작업 공간 일반 변수', exact: true });
     await workspaceVariables.getByLabel('변수 목록').fill('RUN_LABEL=workspace-default');
     await workspaceVariables.getByRole('button', { name: '저장', exact: true }).click();
     await workspaceVariables.getByText('작업 공간 변수를 저장했습니다.', { exact: true }).waitFor();
     await workspaceVariables.getByRole('button', { name: '닫기', exact: true }).click();
+    assert.equal(await openVariables.evaluate(trigger => trigger === document.activeElement), true);
     const form = view.getByRole('form', { name: '새 백업 배치' });
     const result = view.getByRole('region', { name: '배치 항목 결과' });
     const dependency = form.getByLabel('개발 백업 선행 계획');
@@ -427,8 +432,13 @@ async function verifyBackupFavorites(page, command, define) {
   await page.getByRole('button', { name: '작업 기록', exact: true }).click();
   await page.getByRole('button', { name: '백업 실행', exact: true }).click();
   await page.getByRole('button', { name: '백업 배치', exact: true }).click();
-  const openLibrary = page.getByRole('region', { name: '백업 배치', exact: true })
-    .getByRole('button', { name: '배치 템플릿', exact: true });
+  const view = page.getByRole('region', { name: '백업 배치', exact: true });
+  const openLibrary = view.getByRole('button', { name: '배치 템플릿', exact: true });
+  await view.getByRole('heading', { name: '백업 배치', exact: true }).waitFor();
+  await view.getByRole('region', { name: '배치 실행 기록', exact: true }).getByText('새 배치를 시작하면 여기에 실행 기록이 표시됩니다.').waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await page.screenshot({ path: path.join(root, 'backup-batch-workspace.png') });
+  }
   const library = page.getByRole('dialog', { name: '백업 배치 템플릿', exact: true });
   const catalog = library.getByRole('region', { name: '템플릿 목록', exact: true });
   const preview = library.getByRole('region', { name: '템플릿 미리보기', exact: true });
@@ -441,19 +451,17 @@ async function verifyBackupFavorites(page, command, define) {
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
   const emptyCopy = emptyState.getByText('백업 배치에서 ‘템플릿으로 저장’을 눌러 추가하세요.', { exact: true });
   assert.equal(await importTemplate.count(), 1);
-  const footer = library.locator('.backup-template-footer');
-  const [frame, title, state, importAction, closeAction, copy, actions] = await Promise.all([
+  const [frame, title, state, importAction, closeAction, copy, emptyTitle] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), emptyState.boundingBox(),
-    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(), footer.boundingBox(),
+    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(), empty.boundingBox(),
   ]);
-  assert.ok(frame && title && state && importAction && closeAction && copy && actions && frame.height <= 250 &&
+  assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && frame.height <= 215 &&
     title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
-    Math.abs(copy.x + copy.width / 2 - frame.x - frame.width / 2) <= 1 &&
-    state.y + state.height <= actions.y && importAction.y > actions.y &&
-    Math.abs(frame.x + frame.width - importAction.x - importAction.width - (title.x - frame.x)) <= 1 &&
+    Math.abs(emptyTitle.x - copy.x) <= 1 && Math.abs(importAction.x - copy.x) <= 1 &&
+    importAction.y >= copy.y + copy.height && importAction.y - copy.y - copy.height <= 16 &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
     importAction.y + importAction.height < frame.y + frame.height,
-  `The empty library has an inset header, centered message and footer action. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, actions })}`);
+  `The empty library keeps the import action directly below its message. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);

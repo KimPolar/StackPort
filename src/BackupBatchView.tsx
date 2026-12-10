@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { ArrowLeft, ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
 import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BackupBatchTemplateLocation, type BatchPrefix } from "./BackupBatchTemplateDialog";
 import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariables, parseBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
@@ -301,14 +302,28 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
   }
 
   return <section className="backup-batch-view" aria-label="백업 배치">
-    <div className="backup-batch-toolbar">
-      <button type="button" className="secondary small" onClick={onBack}>백업 실행 기록</button>
-      <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>새 배치</button>
-      <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(null)}>배치 템플릿</button>
-      <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
-      <button type="button" className="secondary small" onClick={() => setWebhookOpen(true)}>백업 결과 Webhook</button>
-      <button type="button" className="secondary small" onClick={() => setEmailOpen(true)}>백업 결과 이메일</button>
-    </div>
+    <header className="backup-batch-header">
+      <div className="backup-batch-context">
+        <button type="button" className="backup-batch-back" onClick={onBack}><ArrowLeft size={13} aria-hidden /> 백업 실행 기록</button>
+        <h2>백업 배치</h2>
+      </div>
+      <div className="backup-batch-toolbar">
+        <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(null)}>
+          <LayoutTemplate size={14} aria-hidden /> 배치 템플릿
+        </button>
+        <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>
+          <Plus size={14} aria-hidden /> 새 배치
+        </button>
+      </div>
+    </header>
+    <details className="backup-batch-settings">
+      <summary><Settings2 size={14} aria-hidden /> 배치 설정 <ChevronDown size={13} aria-hidden /></summary>
+      <div className="backup-batch-toolbar">
+        <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
+        <button type="button" className="secondary small" onClick={() => setWebhookOpen(true)}>백업 결과 Webhook</button>
+        <button type="button" className="secondary small" onClick={() => setEmailOpen(true)}>백업 결과 이메일</button>
+      </div>
+    </details>
     {formError && <p className="form-error" role="alert">{formError}</p>}
     {creating && <form className="backup-batch-form" aria-label="새 백업 배치" onSubmit={event => void run(event)}>
       {template && <p className="form-note">{template.definition.name} · 템플릿 v{template.revision}{template.reviewed ? "" : " · 검토 대기"}</p>}
@@ -423,7 +438,8 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
       </div>
     </form>}
     {historyError && <p className="form-error" role="alert">{historyError}</p>}
-    <div className="audit-card">
+    <section className="audit-card backup-batch-history" aria-label="배치 실행 기록">
+      <h3>배치 실행 기록</h3>
       {!page && !historyError && <p className="audit-empty" role="status">배치 기록을 불러오는 중…</p>}
       {page?.entries.length === 0 && <p className="audit-empty">새 배치를 시작하면 여기에 실행 기록이 표시됩니다.</p>}
       {page && page.entries.length > 0 && <ul className="audit-list">
@@ -434,7 +450,7 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
           <button type="button" className="secondary small" aria-pressed={batch.id === selectedId} onClick={() => select(batch.id)}>항목 결과</button>
         </li>)}
       </ul>}
-    </div>
+    </section>
     {(cursors.length > 1 || page?.next_before != null) && <div className="backup-batch-toolbar">
       <button type="button" className="secondary small" disabled={cursors.length <= 1 || !page}
         onClick={() => { setPage(null); setCursors(current => current.slice(0, -1)); }}>이전</button>

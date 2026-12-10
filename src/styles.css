@@ -799,6 +799,16 @@ button.files-entry[data-transfer-drop] { border-radius: 4px; outline: 2px solid 
 .backup-history-filters .field { flex: 1 1 130px; min-width: 0; margin: 0; }
 .backup-history-filters .secondary { min-height: 38px; }
 .backup-batch-view { display: grid; gap: 12px; }
+.backup-batch-header { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 4px 0 12px; border-bottom: 1px solid var(--divider); }
+.backup-batch-context h2 { margin: 6px 0 0; font-size: 18px; line-height: 1.3; text-wrap: balance; }
+.backup-batch-back, .backup-batch-settings summary { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.backup-batch-back, .backup-batch-settings summary { margin-inline-start: -6px; }
+.backup-batch-back:hover, .backup-batch-settings summary:hover { background: var(--surface-hover); color: var(--text); }
+.backup-batch-settings summary { list-style: none; }
+.backup-batch-settings summary::-webkit-details-marker { display: none; }
+.backup-batch-settings[open] summary svg:last-child { transform: rotate(180deg); }
+.backup-batch-settings > .backup-batch-toolbar { margin: 6px 0 2px; }
+.backup-batch-history h3 { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--divider); font-size: 13px; }
 .backup-batch-toolbar, .backup-batch-result-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .backup-batch-result-heading { justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--divider); }
 .backup-batch-form { display: grid; gap: 12px; padding: 15px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
