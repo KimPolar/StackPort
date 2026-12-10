@@ -2,9 +2,17 @@ use super::{
     query, quoted, require_identifier, Conn, Error, MysqlCatalogPage, MysqlManager, MysqlObject,
     Params, Queryable, ReadError, ReadResult, Row, Value, CATALOG_LIMIT,
 };
-use crate::Result;
+use crate::{
+    schema_dictionary::{
+        DictionaryColumn, DictionaryObject, DictionaryRule, DictionarySource, MAX_COLUMNS,
+        MAX_RULES,
+    },
+    schema_document::MAX_OBJECTS,
+    Result, SchemaDictionary,
+};
 use mysql_async::prelude::FromValue;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const EXPRESSION_LIMIT: usize = 4096;
 const DEFINITION_LIMIT: usize = 262_144;
@@ -97,6 +105,42 @@ struct MysqlRelation {
 }
 
 impl MysqlManager {
+    pub async fn schema_dictionary(
+        &self,
+        id: &str,
+        database: String,
+        table: Option<String>,
+    ) -> Result<SchemaDictionary> {
+        require_identifier(&database)?;
+        if let Some(table) = &table {
+            require_identifier(table)?;
+        }
+        let session = self.session(id)?;
+        let store = self.store.clone();
+        let profile_id = session.profile_id.clone();
+        let profile_revision = session.profile_revision;
+        let profile =
+            tokio::task::spawn_blocking(move || store.mysql_profile(&profile_id, profile_revision))
+                .await
+                .map_err(|_| "MySQL 계열 연결 정보를 확인할 수 없습니다.")??;
+        let scope = table
+            .as_ref()
+            .map_or_else(|| database.clone(), |table| format!("{database}.{table}"));
+        let maria = session.engine == "MariaDB";
+        let objects = self
+            .read(id, |connection| {
+                Box::pin(async move {
+                    read_dictionary(connection, &database, table.as_deref(), maria).await
+                })
+            })
+            .await?;
+        Ok(SchemaDictionary { source: DictionarySource {
+            engine: session.engine, operation: "mysql.schema.export", connection: profile.settings.name,
+            environment: session.environment.clone(), scope, project: session.project_id.clone(), profile: session.profile_id.clone(),
+            note: "현재 계정에 공개된 메타데이터를 문서화합니다. 권한에 따라 일부 열이나 규칙이 빠질 수 있습니다.",
+        }, objects })
+    }
+
     pub async fn structure(
         &self,
         id: &str,
@@ -131,6 +175,275 @@ impl MysqlManager {
     }
 }
 
+async fn read_dictionary(
+    connection: &mut Conn,
+    database: &str,
+    table: Option<&str>,
+    maria: bool,
+) -> ReadResult<Vec<DictionaryObject>> {
+    let rows: Vec<(String, String, String)> = query(connection,
+        "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(LEFT(TABLE_COMMENT, 2049), '') FROM information_schema.TABLES
+         WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
+           AND TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED','VIEW','SYSTEM VIEW')
+         ORDER BY CAST(TABLE_NAME AS BINARY) LIMIT ?",
+        (database, table, MAX_OBJECTS as u64 + 1),
+    ).await?;
+    if rows.len() > MAX_OBJECTS {
+        return Err(ReadError::InvalidQuery(
+            "데이터 사전은 512개 객체까지 만들 수 있습니다. 객체를 선택하세요.".into(),
+        ));
+    }
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut positions = HashMap::new();
+    let mut objects: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, kind, comment))| {
+            positions.insert(name.clone(), index);
+            DictionaryObject {
+                schema: database.to_owned(),
+                name,
+                kind: match kind.as_str() {
+                    "VIEW" | "SYSTEM VIEW" => "뷰",
+                    "SYSTEM VERSIONED" => "시스템 버전 테이블",
+                    _ => "테이블",
+                },
+                comment: if kind.ends_with("VIEW") && comment == "VIEW" {
+                    String::new()
+                } else {
+                    limit_text(comment, 2048)
+                },
+                ..Default::default()
+            }
+        })
+        .collect();
+    let constraints = constraints_for(connection, database, table, 0, MAX_RULES + 1).await?;
+    let indexes = indexes_for(connection, database, table, 0, MAX_RULES + 1).await?;
+    if constraints.len() + indexes.len() > MAX_RULES {
+        return Err(ReadError::InvalidQuery(
+            "데이터 사전의 키와 규칙 한도를 넘었습니다. 객체를 선택하세요.".into(),
+        ));
+    }
+    let mut keys = HashMap::new();
+    for (owner, entry) in constraints {
+        let Some(&index) = positions.get(&owner) else {
+            continue;
+        };
+        if entry.kind == "PRIMARY KEY" {
+            for (order, column) in entry.columns.iter().enumerate() {
+                keys.insert((index, column.local.clone()), order + 1);
+            }
+        }
+        let mut attributes = Vec::new();
+        if !entry.columns.is_empty() {
+            attributes.push(
+                entry
+                    .columns
+                    .iter()
+                    .map(|column| match &column.referenced {
+                        Some(target) => format!("{} → {target}", column.local),
+                        None => column.local.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        if let Some(target) = entry.reference {
+            let visible = if target.object.is_some() {
+                ""
+            } else {
+                " · 참조 대상 조회 범위 밖"
+            };
+            attributes.push(format!("{}.{}{visible}", target.database, target.name));
+            for (operation, action) in [
+                ("ON UPDATE", entry.on_update),
+                ("ON DELETE", entry.on_delete),
+            ] {
+                attributes.push(format!(
+                    "{operation} {}",
+                    action.as_deref().unwrap_or("미확인")
+                ));
+            }
+        }
+        if let Some(expression) = entry.expression {
+            attributes.push(document_definition(expression));
+        }
+        if entry.enforced == Some(false) {
+            attributes.push("검사 적용 안 함".into());
+        }
+        let kind = match entry.kind.as_str() {
+            "PRIMARY KEY" => "기본 키",
+            "FOREIGN KEY" => "외래 키",
+            "UNIQUE" => "고유 키",
+            "CHECK" => "검사 제약",
+            _ => "제약",
+        };
+        objects[index].rules.push(DictionaryRule {
+            kind,
+            name: entry.name,
+            detail: attributes.join(" · "),
+        });
+    }
+    for (owner, entry) in indexes {
+        let Some(&index) = positions.get(&owner) else {
+            continue;
+        };
+        let parts = entry
+            .parts
+            .into_iter()
+            .map(|part| {
+                let mut name = part
+                    .column
+                    .or_else(|| part.expression.map(document_definition))
+                    .unwrap_or_default();
+                if let Some(prefix) = part.prefix {
+                    name.push_str(&format!("({prefix})"));
+                }
+                if part.order.as_deref() == Some("D") {
+                    name.push_str(" DESC");
+                }
+                name
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut flags = vec![entry.method];
+        if entry.unique {
+            flags.push("고유".into());
+        }
+        if entry.visible == Some(false) {
+            flags.push("비활성 또는 숨김".into());
+        }
+        flags.push(parts);
+        objects[index].rules.push(DictionaryRule {
+            kind: "인덱스",
+            name: entry.name,
+            detail: flags.join(" · "),
+        });
+    }
+    type ColumnRow = (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+    );
+    let columns: Vec<ColumnRow> = query(connection,
+        "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, LEFT(COLUMN_TYPE, 4097), IS_NULLABLE = 'NO',
+                LEFT(COLUMN_DEFAULT, 4097), COALESCE(EXTRA, ''), COALESCE(LEFT(COLUMN_COMMENT, 2049), ''),
+                COLLATION_NAME, COALESCE(LEFT(GENERATION_EXPRESSION, 4097), '')
+         FROM information_schema.COLUMNS WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
+         ORDER BY CAST(TABLE_NAME AS BINARY), ORDINAL_POSITION LIMIT ?",
+        (database, table, MAX_COLUMNS as u64 + 1),
+    ).await?;
+    if columns.len() > MAX_COLUMNS {
+        return Err(ReadError::InvalidQuery(
+            "데이터 사전의 열 한도를 넘었습니다. 객체를 선택하세요.".into(),
+        ));
+    }
+    for (
+        owner,
+        name,
+        kind,
+        declared_type,
+        not_null,
+        default,
+        extra,
+        comment,
+        collation,
+        generation,
+    ) in columns
+    {
+        let Some(&index) = positions.get(&owner) else {
+            continue;
+        };
+        let key_position = keys.remove(&(index, name.clone()));
+        let default = default
+            .map(|value| {
+                if value.chars().nth(4096).is_some() {
+                    limit_text(value, 4096)
+                } else {
+                    super::diagram::catalog_default(value, &kind, &extra, maria)
+                }
+            })
+            .unwrap_or_default();
+        let mut attributes = Vec::new();
+        if !extra.is_empty() {
+            attributes.push(extra);
+        }
+        if let Some(collation) = collation {
+            attributes.push(collation);
+        }
+        if !generation.is_empty() {
+            attributes.push(limit_text(generation, 4096));
+        }
+        objects[index].columns.push(DictionaryColumn {
+            name,
+            declared_type: limit_text(declared_type, 4096),
+            not_null,
+            default,
+            comment: limit_text(comment, 2048),
+            key_position,
+            attributes: attributes.join(" · "),
+        });
+    }
+    let definition_rows: Vec<(String, String, String, Option<String>)> = query(connection,
+        "SELECT TABLE_NAME, 'view' AS rule_type, TABLE_NAME, LEFT(VIEW_DEFINITION, 16385) FROM information_schema.VIEWS
+         WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY) AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
+         UNION ALL
+         SELECT EVENT_OBJECT_TABLE, 'trigger', TRIGGER_NAME,
+                LEFT(CONCAT(ACTION_TIMING, ' ', EVENT_MANIPULATION, ' · ', ACTION_STATEMENT), 16385)
+         FROM information_schema.TRIGGERS WHERE CAST(EVENT_OBJECT_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND CAST(EVENT_OBJECT_TABLE AS BINARY) = CAST(COALESCE(?, EVENT_OBJECT_TABLE) AS BINARY)
+         ORDER BY 1, 2, 3 LIMIT ?",
+        (database, table, database, table, MAX_RULES as u64 + 1),
+    ).await?;
+    if definition_rows.len() > MAX_RULES {
+        return Err(ReadError::InvalidQuery(
+            "데이터 사전의 뷰 또는 트리거 한도를 넘었습니다.".into(),
+        ));
+    }
+    for (owner, kind, name, detail) in definition_rows {
+        let Some(&index) = positions.get(&owner) else {
+            continue;
+        };
+        objects[index].rules.push(DictionaryRule {
+            kind: if kind == "view" {
+                "뷰 정의"
+            } else {
+                "트리거"
+            },
+            name,
+            detail: limit_text(detail.unwrap_or_default(), 16384),
+        });
+    }
+    Ok(objects)
+}
+
+fn limit_text(mut value: String, limit: usize) -> String {
+    if let Some((end, _)) = value.char_indices().nth(limit) {
+        value.truncate(end);
+        value.push_str(" … [일부]");
+    }
+    value
+}
+
+fn document_definition(value: MysqlDefinition) -> String {
+    if value.truncated {
+        format!("{} … [일부]", value.text)
+    } else {
+        value.text
+    }
+}
+
 async fn object_kind(connection: &mut Conn, database: &str, table: &str) -> ReadResult<String> {
     let row = connection
         .exec_first::<Row, _, _>(
@@ -162,6 +475,19 @@ async fn indexes(
     table: &str,
     offset: u64,
 ) -> ReadResult<MysqlCatalogPage<MysqlIndex>> {
+    let rows = indexes_for(connection, database, Some(table), offset, CATALOG_LIMIT + 1).await?;
+    Ok(MysqlCatalogPage::new(
+        rows.into_iter().map(|(_, index)| index).collect(),
+    ))
+}
+
+async fn indexes_for(
+    connection: &mut Conn,
+    database: &str,
+    table: Option<&str>,
+    offset: u64,
+    limit: usize,
+) -> ReadResult<Vec<(String, MysqlIndex)>> {
     let fields = catalog_columns(connection, "STATISTICS").await?;
     let has = |name| fields.iter().any(|column| column == name);
     let expression = if has("EXPRESSION") {
@@ -177,7 +503,7 @@ async fn indexes(
         "NULL"
     };
     let sql = format!(
-        "SELECT s.INDEX_NAME AS index_name, s.INDEX_TYPE AS method, s.NON_UNIQUE = 0 AS unique_key,
+        "SELECT s.TABLE_NAME AS object_name, s.INDEX_NAME AS index_name, s.INDEX_TYPE AS method, s.NON_UNIQUE = 0 AS unique_key,
                 s.COLUMN_NAME AS column_name, s.COLLATION AS sort_order, s.SUB_PART AS prefix_length,
                 CAST(s.CARDINALITY AS CHAR) AS cardinality,
                 LEFT({expression}, {EXPRESSION_LIMIT}) AS expression_text,
@@ -185,33 +511,40 @@ async fn indexes(
                 {visible} AS visible
          FROM information_schema.STATISTICS s
          JOIN (
-           SELECT DISTINCT CAST(INDEX_NAME AS BINARY) AS index_key FROM information_schema.STATISTICS
+           SELECT DISTINCT CAST(TABLE_NAME AS BINARY) AS table_key, CAST(INDEX_NAME AS BINARY) AS index_key FROM information_schema.STATISTICS
            WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-             AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
-           ORDER BY index_key LIMIT 101 OFFSET ?
-         ) page ON page.index_key = CAST(s.INDEX_NAME AS BINARY)
+             AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
+           ORDER BY table_key, index_key LIMIT ? OFFSET ?
+         ) page ON page.table_key = CAST(s.TABLE_NAME AS BINARY) AND page.index_key = CAST(s.INDEX_NAME AS BINARY)
          WHERE CAST(s.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-           AND CAST(s.TABLE_NAME AS BINARY) = CAST(? AS BINARY)
-         ORDER BY page.index_key, s.SEQ_IN_INDEX"
+         ORDER BY page.table_key, page.index_key, s.SEQ_IN_INDEX"
     );
     let rows = connection
-        .exec::<Row, _, _>(sql, (database, table, offset, database, table))
+        .exec::<Row, _, _>(sql, (database, table, limit as u64, offset, database))
         .await?;
-    let mut output: Vec<MysqlIndex> = Vec::new();
+    let mut output: Vec<(String, MysqlIndex)> = Vec::new();
     for row in rows {
+        let owner: String = field(&row, "object_name")?;
         let name: String = field(&row, "index_name")?;
-        if output.last().is_none_or(|index| index.name != name) {
-            output.push(MysqlIndex {
-                name,
-                method: field(&row, "method")?,
-                unique: field(&row, "unique_key")?,
-                visible: field(&row, "visible")?,
-                parts: Vec::new(),
-            });
+        if output
+            .last()
+            .is_none_or(|(table, index)| *table != owner || index.name != name)
+        {
+            output.push((
+                owner,
+                MysqlIndex {
+                    name,
+                    method: field(&row, "method")?,
+                    unique: field(&row, "unique_key")?,
+                    visible: field(&row, "visible")?,
+                    parts: Vec::new(),
+                },
+            ));
         }
         output
             .last_mut()
             .ok_or(ReadError::Shape)?
+            .1
             .parts
             .push(MysqlIndexPart {
                 column: field(&row, "column_name")?,
@@ -221,7 +554,7 @@ async fn indexes(
                 cardinality: field(&row, "cardinality")?,
             });
     }
-    Ok(MysqlCatalogPage::new(output))
+    Ok(output)
 }
 
 async fn constraints(
@@ -230,6 +563,20 @@ async fn constraints(
     table: &str,
     offset: u64,
 ) -> ReadResult<MysqlCatalogPage<MysqlConstraint>> {
+    let rows =
+        constraints_for(connection, database, Some(table), offset, CATALOG_LIMIT + 1).await?;
+    Ok(MysqlCatalogPage::new(
+        rows.into_iter().map(|(_, constraint)| constraint).collect(),
+    ))
+}
+
+async fn constraints_for(
+    connection: &mut Conn,
+    database: &str,
+    table: Option<&str>,
+    offset: u64,
+    limit: usize,
+) -> ReadResult<Vec<(String, MysqlConstraint)>> {
     let fields = catalog_columns(connection, "CHECK_CONSTRAINTS").await?;
     let table_scoped_checks = fields.iter().any(|name| name == "TABLE_NAME");
     let check_table = if table_scoped_checks {
@@ -267,12 +614,12 @@ async fn constraints(
          SELECT CONSTRAINT_SCHEMA, CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, 'CHECK', NULL
          FROM information_schema.CHECK_CONSTRAINTS
          WHERE CAST(CONSTRAINT_SCHEMA AS BINARY) = CAST(? AS BINARY)
-           AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)"
+           AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)"
     } else {
         ""
     };
     let sql = format!(
-        "SELECT c.CONSTRAINT_NAME AS constraint_name, c.CONSTRAINT_TYPE AS constraint_kind, c.enforced_check,
+        "SELECT c.TABLE_NAME AS object_name, c.CONSTRAINT_NAME AS constraint_name, c.CONSTRAINT_TYPE AS constraint_kind, c.enforced_check,
                 k.COLUMN_NAME AS local_column, k.REFERENCED_COLUMN_NAME AS referenced_column,
                 k.REFERENCED_TABLE_SCHEMA AS link_database, k.REFERENCED_TABLE_NAME AS link_name,
                 link_info.TABLE_TYPE AS link_type, link_info.ENGINE AS link_engine,
@@ -289,7 +636,7 @@ async fn constraints(
                     {enforced} AS enforced_check
              FROM information_schema.TABLE_CONSTRAINTS
              WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-               AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+               AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
              UNION ALL
              SELECT CONSTRAINT_SCHEMA, TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME,
                     CASE WHEN REFERENCED_TABLE_NAME IS NOT NULL THEN 'FOREIGN KEY'
@@ -297,11 +644,11 @@ async fn constraints(
                     NULL
              FROM information_schema.KEY_COLUMN_USAGE
              WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-               AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+               AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
              {check_candidates}
            ) candidates
            GROUP BY CONSTRAINT_SCHEMA, TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, CONSTRAINT_TYPE
-           ORDER BY CONSTRAINT_NAME, CONSTRAINT_TYPE LIMIT 101 OFFSET ?
+           ORDER BY TABLE_NAME, CONSTRAINT_NAME, CONSTRAINT_TYPE LIMIT ? OFFSET ?
          ) c
          LEFT JOIN information_schema.KEY_COLUMN_USAGE k
            ON CAST(k.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY)
@@ -314,47 +661,54 @@ async fn constraints(
          LEFT JOIN information_schema.TABLES link_info
            ON CAST(link_info.TABLE_SCHEMA AS BINARY) = CAST(k.REFERENCED_TABLE_SCHEMA AS BINARY)
            AND CAST(link_info.TABLE_NAME AS BINARY) = CAST(k.REFERENCED_TABLE_NAME AS BINARY)
-         ORDER BY CAST(c.CONSTRAINT_NAME AS BINARY), c.CONSTRAINT_TYPE, k.ORDINAL_POSITION"
+         ORDER BY CAST(c.TABLE_NAME AS BINARY), CAST(c.CONSTRAINT_NAME AS BINARY), c.CONSTRAINT_TYPE, k.ORDINAL_POSITION"
     );
-    let mut parameters: Vec<_> = [database, table, database, table]
-        .into_iter()
-        .map(Value::from)
-        .collect();
+    let mut parameters = vec![
+        Value::from(database),
+        Value::from(table),
+        Value::from(database),
+        Value::from(table),
+    ];
     if table_scoped_checks {
         parameters.extend([Value::from(database), Value::from(table)]);
     }
-    parameters.push(Value::UInt(offset));
+    parameters.extend([Value::UInt(limit as u64), Value::UInt(offset)]);
     let rows = connection
         .exec::<Row, _, _>(sql, Params::Positional(parameters))
         .await?;
-    let mut output: Vec<MysqlConstraint> = Vec::new();
+    let mut output: Vec<(String, MysqlConstraint)> = Vec::new();
     for row in rows {
+        let owner: String = field(&row, "object_name")?;
         let name: String = field(&row, "constraint_name")?;
         let kind: String = field(&row, "constraint_kind")?;
         if output
             .last()
-            .is_none_or(|item| item.name != name || item.kind != kind)
+            .is_none_or(|(table, item)| *table != owner || item.name != name || item.kind != kind)
         {
-            output.push(MysqlConstraint {
-                name,
-                kind,
-                columns: Vec::new(),
-                reference: relation(&row)?,
-                on_update: field(&row, "update_rule")?,
-                on_delete: field(&row, "delete_rule")?,
-                expression: expression_fragment(&row)?,
-                enforced: field(&row, "enforced_check")?,
-            });
+            output.push((
+                owner,
+                MysqlConstraint {
+                    name,
+                    kind,
+                    columns: Vec::new(),
+                    reference: relation(&row)?,
+                    on_update: field(&row, "update_rule")?,
+                    on_delete: field(&row, "delete_rule")?,
+                    expression: expression_fragment(&row)?,
+                    enforced: field(&row, "enforced_check")?,
+                },
+            ));
         }
         if let Some(column) = key_column(&row)? {
             output
                 .last_mut()
                 .ok_or(ReadError::Shape)?
+                .1
                 .columns
                 .push(column);
         }
     }
-    Ok(MysqlCatalogPage::new(output))
+    Ok(output)
 }
 
 pub(super) const RULE_JOIN: &str = "LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r

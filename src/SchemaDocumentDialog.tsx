@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
+import { dictionaryFormats, dictionaryPath, type DictionaryFormat } from "./dictionaryFormat";
 
-type DocumentFormat = "markdown" | "html";
 type DocumentScope = "all" | "selected";
 type DocumentReport = { objects: number; size_bytes: number; audit_warning: string | null };
 const number = new Intl.NumberFormat("ko-KR");
@@ -16,12 +16,13 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
   const [scope, setScope] = useState<DocumentScope>(object === null ? "all" : "selected");
-  const [format, setFormat] = useState<DocumentFormat>("markdown");
+  const [format, setFormat] = useState<DictionaryFormat>("markdown");
   const [destination, setDestination] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<DocumentReport | null>(null);
-  const fileLabel = format === "markdown" ? "Markdown" : "HTML";
+  const fileLabel = dictionaryFormats[format].label;
+  const originalFormat = format === "markdown" || format === "html";
   useEffect(() => { dialog.current?.showModal(); }, []);
 
   function clearResult() {
@@ -56,9 +57,14 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
     </div>
     <form aria-busy={busy} onSubmit={event => {
       event.preventDefault();
-      if (destination.trim()) void run(async () => setReport(await invoke<DocumentReport>("export_sqlite_schema_document", {
-        profileId: profile.id, object: scope === "selected" ? object : null, format, destination: destination.trim(),
-      })));
+      if (destination.trim()) void run(async () => {
+        const selected = scope === "selected" ? object : null;
+        setReport(originalFormat ? await invoke<DocumentReport>("export_sqlite_schema_document", {
+          profileId: profile.id, object: selected, format, destination: destination.trim(),
+        }) : await invoke<DocumentReport>("export_schema_dictionary", {
+          scope: { engine: "sqlite", profile_id: profile.id, object: selected }, fingerprint: null, format, destination: destination.trim(),
+        }));
+      });
     }}>
       <p className="confirm-copy"><strong>{profile.name}</strong> · {profile.environment}</p>
       <label className="field">문서 범위
@@ -69,14 +75,12 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
       </label>
       <label className="field">파일 형식
         <select value={format} disabled={busy} onChange={event => {
-          const next = event.target.value as DocumentFormat;
+          const next = event.target.value as DictionaryFormat;
           setFormat(next);
-          const suffix = next === "markdown" ? ".md" : ".html";
-          setDestination(value => value.replace(/\.(md|html)$/i, suffix));
+          setDestination(value => dictionaryPath(value, next));
           clearResult();
         }}>
-          <option value="markdown">Markdown (.md)</option>
-          <option value="html">HTML (.html)</option>
+          {Object.entries(dictionaryFormats).map(([key, item]) => <option key={key} value={key}>{item.label} (.{item.extension})</option>)}
         </select>
       </label>
       <div className="field">
@@ -85,7 +89,7 @@ export function SchemaDocumentDialog({ profile, object, onClose, onBusy }: {
           <input id="schema-document-path" required value={destination} disabled={busy}
             placeholder="새 파일의 절대 경로" onChange={event => { setDestination(event.target.value); clearResult(); }} />
           <button type="button" className="secondary" disabled={busy} onClick={() => void run(async () => {
-            const target = await invoke<string | null>("choose_sqlite_schema_document_path", { format });
+            const target = await invoke<string | null>(originalFormat ? "choose_sqlite_schema_document_path" : "choose_schema_dictionary_path", { format });
             if (target !== null) setDestination(target);
           })}>찾아보기</button>
         </div>

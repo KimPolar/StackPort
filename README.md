@@ -107,7 +107,7 @@ StackPort는 로컬 우선 원격 접속·데이터베이스 작업 공간을 �
 - SQLite·PostgreSQL·MySQL·MariaDB 관계도에서 기본 키와 복합 외래 키를 확인하고 연결된 테이블로 이동합니다. PostgreSQL은 다른 스키마, MySQL·MariaDB는 다른 데이터베이스의 직접 연결도 표시합니다.
 - PostgreSQL 전체 DB·스키마·일반 테이블의 구조와 데이터를 `pg_dump` 압축 아카이브로 백업하고 파일 검사 결과와 SHA-256 확인
 - PostgreSQL 아카이브 목차·버전·SHA-256을 미리 보고 현재 서버의 새 DB에 복원한 뒤 테이블 수 확인
-- 관계도나 명령 팔레트에서 SQLite의 선택한 객체 또는 전체 테이블·뷰를 Markdown·HTML 데이터 사전으로 저장
+- SQLite·PostgreSQL·MySQL·MariaDB에서 선택한 객체나 전체 테이블·뷰의 구조를 Markdown·HTML·PDF·CSV 데이터 사전으로 저장
 - 두 SQLite 연결에서 열·키·인덱스·트리거·정의 SQL을 비교하고 생성·삭제·뷰 재정의 초안 검토
 - SQLite의 새 일반 테이블·뷰와 출력 열이 같은 뷰 재정의를 선택해 검토하고, 대상 사전 백업 후 적용 결과 확인
 - SQLite SQL 편집기에서 `Ctrl+Space`로 현재 연결의 스키마·테이블·뷰·열·함수·키워드 후보 열기, 별칭 뒤 `.`로 열 후보 열기

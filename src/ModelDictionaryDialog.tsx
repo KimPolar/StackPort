@@ -1,14 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { dictionaryFormats, dictionaryPath, type DictionaryFormat } from "./dictionaryFormat";
 import { modelEntityLabel, type ModelDocument, type ModelVersion } from "./schemaModel";
 import "./documentExport.css";
 
-const formats = { pdf: "PDF", html: "HTML", markdown: "Markdown", csv: "CSV" } as const;
-type Format = keyof typeof formats;
 type Report = { text: string; entities: number; columns: number; relationships: number };
 type SavedSnapshot = { revision: number; document: ModelDocument };
-const extensions = { pdf: "pdf", html: "html", markdown: "md", csv: "csv" } as const;
 const number = new Intl.NumberFormat("ko-KR");
 
 export function ModelDictionaryDialog({ document, revision, versions, dirty, projectId, modelId, onClose }: {
@@ -21,7 +19,7 @@ export function ModelDictionaryDialog({ document, revision, versions, dirty, pro
   const [scope, setScope] = useState("");
   const [preview, setPreview] = useState<Report | null>(null);
   const [previewError, setPreviewError] = useState("");
-  const [format, setFormat] = useState<Format>("pdf");
+  const [format, setFormat] = useState<DictionaryFormat>("pdf");
   const [destination, setDestination] = useState("");
   const [saved, setSaved] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -106,12 +104,12 @@ export function ModelDictionaryDialog({ document, revision, versions, dirty, pro
         </label>
         <label className="field"><span id={`${fieldId}-format`}>파일 형식</span>
           <select aria-labelledby={`${fieldId}-format`} value={format} disabled={busy} onChange={event => {
-            const next = event.target.value as Format;
+            const next = event.target.value as DictionaryFormat;
             setFormat(next);
-            setDestination(value => value.replace(/\.(pdf|html|md|csv)$/i, `.${extensions[next]}`));
+            setDestination(value => dictionaryPath(value, next));
             clearResult();
           }}>
-            {Object.entries(formats).map(([key, name]) => <option key={key} value={key}>{name} (.{extensions[key as Format]})</option>)}
+            {Object.entries(dictionaryFormats).map(([key, item]) => <option key={key} value={key}>{item.label} (.{item.extension})</option>)}
           </select>
         </label>
         {format === "csv" && <p className="form-note">CSV에는 엔터티별 열과 참조 열을 표로 저장합니다.</p>}

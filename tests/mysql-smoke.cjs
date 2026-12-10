@@ -258,6 +258,7 @@ async function verify(page, server, scope = 'full') {
     }
     await verifyRestrictedModelChanges(command, project.id, profile);
     await connectWorkspace();
+    await verifySchemaDictionary(page, workspace, server.port);
     await verifyDiagramControls(page, workspace);
     await verifyDiagramModelImport(page, workspace, command, project.id, server);
     await verifyPartialModelSync(command, project.id, profile, server.port);
@@ -390,6 +391,52 @@ async function verifyDiagramCatalog(command, id) {
   const linked = await read('linked_db');
   assert.deepEqual(linked.map(item => item.name), [parent.name, child.name]);
   assert.deepEqual(linked[1].foreign_keys.map(key => key.target_table), [parent.name, parent.name]);
+}
+
+async function verifySchemaDictionary(page, workspace, port) {
+  admin(port, "SET NAMES utf8mb4; ALTER TABLE visible_db.diagram_metadata COMMENT = '=계정 <script>fixture</script>'; ");
+  const objects = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰', exact: true });
+  await objects.getByRole('button', { name: /^diagram_metadata/ }).click();
+  await objects.getByRole('button', { name: '데이터 사전', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: `${engine} 데이터 사전`, exact: true });
+  const document = dialog.frameLocator('iframe[title="데이터 사전 문서"]');
+  const scope = dialog.getByRole('combobox', { name: '문서 범위', exact: true });
+  const format = dialog.getByRole('combobox', { name: '파일 형식', exact: true });
+  const destination = dialog.getByRole('textbox', { name: '새 파일 경로', exact: true });
+  const save = dialog.getByRole('button', { name: '새 파일에 저장', exact: true });
+  await document.getByRole('heading', { name: '테이블 visible_db.diagram_metadata', exact: true }).waitFor();
+  await document.getByText('모델 기준값', { exact: true }).waitFor();
+  await document.getByText('=계정 <script>fixture</script>', { exact: true }).waitFor();
+  assert.equal(await document.locator('script').count(), 0);
+  assert.equal(await scope.inputValue(), 'selected');
+  const blocked = path.join(root, 'dictionary-stale.csv');
+  await format.selectOption('csv');
+  await destination.fill(blocked);
+  admin(port, "SET NAMES utf8mb4; ALTER TABLE visible_db.diagram_metadata COMMENT = '=재검토 <script>fixture</script>'; ");
+  await save.click();
+  await dialog.getByRole('alert').getByText(/구조가 달라졌습니다/).waitFor();
+  assert.equal(fs.existsSync(blocked), false);
+  await dialog.getByRole('button', { name: '미리보기 새로고침', exact: true }).click();
+  await document.getByText('=재검토 <script>fixture</script>', { exact: true }).waitFor();
+  await save.click();
+  await dialog.getByText('데이터 사전을 저장했습니다.', { exact: true }).waitFor();
+  const csv = fs.readFileSync(blocked, 'utf8');
+  assert.match(csv, /"'=재검토 <script>fixture<\/script>"/);
+  assert.match(csv, /모델 기준값/);
+  assert.doesNotMatch(csv, /before-native|catalog_child/);
+
+  await scope.selectOption('all');
+  await document.getByRole('heading', { name: '뷰 visible_db.order_view', exact: true }).waitFor();
+  await document.getByRole('row', { name: /^외래 키 fk_catalog_parent / }).waitFor();
+  await document.getByText('idx_catalog_expression', { exact: true }).waitFor();
+  await document.getByText('chk_100', { exact: true }).waitFor();
+  assert.equal(await document.getByRole('heading', { name: /linked_db\.catalog_parent/ }).count(), 0);
+  assert.equal(await document.getByText('before-native', { exact: true }).count(), 0);
+  if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
+    await dialog.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-schema-dictionary.png`) });
+  }
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
 }
 
 async function verifyDiagramControls(page, workspace) {
@@ -563,6 +610,9 @@ async function verifyRestrictedModelChanges(command, projectId, profile) {
     await assert.rejects(command('mysql_model_baseline', { ...args, database: 'hidden_db' }), /조회할 수 없습니다/);
     const snapshot = await command('mysql_model_baseline', args);
     assert.deepEqual(snapshot.tables.find(table => table.object.name === 'catalog_child').columns.map(column => column.name), ['id']);
+    const dictionary = await command('preview_schema_dictionary', { scope: { engine: 'mysql', id: session.id, database: 'visible_db', object: 'catalog_child' } });
+    assert.equal(dictionary.columns, 1);
+    assert.doesNotMatch(dictionary.text, /<td>amount<\/td>|hidden_table/);
     const entity = randomUUID();
     const column = randomUUID();
     const document = { format: 2, name: '조회 범위 검증', kind: 'physical', engine: snapshot.engine,
@@ -2351,7 +2401,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
       await verify(page, server, 'diagram');
-      console.log(`${engine} diagram, model import, conversion DDL replay and live model sync passed (type and default conversion, production, stale catalogs, partial application, merge and column permissions).`);
+      console.log(`${engine} live dictionary, diagrams, model import, conversion DDL replay and model sync passed.`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

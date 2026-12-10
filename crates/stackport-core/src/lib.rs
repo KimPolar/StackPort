@@ -113,6 +113,8 @@ pub use sqlite_data_sync::{
 };
 mod schema_document;
 pub use schema_document::{SchemaDocumentFormat, SchemaDocumentReport};
+mod schema_dictionary;
+pub use schema_dictionary::{SchemaDictionary, SchemaDictionaryPreview};
 mod ssh;
 pub use ssh::{SshAuthentication, SshCredentialReview, SshCredentialStatus, SshHostInfo, SshKeyInfo, SshManager, SshPasswordChoice, SshPasswordSave, SshTrustEvent, SshTrustPage};
 mod ssh_profiles;

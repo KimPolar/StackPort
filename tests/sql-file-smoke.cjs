@@ -48,6 +48,20 @@ async function main() {
     const saveDialog = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
 
     await dev.click();
+    if (process.env.STACKPORT_SCHEMA_DICTIONARY_ONLY === '1') {
+      await page.getByRole('button', { name: /격리 DB DEV/ }).click();
+      await page.getByRole('button', { name: '관계도', exact: true }).click();
+      const diagram = page.getByRole('dialog', { name: 'SQLite 관계도', exact: true });
+      await diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true })
+        .getByRole('button', { name: 'departments', exact: true }).click();
+      await diagram.getByRole('button', { name: '테이블 열기', exact: true }).click();
+      await diagram.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
+      await verifySqlSchemaDocument(page, editor);
+      assert.deepEqual(errors, []);
+      console.log('Windows SQLite data dictionary passed (scope, HTML, Markdown, CSV and PDF).');
+      return;
+    }
     if (process.env.STACKPORT_SCHEMA_SYNC_ONLY === '1') {
       await verifySqlSchemaComparison(page, editor, invoke, isolatedPath);
       assert.deepEqual(errors, []);
@@ -1149,8 +1163,8 @@ async function verifySqlSchemaDiagram(page, editor, database) {
   assert.equal(await editor.inputValue(), draft);
   await page.keyboard.press('Control+Shift+P');
   const commands = page.getByRole('combobox', { name: '명령 검색', exact: true });
-  await commands.fill('ERD');
-  await page.getByRole('option', { name: /SQLite 관계도/ }).waitFor();
+  await commands.fill('SQLite 관계도');
+  await page.getByRole('option', { name: /SQLite 관계도/, selected: true }).waitFor();
   await commands.press('Enter');
   await canvas.getByRole('button', { name: 'departments', exact: true, pressed: true }).waitFor();
   await dialog.getByRole('button', { name: '관계도 닫기', exact: true }).click();
@@ -1164,6 +1178,8 @@ async function verifySqlSchemaDocument(page, editor) {
   const html = path.join(root, '전체 사전.html');
   await page.getByRole('button', { name: '관계도', exact: true }).click();
   const diagram = page.getByRole('dialog', { name: 'SQLite 관계도', exact: true });
+  await diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true })
+    .getByRole('button', { name: 'departments', exact: true }).click();
   await diagram.getByRole('button', { name: '데이터 사전', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'SQLite 데이터 사전', exact: true });
   const scope = dialog.getByRole('combobox', { name: '문서 범위', exact: true });
@@ -1199,6 +1215,22 @@ async function verifySqlSchemaDocument(page, editor) {
   await save.click();
   await dialog.getByRole('alert').getByText(/같은 이름의 파일이 있습니다/).waitFor();
   assert.equal(fs.readFileSync(html, 'utf8'), output);
+  await scope.selectOption('selected');
+  const csv = path.join(root, 'sqlite-selected-dictionary.csv');
+  await dialog.getByRole('combobox', { name: '파일 형식', exact: true }).selectOption('csv');
+  await dialog.getByRole('textbox', { name: '새 CSV 파일 경로', exact: true }).fill(csv);
+  await save.click();
+  await success.getByText(/객체 1개/).waitFor();
+  const tabular = fs.readFileSync(csv, 'utf8');
+  assert.match(tabular, /"SQLite","main","departments","테이블"/);
+  assert.match(tabular, /"기본 키 순서"/);
+  assert.doesNotMatch(tabular, /영업|"staff"/);
+  const pdf = path.join(root, 'sqlite-selected-dictionary.pdf');
+  await dialog.getByRole('combobox', { name: '파일 형식', exact: true }).selectOption('pdf');
+  await dialog.getByRole('textbox', { name: '새 PDF 파일 경로', exact: true }).fill(pdf);
+  await save.click();
+  await success.getByText(/객체 1개/).waitFor();
+  assert.match(fs.readFileSync(pdf).subarray(0, 12).toString('ascii'), /^%PDF-/);
   await dialog.getByRole('button', { name: '데이터 사전 닫기', exact: true }).click();
   await dialog.waitFor({ state: 'detached' });
   await diagram.getByRole('button', { name: '관계도 닫기', exact: true }).click();
@@ -1206,8 +1238,8 @@ async function verifySqlSchemaDocument(page, editor) {
   assert.equal(await editor.inputValue(), draft);
   await page.keyboard.press('Control+Shift+P');
   const commands = page.getByRole('combobox', { name: '명령 검색', exact: true });
-  await commands.fill('데이터 사전');
-  await page.getByRole('option', { name: /SQLite 데이터 사전/ }).waitFor();
+  await commands.fill('SQLite 데이터 사전');
+  await page.getByRole('option', { name: /SQLite 데이터 사전/, selected: true }).waitFor();
   await commands.press('Enter');
   assert.equal(await scope.inputValue(), 'selected');
   await dialog.getByRole('button', { name: '데이터 사전 닫기', exact: true }).click();

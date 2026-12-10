@@ -63,7 +63,7 @@ struct KeyPair {
     validated: bool,
 }
 
-async fn accessible_schema(tx: &Transaction<'_>, schema: i64) -> Result<(u32, String)> {
+pub(super) async fn accessible_schema(tx: &Transaction<'_>, schema: i64) -> Result<(u32, String)> {
     let schema = u32::try_from(schema).map_err(|_| "PostgreSQL 스키마 ID가 올바르지 않습니다.")?;
     let row = tx
         .query_opt(

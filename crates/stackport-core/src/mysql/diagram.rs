@@ -329,7 +329,7 @@ async fn read_columns(
     Ok(())
 }
 
-fn catalog_default(value: String, data_type: &str, extra: &str, maria: bool) -> String {
+pub(super) fn catalog_default(value: String, data_type: &str, extra: &str, maria: bool) -> String {
     // MariaDB distinguishes literals and expressions in COLUMN_DEFAULT itself.
     if maria
         || extra.contains("DEFAULT_GENERATED")

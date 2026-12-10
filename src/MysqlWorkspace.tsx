@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { DatabasePreviewGrid, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
+import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
 import { MysqlGridEditDialog, type MysqlEditOutcome, type MysqlEditTarget, type MysqlRowStamp } from "./MysqlGridEditDialog";
@@ -72,6 +73,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [database, setDatabase] = useState<string | null>(null);
   const [object, setObject] = useState<MysqlObjectInfo | null>(null);
   const [diagram, setDiagram] = useState<{ database: string; initialObject: string | null } | null>(null);
+  const [dictionary, setDictionary] = useState<LiveSchemaDictionaryTarget | null>(null);
   const [view, setView] = useState<ObjectView>("columns");
   const [structurePage, setStructurePage] = useState(0);
   const [mode, setMode] = useState<"objects" | "sql" | "monitor">("objects");
@@ -140,7 +142,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
 
   const loseConnection = useCallback((id: string, message: string) => {
     if (active.current !== id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setError(message);
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); setError(message);
     onStatusChange("error");
     void invoke("close_mysql", { id }).catch(() => {});
   }, [onStatusChange]);
@@ -235,7 +237,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   async function disconnect() {
     const id = active.current;
     if (!id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); chooseDatabase(null); setError("");
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); chooseDatabase(null); setError("");
     setMode("objects");
     onStatusChange(null);
     try { await invoke("close_mysql", { id }); }
@@ -319,6 +321,10 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
             <div>
               <button type="button" className="secondary small" aria-haspopup="dialog"
                 onClick={() => setDiagram({ database, initialObject: object?.kind.endsWith("VIEW") ? null : object?.name ?? null })}>관계도</button>
+              <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDictionary({
+                engine: "mysql", product: session.engine, id: session.id, database, object: object?.name ?? null,
+                connection: settings.name, environment: settings.environment,
+              })}>데이터 사전</button>
               <button type="button" className="secondary small" title={nativeToolsUnavailable} disabled={Boolean(nativeToolsUnavailable)}
                 onClick={() => setBackupTarget({ database, table: null })}><Archive size={14} aria-hidden /> DB 백업</button>
             </div>
@@ -390,6 +396,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       <MysqlSchemaDiagramDialog id={session.id} engine={session.engine} database={diagram.database} connection={settings.name}
         initialObject={diagram.initialObject} onOpen={openSelectedObject} onClose={() => setDiagram(null)} />
     </Suspense>}
+    {dictionary && session && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
     {session && backupTarget && <MysqlBackupDialog id={session.id} engine={session.engine} target={backupTarget}
       connection={settings.name} environment={settings.environment} onClose={() => setBackupTarget(null)} />}
     {backupPlanOpen && <BackupPlanDialog mysql={profile} profile={{ id: profile.id, name: settings.name,

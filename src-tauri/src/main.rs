@@ -10,6 +10,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
+use stackport_core::{MysqlManager, SchemaDictionary, SchemaDictionaryPreview};
 use stackport_core::{preview_model_archive, ModelArchivePreview, ModelArchiveReport};
 use stackport_core::{render_diagram, save_diagram, save_diagram_png, DiagramArtwork, DiagramExportData, DiagramExportFormat};
 use stackport_core::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
@@ -552,6 +553,58 @@ async fn export_model_dictionary(app: tauri::AppHandle, document: ModelDefinitio
         report.text.into_bytes()
     };
     worker(move || save_model_dictionary(&destination, format, &bytes)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "engine", rename_all = "snake_case")]
+enum SchemaDictionaryRequest {
+    Sqlite { profile_id: String, object: Option<String> },
+    Postgres { id: String, schema: i64, object: Option<i64> },
+    Mysql { id: String, database: String, object: Option<String> },
+}
+
+async fn read_schema_dictionary(scope: SchemaDictionaryRequest, store: &Store, postgres: &PostgresManager, mysql: &MysqlManager)
+    -> Result<SchemaDictionary, String> {
+    match scope {
+        SchemaDictionaryRequest::Sqlite { profile_id, object } => {
+            let store = store.clone();
+            worker(move || store.sqlite_schema_dictionary(&profile_id, object.as_deref())).await
+        }
+        SchemaDictionaryRequest::Postgres { id, schema, object } => postgres.schema_dictionary(&id, schema, object).await,
+        SchemaDictionaryRequest::Mysql { id, database, object } => mysql.schema_dictionary(&id, database, object).await,
+    }
+}
+
+#[tauri::command]
+async fn preview_schema_dictionary(store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, MysqlManager>,
+    scope: SchemaDictionaryRequest) -> Result<SchemaDictionaryPreview, String> {
+    let document = read_schema_dictionary(scope, &store, &postgres, &mysql).await?;
+    worker(move || document.preview()).await
+}
+
+#[tauri::command]
+async fn choose_schema_dictionary_path(format: ModelDictionaryFormat) -> Result<Option<String>, String> {
+    worker(move || Ok(rfd::FileDialog::new()
+        .set_title("데이터 사전을 새 파일로 저장")
+        .set_file_name(format!("StackPort-schema.{}", format.extension()))
+        .add_filter(format.label(), &[format.extension()])
+        .save_file()
+        .map(|path| path.to_string_lossy().into_owned()))).await
+}
+
+#[tauri::command]
+async fn export_schema_dictionary(app: tauri::AppHandle, store: State<'_, Store>, postgres: State<'_, PostgresManager>, mysql: State<'_, MysqlManager>,
+    scope: SchemaDictionaryRequest, fingerprint: Option<String>, format: ModelDictionaryFormat, destination: String) -> Result<SchemaDocumentReport, String> {
+    let document = read_schema_dictionary(scope, &store, &postgres, &mysql).await?;
+    let (document, text) = worker(move || {
+        let text = document.render(format, fingerprint.as_deref())?;
+        Ok((document, text))
+    }).await?;
+    let bytes = if matches!(format, ModelDictionaryFormat::Pdf) {
+        pdf_export::render_pdf(app, text, pdf_export::PdfPaper::LandscapeA4).await?
+    } else { text.into_bytes() };
+    let store = store.inner().clone();
+    worker(move || document.save(&store, &destination, format, &bytes)).await
 }
 
 #[tauri::command]
@@ -4096,6 +4149,9 @@ fn main() {
             model_dictionary_preview,
             choose_model_dictionary_path,
             export_model_dictionary,
+            preview_schema_dictionary,
+            choose_schema_dictionary_path,
+            export_schema_dictionary,
             preview_diagram_export,
             choose_diagram_export_path,
             export_diagram,

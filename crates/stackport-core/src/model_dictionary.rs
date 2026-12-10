@@ -60,7 +60,7 @@ fn entity_label(entity: &ModelEntity) -> String {
     }
 }
 
-fn csv_row(writer: &mut DocumentText, fields: &[&str]) -> std::fmt::Result {
+pub(crate) fn csv_row(writer: &mut DocumentText, fields: &[&str]) -> std::fmt::Result {
     for (index, field) in fields.iter().enumerate() {
         if index > 0 {
             writer.write_char(',')?;

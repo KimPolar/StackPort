@@ -8,6 +8,7 @@ import { PostgresRestoreDialog, type PostgresRestoreReport } from "./PostgresRes
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
 import { PostgresEditDialog, PostgresGridEditDialog, type PostgresGridEditRow, type PostgresRowStamp } from "./PostgresEditDialog";
 import type { GridEditExitGuard } from "./Dialog";
+import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import type { ProfileAction } from "./profileActions";
 import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type PostgresObjectKind, type PostgresRelationLink,
   type PostgresStructureSection } from "./PostgresObjectStructure";
@@ -373,6 +374,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
   const [structureStart, setStructureStart] = useState<{ section: PostgresStructureSection; version: number }>({ section: "overview", version: 0 });
   const [structureRevision, setStructureRevision] = useState(0);
   const [diagram, setDiagram] = useState<{ schema: Schema; initialObject: number | null } | null>(null);
+  const [dictionary, setDictionary] = useState<LiveSchemaDictionaryTarget | null>(null);
   const [tableQuery, setTableQuery] = useState(emptyTableQueryClauses);
   const [filterColumns, setFilterColumns] = useState<string[] | null>(null);
   const [layoutOpen, setLayoutOpen] = useState(false);
@@ -635,8 +637,14 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       </>}
       {schema && <>
         <div className="panel-heading"><strong>{schema.name}의 객체</strong>
-          <button className="secondary small" type="button" aria-haspopup="dialog"
-            onClick={() => setDiagram({ schema, initialObject: object?.id ?? null })}>관계도</button>
+          <div className="postgres-catalog-actions">
+            <button className="secondary small" type="button" aria-haspopup="dialog"
+              onClick={() => setDiagram({ schema, initialObject: object?.id ?? null })}>관계도</button>
+            <button className="secondary small" type="button" aria-haspopup="dialog" disabled={Boolean(unavailable)} onClick={() => setDictionary({
+              engine: "postgres", id, schema: schema.id, scopeName: schema.name, object,
+              connection: profile.settings.name, environment: profile.settings.environment,
+            })}>데이터 사전</button>
+          </div>
         </div>
         <form className="postgres-search" onSubmit={searchObjects}><input type="search" aria-label="PostgreSQL 객체 검색" value={search} maxLength={256} onChange={event => setSearch(event.target.value)} />
           <button type="submit" className="secondary small">검색</button></form>
@@ -711,6 +719,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       {diagram && !unavailable && <Suspense fallback={null}><PostgresSchemaDiagramDialog id={id} schema={diagram.schema}
         initialObject={diagram.initialObject} connection={profile.settings.name}
         onOpen={table => { setDiagram(null); openObjectData(table); }} onClose={() => setDiagram(null)} /></Suspense>}
+      {dictionary && <LiveSchemaDictionaryDialog target={dictionary} unavailable={unavailable} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
       <div hidden={structureOpen}>
         {grid.error && <p className="form-note" role="status">{grid.error}</p>}
         {editNotice && <p className="success-banner" role="status">{editNotice}</p>}

@@ -2875,6 +2875,7 @@ async function verifyPostgresModelImport(browser, fixture) {
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
   await page.getByRole('button', { name: 'report', exact: true }).click();
+  await verifyPostgresSchemaDictionary(page);
   await page.getByRole('button', { name: '관계도', exact: true }).click();
   const diagram = page.getByRole('dialog', { name: 'PostgreSQL 관계도', exact: true });
   await diagram.getByRole('button', { name: '스키마 분석', exact: true }).click();
@@ -3189,6 +3190,45 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.deepEqual(errors, []);
 }
 
+async function verifyPostgresSchemaDictionary(page) {
+  const open = page.getByRole('button', { name: '데이터 사전', exact: true });
+  const modal = page.getByRole('dialog', { name: 'PostgreSQL 데이터 사전', exact: true });
+  const frame = modal.frameLocator('iframe[title="데이터 사전 문서"]');
+  const format = modal.getByRole('combobox', { name: '파일 형식', exact: true });
+  const destination = modal.getByRole('textbox', { name: '새 파일 경로', exact: true });
+  const save = modal.getByRole('button', { name: '새 파일에 저장', exact: true });
+  const success = modal.getByText('데이터 사전을 저장했습니다.', { exact: true });
+  const close = modal.getByRole('button', { name: '닫기', exact: true });
+  await open.click();
+  await frame.getByRole('heading', { name: '뷰 report.meta_view', exact: true }).waitFor();
+  await frame.getByText('검색용 열 주석', { exact: true }).waitFor();
+  assert.equal(await frame.getByRole('heading', { name: '테이블 report.denied', exact: true }).count(), 0);
+  const html = path.join(root, 'postgres-live-dictionary.html');
+  await destination.fill(html);
+  await save.click();
+  await success.waitFor();
+  const content = fs.readFileSync(html, 'utf8');
+  assert.match(content, /구조 검증 테이블/);
+  assert.match(content, /meta_parent_pk/);
+  assert.match(content, /NOT VALID/);
+  assert.doesNotMatch(content, /catalog hidden marker|report\.denied|definition_tail_marker/);
+  await close.click();
+  await modal.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: /^meta_child 테이블$/ }).click();
+  await open.click();
+  await frame.getByRole('heading', { name: '테이블 report.meta_child', exact: true }).waitFor();
+  assert.equal(await frame.getByRole('heading', { name: '테이블 report.meta_parent', exact: true }).count(), 0);
+  const pdf = path.join(root, 'postgres-selected-dictionary.pdf');
+  await format.selectOption('pdf');
+  await destination.fill(pdf);
+  await save.click();
+  await success.waitFor();
+  assert.match(fs.readFileSync(pdf).subarray(0, 12).toString('ascii'), /^%PDF-/);
+  await close.click();
+  await modal.waitFor({ state: 'hidden' });
+}
+
 async function main() {
   const fixture = await startPostgres();
   let withoutPreload;
@@ -3215,7 +3255,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelImport(browser, fixture);
-      console.log('PostgreSQL model conversion DDL replay, live comparison, draft merge and reviewed apply passed.');
+      console.log('PostgreSQL live dictionary, model conversion DDL replay, comparison, draft merge and reviewed apply passed.');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

@@ -72,6 +72,8 @@ export const auditOperationNames: Record<string, string> = {
   "postgres.transfer.sqlite": "SQLite → PostgreSQL 데이터 전송",
   "postgres.transfer.sqlite.create": "SQLite → PostgreSQL 새 테이블 전송",
   "sqlite.schema.export": "SQLite 데이터 사전 저장",
+  "postgres.schema.export": "PostgreSQL 데이터 사전 저장",
+  "mysql.schema.export": "MySQL 계열 데이터 사전 저장",
   "sqlite.schema.sync": "SQLite 스키마 변경 적용",
   "sqlite.model.sync": "SQLite 모델 변경 적용",
   "postgres.model.sync": "PostgreSQL 모델 변경 적용",

@@ -1142,6 +1142,27 @@ impl PostgresManager {
         .map_err(|_| "PostgreSQL 관계도를 읽는 시간이 초과되었습니다.")?
     }
 
+    pub async fn schema_dictionary(&self, id: &str, schema: i64, object: Option<i64>) -> Result<crate::SchemaDictionary> {
+        use crate::schema_dictionary::DictionarySource;
+        let session = self.session(id)?;
+        if session.monitor_of.is_some() { return Err("데이터베이스 작업 공간의 PostgreSQL 연결을 선택하세요.".into()); }
+        self.validate_model_profile(&session.profile).await?;
+        let (scope, objects) = timeout(QUERY_TIMEOUT, async {
+            let mut client = session.client.lock().await;
+            let tx = client.build_transaction().read_only(true).isolation_level(IsolationLevel::RepeatableRead)
+                .start().await.map_err(pg_error)?;
+            let entries = catalog::dictionary(&tx, schema, object).await?;
+            tx.commit().await.map_err(pg_error)?;
+            Ok::<_, String>(entries)
+        }).await.map_err(|_| "PostgreSQL 데이터 사전을 읽는 시간이 초과되었습니다.")??;
+        let profile = &session.profile;
+        Ok(crate::SchemaDictionary { source: DictionarySource {
+            engine: "PostgreSQL", operation: "postgres.schema.export", connection: profile.settings.name.clone(),
+            environment: profile.settings.environment.clone(), scope, project: profile.project_id.clone(), profile: profile.id.clone(),
+            note: "현재 역할에 SELECT 권한이 있는 테이블과 뷰의 구조입니다.",
+        }, objects })
+    }
+
     pub async fn model_baseline(&self, id: &str, project_id: &str, schema: Option<i64>) -> Result<PostgresModelBaseline> {
         let session = self.session(id)?;
         if session.monitor_of.is_some() || session.profile.project_id != project_id {

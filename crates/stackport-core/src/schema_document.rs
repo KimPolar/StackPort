@@ -9,8 +9,8 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_OBJECTS: usize = 512;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_OBJECTS: usize = 512;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const TOO_LARGE: &str =
     "데이터 사전이 16 MiB를 초과했습니다. 객체 한 개를 선택해 다시 저장하세요.";
 
@@ -38,6 +38,116 @@ pub struct SchemaDocumentReport {
 }
 
 impl Store {
+    pub fn sqlite_schema_dictionary(
+        &self,
+        profile_id: &str,
+        object: Option<&str>,
+    ) -> Result<crate::SchemaDictionary> {
+        use crate::schema_dictionary::{
+            DictionaryColumn, DictionaryObject, DictionaryRule, DictionarySource, MAX_COLUMNS,
+            MAX_RULES,
+        };
+        let profile = self.profile(profile_id)?;
+        let db = open_schema_db(Path::new(&profile.path))?;
+        let names = Self::schema_object_names(&db, true, object, MAX_OBJECTS + 1)?;
+        if names.len() > MAX_OBJECTS {
+            return Err("데이터 사전은 512개 객체까지 만들 수 있습니다. 객체를 선택하세요.".into());
+        }
+        let mut objects = Vec::with_capacity(names.len());
+        let mut column_count = 0;
+        let mut rule_count = 0;
+        for name in names {
+            let item = Self::describe_object_on(&db, &name)?;
+            let mut rules = Vec::new();
+            if let Some(detail) = item.object.ddl {
+                rules.push(DictionaryRule {
+                    kind: "생성 SQL",
+                    name: name.clone(),
+                    detail,
+                });
+            }
+            for foreign in item.foreign_keys {
+                let name = foreign.name.unwrap_or_else(|| format!("FK {}", foreign.id));
+                let target = foreign.to_column.map_or_else(
+                    || foreign.target_table.clone(),
+                    |column| format!("{}.{column}", foreign.target_table),
+                );
+                rules.push(DictionaryRule {
+                    kind: "외래 키",
+                    name,
+                    detail: format!(
+                        "{} → {target} · ON UPDATE {} · ON DELETE {}",
+                        foreign.from_column, foreign.on_update, foreign.on_delete
+                    ),
+                });
+            }
+            for definition in Self::schema_definitions(&db, &name)? {
+                rules.push(DictionaryRule {
+                    kind: if definition.kind == "index" {
+                        "인덱스"
+                    } else {
+                        "트리거"
+                    },
+                    name: definition.name,
+                    detail: definition.sql,
+                });
+            }
+            let columns: Vec<_> = item
+                .columns
+                .into_iter()
+                .map(|column| DictionaryColumn {
+                    name: column.name,
+                    declared_type: column.declared_type,
+                    not_null: column.not_null,
+                    default: column.default_value.unwrap_or_default(),
+                    key_position: usize::try_from(column.primary_key_position)
+                        .ok()
+                        .filter(|position| *position > 0),
+                    comment: String::new(),
+                    attributes: match column.hidden {
+                        1 => "숨김 열",
+                        2 => "가상 생성 열",
+                        3 => "저장 생성 열",
+                        _ => "",
+                    }
+                    .into(),
+                })
+                .collect();
+            column_count += columns.len();
+            rule_count += rules.len();
+            if column_count > MAX_COLUMNS || rule_count > MAX_RULES {
+                return Err(
+                    "데이터 사전의 열 또는 규칙 한도를 넘었습니다. 객체를 선택하세요.".into(),
+                );
+            }
+            objects.push(DictionaryObject {
+                schema: "main".into(),
+                name,
+                kind: if item.object.kind == "view" {
+                    "뷰"
+                } else {
+                    "테이블"
+                },
+                comment: String::new(),
+                columns,
+                rules,
+            });
+        }
+        Ok(crate::SchemaDictionary {
+            source: DictionarySource {
+                engine: "SQLite",
+                operation: "sqlite.schema.export",
+                connection: profile.name,
+                environment: profile.environment,
+                scope: object.map_or("main".into(), |name| format!("main.{name}")),
+                project: profile.project_id,
+                profile: profile.id,
+                note: "SQLite의 주석은 저장된 생성 SQL에 포함됩니다.",
+            },
+            objects,
+        })
+    }
+
     pub fn export_schema_document(
         &self,
         profile_id: &str,
