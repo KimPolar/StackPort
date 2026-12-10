@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::UNIX_EPOCH};
 
-const MAX_COMPARE_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_COMPARE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DIFFERENCE_BYTES: u64 = 64 * 1024;
 const HEX_ROW_BYTES: usize = 16;
 const MAX_HEX_ROWS: usize = 64;

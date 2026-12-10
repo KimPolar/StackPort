@@ -1056,6 +1056,12 @@ async function main() {
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_INSPECT_ONLY === '1') {
+      await verifyFolderInspection(page, remote, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP folder inspection passed (verified duplicates, hidden files, links, empty and unreadable folders, changed files, and size limits).');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_OVERWRITE_ONLY === '1') {
       await verifyOverwriteQueue(page, command, profile, authentication, remote, local, server.uploads);
       assert.deepEqual(errors, []);
@@ -1456,6 +1462,77 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.deepEqual(fs.readFileSync(slowPath), downloadFixtures.get(slow).data);
   assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
   await close(cancelledHash);
+}
+
+async function verifyFolderInspection(page, remote, uploads) {
+  const folder = '/home/stackport/폴더 검사';
+  for (const suffix of ['', '/사본', '/빈 폴더', '/숨김만', '/읽을 수 없는 폴더']) {
+    uploads.comparisonDirectories.set(folder + suffix, []);
+  }
+  uploads.unavailableDirectories.add(folder + '/읽을 수 없는 폴더');
+  const writeFixture = (name, text, extra = {}, fixture = {}) => {
+    const data = Buffer.from(text);
+    uploads.files.set(`${folder}/${name}`, { data, attrs: { ...file('').attrs, size: data.length, ...extra }, ...fixture });
+  };
+  writeFixture('원본.txt', 'identical');
+  writeFixture('사본/.숨은 복사본.txt', 'identical', { mtime: 1710000000 });
+  writeFixture('같은 크기.txt', 'different');
+  writeFixture('검사 중 수정.txt', 'identical', {}, { changed: true });
+  writeFixture('숨김만/.설정', 'hidden content');
+  writeFixture('외부 링크', '', { mode: 0o120777 });
+  writeFixture('대용량 A.bin', '', { size: 17 * 1024 * 1024 });
+  writeFixture('대용량 B.bin', '', { size: 17 * 1024 * 1024 });
+  const before = [...uploads.files].map(([name, value]) => [name, Buffer.from(value.data)]);
+  await remote.getByLabel('원격 파일 경로').fill(folder);
+  await remote.getByRole('button', { name: '이동', exact: true }).click();
+  await remote.getByText('원본.txt', { exact: true }).waitFor();
+  const inspect = remote.getByRole('button', { name: '폴더 검사', exact: true });
+  await inspect.click();
+  const dialog = page.getByRole('dialog', { name: '원격 폴더 검사', exact: true });
+  const duplicate = dialog.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^중복 내용/ }) });
+  await duplicate.getByText('1그룹', { exact: true }).waitFor();
+  await duplicate.getByText('원본.txt', { exact: true }).waitFor();
+  await duplicate.getByText('사본/.숨은 복사본.txt', { exact: true }).waitFor();
+  assert.equal(await duplicate.getByText('같은 크기.txt', { exact: true }).count(), 0);
+  await duplicate.getByText('SHA-256', { exact: true }).click();
+  await duplicate.getByText(createHash('sha256').update('identical').digest('hex'), { exact: true }).waitFor();
+  const empty = dialog.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^빈 폴더/ }) });
+  await empty.getByText('1개', { exact: true }).waitFor();
+  await empty.locator('code').getByText('빈 폴더', { exact: true }).waitFor();
+  assert.equal(await empty.getByText('숨김만', { exact: true }).count(), 0);
+  await dialog.locator('summary').filter({ hasText: /^심볼릭 링크/ }).click();
+  await dialog.getByText('외부 링크', { exact: true }).waitFor();
+  await dialog.locator('summary').filter({ hasText: /^확인하지 못한 항목/ }).click();
+  await dialog.getByText('읽을 수 없는 폴더', { exact: true }).waitFor();
+  const changed = dialog.getByRole('listitem').filter({ has: page.getByText('검사 중 수정.txt', { exact: true }) });
+  await changed.getByText(/크기 또는 수정 시간이 .* 변경/).waitFor();
+  assert.equal(await dialog.getByText('파일당 SHA-256 검사 한도인 16 MiB를 초과했습니다.', { exact: true }).count(), 2);
+  assert.deepEqual([...uploads.files].map(([name, value]) => [name, value.data]), before);
+  assert.equal(uploads.deletions, 0);
+  if (process.env.STACKPORT_TEST_SCREENSHOT) await dialog.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 420, deviceScaleFactor: 1, mobile: false });
+    assert.ok(await dialog.evaluate(frame => frame.scrollWidth <= frame.clientWidth), 'Results fit in a narrow window.');
+    const close = dialog.getByRole('button', { name: '닫기', exact: true });
+    const beforeScroll = await close.boundingBox();
+    assert.ok(await dialog.evaluate(frame => { frame.scrollTop = frame.scrollHeight; return frame.scrollTop; }) > 0);
+    assert.deepEqual(await close.boundingBox(), beforeScroll, 'The close button stays visible while results scroll.');
+  } finally {
+    await client.send('Emulation.clearDeviceMetricsOverride');
+    await client.detach();
+  }
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  assert.equal(await inspect.evaluate(button => button === document.activeElement), true);
+
+  await remote.getByLabel('원격 파일 경로').fill(folder + '/빈 폴더');
+  await remote.getByRole('button', { name: '이동', exact: true }).click();
+  await remote.getByText('원본.txt', { exact: true }).waitFor({ state: 'hidden' });
+  await inspect.click();
+  await dialog.getByText('현재 폴더', { exact: true }).waitFor();
+  await dialog.getByText('확인한 파일에서 중복 내용을 찾지 못했습니다.', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
 }
 
 async function verifyOverwriteQueue(page, command, profile, authentication, remote, folder, uploads) {

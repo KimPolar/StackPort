@@ -24,15 +24,15 @@ const TIMED_OUT: &str = "폴더 비교 시간이 초과되었습니다.";
 
 #[derive(Serialize)]
 pub struct FolderTree {
-    path: String,
-    folders: Vec<TreeFolder>,
+    pub(super) path: String,
+    pub(super) folders: Vec<TreeFolder>,
 }
 
 #[derive(Serialize)]
-struct TreeFolder {
-    relative_path: String,
-    entries: Vec<BrowseEntry>,
-    issue: Option<String>,
+pub(super) struct TreeFolder {
+    pub(super) relative_path: String,
+    pub(super) entries: Vec<BrowseEntry>,
+    pub(super) issue: Option<String>,
 }
 
 struct Descendant {
@@ -165,22 +165,33 @@ pub fn list_local_tree(location: &str) -> Result<FolderTree> {
 
 impl SftpManager {
     pub async fn list_tree(&self, id: &str, location: String) -> Result<FolderTree> {
-        use tokio::time::{timeout_at, Instant};
-
-        let deadline = Instant::now() + SCAN_TIME;
-        let requested = RemotePath::Token(location).into_path()?;
         let session = self.session(id)?;
         let _operation = session
             .operation
             .try_lock()
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
+        self.read_tree(id, location, &session).await
+    }
+
+    pub(super) async fn read_tree(
+        &self,
+        id: &str,
+        location: String,
+        session: &super::FilesSession,
+    ) -> Result<FolderTree> {
+        use tokio::time::{timeout_at, Instant};
+
+        let deadline = Instant::now() + SCAN_TIME;
+        let requested = RemotePath::Token(location).into_path()?;
         let files = &session.files;
         let root = timeout_at(deadline, async {
             let path = canonical_remote_path(files, requested.clone()).await?;
             if path != requested {
                 return Err("원격 폴더 경로가 바뀌었습니다. 목록을 새로고침하세요.".into());
             }
-            read_resolved_directory(files, path, MAX_ITEMS).await.map_err(super::file_error)
+            read_resolved_directory(files, path, MAX_ITEMS)
+                .await
+                .map_err(super::file_error)
         })
         .await;
         let root = match root {
@@ -203,7 +214,9 @@ impl SftpManager {
             let result = timeout_at(deadline, async {
                 let path = RemotePath::Token(folder.location).into_path()?;
                 ensure_current_directory(files, &path).await?;
-                read_resolved_directory(files, path, limit).await.map_err(super::file_error)
+                read_resolved_directory(files, path, limit)
+                    .await
+                    .map_err(super::file_error)
             })
             .await;
             match result {

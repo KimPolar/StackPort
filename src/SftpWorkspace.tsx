@@ -14,6 +14,7 @@ import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
 import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } from "./SftpDeleteDialog";
 import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDestinationDialog";
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
+import { SftpFolderInspectionDialog, type FolderInspection, type FolderInspectionSelection } from "./SftpFolderInspectionDialog";
 import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameAction } from "./SftpNameDialog";
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
 import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
@@ -85,6 +86,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [closing, setClosing] = useState(false);
   const [localFolder, setLocalFolder] = useState<DirectoryLocation | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
+  const [inspection, setInspection] = useState<FolderInspectionSelection | null>(null);
   const [showSyncProfiles, setShowSyncProfiles] = useState(false);
   const [transfer, setTransfer] = useState<TransferSelection | null>(null);
   const [queue, setQueue] = useState<TransferQueueSelection | null>(null);
@@ -107,7 +109,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingAttachments = useRef(new Set<string>());
   const fileDrag = useRef<FileDrag | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
+  const followPaused = Boolean(closing || quickTarget || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || editorSelection || recoveryOpen || permissionSelection || preview);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -512,6 +514,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setComparison(kind === "folder" ? { kind, pair, result: result.then(asFolderTree) } : { kind, pair, result });
   }
 
+  function inspectFolder(connection: FileConnection, directory: Directory) {
+    const result = invoke<FolderInspection>("inspect_sftp_folder", { id: connection.id, location: directory.location });
+    setInspection({
+      target: remoteTarget,
+      path: directory.path,
+      result: result.then(report => ({ report }), error => ({ error: String(error) })),
+    });
+  }
+
   function openSyncProfile(profile: SavedSyncProfile) {
     if (!remote || !profile.available) return;
     const pair = {
@@ -630,6 +641,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           onDestination={chooseDestination}
           onDelete={chooseDelete}
           onEdit={chooseEditor}
+          onInspect={directory => inspectFolder(connection, directory)}
           onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
           onPreview={file => choosePreview(file.name, remoteTarget,
             invoke("preview_sftp_file", { id: connection.id, location: file.location }))}
@@ -701,6 +713,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       production={remoteProfile?.environment === "PROD"} canSaveProfile={Boolean(remoteProfile)} onExitGuard={onExitGuard} onClose={() => setComparison(null)}
       onSynced={() => { setLocalRefresh(value => value + 1); refreshRemote(); }} />}
     {comparison?.kind === "files" && <FilePairCompareDialog pair={comparison.pair} initial={comparison.result} onClose={() => setComparison(null)} />}
+    {inspection && <SftpFolderInspectionDialog selection={inspection} onClose={() => setInspection(null)} />}
   </section>;
 }
 
@@ -852,11 +865,12 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onEdit, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
+function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onDelete, onEdit, onInspect, onPermissions, onFileDrag, drop, action, refresh, terminalPath, followPaused }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
   initialError?: string; chooseFolder?: boolean;
   onPreview: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
+  onInspect?: (directory: Directory) => void;
   onDestination?: (selection: SftpDestinationSelection) => void;
   onDelete?: (directory: Directory, item: SftpListedItem) => void;
   onEdit?: (directory: Directory, item: SftpListedItem) => void;
@@ -985,9 +999,13 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   }}>
     <div className="panel-heading"><div><PaneIcon size={15} aria-hidden /><strong>{title}</strong>
       {directory && <span aria-live="polite">{numbers.format(shown.length)}{filter ? ` / ${numbers.format(available)}` : ""}개 항목</span>}</div>
-      {chooseFolder && <button type="button" className="secondary small" disabled={busy} onClick={() => void navigate(null)}>폴더 선택</button>}
-      {directory && onNameAction && <button type="button" className="secondary small" disabled={busy}
-        onClick={() => onNameAction({ kind: "create", parent: directory })}><FolderPlus size={14} /> 새 폴더</button>}
+      {chooseFolder ? <button type="button" className="secondary small" disabled={busy} onClick={() => void navigate(null)}>폴더 선택</button>
+        : directory && <div className="files-pane-actions">
+          {onNameAction && <button type="button" className="secondary small" disabled={busy}
+            onClick={() => onNameAction({ kind: "create", parent: directory })}><FolderPlus size={14} aria-hidden /> 새 폴더</button>}
+          {onInspect && <button type="button" className="secondary small" disabled={busy} aria-haspopup="dialog"
+            onClick={() => onInspect(directory)}>폴더 검사</button>}
+        </div>}
     </div>
     <form className="files-path" onSubmit={go}>
       <div className="files-path-history">

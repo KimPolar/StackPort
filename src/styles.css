@@ -448,6 +448,7 @@ textarea:focus { outline-offset: -2px; }
 .files-pane[data-transfer-drop], .files-pane-switch button[data-transfer-drop] { outline: 2px solid var(--focus); outline-offset: -2px; }
 .files-pane .panel-heading { flex-shrink: 0; height: 44px; padding: 0 12px; }
 .files-pane .panel-heading span { color: var(--text-muted); font-size: 11px; }
+.files-pane-actions { white-space: nowrap; }
 .files-empty { display: grid; flex: 1; place-items: center; padding: 14px; color: var(--text-muted); font-size: 12px; text-align: center; }
 .files-empty p { margin: 0; }
 .files-path { display: flex; flex-wrap: wrap; align-items: center; column-gap: 7px; row-gap: 4px; padding: 9px 12px 4px; }
@@ -486,6 +487,18 @@ textarea:focus { outline-offset: -2px; }
 .files-table th[aria-sort] .files-sort { color: var(--text-accent); }
 .dialog.files-compare { width: min(920px, calc(100vw - 32px)); }
 .files-compare-body { padding: 0 21px 21px; }
+.dialog.sftp-inspection-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.sftp-inspection-dialog .dialog-heading { position: sticky; top: 0; z-index: 1; padding: 8px 18px; border-bottom: 1px solid var(--divider); background: var(--surface); }
+.sftp-inspection-body { display: grid; gap: 10px; padding: 14px 18px 18px; font-size: 12px; overflow-wrap: anywhere; }
+.sftp-inspection-body > details { padding: 8px 10px; border: 1px solid var(--divider); border-radius: 6px; }
+.sftp-inspection-body summary { cursor: pointer; font-weight: 600; }
+.sftp-inspection-body summary span { margin-inline-start: 6px; color: var(--text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.sftp-inspection-body p { margin: 6px 0 0; }
+.sftp-inspection-body ul { margin: 6px 0 0; padding-inline-start: 18px; }
+.sftp-inspection-body li + li { margin-top: 4px; }
+.sftp-inspection-groups > li + li { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--divider); }
+.sftp-inspection-groups details { margin-block: 4px; color: var(--text-muted); }
+.sftp-inspection-body .sftp-inspection-warning { margin: 0; padding: 7px 9px; border-radius: 6px; color: var(--warning-text); background: var(--warning-surface); }
 .files-compare-paths { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px; margin: 0; }
 .files-compare-paths > div { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-inset); }
 .files-compare-paths dt { color: var(--text-muted); font-size: 11px; font-weight: 600; }
