@@ -40,6 +40,7 @@ pub use mysql::{MysqlEditChange, MysqlEditOutcome, MysqlEditPreview, MysqlRowSta
 pub use mysql::{MysqlDiagramTable, MysqlModelBaseline, MysqlModelSyncPreview, MysqlModelSyncReport, MysqlStructure, MysqlStructureSection};
 pub use mysql::{MysqlExportOptions, MysqlExportOutcome, MysqlExportSource};
 pub use mysql::{MysqlActivityInput, MysqlActivitySnapshot};
+pub use mysql::{MysqlObjectSearch, MysqlObjectSearchHit};
 pub use mongo::{MongoCatalogPage, MongoCollection, MongoDocumentPage, MongoIndex, MongoManager, MongoPassword, MongoProfile, MongoQuery, MongoSchemaSample, MongoSessionInfo, MongoSettings};
 pub use mongo::{MongoAuthentication, MongoCredentialStatus};
 pub use mongo::{build_mongo_find_filter, MongoFindNode};

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Activity, Archive, ArchiveRestore, Code2, Database, Download, Plug, RefreshCw, ShieldCheck, Table2 } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Code2, Database, Download, Plug, RefreshCw, Search as SearchIcon, ShieldCheck, Table2 } from "lucide-react";
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource } from "./catalogPalette";
 import { Dialog } from "./Dialog";
@@ -17,6 +17,7 @@ import { MysqlResultExport, type MysqlExportTarget } from "./MysqlResultExport";
 import { MysqlServerMonitor } from "./MysqlServerMonitor";
 import { MysqlSqlWorkspace } from "./MysqlSqlWorkspace";
 import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
+import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { networkAddressText } from "./quickConnect";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
@@ -32,6 +33,7 @@ type Route = { id: string; name: string; port: number };
 type Session = { id: string; version: string; engine: "MySQL" | "MariaDB"; database: string | null; tunnel: Route | null;
   grid_edit: boolean; credential_warning: string | null };
 type Page<T> = { items: T[]; has_next: boolean };
+type SearchHit = { schema: string; name: string; kind: "table" | "view"; table_type: string; engine: string | null };
 type ObjectView = "columns" | "rows" | MysqlStructureSection;
 const objectViewLabels: Record<ObjectView, string> = {
   columns: "열 구조", ...mysqlStructureLabels, rows: "데이터 미리보기",
@@ -79,6 +81,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [mode, setMode] = useState<"objects" | "sql" | "monitor">("objects");
   const [schemaSearch, setSchemaSearch] = useState("");
   const [objectSearch, setObjectSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [schemaPage, setSchemaPage] = useState(0);
   const [objectPage, setObjectPage] = useState(0);
   const [rowPage, setRowPage] = useState(0);
@@ -93,6 +96,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [editReport, setEditReport] = useState<MysqlEditOutcome | null>(null);
   const [revision, setRevision] = useState(0);
   const objectHeading = useRef<HTMLHeadingElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const pendingObjectFocus = useRef<MysqlObjectInfo | null>(null);
   const active = useRef<string | null>(null);
   const preferredRoute = useRef<Route | null>(null);
@@ -142,7 +146,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
 
   const loseConnection = useCallback((id: string, message: string) => {
     if (active.current !== id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); setError(message);
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); setSearchOpen(false); setError(message);
     onStatusChange("error");
     void invoke("close_mysql", { id }).catch(() => {});
   }, [onStatusChange]);
@@ -188,9 +192,11 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     chooseObject(target);
   }
 
-  function openSelectedObject(targetDatabase: string, item: MysqlObjectInfo) {
+  function openSelectedObject(targetDatabase: string, item: MysqlObjectInfo, nextView: ObjectView = "columns") {
     pendingObjectFocus.current = item;
     followRelation(targetDatabase, item);
+    setView(nextView);
+    setStructurePage(0);
     setMode("objects");
     setError("");
   }
@@ -237,7 +243,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   async function disconnect() {
     const id = active.current;
     if (!id) return;
-    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); chooseDatabase(null); setError("");
+    active.current = null; setSession(null); setBackupTarget(null); setRestoring(false); setExportTarget(null); setDiagram(null); setDictionary(null); setSearchOpen(false); chooseDatabase(null); setError("");
     setMode("objects");
     onStatusChange(null);
     try { await invoke("close_mysql", { id }); }
@@ -308,7 +314,11 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     {session && <div hidden={monitorOpen}><div className="mysql-layout">
       <div className="mysql-catalog">
         <section className="results-card" aria-label="MySQL 데이터베이스 목록">
-          <div className="panel-heading"><h2>데이터베이스</h2></div>
+          <div className="panel-heading"><h2>데이터베이스</h2>
+            <button type="button" ref={searchTrigger} className="secondary small" aria-haspopup="dialog" onClick={() => setSearchOpen(true)}>
+              <SearchIcon size={14} aria-hidden /> 객체 검색
+            </button>
+          </div>
           <Search label="데이터베이스 검색" onSearch={value => { setSchemaSearch(value); setSchemaPage(0); }} />
           <ReadNotice loading={schemas.loading} error={schemas.error} empty={schemas.data?.items.length === 0} />
           <ul className="mysql-catalog-items">{schemas.data?.items.map(name => <li key={name}>
@@ -392,6 +402,15 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       </div>
     </div></div>}
     {session && monitorOpen && <MysqlServerMonitor key={session.id} id={session.id} />}
+    {session && searchOpen && <RelationalObjectSearchDialog<SearchHit> id={session.id}
+      title={`${session.engine} 객체 검색`} command="mysql_search_objects" overallScope="접근 가능한 데이터베이스 전체"
+      currentScope={database ? { name: database, label: `현재 데이터베이스 · ${database}` } : undefined} extendedMetadata
+      onOpen={(hit, field) => {
+        setSearchOpen(false);
+        openSelectedObject(hit.schema, { name: hit.name, kind: hit.table_type, engine: hit.engine },
+          field === "definition" ? "definition" : field === "name" ? "rows" : "columns");
+      }}
+      onClose={() => { setSearchOpen(false); searchTrigger.current?.focus(); }} />}
     {session && diagram && <Suspense fallback={null}>
       <MysqlSchemaDiagramDialog id={session.id} engine={session.engine} database={diagram.database} connection={settings.name}
         initialObject={diagram.initialObject} onOpen={openSelectedObject} onClose={() => setDiagram(null)} />

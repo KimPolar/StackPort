@@ -286,6 +286,12 @@ async function verify(page, server, scope = 'full') {
     assert.deepEqual(errors, []);
     return;
   }
+  if (scope === 'search') {
+    await connectWorkspace();
+    await verifyObjectSearch(page, workspace, server.port);
+    assert.deepEqual(errors, []);
+    return;
+  }
 
   const [profile] = await command('list_mysql_profiles', { projectId: project.id });
   assert.doesNotMatch(JSON.stringify(profile), new RegExp(secret));
@@ -391,6 +397,74 @@ async function verifyDiagramCatalog(command, id) {
   const linked = await read('linked_db');
   assert.deepEqual(linked.map(item => item.name), [parent.name, child.name]);
   assert.deepEqual(linked[1].foreign_keys.map(key => key.target_table), [parent.name, parent.name]);
+}
+
+async function verifyObjectSearch(page, workspace, port) {
+  admin(port, `SET NAMES utf8mb4;
+    ALTER TABLE visible_db.catalog_child COMMENT '검색 검증 100%_완료';
+    ALTER TABLE visible_db.sample_limit COMMENT '검색 검증 100XX완료';
+    ${Array.from({ length: 101 }, (_, i) =>
+      `CREATE TABLE visible_db.search_page_${String(i).padStart(3, '0')} (id INT);`).join('\n')}`);
+  const trigger = workspace.getByRole('button', { name: '객체 검색', exact: true });
+  const dialog = page.getByRole('dialog', { name: `${engine} 객체 검색`, exact: true });
+  const scope = dialog.getByLabel('검색 범위');
+  const field = dialog.getByLabel('검색 기준');
+  const kind = dialog.getByLabel('객체 종류');
+  const term = dialog.getByRole('searchbox', { name: '검색어', exact: true });
+  const list = dialog.getByRole('list', { name: '일치하는 객체', exact: true });
+  const search = async (text, criterion = 'name') => {
+    await field.selectOption(criterion);
+    await term.fill(text);
+    await dialog.getByRole('button', { name: '검색', exact: true }).click();
+  };
+  const result = name => list.getByRole('button', { name: `${name} ${name.endsWith('_view') ? '뷰' : '테이블'}`, exact: true });
+  const empty = dialog.getByText('검색 조건에 맞는 객체가 없습니다.', { exact: true });
+  const detail = workspace.getByRole('region', { name: 'MySQL 객체 상세', exact: true });
+
+  await trigger.click();
+  assert.equal(await term.evaluate(input => input === document.activeElement), true);
+  await scope.selectOption('visible_db');
+  await search('catalog_parent');
+  await empty.waitFor();
+  await scope.selectOption('');
+  await search('catalog_parent');
+  await result('linked_db.catalog_parent').click();
+  await detail.getByRole('button', { name: '데이터 미리보기', pressed: true }).waitFor();
+  assert.equal(await detail.getByRole('heading', { name: 'catalog_parent', exact: true }).evaluate(
+    heading => heading === document.activeElement), true);
+
+  await trigger.click();
+  await search('parent_tenant', 'column');
+  await result('visible_db.catalog_child').click();
+  await detail.getByRole('table', { name: 'MySQL 열 구조' }).getByText('parent_tenant', { exact: true }).waitFor();
+
+  await trigger.click();
+  await search('모델 기준값', 'comment');
+  await result('visible_db.diagram_metadata').waitFor();
+  await search('100%_완료', 'comment');
+  await result('visible_db.catalog_child').waitFor();
+  assert.equal(await list.getByRole('button').count(), 1);
+  await search('hidden_table');
+  await empty.waitFor();
+  await kind.selectOption('table');
+  await search('order_view');
+  await empty.waitFor();
+  await search('daily', 'definition');
+  await result('visible_db.order_view').waitFor();
+  assert.equal(await list.getByRole('button').count(), 1);
+  await result('visible_db.order_view').click();
+  await detail.getByRole('button', { name: '생성 SQL', exact: true, pressed: true }).waitFor();
+
+  await trigger.click();
+  await search('search_page_');
+  await result('visible_db.search_page_099').waitFor();
+  assert.equal(await list.getByRole('button').count(), 100);
+  await dialog.getByRole('button', { name: '다음 검색 결과 페이지' }).click();
+  await result('visible_db.search_page_100').waitFor();
+  assert.equal(await list.getByRole('button').count(), 1);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
 }
 
 async function verifySchemaDictionary(page, workspace, port) {
@@ -2406,6 +2480,11 @@ async function main() {
     if (process.env.STACKPORT_MYSQL_PALETTE_ONLY === '1') {
       await verify(page, server, 'palette');
       console.log(engine + ' Windows palette and object favorites passed (scope, authenticated reopen, cancel, focus and unpin).');
+      return;
+    }
+    if (process.env.STACKPORT_MYSQL_SEARCH_ONLY === '1') {
+      await verify(page, server, 'search');
+      console.log(`${engine} Windows object search passed (scope, metadata permissions, paging and navigation).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {

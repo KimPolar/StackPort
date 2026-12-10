@@ -11,6 +11,7 @@ import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./L
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { OracleDataPumpDialog } from "./OracleDataPumpDialog";
+import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { RelationalScriptWorkspace } from "./RelationalScriptWorkspace";
 import { PostgresPager } from "./PostgresPager";
 import { ResultFileDialog, ResultFileReport, type ExportDriver, type ExportOutcome, type ExportReport } from "./ResultExportDialog";
@@ -29,8 +30,6 @@ import "./mysqlWorkspace.css";
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
 type CatalogPage<T> = { items: T[]; has_next: boolean };
 type ObjectView = "data" | "columns" | "structure" | "definition";
-type SearchField = "name" | "column";
-type SearchInput = { schema: string | null; field: SearchField; kind: ServerObject["kind"] | null; term: string; page: number };
 type Column = { name: string; data_type: string; nullable: boolean; identity: boolean };
 type DataPage = {
   columns: Column[]; rows: (DatabasePreviewValue | null)[][]; has_next: boolean;
@@ -258,8 +257,10 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
 
   return <div className="mysql-layout">
     {dictionary && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
-    {searchOpen && <ObjectSearchDialog session={session} schema={schema} engine={engine} prefix={prefix}
-      onOpen={openObject} onClose={() => {
+    {searchOpen && <RelationalObjectSearchDialog<ServerObject> id={session.id} title={engine + " 객체 검색"} command={prefix + "_search_objects"}
+      overallScope={`데이터베이스 전체 · ${session.database}`}
+      currentScope={schema ? { name: schema, label: `현재 스키마 · ${schema}` } : undefined} materializedViews={prefix !== "sql_server"}
+      onOpen={(hit, field) => openObject(hit, field === "column" ? "columns" : "data")} onClose={() => {
         pendingFocus.current = "trigger";
         setSearchOpen(false);
       }} />}
@@ -292,69 +293,6 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
         <button type="button" className="secondary small" onClick={refresh}><RefreshCw size={14} aria-hidden /> 새로 고침</button>
       </div><p className="result-empty">스키마에서 테이블 또는 뷰를 선택하세요.</p></section>}
   </div>;
-}
-
-function ObjectSearchDialog({ session, schema, engine, prefix, onOpen, onClose }: Adapter & {
-  session: Session; schema: string;
-  onOpen: (object: ServerObject, view: ObjectView) => void; onClose: () => void;
-}) {
-  const [scope, setScope] = useState("");
-  const [field, setField] = useState<SearchField>("name");
-  const [kind, setKind] = useState<ServerObject["kind"] | "">("");
-  const [term, setTerm] = useState("");
-  const [input, setInput] = useState<SearchInput | null>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  const errorId = useId();
-  const args = useMemo(() => input && { id: session.id, input }, [session.id, input]);
-  const results = useNativeRead<CatalogPage<ServerObject>>(prefix + "_search_objects", args);
-  const needsTerm = field === "column" || !kind;
-
-  function search(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (results.loading || (needsTerm && !term.trim())) return;
-    setInput({ schema: scope || null, field, kind: kind || null, term: term.trim(), page: 0 });
-  }
-
-  return <Dialog title={engine + " 객체 검색"} className="postgres-search-dialog" onClose={onClose} busy={false} initialFocus={searchInput}>
-    <form onSubmit={search} aria-describedby={results.error ? errorId : undefined}>
-      <label className="field">검색 범위<select value={scope} onChange={event => setScope(event.target.value)}>
-        <option value="">데이터베이스 전체 · {session.database}</option>
-        {schema && <option value={schema}>현재 스키마 · {schema}</option>}
-      </select></label>
-      <div className="postgres-search-fields">
-        <label className="field">검색 기준<select value={field} onChange={event => setField(event.target.value as SearchField)}>
-          <option value="name">객체 이름</option>
-          <option value="column">열 이름</option>
-        </select></label>
-        <label className="field">객체 종류<select value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-          <option value="">모든 종류</option>
-          <option value="table">{objectKind.table}</option>
-          <option value="view">{objectKind.view}</option>
-          {prefix !== "sql_server" && <option value="materialized_view">{objectKind.materialized_view}</option>}
-        </select></label>
-      </div>
-      <div className="postgres-search-fields postgres-search-submit">
-        <label className="field">검색어<input ref={searchInput} type="search" value={term} required={needsTerm} pattern=".*\S.*"
-          maxLength={128} onChange={event => setTerm(event.target.value)} /></label>
-        <button type="submit" className="primary" disabled={results.loading}>검색</button>
-      </div>
-    </form>
-    <div className="postgres-object-results" aria-busy={results.loading}>
-      <ReadStatus {...results} errorId={errorId} empty={false} />
-      {results.data && input && <>
-        {results.data.items.length ? <ul aria-label="일치하는 객체">
-          {results.data.items.map(item => <li key={item.id}>
-            <button type="button" className="secondary" onClick={() => onOpen(item, input.field === "column" ? "columns" : "data")}>
-              <strong>{item.schema}.{item.name}</strong>
-              <small>{objectKind[item.kind]}</small>
-            </button>
-          </li>)}
-        </ul> : <p className="form-note" role="status">검색 조건에 맞는 객체가 없습니다.</p>}
-      </>}
-      {input && !results.loading && <PostgresPager label="검색 결과" page={input.page} next={results.data?.has_next ?? false}
-        change={page => setInput({ ...input, page })} />}
-    </div>
-  </Dialog>;
 }
 
 function Catalog<T>({ title, command, args, revision, id, name, selected, detail, onSelect, engine, actions }: {

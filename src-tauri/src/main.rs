@@ -2493,6 +2493,10 @@ async fn mysql_objects(mysql: State<'_, stackport_core::MysqlManager>, id: Strin
     -> Result<stackport_core::MysqlCatalogPage<stackport_core::MysqlObject>, String> { mysql.objects(&id, database, search, page).await }
 
 #[tauri::command]
+async fn mysql_search_objects(mysql: State<'_, stackport_core::MysqlManager>, id: String, input: stackport_core::MysqlObjectSearch)
+    -> Result<stackport_core::MysqlCatalogPage<stackport_core::MysqlObjectSearchHit>, String> { mysql.search_objects(&id, input).await }
+
+#[tauri::command]
 async fn mysql_schema_diagram(mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String)
     -> Result<Vec<stackport_core::MysqlDiagramTable>, String> { mysql.schema_diagram(&id, database).await }
 
@@ -4525,6 +4529,7 @@ fn main() {
             wait_mysql_tunnel_end,
             mysql_databases,
             mysql_objects,
+            mysql_search_objects,
             mysql_schema_diagram,
             mysql_model_baseline,
             preview_mysql_model_changes,

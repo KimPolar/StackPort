@@ -194,6 +194,8 @@ Windows에서는 **연결 성공 후 Windows에 암호 저장**을 선택하고 
 
 MySQL 작업 공간은 계정이 볼 수 있는 데이터베이스와 테이블·뷰를 각각 검색하고 100개씩 표시합니다. 선택한 객체의 열 이름, 타입, NULL 허용 여부와 키 표시를 읽습니다. 데이터 미리보기는 50행씩 읽으며 처음·이전·다음 페이지로 이동합니다. 한 화면에 앞 128개 열과 값당 512바이트를 표시합니다. 큰 정수와 소수는 문자열로 보존하고 바이너리 값은 HEX로 표시합니다. 긴 UTF-8 값은 문자 경계를 지켜 자릅니다. [MySQL 열 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)
 
+데이터베이스 목록의 **객체 검색**에서 현재 데이터베이스 또는 연결 계정에 공개된 전체 데이터베이스의 테이블·뷰를 검색합니다. 객체 이름, 열 이름, 테이블·열 주석과 열람 권한이 있는 뷰 SQL 정의를 대상으로 합니다. 결과는 100개씩 표시하며, 선택한 객체의 데이터 미리보기·열 구조·생성 SQL로 이동합니다. [MySQL 객체 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html) · [MySQL 뷰 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-views-table.html) · [MariaDB 뷰 메타데이터](https://mariadb.com/kb/en/information-schema-views-table/)
+
 객체 상세는 **인덱스**, **제약조건**, **들어오는 외래 키**를 열 때 각각 조회합니다. 인덱스는 방식, 고유 여부, 열 또는 함수 식, 순서, 접두 길이와 고유값 추정치를 표시합니다. 서버가 제공하면 MySQL 인덱스 가시성 또는 MariaDB의 무시 상태를 표시합니다. 제약조건은 기본 키·고유 키·외래 키·CHECK를 표시하며, 복합 외래 키의 열 대응과 갱신·삭제 규칙을 선언 순서로 읽습니다. 양방향으로 참조 관계를 확인하고, 계정 메타데이터에 표시되는 참조 객체의 구조로 이동할 수 있습니다. 구역마다 최대 100개 항목씩 표시합니다. [MySQL 키 열 대응](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html) · [MariaDB 인덱스 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-statistics-table)
 
 테이블 목록의 **관계도**는 선택한 데이터베이스의 테이블과 다른 데이터베이스에서 직접 참조하거나 참조되는 테이블을 표시합니다. 현재 계정에 공개된 `information_schema`를 읽어 복합 기본 키 순서, 외래 키의 열 대응, 자기 참조와 갱신·삭제 규칙을 표시합니다. 접근할 수 없는 참조 대상은 확인이 필요한 항목으로 표시하며, 조회 가능한 테이블은 관계도에서 열 구조로 바로 이동할 수 있습니다. 연결 대상을 포함해 테이블 150개, 열 16,000개, 외래 키 열 대응 4,000개까지 검사합니다. 관계도에서 스키마 분석과 SVG·PNG·PDF 출력을 사용할 수 있습니다. [MySQL 키 열 메타데이터](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html) · [MariaDB 참조 규칙 메타데이터](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-referential_constraints-table)
@@ -1205,6 +1207,8 @@ Snowflake는 격리된 HTTPS 서버에서 인증 헤더, 인증서 검증, 상�
 MySQL 계열 E2E는 `tests/mysql-smoke.cjs`를 사용합니다. `STACKPORT_TEST_ROOT`에 빈 테스트 폴더, `STACKPORT_MYSQL_BIN`에 Windows ZIP에서 꺼낸 `mysqld.exe` 또는 `mariadbd.exe`의 절대 경로, `STACKPORT_MYSQL_ENGINE`에 `MySQL` 또는 `MariaDB`를 지정합니다. 테스트용 앱에 `STACKPORT_CDP_URL`을 연결하고 필요한 경우 `STACKPORT_TEST_OPENSSL`을 설정합니다. MySQL 8.4.13과 MariaDB 11.8.10에서 TLS 서버 검증과 `REQUIRE X509` 클라이언트 인증, SSH 점프 경유 및 터널 중단 후 재연결, 예상 실행 계획과 실제 분석 및 중단, 테이블·뷰 탐색, 그리드 필터·정렬과 조건 재적용, 읽기 전용 SQL 실행과 중단·시간 초과 후 재조회, 50행·128열을 넘는 전체 결과 저장, CSV·JSON 값 보존과 내보내기 중단을 확인합니다. 스크립트의 범위, 프로시저의 여러 결과 집합, 운영 환경 확인과 계정 권한, 저장점·커밋·롤백, 중단과 서버 시간 초과 후의 데이터도 검증합니다.
 
 `STACKPORT_MYSQL_FILE_ONLY=1`은 큰 UTF-8 파일과 엔진별 공식 덤프를 Windows 앱에서 실행합니다. SQL 모드 변경과 프로시저 구분자, 운영 환경 확인, 암시적으로 커밋된 변경의 보존, 중단과 열린 트랜잭션 롤백, 시작 전 실패의 재시도 및 감사 기록을 검사합니다.
+
+`STACKPORT_MYSQL_SEARCH_ONLY=1`은 객체 검색의 범위, 객체 종류, 이름·열·주석·뷰 정의 검색, 메타데이터 권한, 결과 페이지와 상세 화면 이동을 검증합니다.
 
 `STACKPORT_MYSQL_BACKUP_ONLY=1`은 논리 백업과 복원 검증을 실행합니다. Windows 앱과 MySQL 8.4.13·MariaDB 11.4.10을 사용해 클라이언트 인증서가 필요한 계정의 SQL 백업, SHA-256, 같은 경로 저장 차단, 사전 취소와 권한 검사를 확인했습니다. 앱과 공식 클라이언트에서 SQL을 복원해 한글·바이너리·큰 정수 값, 뷰·트리거·루틴·이벤트와 기본 콜레이션을 확인했습니다. 앱 경로에서는 구조 전용 백업, 구조와 데이터를 나눈 백업, 승인 뒤 원본 파일 교체, 대상 DB 이름 충돌, 부분 복원과 행 수 확인도 검증합니다.
 

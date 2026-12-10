@@ -697,6 +697,14 @@ async function verifyMockBindEditor(page) {
       },
       sql_server_schemas: () => ({ items: ['dbo'], has_next: false }),
       sql_server_objects: () => ({ items: [], has_next: false }),
+      sql_server_search_objects: ({ id, input }) => {
+        if (id !== 'tds-editor-fixture' || input.schema !== 'dbo' || input.field !== 'column' ||
+            input.kind !== null || input.term !== 'id' || input.page !== 0) {
+          throw new Error('Invalid SQL Server object search input');
+        }
+        return { items: [{ id: 42, schema: 'dbo', name: 'fixture', kind: 'table' }], has_next: false };
+      },
+      sql_server_columns: () => ({ items: [{ name: 'id', data_type: 'int', nullable: false, identity: false }], has_next: false }),
       close_sql_server: () => null,
       run_sql_server_query: ({ id, input }) => {
         const [text, decimal] = input.parameters;
@@ -741,6 +749,11 @@ async function verifyMockBindEditor(page) {
   assert.equal(await login.getByLabel('SQL Server 암호', { exact: true }).count(), 0);
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await login.waitFor({ state: 'detached' });
+  await workspace.getByRole('button', { name: 'dbo', exact: true }).click();
+  const detail = await openFromObjectSearch(page, workspace, 'SQL Server', {
+    schema: 'dbo', name: 'fixture', kind: '테이블', term: 'id', field: 'column', scope: 'dbo',
+  });
+  await detail.getByRole('rowheader', { name: 'id', exact: true }).waitFor();
   await workspace.getByRole('button', { name: 'SQL 편집기', exact: true }).click();
   await verifySqlDocumentTabs(page, workspace, 'SQL Server SQL 문장');
   const pane = workspace.getByRole('region', { name: 'SQL Server SQL 편집기', exact: true });
@@ -907,7 +920,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server binding editor Windows E2E passed with mocked SQL execution IPC.');
+    console.log('SQL Server object search and binding editor Windows E2E passed with mocked IPC.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));
