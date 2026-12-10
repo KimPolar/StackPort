@@ -457,11 +457,12 @@ async function verifyBackupFavorites(page, command, define) {
   ]);
   assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && frame.height <= 215 &&
     title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
-    Math.abs(emptyTitle.x - copy.x) <= 1 && Math.abs(importAction.x - copy.x) <= 1 &&
-    importAction.y >= copy.y + copy.height && importAction.y - copy.y - copy.height <= 16 &&
+    Math.abs(emptyTitle.x - copy.x) <= 1 &&
+    importAction.y >= state.y + state.height && importAction.y - copy.y - copy.height <= 40 &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
+    Math.abs(importAction.x + importAction.width - closeAction.x - closeAction.width) <= 1 &&
     importAction.y + importAction.height < frame.y + frame.height,
-  `The empty library keeps the import action directly below its message. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
+  `The empty library keeps its message and primary footer action in separate rows. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
