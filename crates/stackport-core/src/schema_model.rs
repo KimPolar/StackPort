@@ -92,6 +92,33 @@ pub struct ModelEntity {
     pub schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ModelTableConstraint>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelTableConstraint {
+    Unique {
+        id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        columns: Vec<Uuid>,
+    },
+    Check {
+        id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        expression: String,
+    },
+}
+
+impl ModelTableConstraint {
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Unique { name, .. } | Self::Check { name, .. } => name.as_deref(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -225,6 +252,7 @@ impl ModelDefinition {
         let mut entities = HashMap::new();
         let mut names = HashSet::new();
         let mut key_names = HashMap::<Uuid, HashSet<String>>::new();
+        let mut constraint_ids = HashSet::new();
         for entity in &self.entities {
             identifier(&entity.name)?;
             if let Some(schema) = &entity.schema {
@@ -295,6 +323,53 @@ impl ModelDefinition {
                     comment.chars().count() > COLUMN_COMMENT_LIMIT || comment.contains('\0')
                 }) {
                     return Err("열 주석은 널 문자 없이 4,096자까지 입력하세요.".into());
+                }
+            }
+            for constraint in &entity.constraints {
+                let id = match constraint {
+                    ModelTableConstraint::Unique {
+                        id,
+                        columns: selected,
+                        ..
+                    } => {
+                        let mut seen = HashSet::new();
+                        if selected.is_empty()
+                            || !selected
+                                .iter()
+                                .all(|id| columns.contains(id) && seen.insert(id))
+                        {
+                            return Err(format!(
+                                "{}의 UNIQUE 제약에 사용할 서로 다른 열을 선택하세요.",
+                                entity.name
+                            ));
+                        }
+                        id
+                    }
+                    ModelTableConstraint::Check { id, expression, .. } => {
+                        if expression.trim().is_empty()
+                            || expression.chars().count() > DEFAULT_SQL_LIMIT
+                            || expression.contains('\0')
+                        {
+                            return Err(format!(
+                                "{}의 CHECK 조건을 1~4,096자로 입력하세요.",
+                                entity.name
+                            ));
+                        }
+                        id
+                    }
+                };
+                if !constraint_ids.insert(id) {
+                    return Err("제약 조건 식별자가 중복되었습니다.".into());
+                }
+                if let Some(name) = constraint.name() {
+                    identifier(name)?;
+                    if !key_names
+                        .entry(entity.id)
+                        .or_default()
+                        .insert(self.identifier_key(name))
+                    {
+                        return Err(format!("테이블에 같은 키 이름이 있습니다. {name}"));
+                    }
                 }
             }
             entities.insert(entity.id, columns);

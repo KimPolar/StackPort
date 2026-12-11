@@ -9,6 +9,9 @@ export type DiagramTable = {
     comment?: string; has_unmodeled_options?: boolean }[];
   foreign_keys: ForeignKeyInfo[];
   primary_key_name?: string;
+  constraints?: ({ name?: string } & (
+    { kind: "unique"; columns: string[] } | { kind: "check"; expression: string }
+  ))[];
 };
 
 export type DiagramRelationship = {

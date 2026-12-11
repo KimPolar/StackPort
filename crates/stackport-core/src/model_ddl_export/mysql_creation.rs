@@ -1,6 +1,7 @@
 use super::{
-    create_table, create_table_sql, engine_dialect, foreign_key_columns, foreign_key_sql,
-    mysql_change_script, mysql_generation, split_model_changes, table_metadata, ModelDdlStep,
+    create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
+    foreign_key_sql, mysql_change_script, mysql_generation, split_model_changes, table_metadata,
+    ModelDdlStep,
 };
 use crate::{ModelDdlChange, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
@@ -12,6 +13,7 @@ pub(crate) struct MysqlModelCreate {
     pub(crate) sql: String,
     pub(crate) key_sql: Option<String>,
     pub(crate) columns: Vec<CreatedColumn>,
+    pub(crate) constraints: Vec<super::CreatedConstraint>,
     pub(crate) keys: Vec<CreatedKey>,
 }
 
@@ -123,6 +125,7 @@ pub(crate) fn mysql_model_steps(
                 .then(|| format!("ALTER TABLE {}\n  {};", table.name, clauses.join(",\n  "))),
             label: table.name,
             columns,
+            constraints: created_constraints::expected(entity),
             keys,
         });
     }

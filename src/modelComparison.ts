@@ -7,6 +7,7 @@ export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
+  | { kind: "constraints"; baseline: string; current: string }
   | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string; keepComment?: boolean }
   | { kind: "relation"; baseline?: string; current?: string; physicalOnly?: boolean; keepKeyName?: boolean }
   | { kind: "model_kind" };
@@ -64,6 +65,15 @@ export function primaryPositions(columns: ModelColumn[]) {
 function describeColumn(column: ModelColumn, key: number | undefined) {
   return [column.data_type || "자료형 미지정", column.required ? "필수" : "NULL 허용",
     key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`, column.comment && `주석 ${column.comment}`].filter(Boolean).join(" · ");
+}
+
+function describeConstraints(entity: ModelEntity | undefined) {
+  const names = new Map(entity?.columns.map(column => [column.id, column.name]));
+  return (entity?.constraints ?? []).map(rule => {
+    const definition = rule.kind === "unique" ? `UNIQUE (${rule.columns.map(id => names.get(id) ?? "?").join(", ")})`
+      : `CHECK (${rule.expression.trim()})`;
+    return rule.name ? `${rule.name} · ${definition}` : definition;
+  }).sort();
 }
 
 function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: boolean) {
@@ -290,6 +300,14 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     }
     for (const links of available.values()) for (const link of links) {
       appendRelation(link, undefined);
+    }
+    if (!live || canCreate) {
+      const previous = describeConstraints(before);
+      const next = describeConstraints(after);
+      if (previous.length !== next.length || previous.some((item, index) => item !== next[index])) {
+        members.push({ category: "제약", name: "UNIQUE·CHECK", before: previous.join(" · ") || null, after: next.join(" · ") || null,
+          ...(before && after && !live && { merge: { kind: "constraints", baseline: before.id, current: after.id } }) });
+      }
     }
     const create = canCreate && after
       ? { operation: "create_table" as const, entity: after.id } : undefined;

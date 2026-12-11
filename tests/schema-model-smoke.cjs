@@ -1029,6 +1029,25 @@ async function verifySqliteModelCreate(command, page, projectId) {
     await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
     await enterModels(page);
     await library(page).getByRole('button', { name: /^신규 배치 물리 모델/ }).click();
+    const model = editor(page);
+    await model.getByLabel('편집할 엔터티', { exact: true }).selectOption(parent.id);
+    const constraints = model.getByRole('region', { name: '테이블 제약 조건', exact: true });
+    await constraints.getByRole('button', { name: 'UNIQUE 추가', exact: true }).click();
+    const uniqueness = constraints.getByRole('group', { name: 'UNIQUE 제약 1', exact: true });
+    await uniqueness.getByLabel('제약 이름').fill('batch_warehouse_sku');
+    await uniqueness.getByRole('combobox', { name: /^고유 키 열 1/ }).selectOption(parent.columns[2].id);
+    await uniqueness.getByRole('button', { name: '고유 키 열 추가', exact: true }).click();
+    assert.equal(await uniqueness.getByRole('combobox', { name: /^고유 키 열 2/ }).inputValue(), parent.columns[0].id);
+    assert.equal(await model.getByRole('button', { name: '속성 3 삭제', exact: true }).isDisabled(), true);
+    await constraints.getByRole('button', { name: 'CHECK 추가', exact: true }).click();
+    const condition = constraints.getByRole('group', { name: 'CHECK 제약 2', exact: true });
+    await condition.getByLabel('제약 이름').fill('batch_positive_number');
+    await condition.getByLabel('CHECK 조건').fill('number > 0');
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await constraints.screenshot({ path: path.join(root, 'sqlite-model-constraints-editor.png') });
+    }
+    await model.getByRole('button', { name: '새 버전 저장', exact: true }).click();
+    await model.getByText('버전 2 저장 완료', { exact: true }).waitFor();
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
     const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
     const review = page.getByRole('dialog', { name: 'SQLite 모델 변경 적용', exact: true });
@@ -1051,6 +1070,8 @@ async function verifySqliteModelCreate(command, page, projectId) {
     await comparison.getByRole('button', { name: '변경 DDL 미리보기 (3개)', exact: true }).click();
     const sql = await comparison.getByLabel('변경 SQL 원문', { exact: true }).innerText();
     assert.match(sql, /CREATE TABLE "main"\."batch_item"[\s\S]*CREATE TABLE "main"\."batch"[\s\S]*-- 처리 상태[\s\S]*ALTER TABLE "main"\."warehouse" ADD COLUMN "notes"/);
+    assert.match(sql, /CONSTRAINT "batch_warehouse_sku" UNIQUE \("warehouse_code", "sku"\)/);
+    assert.match(sql, /CONSTRAINT "batch_positive_number" CHECK \(number > 0\)/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*(?:optional_batch|warehouse|name_collision)/);
     await apply.click();
     await review.getByText(/테이블 2개 생성 · 열 1개 추가/).waitFor();
@@ -1072,6 +1093,8 @@ async function verifySqliteModelCreate(command, page, projectId) {
     assert.throws(() => db.exec("INSERT INTO batch_item VALUES ('A', 1)"), /FOREIGN KEY/);
     db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('A', 1, 'main'); INSERT INTO batch_item VALUES ('A', 1);");
     assert.equal(db.prepare('SELECT status FROM batch').get().status, '대기');
+    assert.throws(() => db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('A', 2, 'main')"), /UNIQUE constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('B', 0, 'main')"), /batch_positive_number/);
     db.exec('DELETE FROM batch');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM batch_item').get().count, 0);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'optional_batch'").get().count, 0);

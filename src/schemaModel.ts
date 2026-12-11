@@ -17,7 +17,12 @@ export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
   primary_key_position?: number; default_sql?: string; comment?: string;
 };
-export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string };
+export type ModelTableConstraint = { id: string; name?: string } & (
+  | { kind: "unique"; columns: string[] }
+  | { kind: "check"; expression: string }
+);
+export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string;
+  constraints?: ModelTableConstraint[] };
 export type ModelRelation = {
   id: string;
   source: string;

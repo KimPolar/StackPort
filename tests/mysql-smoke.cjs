@@ -865,6 +865,10 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     column('title', 'VARCHAR(24)', { required: true, default_sql: "'대기'", comment: note })]);
   const child = entity('model_new_item', [column('id', 'INT', primary), column('batch_id', 'INT', { required: true }),
     column('tenant_id', 'INT'), column('part_id', 'INT')]);
+  child.constraints = [
+    { id: randomUUID(), kind: 'unique', name: 'uq_model_item_catalog', columns: [child.columns[3].id, child.columns[2].id] },
+    { id: randomUUID(), kind: 'check', name: 'ck_model_item_positive', expression: 'id > 0' },
+  ];
   const source = entity('model_create_reference', [column('tenant_id', 'INT', { ...primary, primary_key_position: 2 }),
     column('part_id', 'INT', { ...primary, primary_key_position: 1 })], 'linked_db');
   const seed = entity('model_create_seed', [column('id', 'INT', primary), column('note', 'INT')]);
@@ -940,6 +944,8 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     const sql = await review.getByLabel('적용할 SQL', { exact: true }).textContent();
     assert.match(sql, /CREATE TABLE `visible_db`\.`model_new_item`[\s\S]*CREATE TABLE `visible_db`\.`model_new_batch`[\s\S]*ALTER TABLE `visible_db`\.`model_new_item`/);
     assert.match(sql, /FOREIGN KEY \(`part_id`, `tenant_id`\) REFERENCES `linked_db`\.`model_create_reference` \(`part_id`, `tenant_id`\)/);
+    assert.match(sql, /UNIQUE KEY `uq_model_item_catalog` \(`part_id`, `tenant_id`\)/);
+    assert.match(sql, /CONSTRAINT `ck_model_item_positive` CHECK \(id > 0\)/);
     assert.match(sql, /ALGORITHM=INSTANT/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*model_unselected/);
     assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item';").trim(), '0');
@@ -967,6 +973,8 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       SELECT HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_batch' AND COLUMN_NAME='title';
       SELECT note IS NULL FROM visible_db.model_create_seed WHERE id=1;`).trim().split(/\r?\n/);
     assert.deepEqual(resultRows, ['대기\t2', '302\t401', Buffer.from(note).toString('hex').toUpperCase(), '1']);
+    assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (3, 1, 302, 401);'), /uq_model_item_catalog/i);
+    assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (0, 1, NULL, NULL);'), /ck_model_item_positive/i);
 
     const partial = await prepare(await baseline(), [create(broken), create(waiting), create(unused)]);
     const report = await apply(partial);

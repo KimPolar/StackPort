@@ -1,6 +1,6 @@
 use super::{
-    create_table, create_table_sql, engine_dialect, foreign_key_columns, foreign_key_sql, quoted,
-    split_model_changes, table_metadata, ModelDdlChange, ModelDdlStep,
+    create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
+    foreign_key_sql, quoted, split_model_changes, table_metadata, ModelDdlChange, ModelDdlStep,
 };
 use crate::{ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,7 @@ pub(crate) struct PostgresModelCreate {
     pub(crate) sql: String,
     pub(crate) primary_name: Option<String>,
     pub(crate) columns: Vec<CreatedColumn>,
+    pub(crate) constraints: Vec<super::CreatedConstraint>,
     pub(crate) foreign_keys: Vec<CreatedForeignKey>,
     pub(crate) comments: Vec<String>,
 }
@@ -148,6 +149,7 @@ pub(crate) fn postgres_model_steps(
                 .clone()
                 .filter(|_| !table.primary.is_empty()),
             columns,
+            constraints: created_constraints::expected(entity),
             foreign_keys,
             comments,
         });

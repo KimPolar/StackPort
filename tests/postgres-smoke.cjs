@@ -2878,6 +2878,10 @@ async function verifyPostgresModelCreate(browser, fixture) {
     column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" })]);
   parent.primary_key_name = 'model_batch_pk';
   const child = entity('buildscope', 'model_item', [column('batch_id', 'bigint', { required: true }), column('ref_id', 'integer', { required: true })]);
+  child.constraints = [
+    { id: randomUUID(), kind: 'unique', name: 'item_batch_reference_key', columns: child.columns.map(column => column.id) },
+    { id: randomUUID(), kind: 'check', name: 'item_ref_positive', expression: 'ref_id > 0' },
+  ];
   const ref = entity('archive', 'create_reference', [column('code', 'integer', { required: true, primary_key: true })]);
   const collision = entity('buildscope', 'name_collision', [column('id', 'integer')]);
   const outsideScope = entity('archive', 'unwritable_table', [column('id', 'integer')]);
@@ -2921,6 +2925,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
 
     const broken = structuredClone(document);
     broken.entities[0].columns[1].data_type = 'text';
+    broken.entities[0].constraints = broken.entities[0].constraints.filter(rule => rule.kind !== 'check');
     const failure = await prepare(await baseline(), [create(child), create(parent)], broken);
     await assert.rejects(apply(failure));
     admin(`DO $$ BEGIN IF to_regclass('buildscope.model_batch') IS NOT NULL OR to_regclass('buildscope.model_item') IS NOT NULL
@@ -2953,6 +2958,8 @@ async function verifyPostgresModelCreate(browser, fixture) {
   const review = page.getByRole('dialog', { name: 'PostgreSQL 모델 변경 적용', exact: true });
   const sql = await review.getByLabel('적용할 SQL', { exact: true }).innerText();
   assert.match(sql, /CREATE TABLE "buildscope"\."model_item"[\s\S]*CREATE TABLE "buildscope"\."model_batch"[\s\S]*ALTER TABLE "buildscope"\."model_item" ADD CONSTRAINT "item_archive_fk"/);
+  assert.match(sql, /CONSTRAINT "item_batch_reference_key" UNIQUE \("batch_id", "ref_id"\)/);
+  assert.match(sql, /CONSTRAINT "item_ref_positive" CHECK \(ref_id > 0\)/);
   assert.doesNotMatch(sql, /CREATE TABLE[^\n]*unused_table/);
   const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
   await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
@@ -2973,6 +2980,8 @@ async function verifyPostgresModelCreate(browser, fixture) {
         OR pg_catalog.col_description('buildscope.model_batch'::regclass, 2) IS DISTINCT FROM E'설명 ''테스트'' \\\\ 경로'
         OR to_regclass('buildscope.unused_table') IS NOT NULL THEN RAISE EXCEPTION 'Incorrect PostgreSQL model creation'; END IF;
     END $$;`);
+  assert.throws(() => admin('INSERT INTO buildscope.model_item VALUES (1, 9);'), /item_batch_reference_key/i);
+  assert.throws(() => admin('INSERT INTO buildscope.model_item VALUES (1, 0);'), /item_ref_positive/i);
   assert.deepEqual(errors, []);
 }
 

@@ -66,6 +66,30 @@ test("compares independently imported models by SQLite names and preserves store
     merge: { kind: "identity", baseline: baseline.entities[0].id, current: renamed.entities[0].id } }]);
 });
 
+test("imports and merges table constraints using the receiving column IDs", () => {
+  const table = { name: "Line", columns: [column("order_id"), column("slot")], foreign_keys: [], constraints: [
+    { kind: "unique", name: "line_slot_key", columns: ["order_id", "slot"] },
+    { kind: "check", name: "positive_slot", expression: "slot > 0" },
+  ] };
+  const load = value => toImportedModel(prepareModelImport([value], new Map(), new Set([value.name])), "Fixture", "sqlite");
+  const donor = load(table);
+  const target = load({ ...table, constraints: undefined });
+  const result = compareSchemaModels(donor, target, { sameModel: false });
+  const constraint = result.differences[0].members.find(member => member.merge?.kind === "constraints");
+  assert.match(constraint.before, /UNIQUE \(order_id, slot\)/);
+  assert.match(constraint.before, /CHECK \(slot > 0\)/);
+  const merged = mergeSchemaModel(target, donor, result.matches, [constraint.merge]).document;
+  assert.deepEqual(merged.entities[0].constraints[0].columns, target.entities[0].columns.map(column => column.id));
+  assert.equal(merged.entities[0].constraints[1].expression, "slot > 0");
+  assert.equal(compareSchemaModels(donor, merged, { sameModel: false }).unchanged, 1);
+
+  const empty = { ...target, entities: [] };
+  const newEntity = compareSchemaModels(donor, empty, { sameModel: false });
+  const copied = mergeSchemaModel(empty, donor, newEntity.matches, [newEntity.differences[0].merge]).document.entities[0];
+  assert.deepEqual(copied.constraints[0].columns, copied.columns.map(column => column.id));
+  assert.notEqual(copied.constraints[0].id, donor.entities[0].constraints[0].id);
+});
+
 test("offers creation only for complete SQLite main tables with available names", () => {
   const database = { format: 2, name: "Database", kind: "physical", engine: "sqlite", entities: [], relationships: [] };
   const entity = (name, schema) => ({ id: name, name, schema, columns: [{ id: `id-${name}`, name: "id",

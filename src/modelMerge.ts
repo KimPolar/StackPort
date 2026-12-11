@@ -24,6 +24,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const relations = new Map(current.relationships.map(relation => [relation.id, relation]));
   const originalNames = new Map(current.entities.map(entity => [entity.id, modelEntityLabel(entity)]));
   const primaryChanges = new Set(changes.flatMap(change => change.kind === "primary_key" ? [change.current] : []));
+  const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" ? [change.current] : []));
   const originalKeys = primaryKeys(current.entities);
   const donorKeys = primaryKeys(baseline.entities);
   const keyedRelations = new Set(current.relationships.filter(relation => usesPrimaryKey(relation, originalKeys)).map(relation => relation.id));
@@ -47,8 +48,12 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       const donor = sourceEntity(change.baseline);
       const id = crypto.randomUUID();
       const columns = donor.columns.map(column => ({ ...column, id: crypto.randomUUID() }));
-      entities.set(id, { ...donor, id, columns });
-      references.set(donor.id, { entity: id, columns: new Map(donor.columns.map((column, index) => [column.id, columns[index].id])) });
+      const mapping = new Map(donor.columns.map((column, index) => [column.id, columns[index].id]));
+      const constraints = donor.constraints?.map(rule => rule.kind === "unique"
+        ? { ...rule, id: crypto.randomUUID(), columns: rule.columns.map(column => mapping.get(column)!) }
+        : { ...rule, id: crypto.randomUUID() });
+      entities.set(id, { ...donor, id, columns, constraints });
+      references.set(donor.id, { entity: id, columns: mapping });
     }
   }
 
@@ -69,6 +74,9 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
     if (!change.baseline) {
       if (prior?.primary_key && !primaryChanges.has(entity.id)) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 기본 키 구성 변경도 선택하세요.`);
+      }
+      if (prior && !constraintChanges.has(entity.id) && entity.constraints?.some(rule => rule.kind === "unique" && rule.columns.includes(prior.id))) {
+        throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 UNIQUE·CHECK 제약 변경도 선택하세요.`);
       }
       if (prior) entity.columns.splice(index, 1);
       continue;
@@ -94,6 +102,14 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   }
 
   for (const change of changes) {
+    if (change.kind === "constraints") {
+      const donor = sourceEntity(change.baseline);
+      const entity = entityAt(change.current);
+      entity.constraints = donor.constraints?.map(rule => rule.kind === "unique"
+        ? { ...rule, id: crypto.randomUUID(), columns: rule.columns.map(column => translatedColumn(donor, column)) }
+        : { ...rule, id: crypto.randomUUID() });
+      continue;
+    }
     if (change.kind === "primary_key") {
       const entity = entityAt(change.current);
       const donor = sourceEntity(change.baseline);

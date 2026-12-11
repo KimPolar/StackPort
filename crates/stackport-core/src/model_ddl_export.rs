@@ -1,6 +1,6 @@
 use crate::{
     model_naming::POSTGRES_IDENTIFIER_BYTES,
-    schema_model::{ModelCardinality, ModelColumn, ModelEntity, ModelRelation},
+    schema_model::{ModelCardinality, ModelColumn, ModelEntity, ModelRelation, ModelTableConstraint},
     sql_file::validate_definition,
     ModelDefinition, ModelEngine, Result,
 };
@@ -8,13 +8,15 @@ use serde::{Deserialize, Serialize};
 use sqlparser::{
     dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
-    tokenizer::Token,
+    tokenizer::{Token, Tokenizer, Whitespace},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 mod mysql_generation;
 pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
+mod created_constraints;
+pub(crate) use created_constraints::{constraints_match, CreatedConstraint, ConstraintKind};
 
 #[derive(Serialize)]
 pub struct ModelDdlPreview {
@@ -92,7 +94,7 @@ fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Re
         return Err(format!("{table}의 키 이름은 PostgreSQL에서 {POSTGRES_IDENTIFIER_BYTES}바이트까지 사용할 수 있습니다. {}", quoted(name)));
     }
     if engine.mysql_family() && name.chars().count() > 64 {
-        return Err(format!("{table}의 외래 키 이름은 64자까지 사용할 수 있습니다. {}", quoted_for(name, engine)));
+        return Err(format!("{table}의 제약 조건 이름은 64자까지 사용할 수 있습니다. {}", quoted_for(name, engine)));
     }
     Ok(format!("CONSTRAINT {} ", quoted_for(name, engine)))
 }
@@ -228,7 +230,43 @@ fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn 
             names(table.primary.iter().copied(), engine)
         ));
     }
+    for constraint in &entity.constraints {
+        let prefix = constraint_prefix(constraint.name(), engine, &table.name)?;
+        let definition = match constraint {
+            ModelTableConstraint::Unique { name, columns, .. } => {
+                let columns = names(columns.iter().map(|id| table.columns[id]), engine);
+                if engine.mysql_family() {
+                    let index = name.as_ref().map_or_else(String::new, |name| format!("{} ", quoted_for(name, engine)));
+                    format!("UNIQUE KEY {index}({columns})")
+                } else {
+                    format!("{prefix}UNIQUE ({columns})")
+                }
+            }
+            ModelTableConstraint::Check { expression, .. } => {
+                let sql = check_expression(expression, engine, dialect)
+                    .ok_or_else(|| format!("{}의 CHECK 조건에 대상 엔진의 SQL 표현식 하나를 입력하세요.", table.name))?;
+                let enforcement = if engine == ModelEngine::Mysql { " ENFORCED" } else { "" };
+                format!("{prefix}CHECK ({sql}){enforcement}")
+            }
+        };
+        table.definitions.push(definition);
+    }
     Ok(table)
+}
+
+fn check_expression(value: &str, engine: ModelEngine, dialect: &dyn Dialect) -> Option<String> {
+    let value = value.trim();
+    let tokens = Tokenizer::new(dialect, value).tokenize().ok()?;
+    if tokens.iter().any(|token| match token {
+        Token::SemiColon | Token::Backslash | Token::Placeholder(_) => true,
+        Token::Whitespace(Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)) => true,
+        Token::Word(word) => word.quote_style.is_none() && word.value.eq_ignore_ascii_case("SELECT"),
+        _ => false,
+    }) {
+        return None;
+    }
+    let expression = fragment(dialect, value, Parser::parse_expr)?;
+    Some(if engine.mysql_family() { value.to_owned() } else { expression.to_string() })
 }
 
 fn default_sql(

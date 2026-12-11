@@ -291,7 +291,9 @@
   margin-top: 8px;
 }
 
-.model-mapping .icon-button { margin-bottom: 10px; }
+.model-mapping .icon-button,
+.model-constraint-column .icon-button { margin-bottom: 10px; }
+.model-constraint-column { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 
 .model-history {
   display: flex;

@@ -27,9 +27,13 @@ fn sqlite_preserves_composite_keys_and_resolves_case_insensitively() {
     "#;
     let snapshot = read(ddl, ModelEngine::Sqlite).unwrap();
     assert_eq!(snapshot["ignored_statements"], 2);
-    assert_eq!(snapshot["omitted_options"], 1);
+    assert_eq!(snapshot["omitted_options"], 0);
     let parent = &snapshot["tables"][1];
     assert_eq!(parent["source"], json!({"name": "Parent"}));
+    assert_eq!(
+        parent["constraints"],
+        json!([{ "kind": "check", "expression": "Revision > 0" }])
+    );
     assert_eq!(parent["columns"][0]["primary_key_position"], 2);
     assert_eq!(parent["columns"][1]["primary_key_position"], 1);
     assert_eq!(parent["columns"][1]["default_sql"], "'New'");
@@ -152,6 +156,66 @@ fn manual_model() -> ModelDefinition {
         "relationships": []
     }))
     .unwrap()
+}
+
+#[test]
+fn generated_unique_and_check_constraints_round_trip_and_reject_bad_fragments() {
+    let mut document = serde_json::to_value(manual_model()).unwrap();
+    let entity = &mut document["entities"][0];
+    entity["columns"].as_array_mut().unwrap().push(json!({
+        "id": "81d484e7-8b0d-4b13-9152-bcc6073bd5af", "name": "amount",
+        "data_type": "INTEGER", "required": true, "primary_key": false
+    }));
+    entity["constraints"] = json!([
+        {"id": "f0700c11-9999-4ac6-8a66-de31307371c2", "kind": "unique", "name": "amount_key",
+         "columns": ["81d484e7-8b0d-4b13-9152-bcc6073bd5af"]},
+        {"id": "4c45cf46-e77a-4765-8089-057340cf5fbb", "kind": "check", "name": "amount_positive",
+         "expression": "amount > 0"}
+    ]);
+    let model: ModelDefinition = serde_json::from_value(document.clone()).unwrap();
+    for engine in [ModelEngine::Sqlite, ModelEngine::Postgres] {
+        let preview =
+            serde_json::to_value(preview_schema_model_ddl(&model, engine).unwrap()).unwrap();
+        let imported = read(preview["sql"].as_str().unwrap(), engine).unwrap();
+        assert_eq!(
+            imported["tables"][0]["constraints"],
+            json!([
+                {"kind": "unique", "name": "amount_key", "columns": ["amount"]},
+                {"kind": "check", "name": "amount_positive", "expression": "amount > 0"}
+            ])
+        );
+    }
+    let sqlite = read(
+        "CREATE TABLE t (a INTEGER CONSTRAINT a_key UNIQUE, b INTEGER CHECK (b >= 0));",
+        ModelEngine::Sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        sqlite["tables"][0]["constraints"],
+        json!([
+            {"kind": "unique", "name": "a_key", "columns": ["a"]},
+            {"kind": "check", "expression": "b >= 0"}
+        ])
+    );
+    let postgres = read(
+        "CREATE TABLE t (a INTEGER, UNIQUE NULLS NOT DISTINCT (a));",
+        ModelEngine::Postgres,
+    )
+    .unwrap();
+    assert_eq!(postgres["omitted_options"], 1);
+    assert!(postgres["tables"][0]["constraints"].is_null());
+    for condition in [
+        "amount > 0; SELECT 1",
+        "(SELECT 1) = 1",
+        "amount > 0 -- comment",
+    ] {
+        document["entities"][0]["constraints"][1]["expression"] = json!(condition);
+        let invalid = serde_json::from_value(document.clone()).unwrap();
+        assert!(preview_schema_model_ddl(&invalid, ModelEngine::Sqlite)
+            .err()
+            .unwrap()
+            .contains("CHECK"));
+    }
 }
 
 #[test]

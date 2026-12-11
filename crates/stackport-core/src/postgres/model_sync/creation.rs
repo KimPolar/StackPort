@@ -2,7 +2,10 @@ use super::super::{
     diagram::{action, CreationScope},
     session::{field, pg_error},
 };
-use crate::{model_ddl_export::PostgresModelCreate, Result};
+use crate::{
+    model_ddl_export::{constraints_match, ConstraintKind, CreatedConstraint, PostgresModelCreate},
+    Result,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::Transaction;
 
@@ -177,6 +180,7 @@ impl CreationPlan {
                     table.label
                 ));
             }
+            verify_table_constraints(tx, id, table).await?;
             self.verify_keys(tx, id, table, &created).await?;
         }
         Ok(())
@@ -246,4 +250,42 @@ impl CreationPlan {
         }
         Ok(())
     }
+}
+
+async fn verify_table_constraints(
+    tx: &Transaction<'_>,
+    id: u32,
+    table: &PostgresModelCreate,
+) -> Result<()> {
+    if table.constraints.is_empty() {
+        return Ok(());
+    }
+    let rows = tx.query(
+        "SELECT c.conname::text, c.contype::text,
+            ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS cols(number, pos)
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = cols.number ORDER BY cols.pos)
+         FROM pg_catalog.pg_constraint c WHERE c.conrelid = $1 AND c.contype IN ('u','c') AND c.convalidated",
+        &[&id],
+    ).await.map_err(pg_error)?;
+    let actual = rows
+        .iter()
+        .map(|row| {
+            let kind = match field::<String>(row, 1)?.as_str() {
+                "u" => ConstraintKind::Unique(field(row, 2)?),
+                "c" => ConstraintKind::Check,
+                _ => return Err("서버가 알 수 없는 제약 조건을 반환했습니다.".into()),
+            };
+            Ok(CreatedConstraint {
+                name: Some(field(row, 0)?),
+                kind,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !constraints_match(&table.constraints, actual) {
+        return Err(format!(
+            "{}의 UNIQUE 또는 CHECK 제약이 검토한 정의와 일치하지 않습니다.",
+            table.label
+        ));
+    }
+    Ok(())
 }

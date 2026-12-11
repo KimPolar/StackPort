@@ -43,10 +43,19 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       ...(column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
       ...(column.comment ? { comment: column.comment } : {}),
     }));
-    stores.set(table.name, { id, columns: new Map(columns.map(column => [column.name, column])),
+    const byName = new Map(columns.map(column => [column.name, column]));
+    stores.set(table.name, { id, columns: byName,
       primary: columns.filter(column => column.primary_key).length });
+    const constraints = table.constraints?.map(rule => rule.kind === "check" ? { ...rule, id: crypto.randomUUID() } : {
+      ...rule, id: crypto.randomUUID(), columns: rule.columns.map(name => {
+        const column = byName.get(name);
+        if (!column) throw new Error("UNIQUE 제약에 해당하는 열을 찾을 수 없습니다.");
+        return column.id;
+      }),
+    });
     return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
-      ...(table.primary_key_name && { primary_key_name: table.primary_key_name }) };
+      ...(table.primary_key_name && { primary_key_name: table.primary_key_name }),
+      ...(constraints?.length && { constraints }) };
   });
   const relationships = preview.links.map(link => {
     const source = stores.get(link.source);

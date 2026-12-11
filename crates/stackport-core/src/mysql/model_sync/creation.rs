@@ -3,7 +3,7 @@ use super::{
     ReadResult,
 };
 use crate::{
-    model_ddl_export::MysqlModelCreate,
+    model_ddl_export::{constraints_match, ConstraintKind, CreatedConstraint, MysqlModelCreate},
     mysql::diagram::{key_columns, read_diagram_table, KeyColumn},
     ModelEngine,
 };
@@ -158,6 +158,65 @@ pub(super) fn verify_shape(
     Err(ReadError::InvalidQuery(
         "생성된 테이블의 열과 기본 키를 모델과 대조할 수 없습니다. 다시 비교하세요.".into(),
     ))
+}
+
+pub(super) async fn verify_table_constraints(
+    connection: &mut Conn,
+    created: &MysqlModelCreate,
+    table: &MysqlDiagramTable,
+    engine: ModelEngine,
+) -> ReadResult<()> {
+    if created.constraints.is_empty() {
+        return Ok(());
+    }
+    let checks = created
+        .constraints
+        .iter()
+        .any(|rule| rule.kind == ConstraintKind::Check);
+    let enforcement = if checks && engine == ModelEngine::Mysql {
+        "AND (c.CONSTRAINT_TYPE <> 'CHECK' OR c.ENFORCED = 'YES')"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT c.CONSTRAINT_TYPE, c.CONSTRAINT_NAME, k.COLUMN_NAME
+        FROM information_schema.TABLE_CONSTRAINTS c
+        LEFT JOIN information_schema.KEY_COLUMN_USAGE k
+          ON CAST(k.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY)
+         AND CAST(k.TABLE_NAME AS BINARY) = CAST(c.TABLE_NAME AS BINARY)
+         AND CAST(k.CONSTRAINT_NAME AS BINARY) = CAST(c.CONSTRAINT_NAME AS BINARY)
+         AND c.CONSTRAINT_TYPE = 'UNIQUE' AND k.REFERENCED_TABLE_NAME IS NULL
+        WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?
+          AND CAST(c.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+          AND CAST(c.TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+          AND c.CONSTRAINT_TYPE IN ('UNIQUE','CHECK') {enforcement}
+        ORDER BY c.CONSTRAINT_TYPE, CAST(c.CONSTRAINT_NAME AS BINARY), k.ORDINAL_POSITION"
+    );
+    let scope = (table.schema.as_str(), table.object.name.as_str());
+    let rows: Vec<(String, String, Option<String>)> = connection
+        .exec(sql, (scope.0, scope.1, scope.0, scope.1))
+        .await?;
+    let mut grouped = BTreeMap::<_, Vec<String>>::new();
+    for (kind, name, column) in rows {
+        grouped.entry((kind, name)).or_default().extend(column);
+    }
+    let actual = grouped
+        .into_iter()
+        .map(|((kind, name), columns)| CreatedConstraint {
+            name: Some(name),
+            kind: if kind == "UNIQUE" {
+                ConstraintKind::Unique(columns)
+            } else {
+                ConstraintKind::Check
+            },
+        })
+        .collect();
+    if !constraints_match(&created.constraints, actual) {
+        return Err(ReadError::InvalidQuery(
+            "생성된 UNIQUE 또는 CHECK 제약을 검토한 정의와 대조할 수 없습니다.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn verify_keys(

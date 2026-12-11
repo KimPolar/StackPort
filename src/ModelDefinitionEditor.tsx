@@ -6,7 +6,7 @@ import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
 import { modelDiagramLayout } from "./modelDiagramLayout";
 import { cardinalities, isMysqlModel, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, type ModelColumn, type ModelDocument,
-  type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation } from "./schemaModel";
+  type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
 
 const identity = (id: string) => id;
 
@@ -40,7 +40,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   function updateEntity(next: ModelEntity, removeColumn?: string) {
     const primary_key_name = next.columns.some(column => column.primary_key) ? next.primary_key_name : undefined;
     onChange({
-      ...document, format: primary_key_name || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined) ? 2 : document.format,
+      ...document, format: primary_key_name || next.constraints?.length || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined) ? 2 : document.format,
       entities: document.entities.map(item => item.id === next.id ? { ...next, primary_key_name } : item),
       relationships: removeColumn ? document.relationships.map(relation => ({
         ...relation,
@@ -143,6 +143,7 @@ function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDel
 }) {
   const updateColumn = (column: ModelColumn) => onChange({ ...entity, columns: entity.columns.map(item => item.id === column.id ? column : item) });
   const lastPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
+  const uniqueColumns = new Set(entity.constraints?.flatMap(rule => rule.kind === "unique" ? rule.columns : []));
   return <section aria-label="엔터티 속성">
     <div className="model-section-heading">
       <h3>엔터티</h3>
@@ -184,15 +185,71 @@ function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDel
         }} /> 기본 키</label>
         <label className="files-check"><input type="checkbox" checked={column.required} onChange={event => updateColumn({ ...column, required: event.target.checked })} /> 필수</label>
         {column.primary_key_position && <span className="form-note">키 순서 {column.primary_key_position}</span>}
-        <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`}
+        <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`} disabled={uniqueColumns.has(column.id)}
           onClick={() => onChange({ ...entity, columns: entity.columns.filter(item => item.id !== column.id) }, column.id)}>
           <Trash2 size={14} aria-hidden />
         </button>
       </div>
+      {uniqueColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 먼저 UNIQUE 제약에서 제외하세요.</p>}
     </fieldset>)}
     <button type="button" className="secondary small" onClick={() => onChange({ ...entity, columns: [...entity.columns, {
       id: crypto.randomUUID(), name: availableName("field", entity.columns), data_type: "", required: false, primary_key: false,
     }] })}><Plus size={14} aria-hidden /> 속성 추가</button>
+    {(physical || !!entity.constraints?.length) && <TableConstraintsEditor entity={entity}
+      onChange={rules => onChange({ ...entity, constraints: rules.length ? rules : undefined })} />}
+  </section>;
+}
+
+function TableConstraintsEditor({ entity, onChange }: { entity: ModelEntity; onChange: (rules: ModelTableConstraint[]) => void }) {
+  const rules = entity.constraints ?? [];
+  const replace = (rule: ModelTableConstraint) => onChange(rules.map(item => item.id === rule.id ? rule : item));
+  const add = (kind: ModelTableConstraint["kind"]) => {
+    const id = crypto.randomUUID();
+    onChange([...rules, kind === "unique" ? { id, kind, columns: [entity.columns[0].id] } : { id, kind, expression: "" }]);
+  };
+  return <section className="model-relations" aria-label="테이블 제약 조건">
+    <div className="model-section-heading"><h3>테이블 제약 조건</h3></div>
+    {rules.map((rule, index) => <fieldset className="model-field-row" key={rule.id}>
+      <legend>{rule.kind === "unique" ? "UNIQUE" : "CHECK"} 제약 {index + 1}</legend>
+      <div className="model-constraint-column">
+        <label className="field">제약 이름
+          <input value={rule.name ?? ""} maxLength={256} placeholder="선택 사항"
+            onChange={event => replace({ ...rule, name: event.target.value || undefined })} />
+        </label>
+        <button type="button" className="icon-button" aria-label={`${rule.kind === "unique" ? "UNIQUE" : "CHECK"} 제약 ${index + 1} 삭제`}
+          onClick={() => onChange(rules.filter(item => item.id !== rule.id))}><Trash2 size={14} aria-hidden /></button>
+      </div>
+      {rule.kind === "unique" ? <>
+        {rule.columns.map((id, position) => <div className="model-constraint-column" key={id}>
+          <label className="field">고유 키 열 {position + 1}
+            <select value={id} onChange={event => replace({ ...rule, columns: rule.columns.map((value, slot) => slot === position ? event.target.value : value) })}>
+              {entity.columns.map(column => <option key={column.id} value={column.id}
+                disabled={column.id !== id && rule.columns.includes(column.id)}>{column.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="icon-button" aria-label={`고유 키 열 ${position + 1} 제외`}
+            disabled={rule.columns.length <= 1} onClick={() => replace({ ...rule, columns: rule.columns.filter(column => column !== id) })}>
+            <Trash2 size={14} aria-hidden />
+          </button>
+        </div>)}
+        <button type="button" className="secondary small" disabled={rule.columns.length >= entity.columns.length}
+          onClick={() => {
+            const column = entity.columns.find(column => !rule.columns.includes(column.id));
+            if (column) replace({ ...rule, columns: [...rule.columns, column.id] });
+          }}><Plus size={14} aria-hidden /> 고유 키 열 추가</button>
+      </> : <label className="field">CHECK 조건
+        <textarea className="edit-value" rows={2} maxLength={4096} spellCheck={false} value={rule.expression} placeholder="amount >= 0"
+          onChange={event => replace({ ...rule, expression: event.target.value })} />
+      </label>}
+    </fieldset>)}
+    <div className="model-actions">
+      <button type="button" className="secondary small" disabled={!entity.columns.length} onClick={() => add("unique")}>
+        <Plus size={14} aria-hidden /> UNIQUE 추가
+      </button>
+      <button type="button" className="secondary small" disabled={!entity.columns.length} onClick={() => add("check")}>
+        <Plus size={14} aria-hidden /> CHECK 추가
+      </button>
+    </div>
   </section>;
 }
 

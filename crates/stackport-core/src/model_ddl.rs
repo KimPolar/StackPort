@@ -7,8 +7,8 @@ use serde::Serialize;
 use sqlparser::{
     ast::{
         AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, Expr,
-        ForeignKeyConstraint, Ident, ObjectName, ObjectType, PrimaryKeyConstraint, Set, Statement,
-        TableConstraint, Value,
+        CheckConstraint, ForeignKeyConstraint, Ident, NullsDistinctOption, ObjectName, ObjectType,
+        PrimaryKeyConstraint, Set, Statement, TableConstraint, UniqueConstraint, Value,
     },
     dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
@@ -33,6 +33,8 @@ struct DdlTable {
     diagram: DiagramTable,
     source: DdlName,
     label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    constraints: Vec<DdlConstraint>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +51,22 @@ struct TableSpec {
     columns: Vec<DiagramColumn>,
     foreign_keys: Vec<ForeignKeySpec>,
     primary_key_name: Option<String>,
+    constraints: Vec<DdlConstraint>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DdlConstraint {
+    Unique {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        columns: Vec<String>,
+    },
+    Check {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        expression: String,
+    },
 }
 
 struct ForeignKeySpec {
@@ -278,8 +296,49 @@ fn add_constraint(
                 .push(foreign_key(key, columns, &table.name, search, engine)?);
             Ok(omitted)
         }
+        TableConstraint::Unique(key) => Ok(add_unique(table, key, None, engine)),
+        TableConstraint::Check(rule) => Ok(add_check(table, rule, engine)),
         _ => Ok(1),
     }
+}
+
+fn add_unique(table: &mut TableSpec, key: UniqueConstraint, column: Option<&str>, engine: ModelEngine) -> usize {
+    if key.nulls_distinct == NullsDistinctOption::NotDistinct || key.characteristics.is_some()
+        || key.index_type.is_some() || !key.index_options.is_empty() || !key.include.is_empty()
+    {
+        return 1;
+    }
+    let columns = if let Some(column) = column {
+        vec![column.to_owned()]
+    } else {
+        let columns = key.columns.iter().map(|column| match &column.column.expr {
+            Expr::Identifier(ident) if column.operator_class.is_none()
+                && column.column.options == Default::default() && column.column.with_fill.is_none() => Some(name_part(ident, engine)),
+            _ => None,
+        }).collect::<Option<Vec<_>>>();
+        let Some(columns) = columns.filter(|columns| !columns.is_empty()) else { return 1 };
+        columns
+    };
+    table.constraints.push(DdlConstraint::Unique {
+        name: key.name.as_ref().or(key.index_name.as_ref()).map(|name| name_part(name, engine)),
+        columns,
+    });
+    0
+}
+
+fn add_check(table: &mut TableSpec, rule: CheckConstraint, engine: ModelEngine) -> usize {
+    if rule.no_inherit || rule.enforced == Some(false) {
+        return 1;
+    }
+    let expression = bounded_default(&rule.expr);
+    if expression.chars().count() > crate::schema_model::DEFAULT_SQL_LIMIT {
+        return 1;
+    }
+    table.constraints.push(DdlConstraint::Check {
+        name: rule.name.as_ref().map(|name| name_part(name, engine)),
+        expression,
+    });
+    0
 }
 
 fn add_column(
@@ -339,6 +398,14 @@ fn add_column(
                     engine,
                 )?);
             }
+            ColumnOption::Unique(mut key) => {
+                key.name = option.name.or(key.name);
+                omitted += add_unique(table, key, Some(&name), engine);
+            }
+            ColumnOption::Check(mut rule) => {
+                rule.name = option.name.or(rule.name);
+                omitted += add_check(table, rule, engine);
+            }
             _ => omitted += 1,
         }
     }
@@ -394,7 +461,7 @@ impl Catalog {
                 if self.tables.len() >= TABLE_LIMIT {
                     return Err("DDL 파일에서 최대 512개 테이블을 가져올 수 있습니다.".into());
                 }
-                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None };
+                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None, constraints: Vec::new() };
                 self.omitted += usize::from(table.strict || table.without_rowid || table.partition_by.is_some() || table.temporary || table.unlogged);
                 for column in table.columns {
                     self.omitted += add_column(&mut spec, column, false, &self.search_path, self.engine)?;
@@ -474,7 +541,7 @@ impl Catalog {
             .tables
             .into_iter()
             .enumerate()
-            .map(|(index, table)| {
+            .map(|(index, mut table)| {
                 remaining = remaining
                     .checked_sub(table.columns.len())
                     .ok_or("DDL 파일의 열과 외래 키 대응이 30,000개를 넘습니다.")?;
@@ -516,6 +583,20 @@ impl Catalog {
                         });
                     }
                 }
+                for constraint in &mut table.constraints {
+                    match constraint {
+                        DdlConstraint::Unique { columns: key, .. } => {
+                            remaining = remaining.checked_sub(key.len()).ok_or("DDL 파일의 열과 키 대응이 30,000개를 넘습니다.")?;
+                            for column in key {
+                                *column = columns[index].get(&key_part(column, self.engine)).cloned()
+                                    .ok_or("UNIQUE 제약에 해당하는 열을 찾을 수 없습니다.")?;
+                            }
+                        }
+                        DdlConstraint::Check { .. } => {
+                            remaining = remaining.checked_sub(1).ok_or("DDL 파일의 열과 제약 조건이 30,000개를 넘습니다.")?;
+                        }
+                    }
+                }
                 let label = table.name.label(self.engine);
                 let mut source = table.name;
                 if self.engine == ModelEngine::Sqlite
@@ -529,6 +610,7 @@ impl Catalog {
                 Ok(DdlTable {
                     label,
                     source,
+                    constraints: table.constraints,
                     diagram: DiagramTable {
                         name: index.to_string(),
                         columns: table.columns,
@@ -569,6 +651,41 @@ fn dump_tokens(mut tokens: Vec<TokenWithSpan>, text: &str) -> Vec<TokenWithSpan>
     tokens
 }
 
+fn sqlite_pragma_tokens(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
+    for statement in tokens.split_mut(|token| token.token == Token::SemiColon) {
+        let mut words = statement.iter_mut().filter(|token| !matches!(token.token, Token::Whitespace(_)));
+        let Some(pragma) = words.next() else { continue };
+        if !matches!(&pragma.token, Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("PRAGMA")) {
+            continue;
+        }
+        let Some(name) = words.next() else { continue };
+        if !matches!(name.token, Token::Word(_)) {
+            continue;
+        }
+        let Some(mut operator) = words.next() else { continue };
+        if operator.token == Token::Period {
+            let Some(qualified) = words.next() else { continue };
+            if !matches!(qualified.token, Token::Word(_)) {
+                continue;
+            }
+            let Some(next) = words.next() else { continue };
+            operator = next;
+        }
+        let Some(value) = words.next() else { continue };
+        if !(operator.token == Token::Eq && words.next().is_none()
+            || operator.token == Token::LParen && words.next().is_some_and(|token| token.token == Token::RParen) && words.next().is_none()) {
+            continue;
+        }
+        if let Token::Word(word) = &value.token {
+            if word.quote_style.is_none() && (word.value.eq_ignore_ascii_case("ON") || word.value.eq_ignore_ascii_case("OFF")) {
+                // The tokenizer keeps SQLite's valid PRAGMA switches as words. The parser expects a literal.
+                value.token = Token::Number(if word.value.eq_ignore_ascii_case("ON") { "1" } else { "0" }.into(), false);
+            }
+        }
+    }
+    tokens
+}
+
 pub fn read_schema_model_ddl(
     source: &str,
     engine: ModelEngine,
@@ -591,7 +708,7 @@ pub fn read_schema_model_ddl(
     let tokens = if engine == ModelEngine::Postgres {
         dump_tokens(tokens, &document.text)
     } else {
-        tokens
+        sqlite_pragma_tokens(tokens)
     };
     let statements = Parser::new(dialect)
         .with_recursion_limit(48)
