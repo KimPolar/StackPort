@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
@@ -63,6 +63,7 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
   const [retryFailedSteps, setRetryFailedSteps] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(Boolean(source));
+  const batchNameInput = useRef<HTMLInputElement>(null);
   const [reviewResume, setReviewResume] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -193,6 +194,12 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
       setPlans(current);
     }
     catch (cause) { setFormError(String(cause)); }
+  }
+
+  function editBatchFromLibrary() {
+    setTemplateLibrary(false);
+    if (!creating) void prepare();
+    window.requestAnimationFrame(() => batchNameInput.current?.focus());
   }
 
   function batchInput() {
@@ -330,7 +337,7 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
       {unavailablePlans.length > 0 && <p className="form-note">계획이 바뀌거나 찾을 수 없는 항목을 다시 선택하세요. {unavailablePlans.join(", ")}</p>}
       {template?.reviewed === false && <p className="form-note">계획을 확인한 뒤 새 버전으로 저장하면 실행할 수 있습니다.</p>}
       {formNotice && <p className="form-note" role="status">{formNotice}</p>}
-      <label className="field">배치 이름<input required maxLength={80} autoFocus={Boolean(source)} value={name} onChange={event => setName(event.target.value)} /></label>
+      <label className="field">배치 이름<input ref={batchNameInput} required maxLength={80} autoFocus={Boolean(source)} value={name} onChange={event => setName(event.target.value)} /></label>
       <label className="field">배치 동시 실행 한도
         <select value={maxParallelism} disabled={submitting} onChange={event => setMaxParallelism(Number(event.target.value))}>
           <option value={1}>1개 (순차 실행)</option><option value={2}>최대 2개</option>
@@ -535,7 +542,8 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
         <button type="button" className="secondary small" disabled={submitting} onClick={() => { setReviewResume(false); setDetailError(""); }}>닫기</button>
       </div>
     </form>}
-    {templateLibrary !== false && <BackupBatchTemplateDialog initialTemplate={templateLibrary ?? undefined} onClose={() => setTemplateLibrary(false)} onApply={loaded => {
+    {templateLibrary !== false && <BackupBatchTemplateDialog initialTemplate={templateLibrary ?? undefined}
+      editingBatch={creating} onEditBatch={editBatchFromLibrary} onClose={() => setTemplateLibrary(false)} onApply={loaded => {
       setTemplateLibrary(false);
       void prepare(loaded);
     }} />}

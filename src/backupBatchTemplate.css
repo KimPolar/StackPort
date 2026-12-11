@@ -65,7 +65,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 14px;
-  padding: 22px var(--template-inset);
+  padding: 18px var(--template-inset) 20px;
   overflow: auto;
 }
 
@@ -86,16 +86,10 @@
 }
 
 .backup-template-empty p {
-  margin: 5px 0 14px;
+  margin: 4px 0 0;
   color: var(--text-muted);
   line-height: 1.55;
   word-break: keep-all;
-}
-
-.backup-template-empty .primary {
-  min-height: 32px;
-  white-space: normal;
-  text-align: start;
 }
 
 .backup-template-browser {
@@ -312,6 +306,10 @@
 
 .backup-template-footer .secondary {
   margin-inline-end: auto;
+}
+
+.backup-template-footer button {
+  min-height: 32px;
 }
 
 @media (max-width: 360px) {

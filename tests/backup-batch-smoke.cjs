@@ -449,20 +449,22 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = emptyState.getByRole('heading');
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = emptyState.getByText('새 백업 배치를 구성한 뒤 ‘템플릿으로 저장’을 누르면 여기에 표시됩니다.', { exact: true });
+  const emptyCopy = emptyState.getByText('배치 편집 화면에서 ‘템플릿으로 저장’을 누르면 이 목록에 추가됩니다.', { exact: true });
+  const createBatch = library.getByRole('button', { name: '새 배치 만들기', exact: true });
   assert.equal(await importTemplate.count(), 1);
-  const [frame, title, state, importAction, closeAction, copy, emptyTitle] = await Promise.all([
+  const [frame, title, state, importAction, closeAction, copy, emptyTitle, createAction] = await Promise.all([
     library.boundingBox(), library.getByRole('heading', { level: 2 }).boundingBox(), emptyState.boundingBox(),
-    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(), empty.boundingBox(),
+    importTemplate.boundingBox(), closeLibrary.boundingBox(), emptyCopy.boundingBox(), empty.boundingBox(), createBatch.boundingBox(),
   ]);
-  assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && frame.height <= 215 &&
+  assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && createAction && frame.height <= 225 &&
     title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
     Math.abs(emptyTitle.x - copy.x) <= 1 &&
-    importAction.y >= copy.y + copy.height && importAction.y - copy.y - copy.height <= 18 &&
+    importAction.y >= state.y + state.height && createAction.y === importAction.y &&
+    importAction.x >= frame.x + 16 && importAction.x + importAction.width < createAction.x &&
     closeAction.x + closeAction.width <= frame.x + frame.width - 16 &&
-    Math.abs(importAction.x - emptyTitle.x) <= 1 &&
-    importAction.y + importAction.height < frame.y + frame.height,
-  `The empty library keeps its import action next to its explanation. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle })}`);
+    createAction.x + createAction.width <= frame.x + frame.width - 16 &&
+    createAction.y + createAction.height < frame.y + frame.height,
+  `The empty library keeps editing and import aligned below the explanation. ${JSON.stringify({ frame, title, state, importAction, closeAction, copy, emptyTitle, createAction })}`);
   assert.equal(await importTemplate.isEnabled(), true);
   assert.equal(await library.getByRole('combobox').count(), 0);
   assert.equal(await applyTemplate.count(), 0);
@@ -474,9 +476,13 @@ async function verifyBackupFavorites(page, command, define) {
     await emptyMetrics.send('Emulation.setDeviceMetricsOverride', {
       width: 350, height: 300, deviceScaleFactor: 1, mobile: false,
     });
-    const [narrowFrame, narrowImport] = await Promise.all([library.boundingBox(), importTemplate.boundingBox()]);
-    assert.ok(narrowFrame && narrowImport && narrowFrame.x >= 16 && narrowFrame.width <= 318 &&
-      narrowImport.x >= narrowFrame.x + 16 && narrowImport.y + narrowImport.height <= narrowFrame.y + narrowFrame.height);
+    const [narrowFrame, narrowImport, narrowCreate] = await Promise.all([
+      library.boundingBox(), importTemplate.boundingBox(), createBatch.boundingBox(),
+    ]);
+    assert.ok(narrowFrame && narrowImport && narrowCreate && narrowFrame.x >= 16 && narrowFrame.width <= 318 &&
+      narrowImport.x >= narrowFrame.x + 16 && narrowImport.y + narrowImport.height <= narrowFrame.y + narrowFrame.height &&
+      narrowCreate.x + narrowCreate.width <= narrowFrame.x + narrowFrame.width - 16 &&
+      narrowCreate.y + narrowCreate.height <= narrowFrame.y + narrowFrame.height);
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
       await library.screenshot({ path: path.join(root, 'backup-template-empty-narrow.png') });
     }
@@ -487,6 +493,19 @@ async function verifyBackupFavorites(page, command, define) {
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });
   assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
+
+  await openLibrary.click();
+  await createBatch.press('Enter');
+  await library.waitFor({ state: 'hidden' });
+  const batchEditor = view.getByRole('form', { name: '새 백업 배치', exact: true });
+  const batchName = batchEditor.getByRole('textbox', { name: '배치 이름', exact: true });
+  await batchName.and(page.locator(':focus')).waitFor();
+  await batchName.fill('저장 전 배치');
+  await openLibrary.click();
+  await library.getByRole('button', { name: '배치 편집으로 돌아가기', exact: true }).click();
+  await batchName.and(page.locator(':focus')).waitFor();
+  assert.equal(await batchName.inputValue(), '저장 전 배치');
+  await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
 
   const template = await save('주간 백업 배치', [first, second]);
   const task = { kind: 'backup_batch_template', template_id: template.id };
