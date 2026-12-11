@@ -1,5 +1,5 @@
 use super::session::{field, kind, pg_error};
-use crate::Result;
+use crate::{schema_model::ModelIdentity, Result};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::Transaction;
@@ -55,6 +55,8 @@ pub(super) struct Column {
     pub(super) can_change_default: bool,
     #[serde(skip_serializing)]
     pub(super) default_oid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) identity: Option<ModelIdentity>,
 }
 
 #[derive(Serialize)]
@@ -214,6 +216,7 @@ pub(super) async fn read_diagram(
             default_sql: field(row, 5)?,
             can_change_default: field(row, 6)?,
             default_oid: field(row, 7)?,
+            identity: ModelIdentity::from_postgres(&field::<String>(row, 8)?),
         });
     }
 
@@ -293,7 +296,7 @@ const COLUMNS: &str = "
     SELECT a.attrelid, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod),
            COALESCE(pg_catalog.array_position(pk.conkey, a.attnum), 0), a.attnotnull,
            CASE WHEN a.attgenerated = '' THEN pg_catalog.left(pg_catalog.pg_get_expr(d.adbin, d.adrelid), $3) END,
-           a.attidentity = '' AND a.attgenerated = '', d.oid
+           a.attidentity = '' AND a.attgenerated = '', d.oid, a.attidentity::text
     FROM pg_catalog.pg_attribute a
     LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = a.attrelid AND pk.contype = 'p'
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum

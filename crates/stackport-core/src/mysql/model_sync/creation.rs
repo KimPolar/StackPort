@@ -149,6 +149,7 @@ pub(super) fn verify_shape(
                     && expected.not_null == actual.not_null
                     && expected.primary_position == actual.primary_key_position
                     && expected.comment == actual.comment
+                    && expected.identity == actual.identity
                     && expected.default_present == present
                     && actual.has_unmodeled_options.is_none()
             })

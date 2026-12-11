@@ -6,7 +6,7 @@ import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
 import { modelDiagramLayout } from "./modelDiagramLayout";
 import { cardinalities, isMysqlModel, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, type ModelColumn, type ModelDocument,
-  type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
+  type ModelEngine, type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
 
 const identity = (id: string) => id;
 
@@ -40,7 +40,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   function updateEntity(next: ModelEntity, removeColumn?: string) {
     const primary_key_name = next.columns.some(column => column.primary_key) ? next.primary_key_name : undefined;
     onChange({
-      ...document, format: primary_key_name || next.constraints?.length || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined) ? 2 : document.format,
+      ...document, format: primary_key_name || next.constraints?.length || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined || column.identity) ? 2 : document.format,
       entities: document.entities.map(item => item.id === next.id ? { ...next, primary_key_name } : item),
       relationships: removeColumn ? document.relationships.map(relation => ({
         ...relation,
@@ -106,7 +106,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
         </> : <div className="model-empty">엔터티를 추가해 관계도를 시작하세요.</div>}
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
-        <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine}
+        <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine} engine={document.engine}
           scopeLabel={isMysqlModel(document.engine) ? "데이터베이스" : document.engine === "postgres" ? "스키마" : undefined}
           typeLimit={modelTypeLimit(document.engine)} onChange={updateEntity} onDelete={() => onChange({
           ...document,
@@ -133,9 +133,10 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   </fieldset>;
 }
 
-function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDelete }: {
+function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChange, onDelete }: {
   entity: ModelEntity;
   physical: boolean;
+  engine?: ModelEngine;
   scopeLabel?: string;
   typeLimit: number;
   onChange: (entity: ModelEntity, removeColumn?: string) => void;
@@ -170,7 +171,7 @@ function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDel
           <input value={column.data_type} maxLength={typeLimit} onChange={event => updateColumn({ ...column, data_type: event.target.value })} />
         </label>
       </div>
-      {(physical || column.default_sql !== undefined) && <label className="field">기본값 표현식
+      {!column.identity && (physical || column.default_sql !== undefined) && <label className="field">기본값 표현식
         <textarea className="edit-value" rows={2} spellCheck={false} maxLength={4096} value={column.default_sql ?? ""}
           onChange={event => updateColumn({ ...column, default_sql: event.target.value || undefined })} />
       </label>}
@@ -183,13 +184,26 @@ function EntityEditor({ entity, physical, scopeLabel, typeLimit, onChange, onDel
           const primary_key = event.target.checked;
           updateColumn({ ...column, primary_key, primary_key_position: primary_key && lastPosition ? lastPosition + 1 : undefined });
         }} /> 기본 키</label>
-        <label className="files-check"><input type="checkbox" checked={column.required} onChange={event => updateColumn({ ...column, required: event.target.checked })} /> 필수</label>
+        <label className="files-check"><input type="checkbox" checked={column.required || !!column.identity} disabled={!!column.identity}
+          onChange={event => updateColumn({ ...column, required: event.target.checked })} /> 필수</label>
+        {(physical || column.identity) && <label className="files-check" title={column.default_sql !== undefined ? "기본값 표현식을 비운 뒤 자동 증가를 설정하세요." : undefined}>
+          <input type="checkbox" checked={!!column.identity} disabled={column.default_sql !== undefined}
+            onChange={event => updateColumn({ ...column, identity: event.target.checked ? "by_default" : undefined })} /> 자동 증가
+        </label>}
         {column.primary_key_position && <span className="form-note">키 순서 {column.primary_key_position}</span>}
         <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`} disabled={uniqueColumns.has(column.id)}
           onClick={() => onChange({ ...entity, columns: entity.columns.filter(item => item.id !== column.id) }, column.id)}>
           <Trash2 size={14} aria-hidden />
         </button>
       </div>
+      {column.identity && engine === "postgres" && <label className="field">자동 증가 방식
+        <select value={column.identity} onChange={event => updateColumn({ ...column, identity: event.target.value === "always" ? "always" : "by_default" })}>
+          <option value="by_default">값 생략 시 생성</option>
+          <option value="always">항상 생성</option>
+        </select>
+      </label>}
+      {column.identity && engine === "sqlite" && <p className="form-note">단일 INTEGER 기본 키에서 삭제한 행의 번호를 재사용하지 않습니다.</p>}
+      {column.identity && isMysqlModel(engine) && <p className="form-note">정수 자료형과 기본 키 또는 UNIQUE의 첫 번째 열을 사용합니다.</p>}
       {uniqueColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 먼저 UNIQUE 제약에서 제외하세요.</p>}
     </fieldset>)}
     <button type="button" className="secondary small" onClick={() => onChange({ ...entity, columns: [...entity.columns, {

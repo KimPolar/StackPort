@@ -73,9 +73,12 @@ pub(super) fn column(
     clean_fragment(dialect, declared)
         .and_then(|()| fragment(dialect, declared, Parser::parse_data_type))
         .ok_or_else(|| format!("{table}.{name}에 대상 엔진의 자료형을 입력하세요."))?;
-    let required = column.required || column.primary_key;
+    let required = column.required || column.primary_key || column.identity.is_some();
     let nullability = if required { "NOT NULL" } else { "NULL" };
     let mut sql = format!("{name} {declared} {nullability}");
+    if column.identity.is_some() {
+        sql.push_str(" AUTO_INCREMENT");
+    }
     if let Some(value) = &column.default_sql {
         let (value, _) = default_value(column, table, engine, dialect, value)?;
         sql.push_str(&format!(" DEFAULT {value}"));

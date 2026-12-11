@@ -13,9 +13,10 @@ export type ModelSqlEngine = keyof typeof modelSqlEngines;
 export const isMysqlModel = (engine?: ModelEngine): engine is "mysql" | "maria_db" => engine === "mysql" || engine === "maria_db";
 export const modelTypeLimit = (engine?: ModelEngine) => isMysqlModel(engine) ? 65_536 : 256;
 export type ModelReferenceAction = typeof modelReferenceActions[number];
+export type ModelIdentity = "by_default" | "always";
 export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
-  primary_key_position?: number; default_sql?: string; comment?: string;
+  primary_key_position?: number; default_sql?: string; comment?: string; identity?: ModelIdentity;
 };
 export type ModelTableConstraint = { id: string; name?: string } & (
   | { kind: "unique"; columns: string[] }
@@ -70,7 +71,8 @@ export function modelDiagram(document: ModelDocument) {
       columns: entity.columns.map(column => ({
         name: column.name, declared_type: column.data_type,
         primary_key_position: column.primary_key ? column.primary_key_position ?? ++primaryKeyPosition : 0,
-        not_null: column.required,
+        not_null: column.required || !!column.identity,
+        identity: column.identity,
         default_sql: column.default_sql ?? null,
       })),
       foreign_keys: [],

@@ -1,5 +1,6 @@
 use super::{db_error, open_schema_db, ForeignKeyInfo, Result, Store};
-use rusqlite::Connection;
+use crate::{model_ddl::sqlite_identity_column, schema_model::ModelIdentity};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::Path;
 
@@ -18,6 +19,8 @@ pub struct DiagramColumn {
     pub comment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_unmodeled_options: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ModelIdentity>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,10 +140,13 @@ impl Store {
              WHERE hidden <> 1 ORDER BY cid LIMIT ?2",
             )
             .map_err(db_error)?;
+        let mut identity_definition = db.prepare(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1 AND instr(upper(sql), 'AUTOINCREMENT') > 0",
+        ).map_err(db_error)?;
         let mut remaining = FIELD_LIMIT;
         let mut tables = Vec::with_capacity(names.len());
         for name in names {
-            let columns = fields
+            let mut columns = fields
                 .query_map(
                     rusqlite::params![
                         name,
@@ -156,12 +162,19 @@ impl Store {
                             default_sql: row.get(4)?,
                             comment: None,
                             has_unmodeled_options: None,
+                            identity: None,
                         })
                     },
                 )
                 .map_err(db_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(db_error)?;
+            let definition: Option<String> = identity_definition.query_row([&name], |row| row.get(0)).optional().map_err(db_error)?;
+            if let Some(identity) = definition.as_deref().and_then(sqlite_identity_column) {
+                if let Some(column) = columns.iter_mut().find(|column| column.name.eq_ignore_ascii_case(&identity)) {
+                    column.identity = Some(ModelIdentity::ByDefault);
+                }
+            }
             remaining = remaining.checked_sub(columns.len()).ok_or_else(|| {
                 "관계도로 표시할 수 있는 열과 외래 키의 합계를 초과했습니다.".to_owned()
             })?;

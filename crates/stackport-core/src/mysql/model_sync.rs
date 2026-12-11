@@ -166,6 +166,7 @@ async fn validate_changes(
                     || previous.not_null != desired.required
                     || (previous.primary_key_position > 0) != desired.primary_key
                     || previous.has_unmodeled_options == Some(true)
+                    || previous.identity.is_some()
                     || previous
                         .default_sql
                         .as_ref()

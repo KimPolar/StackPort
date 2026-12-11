@@ -40,8 +40,9 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       required: column.not_null ?? false,
       primary_key: column.primary_key_position > 0,
       ...(column.primary_key_position > 0 ? { primary_key_position: column.primary_key_position } : {}),
-      ...(column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
+      ...(!column.identity && column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
       ...(column.comment ? { comment: column.comment } : {}),
+      ...(column.identity && { identity: column.identity }),
     }));
     const byName = new Map(columns.map(column => [column.name, column]));
     stores.set(table.name, { id, columns: byName,

@@ -63,7 +63,8 @@ export function primaryPositions(columns: ModelColumn[]) {
 }
 
 function describeColumn(column: ModelColumn, key: number | undefined) {
-  return [column.data_type || "자료형 미지정", column.required ? "필수" : "NULL 허용",
+  return [column.data_type || "자료형 미지정", column.required || column.identity ? "필수" : "NULL 허용",
+    column.identity === "always" ? "자동 증가 · 항상 생성" : column.identity && "자동 증가",
     key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`, column.comment && `주석 ${column.comment}`].filter(Boolean).join(" · ");
 }
 
@@ -139,7 +140,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, engine === "postgres" && !!live)
     || (liveMysql && !a.required && !b.required && [a.default_sql, b.default_sql].every(value => value === undefined || /^NULL$/i.test(value.trim())));
   const columnEqual = (a: ModelColumn, b: ModelColumn) =>
-    a.name === b.name && a.data_type === b.data_type && a.required === b.required
+    a.name === b.name && a.data_type === b.data_type && a.identity === b.identity && (a.identity !== undefined || a.required === b.required)
     && ((live && !liveMysql) || a.comment === b.comment) && defaultEqual(a, b);
   const scoped = (document: ModelDocument) => live?.schema === undefined ? document
     : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
@@ -237,11 +238,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
           ...(live && !liveMysql && { keepComment: true }) };
       }
       if (mayAlter && before && engine && after && next && (!isMysqlModel(engine) || liveMysql)) {
-        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && next.default_sql === undefined && next.comment === undefined
+        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined && next.comment === undefined
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
         } else if ((engine === "postgres" || liveMysql) && previous?.name === next.name && previous.data_type === next.data_type
+          && !previous.identity && !next.identity
           && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
           && (!liveMysql || (previous.required === next.required && previous.primary_key === next.primary_key))
           && !defaultEqual(previous, next)) {

@@ -608,6 +608,7 @@ impl Target {
                 && old.primary_key_position == current.primary_key_position
                 && old.not_null == current.not_null
                 && old.comment == current.comment
+                && old.identity == current.identity
                 && old.has_unmodeled_options == current.has_unmodeled_options
                 && default.map_or_else(
                     || old.default_sql == current.default_sql,
@@ -619,6 +620,7 @@ impl Target {
                 && column.primary_key_position == 0
                 && super::same_default(column.default_sql.as_deref(), None, true)
                 && column.has_unmodeled_options.is_none()
+                && column.identity.is_none()
         })
     }
 }

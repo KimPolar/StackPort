@@ -584,8 +584,8 @@ async function verifyDiagramModelImport(page, workspace, command, projectId, ser
   assert.equal(await picker.getByRole('checkbox', { name: 'visible_db.diagram_metadata', exact: true }).isChecked(), false);
   await picker.getByRole('checkbox', { name: 'visible_db.diagram_metadata', exact: true }).check();
   await picker.getByText('테이블 3개 · 관계 2개', { exact: true }).waitFor();
-  const unmodeledColumns = maria ? 4 : 3;
-  await picker.getByText(`열 ${unmodeledColumns}개의 자동 증가, 생성식, 자동 갱신 또는 숨김 옵션 제외`, { exact: true }).waitFor();
+  const unmodeledColumns = maria ? 3 : 2;
+  await picker.getByText(`열 ${unmodeledColumns}개의 생성식, 자동 갱신 또는 숨김 옵션 제외`, { exact: true }).waitFor();
   await picker.getByText('참조 대상을 확인할 수 없는 관계 1개 제외', { exact: true }).waitFor();
   const name = `${engine} 가져온 관계 모델`;
   await picker.getByLabel('모델 이름', { exact: true }).fill(name);
@@ -604,6 +604,7 @@ async function verifyDiagramModelImport(page, workspace, command, projectId, ser
   assert.deepEqual(model.entities.map(table => table.schema).sort(), ['linked_db', 'visible_db', 'visible_db']);
   const metadata = model.entities.find(table => table.name === 'diagram_metadata');
   const col = name => metadata.columns.find(column => column.name === name);
+  assert.equal(col('id').identity, 'by_default');
   assert.ok(col('category').data_type.length > 256);
   assert.match(col('category').data_type, /category_19_option/);
   assert.equal(col('category').default_sql, "'category_00_option'");
@@ -861,7 +862,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
   const entity = (name, columns, schema = database) => ({ id: randomUUID(), name, schema, columns });
   const primary = { primary_key: true, required: true };
   const note = "현장 '백업' \\ 경로";
-  const parent = entity('model_new_batch', [column('id', 'INT', primary), column('first_item', 'INT'),
+  const parent = entity('model_new_batch', [column('id', 'INT', { ...primary, identity: 'by_default' }), column('first_item', 'INT'),
     column('title', 'VARCHAR(24)', { required: true, default_sql: "'대기'", comment: note })]);
   const child = entity('model_new_item', [column('id', 'INT', primary), column('batch_id', 'INT', { required: true }),
     column('tenant_id', 'INT'), column('part_id', 'INT')]);
@@ -946,6 +947,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     assert.match(sql, /FOREIGN KEY \(`part_id`, `tenant_id`\) REFERENCES `linked_db`\.`model_create_reference` \(`part_id`, `tenant_id`\)/);
     assert.match(sql, /UNIQUE KEY `uq_model_item_catalog` \(`part_id`, `tenant_id`\)/);
     assert.match(sql, /CONSTRAINT `ck_model_item_positive` CHECK \(id > 0\)/);
+    assert.match(sql, /`id` INT NOT NULL AUTO_INCREMENT/);
     assert.match(sql, /ALGORITHM=INSTANT/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*model_unselected/);
     assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item';").trim(), '0');
@@ -964,7 +966,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     assert.ok(states.every(state => state.includes('적용 및 검증 완료')), states.join('\n'));
     const resultRows = admin(port, `SET NAMES utf8mb4;
       INSERT INTO linked_db.model_create_reference VALUES (301, 401);
-      INSERT INTO visible_db.model_new_batch (id) VALUES (1);
+      INSERT INTO visible_db.model_new_batch () VALUES ();
       INSERT INTO visible_db.model_new_item VALUES (2, 1, 301, 401);
       UPDATE visible_db.model_new_batch SET first_item=2 WHERE id=1;
       UPDATE linked_db.model_create_reference SET tenant_id=302 WHERE tenant_id=301 AND part_id=401;
@@ -973,6 +975,8 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       SELECT HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_batch' AND COLUMN_NAME='title';
       SELECT note IS NULL FROM visible_db.model_create_seed WHERE id=1;`).trim().split(/\r?\n/);
     assert.deepEqual(resultRows, ['대기\t2', '302\t401', Buffer.from(note).toString('hex').toUpperCase(), '1']);
+    assert.equal(admin(port, 'INSERT INTO visible_db.model_new_batch () VALUES (); SELECT LAST_INSERT_ID();').trim(), '2');
+    assert.equal((await baseline()).tables.find(table => table.object.name === 'model_new_batch').columns[0].identity, 'by_default');
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (3, 1, 302, 401);'), /uq_model_item_catalog/i);
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (0, 1, NULL, NULL);'), /ck_model_item_positive/i);
 

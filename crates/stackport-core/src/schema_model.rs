@@ -80,6 +80,25 @@ pub struct ModelColumn {
     pub default_sql: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ModelIdentity>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelIdentity {
+    ByDefault,
+    Always,
+}
+
+impl ModelIdentity {
+    pub(crate) fn from_postgres(value: &str) -> Option<Self> {
+        match value {
+            "d" => Some(Self::ByDefault),
+            "a" => Some(Self::Always),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -323,6 +342,9 @@ impl ModelDefinition {
                     comment.chars().count() > COLUMN_COMMENT_LIMIT || comment.contains('\0')
                 }) {
                     return Err("열 주석은 널 문자 없이 4,096자까지 입력하세요.".into());
+                }
+                if column.identity.is_some() && column.default_sql.is_some() {
+                    return Err(format!("{}.{}에는 자동 증가와 기본값을 함께 지정할 수 없습니다.", entity.name, column.name));
                 }
             }
             for constraint in &entity.constraints {

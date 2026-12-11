@@ -90,6 +90,21 @@ test("imports and merges table constraints using the receiving column IDs", () =
   assert.notEqual(copied.constraints[0].id, donor.entities[0].constraints[0].id);
 });
 
+test("compares the identity mode and keeps generated columns out of simple ALTER operations", () => {
+  const table = { name: "ids", columns: [{ ...column("id", 1, true), identity: "always" }], foreign_keys: [] };
+  const baseline = toImportedModel(prepareModelImport([table], new Map(), new Set(["ids"])), "Fixture", "postgres");
+  assert.equal(baseline.entities[0].columns[0].identity, "always");
+  const current = structuredClone(baseline);
+  current.entities[0].columns[0].identity = "by_default";
+  current.entities[0].columns.push({ id: "counter", name: "counter", data_type: "integer", required: false, primary_key: false, identity: "by_default" });
+  const comparison = compareSchemaModels(baseline, current, { sameModel: false, live: { blockedAdds: new Set() } });
+  const [identity, added] = comparison.differences[0].members;
+  assert.match(identity.before, /항상 생성/);
+  assert.match(identity.after, /자동 증가/);
+  assert.equal(identity.change, undefined);
+  assert.equal(added.change, undefined);
+});
+
 test("offers creation only for complete SQLite main tables with available names", () => {
   const database = { format: 2, name: "Database", kind: "physical", engine: "sqlite", entities: [], relationships: [] };
   const entity = (name, schema) => ({ id: name, name, schema, columns: [{ id: `id-${name}`, name: "id",

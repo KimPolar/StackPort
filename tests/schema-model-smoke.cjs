@@ -1006,13 +1006,14 @@ async function verifySqliteModelCreate(command, page, projectId) {
       field('number', 'INTEGER', { primary_key: true, primary_key_position: 1 }), field('warehouse_code', 'TEXT', { required: true }),
       field('status', 'TEXT', { required: true, default_sql: "'대기'", comment: '처리 상태\n운영 메모' })]);
     const child = entity('batch_item', [field('sku', 'TEXT', { required: true }), field('number', 'INTEGER', { required: true })]);
+    const sequence = entity('batch_sequence', [field('id', 'INTEGER', { primary_key: true }), field('label', 'TEXT')]);
     const unselected = entity('optional_batch', [field('id', 'INTEGER')]);
     const collision = entity('name_collision', [field('code', 'TEXT')]);
     const relation = (source, target, columns, name, on_delete) => ({ id: randomUUID(), source: source.id, target: target.id, name,
       cardinality: 'many_to_one', identifying: false, optional: false, on_delete,
       fields: columns.map(([from, to]) => ({ source: source.columns[from].id, target: target.columns[to].id })) });
     const document = { format: 2, name: '신규 배치 물리 모델', kind: 'physical', engine: 'sqlite',
-      entities: [warehouse, child, parent, unselected, collision], relationships: [
+      entities: [warehouse, child, parent, sequence, unselected, collision], relationships: [
         relation(parent, warehouse, [[2, 0]], 'fk_batch_warehouse', 'RESTRICT'),
         relation(child, parent, [[0, 0], [1, 1]], 'fk_batch_item', 'CASCADE'),
       ] };
@@ -1046,6 +1047,11 @@ async function verifySqliteModelCreate(command, page, projectId) {
     if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
       await constraints.screenshot({ path: path.join(root, 'sqlite-model-constraints-editor.png') });
     }
+    await model.getByLabel('편집할 엔터티', { exact: true }).selectOption(sequence.id);
+    const idField = model.getByRole('group', { name: '속성 1', exact: true });
+    await idField.getByRole('checkbox', { name: '자동 증가', exact: true }).check();
+    assert.equal(await idField.getByRole('checkbox', { name: '필수', exact: true }).isChecked(), true);
+    assert.equal(await idField.getByLabel('기본값 표현식').count(), 0);
     await model.getByRole('button', { name: '새 버전 저장', exact: true }).click();
     await model.getByText('버전 2 저장 완료', { exact: true }).waitFor();
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
@@ -1065,16 +1071,19 @@ async function verifySqliteModelCreate(command, page, projectId) {
     await comparison.getByRole('alert').getByText(/참조하는 batch 테이블을 함께 선택/).waitFor();
     await select('batch');
     await include('batch').check();
+    await select('batch_sequence');
+    await include('batch_sequence').check();
     await select('warehouse');
     await comparison.getByRole('checkbox', { name: 'warehouse notes 변경 SQL에 포함', exact: true }).check();
-    await comparison.getByRole('button', { name: '변경 DDL 미리보기 (3개)', exact: true }).click();
+    await comparison.getByRole('button', { name: '변경 DDL 미리보기 (4개)', exact: true }).click();
     const sql = await comparison.getByLabel('변경 SQL 원문', { exact: true }).innerText();
     assert.match(sql, /CREATE TABLE "main"\."batch_item"[\s\S]*CREATE TABLE "main"\."batch"[\s\S]*-- 처리 상태[\s\S]*ALTER TABLE "main"\."warehouse" ADD COLUMN "notes"/);
     assert.match(sql, /CONSTRAINT "batch_warehouse_sku" UNIQUE \("warehouse_code", "sku"\)/);
     assert.match(sql, /CONSTRAINT "batch_positive_number" CHECK \(number > 0\)/);
+    assert.match(sql, /CREATE TABLE "main"\."batch_sequence"\s*\(\s*"id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*(?:optional_batch|warehouse|name_collision)/);
     await apply.click();
-    await review.getByText(/테이블 2개 생성 · 열 1개 추가/).waitFor();
+    await review.getByText(/테이블 3개 생성 · 열 1개 추가/).waitFor();
     await review.getByLabel('대상 사전 백업 경로').fill(beforePath);
     await review.getByLabel('선택한 대상 백업과 SQL을 검토했습니다.').check();
     const commit = review.getByRole('button', { name: '백업 후 적용', exact: true });
@@ -1084,7 +1093,7 @@ async function verifySqliteModelCreate(command, page, projectId) {
       await review.screenshot({ path: process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT });
     }
     await commit.click();
-    await comparison.getByRole('status').getByText('테이블 3개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+    await comparison.getByRole('status').getByText('테이블 4개 변경 적용 및 검증 완료', { exact: true }).waitFor();
     const stored = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'batch'").get().sql;
     assert.match(stored, /-- 처리 상태\s+-- 운영 메모/);
     assert.deepEqual(db.prepare('PRAGMA table_info(batch)').all().map(column => column.pk), [2, 1, 0, 0]);
@@ -1095,13 +1104,17 @@ async function verifySqliteModelCreate(command, page, projectId) {
     assert.equal(db.prepare('SELECT status FROM batch').get().status, '대기');
     assert.throws(() => db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('A', 2, 'main')"), /UNIQUE constraint failed/);
     assert.throws(() => db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('B', 0, 'main')"), /batch_positive_number/);
+    db.exec("INSERT INTO batch_sequence(label) VALUES ('first'); DELETE FROM batch_sequence; INSERT INTO batch_sequence(label) VALUES ('second');");
+    assert.equal(db.prepare('SELECT id FROM batch_sequence').get().id, 2);
+    const live = await command('sqlite_model_baseline', { projectId, profileId: profile.id });
+    assert.equal(live.tables.find(table => table.name === 'batch_sequence').columns[0].identity, 'by_default');
     db.exec('DELETE FROM batch');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM batch_item').get().count, 0);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'optional_batch'").get().count, 0);
     const before = new DatabaseSync(beforePath, { readOnly: true });
     try {
       assert.deepEqual(before.prepare('PRAGMA table_info(warehouse)').all().map(column => column.name), ['code']);
-      assert.equal(before.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name IN ('batch', 'batch_item')").get().count, 0);
+      assert.equal(before.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name IN ('batch', 'batch_item', 'batch_sequence')").get().count, 0);
     } finally { before.close(); }
   } finally { db.close(); mismatch.close(); }
 }

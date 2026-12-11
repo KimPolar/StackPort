@@ -4,6 +4,7 @@ use super::super::{
 };
 use crate::{
     model_ddl_export::{constraints_match, ConstraintKind, CreatedConstraint, PostgresModelCreate},
+    schema_model::ModelIdentity,
     Result,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -149,7 +150,7 @@ impl CreationPlan {
             let id = created[&(table.schema.clone(), table.table.clone())];
             let rows = tx.query(
                 "SELECT a.attname::text, a.attnotnull, a.atthasdef, COALESCE(array_position(pk.conkey, a.attnum), 0),
-                    pg_catalog.col_description(a.attrelid, a.attnum), pk.conname::text
+                    pg_catalog.col_description(a.attrelid, a.attnum), pk.conname::text, a.attidentity::text
                  FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = a.attrelid AND pk.contype = 'p'
                  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
                 &[&id],
@@ -162,8 +163,10 @@ impl CreationPlan {
                 let position = field::<i32>(row, 3)?;
                 let comment = field::<Option<String>>(row, 4)?;
                 let primary = field::<Option<String>>(row, 5)?;
+                let identity = ModelIdentity::from_postgres(&field::<String>(row, 6)?);
                 valid &= name == column.name
                     && not_null == column.not_null
+                    && identity == column.identity
                     && column
                         .has_default
                         .is_none_or(|expected| expected == has_default)

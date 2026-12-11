@@ -1,13 +1,14 @@
 use crate::{
     open_sql_file_with_encoding,
     schema_diagram::{DiagramColumn, DiagramTable},
+    schema_model::ModelIdentity,
     ForeignKeyInfo, ModelEngine, Result, SqlFileEncoding,
 };
 use serde::Serialize;
 use sqlparser::{
     ast::{
         AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, Expr,
-        CheckConstraint, ForeignKeyConstraint, Ident, NullsDistinctOption, ObjectName, ObjectType,
+        CheckConstraint, ForeignKeyConstraint, GeneratedAs, Ident, NullsDistinctOption, ObjectName, ObjectType,
         PrimaryKeyConstraint, Set, Statement, TableConstraint, UniqueConstraint, Value,
     },
     dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
@@ -368,6 +369,7 @@ fn add_column(
         default_sql: None,
         comment: None,
         has_unmodeled_options: None,
+        identity: None,
     });
     let mut omitted = 0;
     for option in column.options {
@@ -406,10 +408,42 @@ fn add_column(
                 rule.name = option.name.or(rule.name);
                 omitted += add_check(table, rule, engine);
             }
+            option if engine == ModelEngine::Sqlite && sqlite_autoincrement(&option) => {
+                table.columns.last_mut().expect("new column").identity = Some(ModelIdentity::ByDefault);
+            }
+            ColumnOption::Generated { generated_as, sequence_options, generation_expr: None, .. }
+                if engine == ModelEngine::Postgres => {
+                let column = table.columns.last_mut().expect("new column");
+                omitted += apply_postgres_identity(column, Some(generated_as), sequence_options.is_some_and(|options| !options.is_empty()));
+            }
             _ => omitted += 1,
         }
     }
     Ok(omitted)
+}
+
+fn sqlite_autoincrement(option: &ColumnOption) -> bool {
+    matches!(option, ColumnOption::DialectSpecific(tokens)
+        if matches!(tokens.as_slice(), [Token::Word(word)] if word.value.eq_ignore_ascii_case("AUTOINCREMENT")))
+}
+
+fn apply_postgres_identity(column: &mut DiagramColumn, mode: Option<GeneratedAs>, has_options: bool) -> usize {
+    let identity = match mode {
+        Some(GeneratedAs::Always) => ModelIdentity::Always,
+        Some(GeneratedAs::ByDefault) => ModelIdentity::ByDefault,
+        _ => return 1,
+    };
+    column.identity = Some(identity);
+    column.not_null = true;
+    usize::from(has_options)
+}
+
+pub(crate) fn sqlite_identity_column(sql: &str) -> Option<String> {
+    let statement = Parser::new(&SQLiteDialect {}).with_recursion_limit(48)
+        .try_with_sql(sql).ok()?.parse_statements().ok()?.into_iter().next()?;
+    let Statement::CreateTable(table) = statement else { return None };
+    table.columns.into_iter().find(|column| column.options.iter().any(|item| sqlite_autoincrement(&item.option)))
+        .map(|column| column.name.value)
 }
 
 impl Catalog {
@@ -503,7 +537,9 @@ impl Catalog {
                                     column.declared_type = data_type.to_string();
                                     self.omitted += usize::from(using.is_some());
                                 }
-                                AlterColumnOperation::AddGenerated { .. } => self.omitted += 1,
+                                AlterColumnOperation::AddGenerated { generated_as, sequence_options } => {
+                                    self.omitted += apply_postgres_identity(column, generated_as, sequence_options.is_some_and(|options| !options.is_empty()));
+                                }
                             }
                         }
                         AlterTableOperation::OwnerTo { .. } | AlterTableOperation::EnableRowLevelSecurity

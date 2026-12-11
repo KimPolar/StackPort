@@ -3,7 +3,7 @@ use super::{
     foreign_key_sql, mysql_change_script, mysql_generation, split_model_changes, table_metadata,
     ModelDdlStep,
 };
-use crate::{ModelDdlChange, ModelDefinition, ModelEngine, Result};
+use crate::{schema_model::ModelIdentity, ModelDdlChange, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct MysqlModelCreate {
@@ -23,6 +23,7 @@ pub(crate) struct CreatedColumn {
     pub(crate) primary_position: i64,
     pub(crate) default_present: bool,
     pub(crate) comment: Option<String>,
+    pub(crate) identity: Option<ModelIdentity>,
 }
 
 pub(crate) struct CreatedKey {
@@ -104,7 +105,8 @@ pub(crate) fn mysql_model_steps(
             .iter()
             .map(|column| CreatedColumn {
                 name: column.name.clone(),
-                not_null: column.required || column.primary_key,
+                not_null: column.required || column.primary_key || column.identity.is_some(),
+                identity: column.identity,
                 primary_position: table
                     .primary
                     .iter()

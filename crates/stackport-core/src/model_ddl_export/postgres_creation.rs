@@ -2,7 +2,7 @@ use super::{
     create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
     foreign_key_sql, quoted, split_model_changes, table_metadata, ModelDdlChange, ModelDdlStep,
 };
-use crate::{ModelDefinition, ModelEngine, Result};
+use crate::{schema_model::ModelIdentity, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct PostgresModelCreate {
@@ -23,6 +23,7 @@ pub(crate) struct CreatedColumn {
     pub(crate) has_default: Option<bool>,
     pub(crate) primary_position: i32,
     pub(crate) comment: Option<String>,
+    pub(crate) identity: Option<ModelIdentity>,
 }
 
 pub(crate) struct CreatedForeignKey {
@@ -126,10 +127,11 @@ pub(crate) fn postgres_model_steps(
                 );
                 CreatedColumn {
                     name: column.name.clone(),
-                    not_null: column.required || serial || primary_position > 0,
+                    not_null: column.required || serial || primary_position > 0 || column.identity.is_some(),
+                    identity: column.identity,
                     has_default: if serial {
                         Some(true)
-                    } else if column.default_sql.is_none() {
+                    } else if column.identity.is_none() && column.default_sql.is_none() {
                         Some(false)
                     } else {
                         None

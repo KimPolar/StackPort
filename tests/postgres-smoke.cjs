@@ -2874,7 +2874,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
   const column = (name, data_type, extra = {}) => ({ id: randomUUID(), name, data_type, required: false, primary_key: false, ...extra });
   const entity = (schema, name, columns) => ({ id: randomUUID(), name, schema, columns });
   const seed = entity('buildscope', 'owned_seed', [column('id', 'integer', { required: true, primary_key: true }), column('note', 'text'), column('review_note', 'text')]);
-  const parent = entity('buildscope', 'model_batch', [column('id', 'bigserial', { primary_key: true }),
+  const parent = entity('buildscope', 'model_batch', [column('id', 'bigint', { primary_key: true, identity: 'by_default' }),
     column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" })]);
   parent.primary_key_name = 'model_batch_pk';
   const child = entity('buildscope', 'model_item', [column('batch_id', 'bigint', { required: true }), column('ref_id', 'integer', { required: true })]);
@@ -2943,6 +2943,11 @@ async function verifyPostgresModelCreate(browser, fixture) {
   await page.getByText(/TLS 연결됨 · PostgreSQL/).waitFor();
   await page.getByRole('button', { name: '모델', exact: true }).click();
   await page.getByRole('complementary', { name: '프로젝트 모델 목록', exact: true }).getByRole('button', { name: /^PostgreSQL 테이블 설계 / }).click();
+  const editor = page.getByRole('region', { name: '모델 문서 편집', exact: true });
+  await editor.getByLabel('편집할 엔터티', { exact: true }).selectOption(parent.id);
+  const identifier = editor.getByRole('group', { name: '속성 1', exact: true });
+  assert.equal(await identifier.getByRole('checkbox', { name: '자동 증가', exact: true }).isChecked(), true);
+  await identifier.getByRole('combobox', { name: /^자동 증가 방식/ }).selectOption('always');
   await page.getByRole('button', { name: '모델 비교', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '모델 비교', exact: true });
   const differences = dialog.getByRole('complementary', { name: '차이가 있는 엔터티' });
@@ -2960,6 +2965,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
   assert.match(sql, /CREATE TABLE "buildscope"\."model_item"[\s\S]*CREATE TABLE "buildscope"\."model_batch"[\s\S]*ALTER TABLE "buildscope"\."model_item" ADD CONSTRAINT "item_archive_fk"/);
   assert.match(sql, /CONSTRAINT "item_batch_reference_key" UNIQUE \("batch_id", "ref_id"\)/);
   assert.match(sql, /CONSTRAINT "item_ref_positive" CHECK \(ref_id > 0\)/);
+  assert.match(sql, /"id" BIGINT NOT NULL GENERATED ALWAYS AS IDENTITY/i);
   assert.doesNotMatch(sql, /CREATE TABLE[^\n]*unused_table/);
   const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
   await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
@@ -2982,6 +2988,11 @@ async function verifyPostgresModelCreate(browser, fixture) {
     END $$;`);
   assert.throws(() => admin('INSERT INTO buildscope.model_item VALUES (1, 9);'), /item_batch_reference_key/i);
   assert.throws(() => admin('INSERT INTO buildscope.model_item VALUES (1, 0);'), /item_ref_positive/i);
+  assert.throws(() => admin('INSERT INTO buildscope.model_batch (id) VALUES (42);'), /GENERATED ALWAYS/i);
+  admin(`DO $$ BEGIN
+    INSERT INTO buildscope.model_batch DEFAULT VALUES;
+    IF (SELECT max(id) FROM buildscope.model_batch) <> 2 THEN RAISE EXCEPTION 'Identity did not allocate the next value'; END IF;
+  END $$;`);
   assert.deepEqual(errors, []);
 }
 

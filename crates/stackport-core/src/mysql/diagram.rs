@@ -3,6 +3,7 @@ use super::{
     ReadResult, Value,
 };
 use crate::{DiagramColumn, DiagramTable, ForeignKeyInfo, Result};
+use crate::schema_model::ModelIdentity;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -306,6 +307,7 @@ async fn read_columns(
         let entry = tables
             .entry((schema.clone(), table.clone()))
             .or_insert_with(|| MysqlDiagramTable::new(schema, table, kind, engine));
+        let options = extra.to_ascii_uppercase();
         entry.diagram.columns.push(DiagramColumn {
             name,
             declared_type,
@@ -314,7 +316,6 @@ async fn read_columns(
             default_sql: default_sql.map(|value| catalog_default(value, &data_type, &extra, maria)),
             comment: (!comment.is_empty()).then_some(comment),
             has_unmodeled_options: [
-                "AUTO_INCREMENT",
                 "VIRTUAL GENERATED",
                 "STORED GENERATED",
                 "PERSISTENT",
@@ -322,8 +323,9 @@ async fn read_columns(
                 "INVISIBLE",
             ]
             .iter()
-            .any(|option| extra.to_ascii_uppercase().contains(option))
+            .any(|option| options.contains(option))
             .then_some(true),
+            identity: options.split_ascii_whitespace().any(|option| option == "AUTO_INCREMENT").then_some(ModelIdentity::ByDefault),
         });
         if primary_key_position > 0 {
             entry
