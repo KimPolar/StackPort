@@ -240,6 +240,12 @@ async function verify(page, server, scope = 'full') {
     await connect.click();
     await login.waitFor({ state: 'detached' });
   }
+  if (scope === 'model-create') {
+    const [profile] = await command('list_mysql_profiles', { projectId: project.id });
+    await verifyModelTableCreation(page, command, project.id, profile, server, connectWorkspace);
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (scope === 'diagram') {
     const [profile] = await command('list_mysql_profiles', { projectId: project.id });
     const session = await command('open_mysql', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
@@ -808,6 +814,7 @@ async function verifyLiveModelComparison(page, editor, document, port) {
   const liveRows = admin(port, `INSERT INTO visible_db.catalog_child(id) VALUES (403);
     SELECT id, amount, review_text IS NULL FROM visible_db.catalog_child WHERE id IN (401,403) ORDER BY id;`);
   assert.deepEqual(liveRows.trim().split(/\r?\n/), ['401\t3\t1', '403\t9\t1']);
+  await dialog.getByRole('button', { name: '모델 병합', exact: true }).click();
   await childDifference.click();
   await dialog.getByRole('checkbox', { name: 'visible_db.catalog_child fixture_drift 병합에 포함', exact: true }).check();
   await dialog.getByRole('button', { name: '병합 미리보기', exact: true }).click();
@@ -844,6 +851,133 @@ async function verifyPartialModelSync(command, projectId, profile, port) {
     assert.match(report.tables[1].detail, /권한/);
     assert.equal(admin(port, "SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND COLUMN_NAME='reviewed_column';").trim(), names[0]);
     await assert.rejects(command('apply_mysql_model_sync', apply), /이미 실행/);
+  } finally { await command('close_mysql', { id }); }
+}
+
+async function verifyModelTableCreation(page, command, projectId, profile, server, connectWorkspace) {
+  const database = 'visible_db';
+  const port = server.port;
+  const column = (name, data_type, options = {}) => ({ id: randomUUID(), name, data_type, primary_key: false, required: false, ...options });
+  const entity = (name, columns, schema = database) => ({ id: randomUUID(), name, schema, columns });
+  const primary = { primary_key: true, required: true };
+  const note = "현장 '백업' \\ 경로";
+  const parent = entity('model_new_batch', [column('id', 'INT', primary), column('first_item', 'INT'),
+    column('title', 'VARCHAR(24)', { required: true, default_sql: "'대기'", comment: note })]);
+  const child = entity('model_new_item', [column('id', 'INT', primary), column('batch_id', 'INT', { required: true }),
+    column('tenant_id', 'INT'), column('part_id', 'INT')]);
+  const source = entity('model_create_reference', [column('tenant_id', 'INT', { ...primary, primary_key_position: 2 }),
+    column('part_id', 'INT', { ...primary, primary_key_position: 1 })], 'linked_db');
+  const seed = entity('model_create_seed', [column('id', 'INT', primary), column('note', 'INT')]);
+  const collision = entity('order_view', [column('id', 'INT')]);
+  const broken = entity('model_bad_item', [column('batch_id', 'VARCHAR(24)'), column('tenant_id', 'INT')]);
+  const waiting = entity('model_waiting_item', [column('batch_id', 'INT')]);
+  const unused = entity('model_unselected', [column('id', 'INT')]);
+  const relation = (from, to, name, pairs, on_delete) => ({ id: randomUUID(), name, source: from.id, target: to.id,
+    cardinality: 'many_to_one', identifying: false, optional: true, on_delete, on_update: 'CASCADE',
+    fields: pairs.map(([left, right]) => ({ source: from.columns[left].id, target: to.columns[right].id })) });
+  const document = { format: 2, name: `${engine} 새 테이블 설계`, kind: 'physical', engine: maria ? 'maria_db' : 'mysql',
+    entities: [child, parent, source, seed, collision, broken, waiting, unused], relationships: [
+      relation(child, parent, 'fk_new_item_batch', [[1, 0]], 'CASCADE'),
+      relation(parent, child, 'fk_new_batch_first', [[1, 0]], 'SET NULL'),
+      relation(child, source, 'fk_new_item_catalog', [[2, 0], [3, 1]], 'SET NULL'),
+      relation(broken, source, 'fk_invalid_model_item', [[0, 1], [1, 0]], 'RESTRICT'),
+      relation(waiting, parent, 'fk_waiting_batch', [[0, 0]], 'CASCADE'),
+    ] };
+  admin(port, `CREATE TABLE visible_db.model_create_seed (id INT PRIMARY KEY) ENGINE=InnoDB;
+    CREATE TABLE linked_db.model_create_reference (tenant_id INT, part_id INT, PRIMARY KEY(part_id, tenant_id)) ENGINE=InnoDB;
+    INSERT INTO visible_db.model_create_seed VALUES (1);
+    GRANT CREATE, ALTER, INSERT, REFERENCES, LOCK TABLES ON visible_db.* TO 'catalog_reader'@'%';
+    GRANT SELECT, REFERENCES ON linked_db.model_create_reference TO 'catalog_reader'@'%';`);
+  await command('create_schema_model', { projectId, document });
+  const create = item => ({ operation: 'create_table', entity: item.id });
+  const { id } = await command('open_mysql', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
+  try {
+    const args = { id, projectId, database };
+    const baseline = () => command('mysql_model_baseline', args);
+    const prepare = (snapshot, changes) => command('preview_mysql_model_sync', { ...args, document, fingerprint: snapshot.fingerprint, changes });
+    const apply = review => command('apply_mysql_model_sync', { id, token: review.token, confirmed: true, production: 'PROD' });
+    const snapshot = await baseline();
+    assert.ok(snapshot.occupied_names.includes('order_view'));
+    await assert.rejects(prepare(snapshot, [create(collision)]), /이름이 이미 사용 중/);
+    await assert.rejects(prepare(snapshot, [create(source)]), /비교한 데이터베이스/);
+    await assert.rejects(prepare(snapshot, [create(child)]), /새 테이블이면 함께 선택/);
+    const stale = await prepare(snapshot, [create(child), create(parent)]);
+    admin(port, 'CREATE VIEW visible_db.model_new_item AS SELECT 1 AS id;');
+    await assert.rejects(apply(stale), /검토 이후 데이터베이스 구조가 바뀌었습니다/);
+    admin(port, 'DROP VIEW visible_db.model_new_item;');
+    const referenceDrift = await prepare(await baseline(), [create(child), create(parent)]);
+    admin(port, 'ALTER TABLE linked_db.model_create_reference ADD COLUMN review_drift INT;');
+    await assert.rejects(apply(referenceDrift), /검토 이후 외래 키 참조 테이블의 구조가 바뀌었습니다/);
+    admin(port, 'ALTER TABLE linked_db.model_create_reference DROP COLUMN review_drift;');
+    const denied = await prepare(await baseline(), [create(child), create(parent)]);
+    admin(port, "REVOKE CREATE ON visible_db.* FROM 'catalog_reader'@'%';");
+    const deniedReport = await apply(denied);
+    assert.deepEqual(deniedReport.tables.map(table => table.state), ['rejected', 'skipped'], JSON.stringify(deniedReport));
+    assert.match(deniedReport.tables[0].detail, /권한/);
+    admin(port, "GRANT CREATE ON visible_db.* TO 'catalog_reader'@'%';");
+
+    await connectWorkspace();
+    await page.getByRole('button', { name: '모델', exact: true }).click();
+    await page.getByRole('complementary', { name: '프로젝트 모델 목록', exact: true })
+      .getByRole('button', { name: new RegExp(`^${document.name} `) }).click();
+    await page.getByRole('button', { name: '모델 비교', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '모델 비교', exact: true });
+    const differences = dialog.getByRole('complementary', { name: '차이가 있는 엔터티', exact: true });
+    await dialog.getByLabel('비교 기준').selectOption('mysql');
+    await dialog.getByLabel('기준 데이터베이스').selectOption(database);
+    await dialog.getByRole('button', { name: '비교', exact: true }).click();
+    const select = item => differences.getByRole('button', { name: new RegExp(`^${database}\\.${item.name} `) }).click();
+    await select(collision);
+    assert.equal(await dialog.getByRole('checkbox', { name: `${database}.${collision.name} 테이블 생성에 포함`, exact: true }).count(), 0);
+    for (const item of [child, parent]) {
+      await select(item);
+      await dialog.getByRole('checkbox', { name: `${database}.${item.name} 테이블 생성에 포함`, exact: true }).check();
+    }
+    await select(seed);
+    await dialog.getByRole('checkbox', { name: `${database}.${seed.name} note 변경 SQL에 포함`, exact: true }).check();
+    await dialog.getByRole('button', { name: `${engine} 적용 검토`, exact: true }).click();
+    const review = page.getByRole('dialog', { name: `${engine} 모델 변경 적용`, exact: true });
+    const sql = await review.getByLabel('적용할 SQL', { exact: true }).textContent();
+    assert.match(sql, /CREATE TABLE `visible_db`\.`model_new_item`[\s\S]*CREATE TABLE `visible_db`\.`model_new_batch`[\s\S]*ALTER TABLE `visible_db`\.`model_new_item`/);
+    assert.match(sql, /FOREIGN KEY \(`part_id`, `tenant_id`\) REFERENCES `linked_db`\.`model_create_reference` \(`part_id`, `tenant_id`\)/);
+    assert.match(sql, /ALGORITHM=INSTANT/);
+    assert.doesNotMatch(sql, /CREATE TABLE[^\n]*model_unselected/);
+    assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item';").trim(), '0');
+    const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
+    await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
+    assert.equal(await confirm.isDisabled(), true);
+    await review.getByLabel('운영 환경 확인').fill('PROD');
+    if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
+      await review.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-model-create.png`) });
+    }
+    await confirm.click();
+    const result = dialog.getByRole('region', { name: '모델 변경 적용 결과', exact: true });
+    await result.waitFor();
+    const states = await result.getByRole('listitem').allTextContents();
+    assert.equal(states.length, 3);
+    assert.ok(states.every(state => state.includes('적용 및 검증 완료')), states.join('\n'));
+    const resultRows = admin(port, `SET NAMES utf8mb4;
+      INSERT INTO linked_db.model_create_reference VALUES (301, 401);
+      INSERT INTO visible_db.model_new_batch (id) VALUES (1);
+      INSERT INTO visible_db.model_new_item VALUES (2, 1, 301, 401);
+      UPDATE visible_db.model_new_batch SET first_item=2 WHERE id=1;
+      UPDATE linked_db.model_create_reference SET tenant_id=302 WHERE tenant_id=301 AND part_id=401;
+      SELECT title, first_item FROM visible_db.model_new_batch WHERE id=1;
+      SELECT tenant_id, part_id FROM visible_db.model_new_item WHERE id=2;
+      SELECT HEX(COLUMN_COMMENT) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_batch' AND COLUMN_NAME='title';
+      SELECT note IS NULL FROM visible_db.model_create_seed WHERE id=1;`).trim().split(/\r?\n/);
+    assert.deepEqual(resultRows, ['대기\t2', '302\t401', Buffer.from(note).toString('hex').toUpperCase(), '1']);
+
+    const partial = await prepare(await baseline(), [create(broken), create(waiting), create(unused)]);
+    const report = await apply(partial);
+    assert.deepEqual(report.tables.map(table => table.state), ['partial', 'partial', 'applied'], JSON.stringify(report));
+    assert.match(report.tables[0].detail, /테이블 생성 완료.*서버 코드/);
+    assert.match(report.tables[1].detail, /외래 키 추가는 실행하지 않았습니다/);
+    assert.equal(admin(port, `SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='visible_db'
+      AND TABLE_NAME IN ('model_bad_item', 'model_waiting_item');`).trim(), '0');
+    assert.equal(admin(port, `SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db'
+      AND TABLE_NAME IN ('model_bad_item', 'model_waiting_item', 'model_unselected');`).trim(), '3');
+    await assert.rejects(apply(partial), /이미 실행/);
   } finally { await command('close_mysql', { id }); }
 }
 
@@ -2490,6 +2624,11 @@ async function main() {
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
       await verify(page, server, 'diagram');
       console.log(`${engine} live dictionary, diagrams, model import, conversion DDL replay and model sync passed.`);
+      return;
+    }
+    if (process.env.STACKPORT_MYSQL_MODEL_CREATE_ONLY === '1') {
+      await verify(page, server, 'model-create');
+      console.log(`${engine} Windows model table creation passed (review, cyclic and cross-database keys, refresh and partial outcomes).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

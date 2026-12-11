@@ -35,15 +35,15 @@ impl MysqlDiagramTable {
     }
 }
 
-struct KeyColumn {
+pub(super) struct KeyColumn {
     source: TableKey,
-    target: TableKey,
-    constraint: String,
-    ordinal: i64,
-    column: String,
-    target_column: Option<String>,
-    update: Option<String>,
-    delete: Option<String>,
+    pub(super) target: TableKey,
+    pub(super) constraint: String,
+    pub(super) ordinal: i64,
+    pub(super) column: String,
+    pub(super) target_column: Option<String>,
+    pub(super) update: Option<String>,
+    pub(super) delete: Option<String>,
 }
 
 impl MysqlManager {
@@ -124,7 +124,7 @@ pub(super) async fn read_diagram(
             )
         })
         .collect();
-    let mut keys = key_columns(connection, database).await?;
+    let mut keys = key_columns(connection, database, None).await?;
     keys.retain(|key| tables.contains_key(&key.source) || tables.contains_key(&key.target));
     let endpoints: BTreeSet<_> = tables
         .keys()
@@ -169,8 +169,14 @@ pub(super) async fn read_diagram(
     Ok(result)
 }
 
-async fn key_columns(connection: &mut Conn, database: &str) -> ReadResult<Vec<KeyColumn>> {
+pub(super) async fn key_columns(connection: &mut Conn, database: &str, table: Option<&str>) -> ReadResult<Vec<KeyColumn>> {
     let rules = super::structure::RULE_JOIN;
+    let scope = match table {
+        Some(_) => "k.TABLE_SCHEMA = ? AND CAST(k.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+            AND k.TABLE_NAME = ? AND CAST(k.TABLE_NAME AS BINARY) = CAST(? AS BINARY)",
+        None => "(k.TABLE_SCHEMA = ? AND CAST(k.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY))
+            OR (k.REFERENCED_TABLE_SCHEMA = ? AND CAST(k.REFERENCED_TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY))",
+    };
     let sql = format!("SELECT k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION, k.COLUMN_NAME,
                 k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE
          FROM information_schema.KEY_COLUMN_USAGE k
@@ -180,8 +186,7 @@ async fn key_columns(connection: &mut Conn, database: &str) -> ReadResult<Vec<Ke
           AND source_table.TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
          {rules}
          WHERE k.REFERENCED_TABLE_SCHEMA IS NOT NULL AND k.REFERENCED_TABLE_NAME IS NOT NULL
-           AND ((k.TABLE_SCHEMA = ? AND CAST(k.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY))
-                OR (k.REFERENCED_TABLE_SCHEMA = ? AND CAST(k.REFERENCED_TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)))
+           AND ({scope})
          ORDER BY CAST(k.TABLE_SCHEMA AS BINARY), CAST(k.TABLE_NAME AS BINARY),
                   CAST(k.CONSTRAINT_NAME AS BINARY), k.ORDINAL_POSITION LIMIT ?");
     type Row = (
@@ -196,10 +201,11 @@ async fn key_columns(connection: &mut Conn, database: &str) -> ReadResult<Vec<Ke
         Option<String>,
         Option<String>,
     );
+    let target = table.unwrap_or(database);
     let rows: Vec<Row> = query(
         connection,
         &sql,
-        (database, database, database, database, KEY_LIMIT as u64 + 1),
+        (database, database, target, target, KEY_LIMIT as u64 + 1),
     )
     .await?;
     if rows.len() > KEY_LIMIT {

@@ -289,7 +289,10 @@ pub fn preview_schema_model_changes(
                     .chain(columns.into_iter().map(|step| step.sql(engine)))
                     .chain(tables.iter().flat_map(PostgresModelCreate::finish_sql).map(str::to_owned)));
             }
-            _ => {}
+            ModelEngine::Mysql | ModelEngine::MariaDb => {
+                let (tables, columns) = mysql_model_steps(document, engine, changes)?;
+                return mysql_model_script(&tables, columns.into_iter().map(|step| step.sql(engine)));
+            }
         }
     }
     let steps = model_ddl_steps(document, engine, changes)?;
@@ -342,7 +345,7 @@ pub(crate) fn model_ddl_steps(
         let (entity_id, column_id, add) = match *change {
             ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
             ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
-            ModelDdlChange::CreateTable { .. } => return Err("새 테이블 변경은 SQLite 또는 PostgreSQL 모델 비교에서 적용할 수 있습니다.".into()),
+            ModelDdlChange::CreateTable { .. } => return Err("새 테이블은 테이블 생성 변경으로 준비하세요.".into()),
         };
         if !seen.insert((entity_id, column_id)) {
             return Err("같은 열을 한 번만 선택하세요.".into());
@@ -500,6 +503,8 @@ fn split_model_changes<'a>(
 
 mod postgres_creation;
 pub(crate) use postgres_creation::{postgres_model_steps, PostgresModelCreate};
+mod mysql_creation;
+pub(crate) use mysql_creation::{mysql_model_script, mysql_model_steps, MysqlModelCreate};
 
 fn foreign_key_columns<'a>(
     source: &Table<'a>,

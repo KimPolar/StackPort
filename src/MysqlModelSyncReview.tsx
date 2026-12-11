@@ -6,12 +6,13 @@ import type { SchemaSyncPreview } from "./SchemaSyncReviewForm";
 import type { ModelMysqlConnection } from "./schemaModelNavigation";
 
 export type MysqlModelSyncReport = {
-  tables: { table: string; state: "applied" | "rejected" | "unverified" | "skipped"; detail: string | null }[];
+  tables: { table: string; state: "applied" | "partial" | "rejected" | "unverified" | "skipped"; detail: string | null }[];
   audit_warning: boolean;
 };
+export type MysqlModelSyncPreview = SchemaSyncPreview & { created_tables: number };
 
 export function MysqlModelSyncReview({ review, connection, database, unavailable, onBusy, onApplied, onClose }: {
-  review: SchemaSyncPreview; connection: ModelMysqlConnection; database: string; unavailable: boolean;
+  review: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; unavailable: boolean;
   onBusy: (busy: boolean) => void; onApplied: (report: MysqlModelSyncReport) => Promise<void>; onClose: () => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
@@ -41,8 +42,9 @@ export function MysqlModelSyncReview({ review, connection, database, unavailable
       <form className="schema-sync-review" onSubmit={event => void apply(event)}>
         <p className="form-note">대상 연결 {connection.name} · {connection.environment} · {database}</p>
         <p className="form-note">선택한 테이블 {review.objects.length}개 · {review.objects.join(", ")}</p>
-        <p className="form-note">테이블을 잠그고 구조를 확인한 뒤, 서버가 INSTANT 방식으로 지원하는 변경을 적용합니다. 새 열은 기존 행에서 NULL로 읽힙니다.</p>
-        <p className="form-note">테이블마다 변경이 확정됩니다. 중간에 실패하면 앞서 완료한 테이블의 변경은 유지됩니다.</p>
+        {review.created_tables > 0 && <p className="form-note">새 테이블 {review.created_tables}개를 만든 뒤 외래 키를 추가합니다.</p>}
+        {review.created_tables < review.objects.length && <p className="form-note">기존 테이블은 잠근 뒤 INSTANT 방식으로 변경합니다. 새 열은 기존 행에서 NULL로 읽힙니다.</p>}
+        <p className="form-note">SQL 문마다 변경이 확정됩니다. 중간에 실패하면 앞서 완료한 변경은 유지됩니다.</p>
         <pre aria-label="적용할 SQL" tabIndex={0}>{review.sql}</pre>
         <button type="button" className="secondary small" disabled={busy || unavailable} onClick={() => setBackupOpen(true)}>사전 백업</button>
         <label className="files-check"><input type="checkbox" checked={confirmed} disabled={busy || unavailable}

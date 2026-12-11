@@ -26,6 +26,7 @@ type LiveBaseline = {
   keyNamesKnown?: boolean;
   sqliteOccupiedNames?: ReadonlySet<string>;
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
+  mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
 };
 type ComparisonOptions = { sameModel: boolean; live?: LiveBaseline };
 
@@ -166,10 +167,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const afterName = modelEntityLabel(after);
     const ancestor = commonTables.get(identity(entity));
     const pgNames = after && live?.postgresCreationScopes?.get(schema(after));
+    const mysqlScope = live?.mysqlCreationScope;
     const canCreate = !before && !!after?.columns.length && (
       (engine === "sqlite" && !!live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
         && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name)))
-      || (engine === "postgres" && !!pgNames && !pgNames.has(after.name)));
+      || (engine === "postgres" && !!pgNames && !pgNames.has(after.name))
+      || (liveMysql && !!mysqlScope && !mysqlScope.occupiedNames.has(mysqlScope.caseInsensitive ? after.name.toLowerCase() : after.name)));
     const unknownDatabaseTable = !before && !!live?.limitedCatalog && !canCreate;
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
     if (renamed && before && after) {

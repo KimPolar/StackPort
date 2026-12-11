@@ -109,7 +109,7 @@ PARTIAL = {
     "SP-DB-007": "한 프로젝트에 여러 SQLite·PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 연결 정의",
     "SP-DB-009": "SQLite 테이블·뷰 목록, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 스키마 및 테이블·뷰의 지연 조회와 접근 불가 표시, Oracle·Snowflake 구체화 뷰 표시",
     "SP-DB-010": "SQLite 테이블·뷰의 열·기본 키·외래 키·인덱스, PostgreSQL 테이블·파티션 테이블·뷰·구체화 뷰의 열·제약조건·인덱스·트리거·파티션, MySQL·MariaDB·SQL Server 열·인덱스·제약조건·양방향 외래 키, Oracle·Snowflake 열 타입·NULL·IDENTITY",
-    "SP-DB-011": "SQLite와 PostgreSQL 모델 비교에서 새 테이블 선택 및 생성. 모델의 자료형·NULL·기본값·복합 PK·FK·열 주석과 PostgreSQL SERIAL 적용. SQLite 사전 백업과 PostgreSQL 스키마·참조 권한 재확인 후 트랜잭션 적용",
+    "SP-DB-011": "SQLite·PostgreSQL·MySQL·MariaDB 모델 비교에서 새 테이블 선택 및 생성. 자료형·NULL·기본값·복합 PK·FK·열 주석과 PostgreSQL SERIAL 적용. SQLite 사전 백업, PostgreSQL 권한 재확인과 트랜잭션 적용, MySQL·MariaDB InnoDB의 SQL 문장별 반영과 일부 적용 표시",
     "SP-DB-014": "SQLite 테이블·뷰의 생성 SQL 열람, PostgreSQL 뷰·인덱스·트리거·일부 속성 정의 열람·복사·저장, MySQL·MariaDB·Oracle·Snowflake 테이블·뷰 정의, SQL Server 일반 테이블 생성 SQL과 뷰 정의 열람·복사·저장. Snowflake 실제 계정 검증 대기",
     "SP-DB-015": "SQLite 쿼리 빌더의 테이블·뷰 선택, 조인·조건·집계·정렬로 뷰를 생성하거나 기존 뷰의 조회를 다시 구성. 적용 SQL 검토, 사전 백업, 기존 열 이름·순서와 트리거 유지",
     "SP-DB-017": "PostgreSQL 트리거의 생성 SQL로 실행 시점 확인 및 활성 상태 열람",
@@ -168,7 +168,7 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 외래 키를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가 및 PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
-    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite·PostgreSQL과 MySQL·MariaDB InnoDB의 지원되는 열 변경 적용 및 재비교",
+    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, 네 엔진의 새 테이블 및 지원되는 열 변경 적용과 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB 물리 모델 및 네 엔진 간 변환, 부호 없는 정수·길이와 정밀도 매핑, 이름 충돌·기본값·제약 변경 검토와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
@@ -314,6 +314,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/schema.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-DB-011":
                 evidence = "src/ModelComparisonDialog.tsx; src/modelComparison.ts; crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/src/postgres/model_sync/creation.rs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
+                evidence += "; crates/stackport-core/src/model_ddl_export/mysql_creation.rs; crates/stackport-core/src/mysql/model_sync/creation.rs; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-DB-015":
                 evidence = "src/SqlQueryBuilderDialog.tsx; src/SqliteViewSave.tsx; src/sqlQueryBuilder.ts; crates/stackport-core/src/schema_sync/view.rs; tests/desktop-smoke.cjs"
             elif requirement_id in {"SP-DB-017", "SP-DB-020"}:

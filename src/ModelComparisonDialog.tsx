@@ -5,7 +5,7 @@ import { compareSchemaModels, type ChangeOrigin, type ModelDdlChange, type Model
 import { prepareModelImport, toImportedModel } from "./modelImport";
 import { mergeSchemaModel } from "./modelMerge";
 import { mysqlDiagramTables, mysqlIdentifierKey, type MysqlDiagramTable } from "./mysqlDiagram";
-import { MysqlModelSyncReview, type MysqlModelSyncReport } from "./MysqlModelSyncReview";
+import { MysqlModelSyncReview, type MysqlModelSyncPreview, type MysqlModelSyncReport } from "./MysqlModelSyncReview";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
 import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./PostgresModelSyncReview";
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
@@ -22,7 +22,7 @@ type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; revie
 type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type MysqlDatabasesPage = { items: string[]; has_next: boolean };
-type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string };
+type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string; occupied_names: string[]; case_insensitive_names: boolean };
 type Source = "model" | "sqlite" | "postgres" | "mysql";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
@@ -36,7 +36,7 @@ const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
 };
 const countConflicts = (item: ModelDifference) => item.members.filter(member => member.origin?.kind === "conflict").length;
 const pageSize = 100;
-const mysqlApplyState = { applied: "적용 및 검증 완료", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
+const mysqlApplyState = { applied: "적용 및 검증 완료", partial: "일부 적용", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey);
@@ -82,7 +82,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; columns: number; tables: number } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string } | null>(null);
-  const [mysqlReview, setMysqlReview] = useState<{ plan: SchemaSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
+  const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [backup, setBackup] = useState("");
   const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
@@ -260,13 +260,18 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       .filter(column => column.has_unmodeled_options || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name))]));
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { schema: database, blockedAdds: new Set(), blockedDefaults, omittedDefaults, common: checkpoint?.document,
-        limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
+        limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true,
+        mysqlCreationScope: { caseInsensitive: snapshot.case_insensitive_names, occupiedNames: new Set(snapshot.occupied_names.map(name =>
+          snapshot.case_insensitive_names ? name.toLowerCase() : name)) } } });
     const instantTables = new Set(model.entities.flatMap((entity, index) => {
       const table = tables[index];
       return table.schema === database && table.object.kind === "BASE TABLE" && table.object.engine === "InnoDB" ? [entity.id] : [];
     }));
     return { ...compared, baseline: model, ...warnings, checkpoint,
-      mysqlApplyEntities: new Set(compared.matches.filter(match => instantTables.has(match.baseline)).map(match => match.current)),
+      mysqlApplyEntities: new Set([
+        ...compared.matches.filter(match => instantTables.has(match.baseline)).map(match => match.current),
+        ...compared.differences.flatMap(item => item.create ? [item.create.entity] : []),
+      ]),
       mysqlSnapshot: { id: connectionId, database, fingerprint: snapshot.fingerprint } };
   }
 
@@ -515,10 +520,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">{(sqliteToken || result.postgresToken) && "새 테이블은 모델의 외래 키와 함께 생성합니다. 대상 DB에 없는 참조 테이블은 함께 선택하세요. "}
+              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
-                {result.mysqlSnapshot && " 실행 시 각 ALTER TABLE 문이 개별 반영됩니다."}</p>
+                {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
               <div className="model-actions">
                 <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
                   setSql("");
@@ -545,7 +550,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                   onClick={() => void run(async () => {
                     const target = result.mysqlSnapshot;
                     if (!target) return;
-                    const plan = await invoke<SchemaSyncPreview>("preview_mysql_model_sync", { projectId, ...target, document, changes: selectedSqlChanges });
+                    const plan = await invoke<MysqlModelSyncPreview>("preview_mysql_model_sync", { projectId, ...target, document, changes: selectedSqlChanges });
                     setMysqlReview({ plan, connection: mysql, database: target.database });
                   })}>{modelEngines[mysql.engine]} 적용 검토</button>}
               </div>

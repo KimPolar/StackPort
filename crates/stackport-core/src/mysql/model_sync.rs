@@ -3,7 +3,9 @@ use super::{
     Queryable, ReadError, ReadResult, Session,
 };
 use crate::{
-    model_ddl_export::{model_ddl_steps, mysql_change_script, ModelDdlOperation, ModelDdlStep},
+    model_ddl_export::{
+        mysql_model_script, mysql_model_steps, ModelDdlOperation, ModelDdlStep, MysqlModelCreate,
+    },
     ModelDdlChange, ModelDefinition, ModelEngine, Result,
 };
 use serde::Serialize;
@@ -14,6 +16,7 @@ use std::{
 };
 
 mod apply;
+mod creation;
 pub(super) use apply::Plan;
 pub use apply::{MysqlModelSyncPreview, MysqlModelSyncReport};
 
@@ -21,6 +24,8 @@ pub use apply::{MysqlModelSyncPreview, MysqlModelSyncReport};
 pub struct MysqlModelBaseline {
     engine: ModelEngine,
     tables: Vec<MysqlDiagramTable>,
+    occupied_names: Vec<String>,
+    case_insensitive_names: bool,
     fingerprint: String,
 }
 
@@ -68,7 +73,7 @@ impl MysqlManager {
         changes: Vec<ModelDdlChange>,
     ) -> Result<String> {
         let (_, engine) = self.model_session(id, project).await?;
-        let steps = scoped_steps(&database, engine, &document, &changes)?;
+        let (creations, steps) = scoped_steps(&database, engine, &document, &changes)?;
         self.read(id, |connection| {
             Box::pin(async move {
                 let baseline = snapshot(connection, &database, engine).await?;
@@ -81,7 +86,8 @@ impl MysqlManager {
                     &steps,
                 )
                 .await?;
-                mysql_change_script(steps.into_iter().map(|step| step.sql(engine)))
+                creation::validate(connection, &baseline, &database, &creations).await?;
+                mysql_model_script(&creations, steps.into_iter().map(|step| step.sql(engine)))
                     .map_err(ReadError::InvalidQuery)
             })
         })
@@ -94,13 +100,15 @@ fn scoped_steps(
     engine: ModelEngine,
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
-) -> Result<Vec<ModelDdlStep>> {
+) -> Result<(Vec<MysqlModelCreate>, Vec<ModelDdlStep>)> {
     require_identifier(database)?;
-    let steps = model_ddl_steps(document, engine, changes)?;
-    if steps.iter().any(|step| step.schema != database) {
-        return Err("비교한 데이터베이스에 속한 열을 선택하세요.".into());
+    let (creations, steps) = mysql_model_steps(document, engine, changes)?;
+    if creations.iter().any(|item| item.schema != database)
+        || steps.iter().any(|step| step.schema != database)
+    {
+        return Err("비교한 데이터베이스에 속한 테이블과 열을 선택하세요.".into());
     }
-    Ok(steps)
+    Ok((creations, steps))
 }
 
 async fn validate_changes(
@@ -222,11 +230,38 @@ async fn snapshot(
         ));
     }
     let tables = read_diagram(connection, database, engine == ModelEngine::MariaDb).await?;
-    let encoded = serde_json::to_vec(&(engine, database, &tables)).map_err(|_| ReadError::Shape)?;
+    let case_insensitive_names = connection
+        .query_first::<u8, _>("SELECT @@lower_case_table_names")
+        .await?
+        .ok_or(ReadError::Shape)?
+        != 0;
+    let occupied_names: Vec<String> = connection
+        .exec(
+            "SELECT TABLE_NAME FROM information_schema.TABLES
+         WHERE TABLE_SCHEMA = ? AND CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+         ORDER BY CAST(TABLE_NAME AS BINARY) LIMIT 16001",
+            (database, database),
+        )
+        .await?;
+    if occupied_names.len() > 16_000 {
+        return Err(ReadError::InvalidQuery(
+            "선택한 데이터베이스의 객체가 16,000개를 넘습니다.".into(),
+        ));
+    }
+    let encoded = serde_json::to_vec(&(
+        engine,
+        database,
+        &tables,
+        &occupied_names,
+        case_insensitive_names,
+    ))
+    .map_err(|_| ReadError::Shape)?;
     let fingerprint = format!("{:x}", Sha256::digest(encoded));
     Ok(MysqlModelBaseline {
         engine,
         tables,
+        occupied_names,
+        case_insensitive_names,
         fingerprint,
     })
 }

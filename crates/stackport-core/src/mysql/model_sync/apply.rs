@@ -1,9 +1,12 @@
 use super::{
-    check_column_access, qualified, scoped_steps, snapshot, validate_changes, MysqlModelBaseline,
+    check_column_access, creation, qualified, scoped_steps, snapshot, validate_changes,
+    MysqlModelBaseline,
 };
 use crate::{
     insert_audit,
-    model_ddl_export::{mysql_change_script, ModelDdlOperation, ModelDdlStep, MYSQL_MODEL_MODE},
+    model_ddl_export::{
+        mysql_model_script, ModelDdlOperation, ModelDdlStep, MysqlModelCreate, MYSQL_MODEL_MODE,
+    },
     mysql::{
         diagram::read_diagram_table, read_message, sql::open_request_connection, through_tunnel,
         Conn, Error, MysqlDiagramTable, MysqlManager, OptsBuilder, Queryable, ReadError,
@@ -28,7 +31,10 @@ pub(in crate::mysql) struct Plan {
     expires: Instant,
     database: String,
     fingerprint: String,
+    references: Vec<u8>,
     engine: ModelEngine,
+    case_insensitive_names: bool,
+    creations: Vec<MysqlModelCreate>,
     targets: Vec<Target>,
 }
 
@@ -43,6 +49,7 @@ pub struct MysqlModelSyncPreview {
     token: String,
     objects: Vec<String>,
     sql: String,
+    created_tables: usize,
     requires_production_confirmation: bool,
 }
 
@@ -51,6 +58,7 @@ pub struct MysqlModelSyncPreview {
 enum ApplyState {
     Skipped,
     Applied,
+    Partial,
     Rejected,
     Unverified,
 }
@@ -79,10 +87,10 @@ impl MysqlManager {
         changes: Vec<ModelDdlChange>,
     ) -> Result<MysqlModelSyncPreview> {
         if !(1..=MAX_CHANGES).contains(&changes.len()) {
-            return Err(format!("적용할 열 변경을 1~{MAX_CHANGES}개 선택하세요."));
+            return Err(format!("적용할 변경을 1~{MAX_CHANGES}개 선택하세요."));
         }
         let (session, engine) = self.model_session(id, project).await?;
-        let steps = scoped_steps(&database, engine, &document, &changes)?;
+        let (creations, steps) = scoped_steps(&database, engine, &document, &changes)?;
         let mut slot = session
             .pending_model_sync
             .try_lock()
@@ -101,14 +109,25 @@ impl MysqlManager {
                         &steps,
                     )
                     .await?;
-                    prepare(baseline, database, steps)
+                    let references =
+                        creation::validate(connection, &baseline, &database, &creations).await?;
+                    prepare(baseline, database, creations, references, steps)
                 })
             })
             .await?;
         let preview = MysqlModelSyncPreview {
             token: plan.token.clone(),
-            objects: plan.targets.iter().map(Target::label).collect(),
-            sql: mysql_change_script(plan.targets.iter().map(|target| target.sql.clone()))?,
+            objects: plan
+                .creations
+                .iter()
+                .map(|item| item.label.clone())
+                .chain(plan.targets.iter().map(Target::label))
+                .collect(),
+            sql: mysql_model_script(
+                &plan.creations,
+                plan.targets.iter().map(|target| target.sql.clone()),
+            )?,
+            created_tables: plan.creations.len(),
             requires_production_confirmation: session.environment == "PROD",
         };
         *slot = Some(plan);
@@ -166,10 +185,27 @@ impl MysqlManager {
                     "검토 이후 데이터베이스 구조가 바뀌었습니다. 다시 비교하세요.".into(),
                 ));
             }
+            let references =
+                creation::validate(&mut connection, &before, &plan.database, &plan.creations)
+                    .await?;
+            if references != plan.references {
+                return Err(ReadError::InvalidQuery(
+                    "검토 이후 외래 키 참조 테이블의 구조가 바뀌었습니다. 다시 비교하세요.".into(),
+                ));
+            }
+            if plan.creations.iter().any(|item| item.key_sql.is_some()) {
+                connection
+                    .query_drop("SET SESSION foreign_key_checks = 1")
+                    .await?;
+            }
             if plan
                 .targets
                 .iter()
-                .any(|target| target.sql.contains(['\\', '"']))
+                .map(|target| target.sql.as_str())
+                .chain(plan.creations.iter().flat_map(|item| {
+                    std::iter::once(item.sql.as_str()).chain(item.key_sql.as_deref())
+                }))
+                .any(|sql| sql.contains(['\\', '"']))
             {
                 for statement in MYSQL_MODEL_MODE {
                     connection.query_drop(statement).await?;
@@ -181,20 +217,17 @@ impl MysqlManager {
 
         let store = self.store.clone();
         let mut tables: Vec<_> = plan
-            .targets
+            .creations
             .iter()
-            .map(|target| TableReport {
-                table: target.label(),
+            .map(|item| item.label.clone())
+            .chain(plan.targets.iter().map(Target::label))
+            .map(|table| TableReport {
+                table,
                 state: ApplyState::Skipped,
                 detail: None,
             })
             .collect();
-        for (target, report) in plan.targets.iter().zip(&mut tables) {
-            if let Err(detail) = target.apply(&session, &plan, &mut connection, report).await {
-                report.detail = Some(detail);
-                break;
-            }
-        }
+        plan.apply(&session, &mut connection, &mut tables).await;
         // Dropping this dedicated connection also releases locks after a network or server error.
         drop(connection);
         let applied = tables
@@ -204,6 +237,11 @@ impl MysqlManager {
         let unverified = tables
             .iter()
             .any(|report| report.state == ApplyState::Unverified);
+        let affected = tables
+            .iter()
+            .filter(|report| matches!(report.state, ApplyState::Applied | ApplyState::Partial))
+            .count();
+        let complete = applied == tables.len();
         let audit_session = session.clone();
         let audit_warning = !tokio::task::spawn_blocking(move || {
             insert_audit(
@@ -219,12 +257,8 @@ impl MysqlManager {
                     profile_id: Some(&audit_session.profile_id),
                     environment: Some(&audit_session.environment),
                     object_name: Some(&plan.database),
-                    outcome: if applied == plan.targets.len() {
-                        "succeeded"
-                    } else {
-                        "failed"
-                    },
-                    affected_count: Some(applied as i64),
+                    outcome: if complete { "succeeded" } else { "failed" },
+                    affected_count: Some(affected as i64),
                 },
             )
         })
@@ -240,6 +274,8 @@ impl MysqlManager {
 fn prepare(
     baseline: MysqlModelBaseline,
     database: String,
+    creations: Vec<MysqlModelCreate>,
+    references: Vec<u8>,
     steps: Vec<ModelDdlStep>,
 ) -> ReadResult<Plan> {
     let mut groups: BTreeMap<String, Vec<ModelDdlStep>> = BTreeMap::new();
@@ -281,9 +317,156 @@ fn prepare(
         expires: Instant::now() + REVIEW_TTL,
         database,
         fingerprint: baseline.fingerprint,
+        references,
         engine: baseline.engine,
+        case_insensitive_names: baseline.case_insensitive_names,
+        creations,
         targets,
     })
+}
+
+impl Plan {
+    async fn apply(&self, session: &Session, connection: &mut Conn, reports: &mut [TableReport]) {
+        let (created, existing) = reports.split_at_mut(self.creations.len());
+        let mut shapes = Vec::with_capacity(created.len());
+        for (item, report) in self.creations.iter().zip(&mut *created) {
+            report.state = ApplyState::Unverified;
+            match execute_creation_sql(session, connection, &item.sql).await {
+                Ok(Some(detail)) => {
+                    report.state = ApplyState::Rejected;
+                    report.detail = Some(detail);
+                    return;
+                }
+                Err(detail) => {
+                    report.detail = Some(detail);
+                    return;
+                }
+                Ok(None) => {}
+            }
+            match self.created_shape(session, connection, item).await {
+                Ok(table) => {
+                    shapes.push(table);
+                    if item.key_sql.is_some() {
+                        report.state = ApplyState::Partial;
+                        report.detail =
+                            Some("테이블 생성 완료 · 외래 키 추가는 실행하지 않았습니다.".into());
+                    } else {
+                        report.state = ApplyState::Applied;
+                    }
+                }
+                Err(detail) => {
+                    report.detail = Some(format!("테이블 생성 응답을 받았습니다. {detail}"));
+                    return;
+                }
+            }
+        }
+        for ((item, report), before) in self.creations.iter().zip(created).zip(shapes) {
+            let Some(sql) = &item.key_sql else { continue };
+            let result = self
+                .apply_keys(session, connection, item, &before, sql, report)
+                .await;
+            if let Err(detail) = result {
+                report.detail = Some(format!("테이블 생성 완료 · {detail}"));
+                return;
+            }
+        }
+        for (target, report) in self.targets.iter().zip(existing) {
+            if let Err(detail) = target.apply(session, self, connection, report).await {
+                report.detail = Some(detail);
+                return;
+            }
+        }
+    }
+
+    async fn created_shape(
+        &self,
+        session: &Session,
+        connection: &mut Conn,
+        item: &MysqlModelCreate,
+    ) -> Result<MysqlDiagramTable> {
+        task(session, async {
+            let table = creation::read_table(
+                connection,
+                &item.schema,
+                &item.table,
+                self.engine,
+                self.case_insensitive_names,
+            )
+            .await?;
+            creation::verify_shape(item, &table)?;
+            Ok(table)
+        })
+        .await
+    }
+
+    async fn apply_keys(
+        &self,
+        session: &Session,
+        connection: &mut Conn,
+        item: &MysqlModelCreate,
+        before: &MysqlDiagramTable,
+        sql: &str,
+        report: &mut TableReport,
+    ) -> Result<()> {
+        let table = task(session, async {
+            let table = creation::read_table(
+                connection,
+                &item.schema,
+                &item.table,
+                self.engine,
+                self.case_insensitive_names,
+            )
+            .await?;
+            if table_signature(&table)? != table_signature(before)? {
+                return Err(ReadError::InvalidQuery(
+                    "외래 키를 추가하기 전에 테이블 구조가 바뀌었습니다. 다시 비교하세요.".into(),
+                ));
+            }
+            creation::ensure_keys_absent(connection, &table).await?;
+            Ok(table)
+        })
+        .await?;
+        report.state = ApplyState::Unverified;
+        if let Some(detail) = execute_creation_sql(session, connection, sql).await? {
+            report.state = ApplyState::Partial;
+            return Err(detail);
+        }
+        task(
+            session,
+            creation::verify_keys(connection, item, &table, self.case_insensitive_names),
+        )
+        .await?;
+        report.state = ApplyState::Applied;
+        report.detail = None;
+        Ok(())
+    }
+}
+
+async fn execute_creation_sql(
+    session: &Session,
+    connection: &mut Conn,
+    sql: &str,
+) -> Result<Option<String>> {
+    task(session, async {
+        match connection.query_drop(sql).await {
+            Ok(()) => Ok(None),
+            Err(Error::Server(error)) => {
+                let code = error.code;
+                let message = match code {
+                    1044 | 1142 | 1143 | 1227 => "테이블 생성 또는 외래 키 적용 권한을 확인하세요.",
+                    1050 => "같은 이름의 객체가 이미 있습니다. 다시 비교하세요.",
+                    1205 | 1213 => "잠금을 얻지 못했습니다. 다른 작업이 끝난 뒤 다시 비교하세요.",
+                    1005 | 1215 | 1822 | 1824 | 3780 => {
+                        "외래 키의 참조 대상과 양쪽 열의 자료형을 확인하세요."
+                    }
+                    _ => "서버가 테이블 또는 외래 키 정의를 거부했습니다.",
+                };
+                Ok(Some(format!("{message} (서버 코드 {code})")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
 }
 
 async fn task<T>(session: &Session, future: impl Future<Output = ReadResult<T>>) -> Result<T> {
@@ -296,6 +479,10 @@ async fn task<T>(session: &Session, future: impl Future<Output = ReadResult<T>>)
                 .map_err(|error| read_message(&error).to_owned()),
         }
     }).await
+}
+
+fn table_signature(table: &MysqlDiagramTable) -> ReadResult<Vec<u8>> {
+    serde_json::to_vec(&(&table.object, &table.diagram.columns)).map_err(|_| ReadError::Shape)
 }
 
 impl Target {
@@ -342,11 +529,7 @@ impl Target {
             }
             check_column_access(connection, &label).await?;
             let current = self.current(connection, plan).await?;
-            let encode = |table: &MysqlDiagramTable| {
-                serde_json::to_vec(&(&table.object, &table.diagram.columns))
-                    .map_err(|_| ReadError::Shape)
-            };
-            if encode(&current)? != encode(&self.before)? {
+            if table_signature(&current)? != table_signature(&self.before)? {
                 return Err(ReadError::InvalidQuery(
                     "검토한 테이블의 구조나 권한이 바뀌었습니다. 다시 비교하세요.".into(),
                 ));
