@@ -52,6 +52,10 @@ function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
     unmodeledIndexes: prepared.unmodeledIndexes, unmodeledUniqueKeys: prepared.unmodeledUniqueKeys };
 }
 
+function knownUniqueConstraints(model: ModelDocument, tables: DiagramTable[]) {
+  return new Set(model.entities.flatMap((entity, index) => tables[index].unmodeled_unique_keys ? [] : [entity.id]));
+}
+
 export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
   document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
@@ -230,7 +234,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     }));
     return { ...compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0,
-        sqliteOccupiedNames: occupied, indexes } }),
+        sqliteOccupiedNames: occupied, indexes, knownUniqueConstraints: knownUniqueConstraints(model, baseline.tables) } }),
       baseline: model, ...warnings, checkpoint, sqliteToken: baseline.review_token };
   }
 
@@ -258,7 +262,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     }
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined,
-        postgresCreationScopes: occupiedBySchema, indexes,
+        postgresCreationScopes: occupiedBySchema, indexes, knownUniqueConstraints: knownUniqueConstraints(model, tables),
         common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
     return { ...compared, baseline: model, ...warnings, checkpoint, postgresSession: connectionId,
       postgresScope: baseline.schema ?? "조회 가능한 전체 스키마", postgresToken: baseline.review_token,

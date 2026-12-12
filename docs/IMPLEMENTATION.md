@@ -967,6 +967,8 @@ MySQL·MariaDB 관계도와 모델 비교는 일반 열 기반 B-tree 인덱스�
 
 모델 편집기의 **모델 비교**에서 현재 편집본과 같은 프로젝트의 저장 모델 버전 또는 SQLite·PostgreSQL·MySQL·MariaDB 읽기 스냅샷을 비교합니다. 엔터티·열·기본 키·관계의 차이를 표시하며 같은 모델의 버전을 비교할 때는 식별자가 유지된 이름 변경을 알아봅니다. 일반 테이블에서는 키 제약과 기본값 없이 NULL을 허용하는 열 추가를 선택해 변경 SQL로 저장할 수 있습니다. PostgreSQL·MySQL·MariaDB는 기존 열의 기본값 변경도 지원합니다. SQLite의 가상 테이블과 STRICT 테이블은 차이 검토에 포함됩니다. [SQLite ALTER TABLE](https://www.sqlite.org/lang_altertable.html) · [PostgreSQL 테이블 수정](https://www.postgresql.org/docs/current/ddl-alter.html)
 
+SQLite·PostgreSQL의 라이브 비교에서 일반 UNIQUE 제약의 이름과 열 순서를 대조합니다. **모델 병합**에서 UNIQUE를 선택하면 해당 테이블의 DB 제약을 초안에 반영합니다. 초안의 CHECK 조건도 함께 보존됩니다. 지원 범위 밖의 UNIQUE 제약이 있는 테이블은 가져오기 안내에 포함하고 해당 테이블의 UNIQUE 병합 선택은 숨깁니다.
+
 SQLite 연결과 비교할 때 새 엔터티의 **테이블 생성에 포함**을 선택하면 현재 SQLite 파일의 `main` 스키마에 테이블을 만들 수 있습니다. 모델의 열 타입, NULL 허용 여부, 기본값, 복합 기본 키와 외래 키를 적용하며 열 주석은 생성 SQL에 보존합니다. 대상 DB에 없는 참조 테이블은 같은 변경에 포함합니다. 새 테이블 생성과 기존 테이블의 일반 열 추가를 함께 검토할 수 있습니다. 적용 전에 대상 파일을 백업하고, 트랜잭션 안에서 생성 정의와 외래 키를 검증합니다. [SQLite CREATE TABLE](https://www.sqlite.org/lang_createtable.html) · [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html)
 
 PostgreSQL 연결과 비교할 때는 연결 계정에 `USAGE` 및 `CREATE` 권한이 있는 기존 스키마에서 **테이블 생성에 포함**을 사용할 수 있습니다. 선택한 테이블을 모두 만든 뒤 모델의 외래 키와 열 주석을 적용합니다. 기존 참조 테이블에는 대상 스키마의 `USAGE`와 참조 열의 `REFERENCES` 권한이 필요합니다. 검토 후 스키마 권한이나 참조 객체가 바뀌면 적용을 중단하고, 적용 중 오류가 나면 같은 트랜잭션의 테이블 생성과 열 변경을 되돌립니다. 운영 연결은 `PROD`를 확인합니다. [PostgreSQL CREATE TABLE](https://www.postgresql.org/docs/18/sql-createtable.html) · [PostgreSQL 권한 확인](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)

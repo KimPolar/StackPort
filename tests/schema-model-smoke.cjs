@@ -213,6 +213,10 @@ async function verifySqliteImport(command, projectId, oldId) {
     await comparison.getByRole('button', { name: '닫기', exact: true }).click();
     await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Parent' });
     await inspector(page).locator('fieldset').filter({ has: page.locator('input[value="code"]') }).getByLabel('기본값 표현식').fill("'Other'");
+    const constraints = inspector(page).getByRole('region', { name: '테이블 제약 조건', exact: true });
+    await constraints.getByRole('button', { name: 'UNIQUE 제약 1 삭제', exact: true }).click();
+    await constraints.getByRole('button', { name: 'CHECK 추가', exact: true }).click();
+    await constraints.getByRole('textbox', { name: 'CHECK 조건', exact: true }).fill('version > 0');
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
     await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sqlite');
     await profile.selectOption(source.id);
@@ -220,11 +224,15 @@ async function verifySqliteImport(command, projectId, oldId) {
     await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
     await comparison.getByRole('button', { name: /^Parent 정의가 다름/ }).click();
     await comparison.getByRole('checkbox', { name: 'Parent code 병합에 포함', exact: true }).check();
+    await comparison.getByRole('checkbox', { name: 'Parent UNIQUE 병합에 포함', exact: true }).check();
     await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
     await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
     await editor(page).getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
     const liveMerged = (await invoke('open_schema_model', { projectId, id: imported.id })).draft.document;
-    assert.equal(liveMerged.entities.find(entity => entity.name === 'Parent').columns.find(column => column.name === 'code').default_sql, "'New'");
+    const mergedParent = liveMerged.entities.find(entity => entity.name === 'Parent');
+    assert.equal(mergedParent.columns.find(column => column.name === 'code').default_sql, "'New'");
+    assert.ok(mergedParent.constraints.some(constraint => constraint.kind === 'unique' && constraint.name === 'uq_parent_version'));
+    assert.ok(mergedParent.constraints.some(constraint => constraint.kind === 'check' && constraint.expression === 'version > 0'));
     assert.ok(liveMerged.entities.find(entity => entity.name === 'Child').columns.some(column => column.name === '메모'));
     await entityName(page).fill('Parent renamed');
     await editor(page).getByRole('button', { name: '새 버전 저장', exact: true }).click();

@@ -133,9 +133,11 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
     if (change.kind === "constraints") {
       const donor = sourceEntity(change.baseline);
       const entity = entityAt(change.current);
-      entity.constraints = donor.constraints?.map(rule => rule.kind === "unique"
+      const rules = change.uniqueOnly ? donor.constraints?.filter(rule => rule.kind === "unique") : donor.constraints;
+      const copied = rules?.map(rule => rule.kind === "unique"
         ? { ...rule, id: crypto.randomUUID(), columns: rule.columns.map(column => translatedColumn(donor, column)) }
         : { ...rule, id: crypto.randomUUID() });
+      entity.constraints = change.uniqueOnly ? [...(entity.constraints ?? []).filter(rule => rule.kind !== "unique"), ...(copied ?? [])] : copied;
       continue;
     }
     if (change.kind === "primary_key") {

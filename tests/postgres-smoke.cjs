@@ -3247,6 +3247,8 @@ async function verifyPostgresModelImport(browser, fixture) {
     END $$;
   `);
   fixture.runScript(mysqlFile, 'model_output');
+  fs.writeFileSync(verify, 'ALTER TABLE report.meta_child ADD CONSTRAINT uq_live_child_tenant UNIQUE (tenant);');
+  fixture.runScript(verify);
   await ddl.getByRole('button', { name: '닫기', exact: true }).click();
   await modelPane.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'report.meta_child' });
   const inspector = modelPane.getByRole('region', { name: '엔터티 속성', exact: true });
@@ -3307,6 +3309,7 @@ async function verifyPostgresModelImport(browser, fixture) {
   fixture.runScript(verify, 'model_output');
   await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
   await comparison.getByRole('checkbox', { name: 'report.meta_child status 병합에 포함', exact: true }).check();
+  await comparison.getByRole('checkbox', { name: 'report.meta_child UNIQUE 병합에 포함', exact: true }).check();
   await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
   await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
   await modelPane.getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
@@ -3316,6 +3319,8 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.equal(mergedTable.columns.find(column => column.name === 'status').default_sql,
     originalTable.columns.find(column => column.name === 'status').default_sql);
   assert.equal(mergedTable.columns.find(column => column.name === 'normalized').default_sql, "'고정값'");
+  assert.ok(mergedTable.constraints.some(rule => rule.kind === 'unique' && rule.name === 'uq_live_child_tenant' &&
+    rule.columns[0] === mergedTable.columns.find(column => column.name === 'tenant').id));
 
   const updateFixture = sql => {
     fs.writeFileSync(verify, sql);

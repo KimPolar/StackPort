@@ -10,7 +10,7 @@ export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
-  | { kind: "constraints"; baseline: string; current: string }
+  | { kind: "constraints"; baseline: string; current: string; uniqueOnly?: boolean }
   | { kind: "indexes"; baseline: string; current: string }
   | { kind: "index"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string }
   | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string; keepComment?: boolean }
@@ -33,6 +33,7 @@ type LiveBaseline = {
   keyNamesKnown?: boolean;
   sqliteOccupiedNames?: ReadonlySet<string>;
   indexes?: ReadonlyMap<string, IndexAccess>;
+  knownUniqueConstraints?: ReadonlySet<string>;
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
 };
@@ -82,6 +83,17 @@ function describeConstraints(entity: ModelEntity | undefined) {
       : `CHECK (${rule.expression.trim()})`;
     return rule.name ? `${rule.name} · ${definition}` : definition;
   }).sort();
+}
+
+function uniqueConstraints(entity: ModelEntity, nameKey: (name: string) => string) {
+  const names = new Map(entity.columns.map(column => [column.id, column.name]));
+  const keys = (entity.constraints ?? []).filter(rule => rule.kind === "unique").map(rule => {
+    const columns = rule.columns.map(id => names.get(id) ?? "?");
+    const key = JSON.stringify([rule.name && nameKey(rule.name), columns.map(nameKey)]);
+    const label = `UNIQUE (${columns.join(", ")})`;
+    return { key, label: rule.name ? `${rule.name} · ${label}` : label };
+  });
+  return { identity: JSON.stringify(keys.map(item => item.key).sort()), label: keys.map(item => item.label).sort().join(" · ") || null };
 }
 
 function indexDefinition(entity: ModelEntity, index: ModelIndex) {
@@ -393,6 +405,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const indexAccess = before && live?.indexes?.get(before.id);
     if (mayAlter && indexAccess && engine) {
       members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine, !!common));
+    }
+    if (mayAlter && live?.knownUniqueConstraints?.has(before.id)) {
+      const previous = uniqueConstraints(before, nameKey);
+      const next = uniqueConstraints(after, nameKey);
+      const equal = (left: typeof previous, right: typeof next) => left.identity === right.identity;
+      if (!equal(previous, next)) {
+        const origin = common && changeOrigin(ancestor && uniqueConstraints(ancestor, nameKey), previous, next, equal, value => value.label, false);
+        members.push({ category: "제약", name: "UNIQUE", before: previous.label, after: next.label,
+          merge: { kind: "constraints", baseline: before.id, current: after.id, uniqueOnly: true }, ...(origin && { origin }) });
+      }
     }
     if (!live || canCreate) {
       const previous = describeConstraints(before);
