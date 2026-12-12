@@ -110,11 +110,11 @@ PARTIAL = {
     "SP-DB-009": "SQLite 테이블·뷰 목록, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 스키마 및 테이블·뷰의 지연 조회와 접근 불가 표시, Oracle·Snowflake 구체화 뷰 표시",
     "SP-DB-010": "SQLite 테이블·뷰의 열·기본 키·외래 키·인덱스, PostgreSQL 테이블·파티션 테이블·뷰·구체화 뷰의 열·제약조건·인덱스·트리거·파티션, MySQL·MariaDB·SQL Server 열·인덱스·제약조건·양방향 외래 키, Oracle·Snowflake 열 타입·NULL·IDENTITY",
     "SP-DB-011": "SQLite·PostgreSQL·MySQL·MariaDB 모델 비교에서 새 테이블 선택 및 생성. 자료형·NULL·기본값·자동 증가·복합 PK·FK·열 주석·UNIQUE·CHECK·인덱스 적용. SQLite 사전 백업, PostgreSQL 권한 재확인과 트랜잭션 적용, MySQL·MariaDB InnoDB의 SQL 문장별 반영과 일부 적용 표시",
-    "SP-DB-012": "모델 비교에서 SQLite·PostgreSQL·MySQL·MariaDB의 지원되는 열 추가와 PostgreSQL·MySQL·MariaDB의 기본값 변경, SQLite 일반 열 기반 인덱스의 개별 추가·교체·삭제 검토 및 적용",
+    "SP-DB-012": "모델 비교에서 SQLite·PostgreSQL·MySQL·MariaDB의 지원되는 열 추가와 PostgreSQL·MySQL·MariaDB의 기본값 변경, SQLite·PostgreSQL 일반 열 기반 인덱스의 개별 추가·교체·삭제 검토 및 적용",
     "SP-DB-014": "SQLite 테이블·뷰의 생성 SQL 열람, PostgreSQL 뷰·인덱스·트리거·일부 속성 정의 열람·복사·저장, MySQL·MariaDB·Oracle·Snowflake 테이블·뷰 정의, SQL Server 일반 테이블 생성 SQL과 뷰 정의 열람·복사·저장. Snowflake 실제 계정 검증 대기",
     "SP-DB-015": "SQLite 쿼리 빌더의 테이블·뷰 선택, 조인·조건·집계·정렬로 뷰를 생성하거나 기존 뷰의 조회를 다시 구성. 적용 SQL 검토, 사전 백업, 기존 열 이름·순서와 트리거 유지",
     "SP-DB-017": "PostgreSQL 트리거의 생성 SQL로 실행 시점 확인 및 활성 상태 열람",
-    "SP-DB-018": "SQLite 인덱스 구성과 고유·부분 여부 열람, 모델 비교에서 열 기반 인덱스 삭제·재생성 및 사전 백업과 결과 검증. PostgreSQL 인덱스 구성·유효 상태·크기, MySQL·MariaDB 인덱스 열·식·순서·접두 길이·가시성·고유값 추정치, SQL Server 인덱스 키·순서·포함 열·필터·상태·파티션·추정 행 수 열람",
+    "SP-DB-018": "SQLite 인덱스 구성과 고유·부분 여부, PostgreSQL 인덱스 구성·유효 상태·크기 열람. 두 엔진의 모델 비교에서 지원 인덱스 삭제·재생성 및 사전 백업·결과 검증. PostgreSQL 잠금 영향과 의존성 제한 표시. MySQL·MariaDB 인덱스 열·식·순서·접두 길이·가시성·고유값 추정치, SQL Server 인덱스 키·순서·포함 열·필터·상태·파티션·추정 행 수 열람",
     "SP-DB-020": "PostgreSQL 현재 역할의 객체 단위 유효 권한과 행 수준 보안 설정 열람",
     "SP-DB-021": "SQLite 현재 파일의 테이블·뷰 이름·종류·열 이름·생성 SQL 및 그 안에 보존된 주석 검색. PostgreSQL 데이터베이스·스키마에서 이름·종류·열 이름·객체 및 열 주석·지원 SQL 정의 검색. MySQL·MariaDB 현재 DB 또는 접근 가능한 DB 전체에서 이름·종류·열 이름·주석·뷰 SQL 정의 검색. SQL Server·Oracle·Snowflake의 데이터베이스·스키마별 객체명·열명·종류 검색과 결과 이동. Snowflake 실제 계정 검증 대기",
     "SP-DB-022": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 구조·데이터 조회 및 필터·정렬된 전체 결과 CSV·JSON 내보내기, PostgreSQL 조회 SQL, MySQL·MariaDB·SQL Server 참조 객체 구조 열기, SQL Server 일반 테이블·뷰와 Oracle·Snowflake 테이블·뷰 정의 열기·저장. Snowflake 실제 계정 검증 대기",
@@ -166,10 +166,10 @@ PARTIAL = {
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
     "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL의 부분 인덱스 지정",
-    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성, SQLite 열 기반 인덱스와 지원하는 WHERE 가져오기",
+    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL 열 기반 인덱스와 지원하는 WHERE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 지원되는 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장",
-    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가, PostgreSQL·MySQL·MariaDB의 기본값 변경 및 SQLite 인덱스 추가·교체·삭제 DDL 저장",
-    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, 네 엔진의 새 테이블 및 지원되는 열 변경 적용과 재비교, SQLite 열 기반 인덱스별 초안 병합 및 백업 후 DB 적용",
+    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가, PostgreSQL·MySQL·MariaDB의 기본값 변경 및 SQLite·PostgreSQL 인덱스 추가·교체·삭제 DDL 저장",
+    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, 네 엔진의 새 테이블 및 지원되는 열 변경 적용과 재비교, SQLite·PostgreSQL 열 기반 인덱스별 초안 병합 및 트랜잭션 적용",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB 물리 모델 및 네 엔진 간 변환, 부호 없는 정수·길이와 정밀도 매핑, 이름 충돌·기본값·제약 변경 검토와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
@@ -631,6 +631,12 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/postgres/edit/grid.rs; src/PostgresEditDialog.tsx"
             if requirement_id in {"SP-DB-012", "SP-DB-018"}:
                 evidence += "; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/ModelComparisonDialog.tsx; tests/schema-model-smoke.cjs"
+            if requirement_id in {"SP-DB-012", "SP-DB-018", "SP-MD-006", "SP-MD-009"}:
+                evidence += "; crates/stackport-core/src/postgres/diagram/indexes.rs"
+            if requirement_id in {"SP-DB-012", "SP-DB-018"}:
+                evidence += "; crates/stackport-core/src/postgres/model_sync.rs; src/PostgresModelSyncReview.tsx"
+                if "tests/postgres-smoke.cjs" not in evidence:
+                    evidence += "; tests/postgres-smoke.cjs"
             if requirement_id in {"SP-DB-010", "SP-DB-014", "SP-DB-017", "SP-DB-018", "SP-DB-020", "SP-DB-022"}:
                 evidence += "; crates/stackport-core/src/postgres/catalog.rs; src/PostgresObjectStructure.tsx"
                 if requirement_id in {"SP-DB-014", "SP-DB-018"}:

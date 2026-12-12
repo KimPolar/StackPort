@@ -4,6 +4,9 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::Transaction;
 
+mod indexes;
+pub(super) use indexes::CatalogIndex;
+
 const TABLE_LIMIT: i64 = 150;
 const MODEL_TABLE_LIMIT: i64 = 512;
 const COLUMN_LIMIT: i64 = 16_000;
@@ -33,14 +36,16 @@ pub(super) struct CreationScope {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Table {
     pub(super) id: u32,
-    schema_id: u32,
+    pub(super) schema_id: u32,
     pub(super) schema: String,
     pub(super) name: String,
     pub(super) label: String,
     kind: &'static str,
     pub(super) can_add_columns: bool,
     pub(super) can_apply_model: bool,
+    pub(super) can_create_indexes: bool,
     pub(super) columns: Vec<Column>,
+    pub(super) indexes: Vec<CatalogIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     primary_key_name: Option<String>,
 }
@@ -227,7 +232,8 @@ pub(super) async fn read_diagram(
                 c.relkind = 'r' AND NOT c.relispartition AND c.reloftype = 0 AND NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid
                 ), pg_catalog.pg_has_role(c.relowner, 'USAGE'),
-                (SELECT pk.conname::text FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p')
+                (SELECT pk.conname::text FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p'),
+                pg_catalog.has_schema_privilege(n.oid, 'CREATE')
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE c.oid = ANY($1::oid[]) AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
            AND pg_catalog.has_table_privilege(c.oid, 'SELECT') ORDER BY n.oid <> $2, n.nspname, c.relname, c.oid",
@@ -235,7 +241,7 @@ pub(super) async fn read_diagram(
         )
         .await
         .map_err(pg_error)?;
-    let tables = rows
+    let mut tables = rows
         .iter()
         .map(|row| {
             let id = field(row, 0)?;
@@ -248,11 +254,14 @@ pub(super) async fn read_diagram(
                 kind: kind(field::<String>(row, 5)?.as_str())?,
                 can_add_columns: field(row, 6)?,
                 can_apply_model: field(row, 7)?,
+                can_create_indexes: field(row, 9)?,
                 columns: columns.remove(&id).unwrap_or_default(),
+                indexes: Vec::new(),
                 primary_key_name: field(row, 8)?,
             })
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    indexes::read(tx, &mut tables).await?;
     Ok(PostgresSchemaDiagram {
         tables,
         foreign_keys,

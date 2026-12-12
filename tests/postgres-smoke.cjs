@@ -2864,16 +2864,27 @@ async function verifyPostgresModelCreate(browser, fixture) {
   const admin = sql => { fs.writeFileSync(file, sql); fixture.runScript(file); };
   admin(`CREATE SCHEMA buildscope;
     GRANT USAGE, CREATE ON SCHEMA buildscope TO fixture_reader;
-    CREATE TABLE buildscope.owned_seed(id integer PRIMARY KEY, note text);
+    CREATE TABLE buildscope.owned_seed(id integer PRIMARY KEY, note text, token text);
     ALTER TABLE buildscope.owned_seed OWNER TO fixture_reader;
-    INSERT INTO buildscope.owned_seed VALUES (1, 'keep');
+    INSERT INTO buildscope.owned_seed VALUES (1, 'keep', 'one'), (2, 'keep', 'two');
+    CREATE INDEX idx_seed_update ON buildscope.owned_seed(id);
+    CREATE INDEX idx_seed_legacy ON buildscope.owned_seed(note);
+    CREATE UNIQUE INDEX idx_seed_token ON buildscope.owned_seed(token);
+    CREATE INDEX idx_seed_expression ON buildscope.owned_seed(lower(note));
+    CREATE TABLE archive.hidden_seed(token text REFERENCES buildscope.owned_seed(token));
+    INSERT INTO archive.hidden_seed VALUES ('one');
     CREATE TABLE archive.create_reference(code integer PRIMARY KEY, secret text);
     INSERT INTO archive.create_reference VALUES (1, 'hidden');
     GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;
     CREATE TYPE buildscope.name_collision AS ENUM ('occupied');`);
   const column = (name, data_type, extra = {}) => ({ id: randomUUID(), name, data_type, required: false, primary_key: false, ...extra });
   const entity = (schema, name, columns) => ({ id: randomUUID(), name, schema, columns });
-  const seed = entity('buildscope', 'owned_seed', [column('id', 'integer', { required: true, primary_key: true }), column('note', 'text'), column('review_note', 'text')]);
+  const seed = entity('buildscope', 'owned_seed', [column('id', 'integer', { required: true, primary_key: true }),
+    column('note', 'text'), column('token', 'text'), column('review_note', 'text')]);
+  seed.indexes = [
+    { id: randomUUID(), name: 'idx_seed_update', columns: [{ column: seed.columns[1].id, descending: true }], where_sql: "note <> 'archived'" },
+    { id: randomUUID(), name: 'idx_seed_review', columns: [{ column: seed.columns[3].id, descending: false }] },
+  ];
   const parent = entity('buildscope', 'model_batch', [column('id', 'bigint', { primary_key: true, identity: 'by_default' }),
     column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" })]);
   parent.primary_key_name = 'model_batch_pk';
@@ -2911,9 +2922,36 @@ async function verifyPostgresModelCreate(browser, fixture) {
     const snapshot = await baseline();
     assert.ok(snapshot.creation_scopes.find(scope => scope.name === 'buildscope')?.occupied_names.includes('name_collision'));
     assert.equal(snapshot.creation_scopes.some(scope => scope.name === 'archive'), false);
+    const seedCatalog = snapshot.diagram.tables.find(table => table.name === 'owned_seed').indexes;
+    assert.equal(seedCatalog.find(index => index.name === 'idx_seed_update').can_drop, true);
+    assert.equal(seedCatalog.find(index => index.name === 'idx_seed_expression').definition, null);
+    assert.equal(seedCatalog.find(index => index.name === 'idx_seed_token').can_drop, false);
+    assert.equal(seedCatalog.some(index => index.name === 'owned_seed_pkey'), false);
     await assert.rejects(prepare(snapshot, [create(collision)]), /이름을 사용하는 객체/);
     await assert.rejects(prepare(snapshot, [create(outsideScope)]), /CREATE 권한/);
     await assert.rejects(prepare(snapshot, [create(child)]), /참조 열과 REFERENCES 권한/);
+    const drop = name => ({ operation: 'drop_index', entity: seed.id, name });
+    const set = (index, replace) => ({ operation: 'set_index', entity: seed.id, index: index.id, replace });
+    const patch = await command('preview_schema_model_changes', { document, engine: 'postgres',
+      changes: [drop('idx_seed_legacy'), set(seed.indexes[0], true)] });
+    assert.match(patch, /DROP INDEX "buildscope"\."idx_seed_legacy";[\s\S]*DROP INDEX "buildscope"\."idx_seed_update";[\s\S]*CREATE INDEX "idx_seed_update"/);
+    await assert.rejects(prepare(snapshot, [drop('idx_seed_token')]), /교체하거나 삭제할 수 있는/);
+    await assert.rejects(prepare(snapshot, [drop('idx_seed_expression')]), /교체하거나 삭제할 수 있는/);
+    await assert.rejects(prepare(snapshot, [set(seed.indexes[1], false)]), /열을 함께 선택/);
+    const stale = await prepare(snapshot, [drop('idx_seed_legacy')]);
+    admin('DROP INDEX buildscope.idx_seed_legacy; CREATE INDEX idx_seed_legacy ON buildscope.owned_seed(note);');
+    await assert.rejects(apply(stale), /대상 구조나 권한이 변경/);
+    const unique = structuredClone(document);
+    const invalid = unique.entities.find(item => item.id === seed.id).indexes[0];
+    invalid.unique = true;
+    delete invalid.where_sql;
+    const invalidReview = await prepare(await baseline(), [drop('idx_seed_legacy'), set(seed.indexes[0], true)], unique);
+    await assert.rejects(apply(invalidReview), /SQLSTATE 23505/);
+    admin(`DO $$ BEGIN
+      IF to_regclass('buildscope.idx_seed_legacy') IS NULL
+        OR pg_get_indexdef('buildscope.idx_seed_update'::regclass) NOT LIKE '%(id)'
+        THEN RAISE EXCEPTION 'The failed index replacement was not rolled back'; END IF;
+    END $$;`);
     admin('CREATE INDEX idx_model_item_ref ON buildscope.owned_seed (id);');
     await assert.rejects(prepare(await baseline(), [create(child), create(parent)]), /인덱스 이름이 이미 사용 중/);
     admin('DROP INDEX buildscope.idx_model_item_ref;');
@@ -2965,9 +3003,19 @@ async function verifyPostgresModelCreate(browser, fixture) {
   }
   await differences.getByRole('button', { name: /^buildscope\.owned_seed / }).click();
   await dialog.getByRole('checkbox', { name: 'buildscope.owned_seed review_note 변경 SQL에 포함', exact: true }).check();
+  for (const name of ['idx_seed_review', 'idx_seed_update', 'idx_seed_legacy']) {
+    await dialog.getByRole('checkbox', { name: `buildscope.owned_seed ${name} 변경 SQL에 포함`, exact: true }).check();
+  }
+  await dialog.getByText(/교체·삭제 제한/).waitFor();
+  assert.equal(await dialog.getByRole('checkbox', { name: 'buildscope.owned_seed idx_seed_token 변경 SQL에 포함', exact: true }).count(), 0);
   await dialog.getByRole('button', { name: 'PostgreSQL 적용 검토', exact: true }).click();
   const review = page.getByRole('dialog', { name: 'PostgreSQL 모델 변경 적용', exact: true });
   const sql = await review.getByLabel('적용할 SQL', { exact: true }).innerText();
+  await review.getByText(/인덱스 1개 추가 · 인덱스 1개 교체 · 인덱스 1개 삭제/).waitFor();
+  assert.match(sql, /ADD COLUMN "review_note" TEXT;[\s\S]*CREATE INDEX "idx_seed_review"/i);
+  assert.match(sql, /DROP INDEX "buildscope"\."idx_seed_update";[\s\S]*CREATE INDEX "idx_seed_update"/);
+  assert.match(sql, /DROP INDEX "buildscope"\."idx_seed_legacy"/);
+  assert.doesNotMatch(sql, /idx_seed_token|idx_seed_expression/);
   assert.match(sql, /CREATE TABLE "buildscope"\."model_item"[\s\S]*CREATE TABLE "buildscope"\."model_batch"[\s\S]*ALTER TABLE "buildscope"\."model_item" ADD CONSTRAINT "item_archive_fk"/);
   assert.match(sql, /CONSTRAINT "item_batch_reference_key" UNIQUE \("batch_id", "ref_id"\)/);
   assert.match(sql, /CONSTRAINT "item_ref_positive" CHECK \(ref_id > 0\)/);
@@ -2983,6 +3031,8 @@ async function verifyPostgresModelCreate(browser, fixture) {
   }
   await confirm.click();
   await dialog.getByRole('status').getByText('테이블 3개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+  await differences.getByRole('button', { name: /^buildscope\.owned_seed / }).click();
+  assert.equal(await dialog.getByRole('checkbox', { name: /idx_seed_(review|update|legacy) 변경 SQL에 포함/ }).count(), 0);
   admin(`INSERT INTO buildscope.model_batch DEFAULT VALUES;
     INSERT INTO buildscope.model_item VALUES (1, 1);
     UPDATE archive.create_reference SET code = 9;
@@ -2990,6 +3040,9 @@ async function verifyPostgresModelCreate(browser, fixture) {
       IF (SELECT title FROM buildscope.model_batch) IS DISTINCT FROM '대기'
         OR (SELECT ref_id FROM buildscope.model_item) IS DISTINCT FROM 9
         OR (SELECT note FROM buildscope.owned_seed WHERE id = 1) IS DISTINCT FROM 'keep'
+        OR pg_get_indexdef('buildscope.idx_seed_update'::regclass) NOT LIKE '%(note DESC) WHERE %archived%'
+        OR to_regclass('buildscope.idx_seed_review') IS NULL OR to_regclass('buildscope.idx_seed_legacy') IS NOT NULL
+        OR to_regclass('buildscope.idx_seed_expression') IS NULL OR to_regclass('buildscope.idx_seed_token') IS NULL
         OR pg_catalog.col_description('buildscope.model_batch'::regclass, 2) IS DISTINCT FROM E'설명 ''테스트'' \\\\ 경로'
         OR to_regclass('buildscope.unused_table') IS NOT NULL THEN RAISE EXCEPTION 'Incorrect PostgreSQL model creation'; END IF;
     END $$;`);
@@ -3010,6 +3063,9 @@ async function verifyPostgresModelImport(browser, fixture) {
   const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  const indexFixture = path.join(root, 'postgres-model-import-index.sql');
+  fs.writeFileSync(indexFixture, 'CREATE INDEX idx_import_child ON report.meta_child (parent_id DESC, tenant) WHERE parent_id > 0;');
+  fixture.runScript(indexFixture);
   const { id: projectId } = await command('create_project', { name: 'PostgreSQL 모델 가져오기 검증' });
   await command('create_postgres_profile', { projectId, input: {
     name: 'PG 모델 원본', host: 'localhost', port: fixture.port, database: 'postgres',
@@ -3057,6 +3113,7 @@ async function verifyPostgresModelImport(browser, fixture) {
     await importer.getByRole('checkbox', { name, exact: true }).check();
   }
   await importer.getByRole('status').getByText('테이블 4개 · 관계 3개', { exact: true }).waitFor();
+  await importer.getByText(/모델에서 표현할 수 없는 인덱스 .*개 제외/).waitFor();
   await importer.getByLabel('모델 이름', { exact: true }).fill('PG 물리 모델');
   await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
   const modelPane = page.getByRole('region', { name: '모델 문서 편집', exact: true });
@@ -3075,6 +3132,11 @@ async function verifyPostgresModelImport(browser, fixture) {
   const archive = document.entities.find(entity => entity.schema === 'archive');
   const namedTable = document.entities.find(entity => entity.schema === 'report' && entity.name === 'meta_child');
   assert.equal(namedTable.primary_key_name, 'meta_child_pkey');
+  const importedIndex = namedTable.indexes.find(index => index.name === 'idx_import_child');
+  assert.equal(importedIndex.where_sql, 'parent_id > 0');
+  assert.deepEqual(importedIndex.columns.map(key => [namedTable.columns.find(column => column.id === key.column).name, !!key.descending]),
+    [['parent_id', true], ['tenant', false]]);
+  assert.equal(namedTable.indexes.some(index => index.name === 'meta_status_idx'), false);
   assert.ok(document.relationships.some(relation => relation.source === namedTable.id && relation.name === 'meta_fk'));
   const crossSchema = document.relationships.find(relation => relation.source === archive.id);
   assert.equal(crossSchema.on_update, 'CASCADE');
@@ -3100,10 +3162,11 @@ async function verifyPostgresModelImport(browser, fixture) {
     INSERT INTO archive.meta_child VALUES (1, 2);
     UPDATE report.meta_parent SET parent_id = 9;
     INSERT INTO report."diagram.Case" VALUES (1, 1);
-    INSERT INTO report.meta_child (id, parent_id, tenant) VALUES (1, 9, 2);
+    INSERT INTO report.meta_child (parent_id, tenant) VALUES (9, 2);
     DO $$ BEGIN
       IF (SELECT archive_only FROM archive.meta_child) <> 9
-        OR (SELECT status FROM report.meta_child) IS DISTINCT FROM '대기' THEN
+        OR (SELECT status FROM report.meta_child) IS DISTINCT FROM '대기'
+        OR pg_get_indexdef('report.idx_import_child'::regclass) NOT LIKE '%(parent_id DESC, tenant) WHERE (parent_id > 0)' THEN
         RAISE EXCEPTION 'Generated DDL did not preserve the default or cascading foreign key';
       END IF;
     END $$;
@@ -3210,7 +3273,7 @@ async function verifyPostgresModelImport(browser, fixture) {
   await comparison.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
   fixture.runScript(changes, 'model_output');
   fs.writeFileSync(verify, `
-    INSERT INTO report.meta_child (id, parent_id, tenant) VALUES (2, 9, 2);
+    INSERT INTO report.meta_child (parent_id, tenant) VALUES (9, 2);
     DO $$ BEGIN
       IF (SELECT status FROM report.meta_child WHERE id = 1) IS DISTINCT FROM '대기'
         OR (SELECT status FROM report.meta_child WHERE id = 2) IS DISTINCT FROM '진행' THEN
@@ -3422,7 +3485,7 @@ async function main() {
     if (process.env.STACKPORT_POSTGRES_MODEL_CREATE_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresModelCreate(browser, fixture);
-      console.log('PostgreSQL model table creation passed (schema privileges, typed DDL, external REFERENCES, stale targets, rollback and Windows review).');
+      console.log('PostgreSQL model creation and existing indexes passed (permissions, stale targets, review, protected indexes, catalog and rollback).');
       return;
     }
     if (process.env.STACKPORT_POSTGRES_SQLITE_TRANSFER_ONLY === '1') {

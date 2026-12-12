@@ -81,7 +81,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [selectedMerge, setSelectedMerge] = useState<Set<string>>(new Set());
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; impact: string } | null>(null);
-  const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string } | null>(null);
+  const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string; indexImpact: string } | null>(null);
   const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [backup, setBackup] = useState("");
@@ -221,10 +221,14 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
     const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
     const indexable = new Set(baseline.indexable_tables.map(sqliteNameKey));
-    const sqliteIndexableTables = new Set(model.entities.filter(entity => indexable.has(sqliteNameKey(entity.name))).map(entity => entity.id));
+    const occupied = new Set(baseline.occupied_names.map(sqliteNameKey));
+    const indexes = new Map(model.entities.map(entity => {
+      const allowed = indexable.has(sqliteNameKey(entity.name));
+      return [entity.id, { create: allowed, drop: allowed, occupied }];
+    }));
     return { ...compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0,
-        sqliteOccupiedNames: new Set(baseline.occupied_names.map(sqliteNameKey)), sqliteIndexableTables } }),
+        sqliteOccupiedNames: occupied, indexes } }),
       baseline: model, ...warnings, checkpoint, sqliteToken: baseline.review_token };
   }
 
@@ -235,6 +239,14 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const blockedAdds = new Set<string>();
     const blockedDefaults = new Map<string, Set<string>>();
     const owned = new Set<string>();
+    const occupiedBySchema = new Map(baseline.creation_scopes.map(scope => [scope.name, new Set(scope.occupied_names)]));
+    const indexes = new Map(model.entities.map((entity, index) => {
+      const table = tables[index].displayTable;
+      const owned = table.can_apply_model && table.can_add_columns;
+      return [entity.id, { create: owned && table.can_create_indexes, drop: owned,
+        occupied: occupiedBySchema.get(table.schema) ?? new Set(table.indexes.map(index => index.name)),
+        protectedNames: new Set(table.indexes.filter(index => !index.can_drop).map(index => index.name)) }];
+    }));
     for (const [index, entity] of model.entities.entries()) {
       const table = tables[index];
       if (!table.displayTable.can_add_columns) blockedAdds.add(entity.id);
@@ -244,7 +256,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     }
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, blockedDefaults, omittedDefaults, schema: baseline.schema ?? undefined,
-        postgresCreationScopes: new Map(baseline.creation_scopes.map(scope => [scope.name, new Set(scope.occupied_names)])),
+        postgresCreationScopes: occupiedBySchema, indexes,
         common: checkpoint?.document, limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true } });
     return { ...compared, baseline: model, ...warnings, checkpoint, postgresSession: connectionId,
       postgresScope: baseline.schema ?? "조회 가능한 전체 스키마", postgresToken: baseline.review_token,
@@ -525,7 +537,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
               <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
-                {sqliteToken && " 기존 테이블의 인덱스는 추가·교체·삭제할 수 있습니다."}
+                {(sqliteToken || result.postgresToken) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
               <div className="model-actions">
@@ -546,7 +558,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     const plan = await invoke<SchemaSyncPreview>("preview_postgres_model_sync", {
                       id: postgres.id, baseline: result.postgresToken, document, changes: selectedSqlChanges,
                     });
-                    setPostgresReview({ plan, connection: postgres, schema: postgresSchema, name: result.postgresScope });
+                    setPostgresReview({ plan, connection: postgres, schema: postgresSchema, name: result.postgresScope,
+                      indexImpact: indexImpact(selectedSqlChanges) });
                   })}>PostgreSQL 적용 검토</button>}
                 {mysql && result.mysqlSnapshot && <button type="button" className="secondary small"
                   disabled={busy || !selectedChanges.size || selectedChanges.size > 32 || unsupportedMysqlSelection}
@@ -576,7 +589,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       </div>
     </Dialog>}
     {postgresReview && <PostgresModelSyncReview review={postgresReview.plan} connection={postgresReview.connection} schema={postgresReview.schema}
-      schemaName={postgresReview.name} unavailable={!postgresConnections.some(item => item.id === postgresReview.connection.id)}
+      schemaName={postgresReview.name} indexImpact={postgresReview.indexImpact} unavailable={!postgresConnections.some(item => item.id === postgresReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setPostgresReview(null)}
       onApplied={(report, backup) => reportPostgresApplied(report, postgresReview.connection.id, postgresReview.schema, backup)} />}
     {mysqlReview && <MysqlModelSyncReview review={mysqlReview.plan} connection={mysqlReview.connection} database={mysqlReview.database}
@@ -589,11 +602,15 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
 function sqliteImpact(changes: ModelDdlChange[]) {
   const tables = changes.filter(change => change.operation === "create_table").length;
   const columns = changes.filter(change => change.operation === "add_column").length;
+  return [tables && `테이블 ${tables}개 생성`, columns && `열 ${columns}개 추가. 기존 행은 새 열에서 NULL로 읽힙니다.`,
+    indexImpact(changes)].filter(Boolean).join(" · ");
+}
+
+function indexImpact(changes: ModelDdlChange[]) {
   const added = changes.filter(change => change.operation === "set_index" && !change.replace).length;
   const replaced = changes.filter(change => change.operation === "set_index" && change.replace).length;
   const removed = changes.filter(change => change.operation === "drop_index").length;
-  return [tables && `테이블 ${tables}개 생성`, columns && `열 ${columns}개 추가. 기존 행은 새 열에서 NULL로 읽힙니다.`,
-    added && `인덱스 ${added}개 추가`, replaced && `인덱스 ${replaced}개 교체`, removed && `인덱스 ${removed}개 삭제`].filter(Boolean).join(" · ");
+  return [added && `인덱스 ${added}개 추가`, replaced && `인덱스 ${replaced}개 교체`, removed && `인덱스 ${removed}개 삭제`].filter(Boolean).join(" · ");
 }
 
 const changeKey = (change: ModelDdlChange) => JSON.stringify(change);

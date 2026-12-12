@@ -1278,7 +1278,7 @@ impl PostgresManager {
         };
         match result {
             Ok(Some(mut report)) => {
-                report.audit_warning = self.audit_model_sync(&session.profile, token, "succeeded", Some((report.columns + report.tables) as i64)).await.is_err();
+                report.audit_warning = self.audit_model_sync(&session.profile, token, "succeeded", Some((report.columns + report.tables + report.indexes) as i64)).await.is_err();
                 Ok(report)
             }
             Ok(None) => Err("PostgreSQL 커밋 결과를 확인할 수 없습니다. 다시 비교한 뒤 적용 여부를 확인하세요.".into()),

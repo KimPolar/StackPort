@@ -35,13 +35,15 @@ const sqliteRules = [
 ];
 const sqlite = syntaxGrammar(...sqliteRules);
 const sqliteLex = syntaxGrammar(...sqliteRules, /(?<punctuation>->>|->|<=|>=|<>|!=|==|<<|>>|\|\||[^ \t\r\n\f])/);
-const postgres = syntaxGrammar(
+const postgresRules = [
   /(?<comment>--[^\r\n]*|\/\*)/,
   /(?<string>(?<pgDollar>\$(?:[A-Za-z_\u0080-\u{10ffff}][A-Za-z_\d\u0080-\u{10ffff}]*)?\$)[\s\S]*?(?:\k<pgDollar>|$)|[eE]'(?:''|\\[\s\S]|[^'\\])*(?:'|$)|(?:[uU]&|[bBxX])?'(?:''|[^'])*(?:'|$))/u,
   /(?<identifier>(?:[uU]&)?"(?:""|[^"])*(?:"|$))/,
   /(?<parameter>\$\d+)/,
   sqliteRules[4], sqliteRules[5],
-);
+];
+const postgres = syntaxGrammar(...postgresRules);
+const postgresLex = syntaxGrammar(...postgresRules, /(?<punctuation>::|[<>!=~+*/%^|&`#@?-]+|[^ \t\r\n\f])/);
 const postgresKeywords = new Set([
   "SELECT FROM WHERE JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL ON USING AS DISTINCT ALL UNION INTERSECT EXCEPT",
   "WITH RECURSIVE MATERIALIZED VALUES TABLE LATERAL ONLY TABLESAMPLE INSERT INTO UPDATE DELETE MERGE RETURNING",
@@ -113,7 +115,15 @@ const sqlWordSets: Partial<Record<EditorLanguage, Set<string>>> = {
 export type SqlEditorToken = { kind: "word" | "identifier" | "comment" | "string" | "parameter" | "number" | "punctuation"; text: string; start: number; end: number };
 
 export function sqliteEditorTokens(value: string): SqlEditorToken[] {
-  return Array.from(value.matchAll(sqliteLex), match => ({
+  return sqlEditorTokens(value, sqliteLex);
+}
+
+export function postgresEditorTokens(value: string): SqlEditorToken[] {
+  return sqlEditorTokens(value, postgresLex);
+}
+
+function sqlEditorTokens(value: string, grammar: RegExp): SqlEditorToken[] {
+  return Array.from(value.matchAll(grammar), match => ({
     kind: Object.keys(match.groups!).find(name => match.groups?.[name] !== undefined) as SqlEditorToken["kind"],
     text: match[0], start: match.index, end: match.index + match[0].length,
   }));

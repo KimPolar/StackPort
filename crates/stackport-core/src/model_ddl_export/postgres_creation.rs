@@ -1,7 +1,7 @@
 use super::{
-    create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
-    foreign_key_sql, indexes, quoted, split_model_changes, table_metadata, CreatedIndex,
-    ModelDdlChange, ModelDdlStep,
+    compile_index_changes, create_table, create_table_sql, created_constraints, engine_dialect,
+    foreign_key_columns, foreign_key_sql, indexes, partition_index_requests, quoted, split_model_changes,
+    table_metadata, CreatedIndex, ModelDdlChange, ModelDdlStep, ModelIndexChange,
 };
 use crate::{schema_model::ModelIdentity, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
@@ -51,15 +51,20 @@ impl PostgresModelCreate {
 pub(crate) fn postgres_model_steps(
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
-) -> Result<(Vec<PostgresModelCreate>, Vec<ModelDdlStep>)> {
+) -> Result<(Vec<PostgresModelCreate>, Vec<ModelDdlStep>, Vec<ModelIndexChange>)> {
     let engine = ModelEngine::Postgres;
-    let (selected, alterations) = split_model_changes(document, changes, engine)?;
+    if changes.is_empty() || changes.len() > 30_000 {
+        return Err("대상 엔진과 변경 항목을 확인하세요.".into());
+    }
+    let (index_requests, table_requests) = partition_index_requests(changes);
+    let (selected, alterations) = split_model_changes(document, &table_requests, engine)?;
     let by_id: HashMap<_, _> = document
         .entities
         .iter()
         .map(|entity| (entity.id, entity))
         .collect();
     let mut names = HashSet::new();
+    let new_entities = selected.iter().map(|entity| entity.id).collect();
     for entity in &selected {
         let schema = entity.schema.as_deref().unwrap_or("public");
         if schema.starts_with("pg_") || schema == "information_schema" {
@@ -151,7 +156,8 @@ pub(crate) fn postgres_model_steps(
             comments,
         });
     }
-    Ok((created, alterations))
+    let indexes = compile_index_changes(engine, index_requests, &by_id, &new_entities, &mut names)?;
+    Ok((created, alterations, indexes))
 }
 
 pub(super) fn column_comment(column: &str, comment: &str) -> String {

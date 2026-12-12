@@ -79,8 +79,9 @@ test("compares and merges existing SQLite indexes individually", () => {
   const model = structuredClone(baseline);
   const [target] = model.entities;
   target.indexes[0].where_sql = "score>0";
-  const live = { blockedAdds: new Set(), sqliteIndexableTables: new Set([existing.id]),
-    sqliteOccupiedNames: new Set(["entry", "entry_replace", "entry_remove", "entry_expression"]) };
+  const live = { blockedAdds: new Set(), indexes: new Map([[existing.id, {
+    create: true, drop: true, occupied: new Set(["entry", "entry_replace", "entry_remove", "entry_expression"]),
+  }]]) };
   const compare = () => compareSchemaModels(baseline, model, { sameModel: false, live });
   assert.equal(compare().unchanged, 1);
   target.indexes[0].columns[0].descending = true;
@@ -97,6 +98,32 @@ test("compares and merges existing SQLite indexes individually", () => {
   const merged = mergeSchemaModel(model, baseline, result.matches, [members.get("entry_replace").merge, members.get("entry_remove").merge]);
   assert.deepEqual(merged.document.entities[0].indexes.map(index => index.name).sort(), ["entry_add", "entry_expression", "entry_remove", "entry_replace"]);
   assert.equal(merged.document.entities[0].indexes.find(index => index.name === "entry_replace").columns[0].descending, false);
+});
+
+test("compares PostgreSQL index predicates and keeps protected indexes read-only", () => {
+  const [id, label] = [{ ...column("id", 1), declared_type: "integer" }, { ...column("label"), declared_type: "text" }];
+  const table = { name: "1", source: { schema: "app", name: "entry" }, columns: [id, label], foreign_keys: [], indexes: [
+    { name: "ix_filter", unique: false, columns: [{ column: "id", descending: true }], where_sql: "(label <> 'Archived'::text)" },
+    { name: "Ix_FK", unique: true, columns: [{ column: "id", descending: false }] },
+  ] };
+  const baseline = toImportedModel(prepareModelImport([table], new Map(), new Set(["1"])), "PostgreSQL indexes", "postgres");
+  const model = structuredClone(baseline);
+  const entity = model.entities[0];
+  const [filter] = entity.indexes;
+  filter.where_sql = "((label<>'Archived'))";
+  const compare = () => compareSchemaModels(baseline, model, { sameModel: false, live: { blockedAdds: new Set(),
+    indexes: new Map([[baseline.entities[0].id, { create: true, drop: true, occupied: new Set(["ix_filter", "Ix_FK"]),
+      protectedNames: new Set(["Ix_FK"]) }]]) } });
+  assert.equal(compare().unchanged, 1);
+  filter.where_sql = "label <> 'archived'";
+  entity.indexes.pop();
+  entity.indexes.push({ id: "lowercase-index", name: "ix_fk", unique: false, columns: [{ column: entity.columns[0].id, descending: false }] });
+  const differences = new Map(compare().differences[0].members.map(member => [member.name, member]));
+  assert.equal(differences.get("ix_filter").change.replace, true);
+  assert.match(differences.get("Ix_FK").before, /교체·삭제 제한/);
+  assert.equal(differences.get("Ix_FK").change, undefined);
+  assert.equal(differences.get("Ix_FK").merge.kind, "index");
+  assert.equal(differences.get("ix_fk").change.replace, false);
 });
 
 test("imports and merges table constraints using the receiving column IDs", () => {

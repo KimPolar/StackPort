@@ -57,19 +57,19 @@ struct TableSpec {
     indexes: Vec<DdlIndex>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DdlIndex {
-    name: String,
-    unique: bool,
+    pub(crate) name: String,
+    pub(crate) unique: bool,
     pub(crate) columns: Vec<DdlIndexColumn>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    where_sql: Option<String>,
+    pub(crate) where_sql: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DdlIndexColumn {
     pub(crate) column: String,
-    descending: bool,
+    pub(crate) descending: bool,
 }
 
 #[derive(Serialize)]
@@ -489,6 +489,30 @@ fn decode_index(index: &CreateIndex, name: String, engine: ModelEngine) -> Optio
 }
 
 pub(crate) const SQLITE_INDEX_SQL_LIMIT: usize = 128 * 1024;
+pub(crate) const POSTGRES_INDEX_SQL_LIMIT: usize = 32 * 1024;
+
+pub(crate) fn postgres_catalog_index(sql: &str, name: &str, table: &str, schema: &str) -> Option<DdlIndex> {
+    if sql.len() > POSTGRES_INDEX_SQL_LIMIT {
+        return None;
+    }
+    let engine = ModelEngine::Postgres;
+    let mut statements = Parser::new(engine_dialect(engine)).with_recursion_limit(48)
+        .try_with_sql(sql).ok()?.parse_statements().ok()?;
+    let [Statement::CreateIndex(index)] = statements.as_mut_slice() else { return None };
+    let index_name = object_name(index.name.as_ref()?, engine).ok()?;
+    let owner = object_name(&index.table_name, engine).ok()?;
+    if index_name.name != name || owner.name != table
+        || [index_name.schema, owner.schema].iter().flatten().any(|value| value != schema) {
+        return None;
+    }
+    // PostgreSQL's catalog adds parentheses around partial-index predicates.
+    while let Some(Expr::Nested(inner)) = index.predicate.as_ref() {
+        index.predicate = Some(*inner.clone());
+    }
+    let decoded = decode_index(index, name.to_owned(), engine)?;
+    let mut keys = HashSet::new();
+    decoded.columns.iter().all(|part| keys.insert(&part.column)).then_some(decoded)
+}
 
 pub(crate) fn sqlite_catalog_index(sql: &str, name: &str, table: &str) -> Option<DdlIndex> {
     let engine = ModelEngine::Sqlite;

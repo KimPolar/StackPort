@@ -1,5 +1,5 @@
 import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity, type ModelIndex } from "./schemaModel";
-import { sqliteEditorTokens } from "./editorSyntax";
+import { postgresEditorTokens, sqliteEditorTokens, type SqlEditorToken } from "./editorSyntax";
 import { sqliteNameKey } from "./sqlCompletion";
 
 export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string }
@@ -21,6 +21,7 @@ type Member = { category: string; name: string; before: string | null; after: st
 export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[];
   create?: ModelDdlChange; merge?: ModelMergeChange };
 export type ModelMatch = { baseline: string; current: string; columns: [string, string][] };
+type IndexAccess = { create: boolean; drop: boolean; occupied: ReadonlySet<string>; protectedNames?: ReadonlySet<string> };
 type LiveBaseline = {
   schema?: string;
   blockedAdds: ReadonlySet<string>;
@@ -31,7 +32,7 @@ type LiveBaseline = {
   unresolvedRelations?: boolean;
   keyNamesKnown?: boolean;
   sqliteOccupiedNames?: ReadonlySet<string>;
-  sqliteIndexableTables?: ReadonlySet<string>;
+  indexes?: ReadonlyMap<string, IndexAccess>;
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
 };
@@ -95,14 +96,43 @@ function describeIndexes(entity: ModelEntity | undefined) {
   return entity?.indexes?.map(index => `${index.name} · ${indexDefinition(entity, index).label}`).sort() ?? [];
 }
 
-function compareSqliteIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined, live: LiveBaseline): Member[] {
-  const conditionKey = (condition?: string) => condition && sqliteEditorTokens(condition).map(token =>
-    token.kind === "word" ? sqliteNameKey(token.text) : token.text);
+function predicateTokens(value: string, postgres: boolean) {
+  const tokens = (postgres ? postgresEditorTokens : sqliteEditorTokens)(value);
+  let first = 0;
+  let last = tokens.length - 1;
+  while (tokens[first]?.text === "(" && tokens[last]?.text === ")") {
+    let depth = 1;
+    let position = first + 1;
+    for (; position < last && depth > 0; position++) {
+      if (tokens[position].text === "(") depth++;
+      else if (tokens[position].text === ")") depth--;
+    }
+    if (depth === 0) break;
+    first++;
+    last--;
+  }
+  return tokens.slice(first, last + 1);
+}
+
+function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined,
+  access: IndexAccess, postgres: boolean, checkpoint: boolean): Member[] {
+  const nameKey = postgres ? (value: string) => value : sqliteNameKey;
+  const textColumns = postgres ? new Set(before.columns.filter(column => column.data_type === "text").map(column => column.name)) : new Set<string>();
+  const textColumn = (token: SqlEditorToken) => token.kind === "word" ? textColumns.has(sqliteNameKey(token.text))
+    : token.kind === "identifier" && textColumns.has(token.text.slice(1, -1).replaceAll('""', '"'));
+  const conditionKey = (condition?: string) => {
+    if (!condition) return undefined;
+    const tokens = predicateTokens(condition, postgres);
+    // PostgreSQL deparses the implicit cast in a comparison against a text column.
+    if (postgres && tokens.length === 5 && textColumn(tokens[0]) && /^(=|<>|<|<=|>|>=)$/.test(tokens[1].text)
+      && tokens[2].kind === "string" && tokens[2].text.startsWith("'") && tokens[3].text === "::" && tokens[4].text.toLowerCase() === "text") tokens.splice(3);
+    return tokens.map(token => token.kind === "word" ? sqliteNameKey(token.text) : token.text);
+  };
   type Definition = ReturnType<typeof indexDefinition>;
   const equal = (left: Definition, right: Definition) => left.unique === right.unique && left.columns.length === right.columns.length
-    && left.columns.every(([name, desc], position) => sqliteNameKey(name) === sqliteNameKey(right.columns[position][0]) && desc === right.columns[position][1])
+    && left.columns.every(([name, desc], position) => nameKey(name) === nameKey(right.columns[position][0]) && desc === right.columns[position][1])
     && JSON.stringify(conditionKey(left.condition)) === JSON.stringify(conditionKey(right.condition));
-  const indexKey = (index: ModelIndex) => sqliteNameKey(index.name);
+  const indexKey = (index: ModelIndex) => nameKey(index.name);
   const common = new Map(ancestor?.indexes?.map(index => [indexKey(index), indexDefinition(ancestor, index)]));
   return pairs(before.indexes ?? [], after.indexes ?? [], false, indexKey).flatMap(([old, desired]) => {
     const index = desired ?? old;
@@ -111,13 +141,16 @@ function compareSqliteIndexes(before: ModelEntity, after: ModelEntity, ancestor:
     const next = desired && indexDefinition(after, desired);
     if (previous && next && equal(previous, next)) return [];
     const key = indexKey(index);
-    const occupied = !old && live.sqliteOccupiedNames?.has(key);
-    const allowed = !occupied && !key.startsWith("sqlite_") && live.sqliteIndexableTables?.has(before.id);
-    const origin = live.common && changeOrigin(common.get(key), previous, next, equal, value => value.label, !!occupied);
+    const occupied = !old && access.occupied.has(key);
+    const protectedIndex = access.protectedNames?.has(key);
+    const allowed = !occupied && !protectedIndex && (postgres || !key.startsWith("sqlite_"))
+      && (!desired || access.create) && (!old || access.drop);
+    const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied);
     const change: ModelDdlChange | undefined = allowed ? desired
       ? { operation: "set_index", entity: after.id, index: desired.id, replace: !!old }
       : { operation: "drop_index", entity: after.id, name: index.name } : undefined;
-    return [{ category: "인덱스", name: index.name, before: previous?.label ?? (occupied ? "이름이 이미 사용 중" : null), after: next?.label ?? null,
+    return [{ category: "인덱스", name: index.name,
+      before: previous ? `${previous.label}${protectedIndex ? " · 교체·삭제 제한" : ""}` : occupied ? "이름이 이미 사용 중" : null, after: next?.label ?? null,
       ...(change && { change }), ...(origin && { origin }), ...(!occupied && { merge: { kind: "index" as const,
         baselineEntity: before.id, currentEntity: after.id, baseline: old?.id, current: desired?.id } }) }];
   });
@@ -349,8 +382,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     for (const links of available.values()) for (const link of links) {
       appendRelation(link, undefined);
     }
-    if (mayAlter && live?.sqliteIndexableTables && engine === "sqlite") {
-      members.push(...compareSqliteIndexes(before, after, ancestor, live));
+    const indexAccess = before && live?.indexes?.get(before.id);
+    if (mayAlter && indexAccess) {
+      members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine === "postgres", !!common));
     }
     if (!live || canCreate) {
       const previous = describeConstraints(before);

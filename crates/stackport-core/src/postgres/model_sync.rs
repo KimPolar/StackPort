@@ -4,7 +4,7 @@ use super::{
     session::pg_error,
 };
 use crate::{
-    model_ddl_export::{postgres_model_steps, ModelDdlChange, ModelDdlOperation, ModelDdlStep},
+    model_ddl_export::{postgres_model_steps, ModelDdlChange, ModelDdlOperation, ModelDdlStep, ModelIndexChange},
     quote_identifier, ModelDefinition, ModelEngine, Result,
 };
 use serde::Serialize;
@@ -45,6 +45,7 @@ pub(super) struct Plan {
 struct Target {
     before: Table,
     steps: Vec<ModelDdlStep>,
+    indexes: Vec<ModelIndexChange>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +61,7 @@ pub struct PostgresModelSyncReport {
     pub(super) objects: usize,
     pub(super) columns: usize,
     pub(super) tables: usize,
+    pub(super) indexes: usize,
     pub(super) audit_warning: bool,
 }
 
@@ -92,7 +94,7 @@ impl State {
                 "PostgreSQL에 적용할 변경을 1~{MAX_CHANGES}개 선택하세요."
             ));
         }
-        let (tables, statements) = postgres_model_steps(document, changes)?;
+        let (tables, statements, indexes) = postgres_model_steps(document, changes)?;
         let creation = CreationPlan::new(tables, &baseline.creation_scopes)?;
         let available: HashMap<_, _> = baseline
             .tables
@@ -130,12 +132,18 @@ impl State {
             }
             targets
                 .entry((step.schema.clone(), step.table.clone()))
-                .or_insert_with(|| Target {
-                    before: (*table).clone(),
-                    steps: Vec::new(),
-                })
+                .or_insert_with(|| Target::new(table))
                 .steps
                 .push(step);
+        }
+        for index in indexes {
+            let table = available.get(&(index.schema.as_str(), index.table.as_str()))
+                .ok_or("비교할 때 읽은 PostgreSQL 테이블을 선택하세요.")?;
+            if !table.can_apply_model || !table.can_add_columns {
+                return Err(format!("{}의 소유 권한이 있는 일반 테이블을 선택하세요.", table.label));
+            }
+            let target = targets.entry((index.schema.clone(), index.table.clone())).or_insert_with(|| Target::new(table));
+            target.add_index(index)?;
         }
         Ok(Plan {
             token: Uuid::new_v4().to_string(),
@@ -198,6 +206,7 @@ impl Plan {
                     .iter()
                     .flat_map(|target| target.steps.iter().map(|step| step.sql(ModelEngine::Postgres))),
             )
+            .chain(self.targets.iter().flat_map(|target| target.indexes.iter().flat_map(ModelIndexChange::statements)))
             .chain(self.creation.tables.iter().flat_map(|table| table.finish_sql()).map(str::to_owned))
             .chain(std::iter::once("COMMIT;\n".into()))
             .collect();
@@ -241,6 +250,7 @@ impl Plan {
                     target.before.label
                 ));
             }
+            target.check_new_index_names(tx).await?;
         }
         Ok(())
     }
@@ -269,6 +279,11 @@ impl Plan {
                     tx.execute(&step.sql(ModelEngine::Postgres), &[]).await.map_err(pg_error)?;
                 }
             }
+            for target in &self.targets {
+                for sql in target.indexes.iter().flat_map(ModelIndexChange::statements) {
+                    tx.execute(&sql, &[]).await.map_err(pg_error)?;
+                }
+            }
             for table in &self.creation.tables {
                 for sql in table.finish_sql() {
                     tx.execute(sql, &[]).await.map_err(pg_error)?;
@@ -278,7 +293,7 @@ impl Plan {
                 let after = self.read_targets(&tx).await?;
                 for target in &self.targets {
                     if !after.get(&target.before.id).is_some_and(|table| target.verified(table)) {
-                        return Err(format!("{}의 열 구성이 검토한 변경과 일치하지 않습니다.", target.before.label));
+                        return Err(format!("{}의 열 또는 인덱스가 검토한 변경과 일치하지 않습니다.", target.before.label));
                     }
                 }
             }
@@ -294,12 +309,54 @@ impl Plan {
             objects: self.targets.len() + self.creation.tables.len(),
             columns: self.targets.iter().map(|target| target.steps.len()).sum(),
             tables: self.creation.tables.len(),
+            indexes: self.targets.iter().map(|target| target.indexes.len()).sum(),
             audit_warning: false,
         }))
     }
 }
 
 impl Target {
+    fn new(table: &Table) -> Self {
+        Self { before: table.clone(), steps: Vec::new(), indexes: Vec::new() }
+    }
+
+    fn add_index(&mut self, index: ModelIndexChange) -> Result<()> {
+        let table = &self.before;
+        let existing = table.indexes.iter().find(|existing| existing.name == index.name);
+        if index.drop && !existing.is_some_and(|current| current.can_drop) {
+            return Err(format!("{}에서 교체하거나 삭제할 수 있는 {} 인덱스를 찾을 수 없습니다.", table.label, index.name));
+        }
+        if let Some(create) = &index.create {
+            if !table.can_create_indexes {
+                return Err(format!("{}에 인덱스를 만들려면 스키마의 CREATE 권한이 필요합니다.", table.label));
+            }
+            for (name, _) in &create.columns {
+                if !table.columns.iter().any(|column| column.name == *name)
+                    && !self.steps.iter().any(|step| matches!(step.operation, ModelDdlOperation::AddColumn) && step.column == *name) {
+                    return Err(format!("{} 인덱스에 필요한 {} 열을 함께 선택하세요.", index.name, name));
+                }
+            }
+        }
+        self.indexes.push(index);
+        Ok(())
+    }
+
+    async fn check_new_index_names(&self, tx: &Transaction<'_>) -> Result<()> {
+        let names: Vec<_> = self.indexes.iter().filter(|index| !index.drop).map(|index| index.name.as_str()).collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let conflict = tx.query_opt(
+            "SELECT relname::text FROM pg_catalog.pg_class WHERE relnamespace = $1 AND relname::text = ANY($2::text[]) LIMIT 1",
+            &[&self.before.schema_id, &names],
+        ).await.map_err(pg_error)?;
+        if let Some(row) = conflict {
+            let name: String = super::session::field(&row, 0)?;
+            return Err(format!("{} 스키마에 {name} 이름을 사용하는 객체가 이미 있습니다. 다시 비교하세요.", self.before.schema));
+        }
+        Ok(())
+    }
+
     fn lock(&self) -> String {
         format!(
             "LOCK TABLE ONLY {}.{} IN ACCESS EXCLUSIVE MODE NOWAIT;",
@@ -309,6 +366,25 @@ impl Target {
     }
 
     fn verified(&self, table: &Table) -> bool {
+        self.verified_columns(table) && self.verified_indexes(table)
+    }
+
+    fn verified_indexes(&self, table: &Table) -> bool {
+        let mut actual: HashMap<_, _> = table.indexes.iter().map(|index| (index.name.as_str(), index)).collect();
+        for change in &self.indexes {
+            let verified = match change.create.as_ref() {
+                Some(expected) => actual.remove(change.name.as_str()).is_some_and(|index| index.matches(expected)),
+                None => !actual.contains_key(change.name.as_str()),
+            };
+            if !verified {
+                return false;
+            }
+        }
+        let mut retained = self.before.indexes.iter().filter(|index| !self.indexes.iter().any(|change| change.name == index.name));
+        retained.all(|index| actual.remove(index.name.as_str()).is_some_and(|after| after.same_definition(index))) && actual.is_empty()
+    }
+
+    fn verified_columns(&self, table: &Table) -> bool {
         let added: Vec<_> = self
             .steps
             .iter()

@@ -3,7 +3,7 @@ use super::{
     snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, ColumnInfo, ModelDdlChange,
     IndexInfo, ModelDefinition, ModelEngine, Profile, Result, SchemaDefinition, Store,
 };
-use crate::{model_ddl::{sqlite_catalog_index, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, model_ddl_export::{sqlite_model_steps, SqliteModelIndexChange}};
+use crate::{model_ddl::{sqlite_catalog_index, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, model_ddl_export::{sqlite_model_steps, ModelIndexChange}};
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
     Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -66,7 +66,7 @@ enum SyncSource {
     Model {
         additions: BTreeMap<String, ModelTableAddition>,
         created: BTreeMap<String, ModelTableCreation>,
-        indexes: Vec<SqliteModelIndexChange>,
+        indexes: Vec<ModelIndexChange>,
     },
     View(ViewChange),
 }
@@ -120,7 +120,7 @@ fn read_model_index(db: &Connection, table: &str, name: &str) -> Result<Option<D
     Ok(definition.and_then(|(name, sql)| sqlite_catalog_index(&sql, &name, table)))
 }
 
-impl SqliteModelIndexChange {
+impl ModelIndexChange {
     fn verify(&self, db: &Connection) -> Result<()> {
         let actual = read_model_index(db, &self.table, &self.name)?;
         let Some(index) = &self.create else {
