@@ -877,8 +877,9 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
   ];
   child.indexes = [{ id: randomUUID(), name: 'idx_model_item_batch_scan', unique: true,
     columns: [{ column: child.columns[1].id, descending: false }, { column: child.columns[0].id, descending: true }] }];
-  const source = entity('model_create_reference', [column('tenant_id', 'INT', { ...primary, primary_key_position: 2 }),
-    column('part_id', 'INT', { ...primary, primary_key_position: 1 })], 'linked_db');
+  const source = entity('model_create_reference', [column('tenant_id', 'INT'), column('part_id', 'INT')], 'linked_db');
+  source.indexes = [{ id: randomUUID(), name: 'uq_model_create_reference', unique: true,
+    columns: [{ column: source.columns[1].id, descending: false }, { column: source.columns[0].id, descending: true }] }];
   const seed = entity('model_create_seed', [column('id', 'INT', primary), column('code', 'VARCHAR(32)'), column('ref_id', 'INT'), column('note', 'INT')]);
   seed.indexes = [
     { id: randomUUID(), name: 'idx_seed_review', columns: [{ column: seed.columns[3].id }] },
@@ -905,7 +906,8 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       UNIQUE INDEX idx_seed_fk (ref_id), INDEX idx_seed_replace (id), INDEX idx_seed_legacy (code), INDEX idx_seed_prefix (code(4))) ENGINE=InnoDB;
     CREATE TABLE visible_db.model_seed_dependent (ref_id INT, CONSTRAINT fk_model_seed_support FOREIGN KEY (ref_id)
       REFERENCES visible_db.model_create_seed(ref_id)) ENGINE=InnoDB;
-    CREATE TABLE linked_db.model_create_reference (tenant_id INT, part_id INT, PRIMARY KEY(part_id, tenant_id)) ENGINE=InnoDB;
+    CREATE TABLE linked_db.model_create_reference (id INT AUTO_INCREMENT PRIMARY KEY, tenant_id INT, part_id INT,
+      UNIQUE INDEX uq_model_create_reference (part_id, tenant_id DESC)) ENGINE=InnoDB;
     INSERT INTO visible_db.model_create_seed VALUES (1, 'preserve', 17);
     INSERT INTO visible_db.model_seed_dependent VALUES (17);
     GRANT CREATE, ALTER, INSERT, REFERENCES, LOCK TABLES ON visible_db.* TO 'catalog_reader'@'%';
@@ -1007,7 +1009,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     assert.equal(states.length, 3);
     assert.ok(states.every(state => state.includes('적용 및 검증 완료')), states.join('\n'));
     const resultRows = admin(port, `SET NAMES utf8mb4;
-      INSERT INTO linked_db.model_create_reference VALUES (301, 401);
+      INSERT INTO linked_db.model_create_reference (tenant_id, part_id) VALUES (301, 401);
       INSERT INTO visible_db.model_new_batch () VALUES ();
       INSERT INTO visible_db.model_new_item VALUES (2, 1, 301, 401);
       UPDATE visible_db.model_new_batch SET first_item=2 WHERE id=1;

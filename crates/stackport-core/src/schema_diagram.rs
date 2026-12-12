@@ -1,8 +1,8 @@
 use super::{db_error, open_schema_db, ForeignKeyInfo, Result, Store};
-use crate::{model_ddl::{sqlite_catalog_index, sqlite_identity_column, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, schema_model::ModelIdentity};
+use crate::{model_ddl::{sqlite_catalog_index, sqlite_catalog_unique_constraints, sqlite_identity_column, DdlConstraint, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, schema_model::ModelIdentity};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
-use std::{collections::HashMap, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
 const TABLE_LIMIT: usize = 512;
 const FIELD_LIMIT: usize = 30_000;
@@ -30,6 +30,10 @@ pub struct DiagramTable {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_key_name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) constraints: Vec<DdlConstraint>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) unmodeled_unique_keys: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) indexes: Vec<DdlIndex>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -149,8 +153,8 @@ impl Store {
              WHERE hidden <> 1 ORDER BY cid LIMIT ?2",
             )
             .map_err(db_error)?;
-        let mut identity_definition = db.prepare(
-            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1 AND instr(upper(sql), 'AUTOINCREMENT') > 0",
+        let mut table_definition = db.prepare(
+            "SELECT substr(sql, 1, ?2) FROM main.sqlite_schema WHERE type = 'table' AND name = ?1 AND sql IS NOT NULL",
         ).map_err(db_error)?;
         let mut index_definitions = db.prepare("SELECT name, substr(sql, 1, ?3) FROM main.sqlite_schema
             WHERE type = 'index' AND tbl_name = ?1 AND sql IS NOT NULL ORDER BY name LIMIT ?2").map_err(db_error)?;
@@ -180,8 +184,9 @@ impl Store {
                 .map_err(db_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(db_error)?;
-            let definition: Option<String> = identity_definition.query_row([&name], |row| row.get(0)).optional().map_err(db_error)?;
-            if let Some(identity) = definition.as_deref().and_then(sqlite_identity_column) {
+            let definition: Option<String> = table_definition.query_row(rusqlite::params![name, SQLITE_INDEX_SQL_LIMIT + 1], |row| row.get(0)).optional().map_err(db_error)?;
+            if let Some(identity) = definition.as_deref().filter(|sql| sql.len() <= SQLITE_INDEX_SQL_LIMIT && sql.to_ascii_uppercase().contains("AUTOINCREMENT"))
+                .and_then(sqlite_identity_column) {
                 if let Some(column) = columns.iter_mut().find(|column| column.name.eq_ignore_ascii_case(&identity)) {
                     column.identity = Some(ModelIdentity::ByDefault);
                 }
@@ -194,18 +199,25 @@ impl Store {
                 "관계도로 표시할 수 있는 열과 외래 키의 합계를 초과했습니다.".to_owned()
             })?;
             let column_names: HashMap<_, _> = columns.iter().map(|column| (column.name.to_ascii_lowercase(), &column.name)).collect();
+            let (constraints, unmodeled_unique_keys) = sqlite_unique_constraints(db, &name, definition.as_deref(), &column_names, &mut remaining)?;
             let mut indexes = Vec::new();
             let mut unmodeled_indexes = 0;
             let mut rows = index_definitions.query(rusqlite::params![name, remaining + 1, SQLITE_INDEX_SQL_LIMIT + 1]).map_err(db_error)?;
             while let Some(row) = rows.next().map_err(db_error)? {
                 let index_name: String = row.get(0).map_err(db_error)?;
                 let sql: String = row.get(1).map_err(db_error)?;
-                let index = sqlite_catalog_index(&sql, &index_name, &name).and_then(|mut definition| {
+                let mut index = sqlite_catalog_index(&sql, &index_name, &name).and_then(|mut definition| {
                     for part in &mut definition.columns {
                         part.column = (*column_names.get(&part.column.to_ascii_lowercase())?).clone();
                     }
                     Some(definition)
                 });
+                if index.is_some() && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_index_xinfo(?1, 'main') WHERE \"key\" = 1 AND upper(COALESCE(coll, '')) <> 'BINARY')",
+                    [&index_name], |row| row.get::<_, bool>(0),
+                ).map_err(db_error)? {
+                    index = None;
+                }
                 let count = index.as_ref().map_or(1, |index| index.columns.len() + 1);
                 remaining = remaining.checked_sub(count).ok_or("관계도로 표시할 수 있는 열·외래 키·인덱스의 합계를 초과했습니다.")?;
                 if let Some(index) = index { indexes.push(index); } else { unmodeled_indexes += 1; }
@@ -215,10 +227,53 @@ impl Store {
                 columns,
                 foreign_keys,
                 primary_key_name: None,
+                constraints,
+                unmodeled_unique_keys,
                 indexes,
                 unmodeled_indexes,
             });
         }
         Ok(tables)
     }
+}
+
+fn sqlite_unique_constraints(
+    db: &Connection, table: &str, sql: Option<&str>, canonical_names: &HashMap<String, &String>, remaining: &mut usize,
+) -> Result<(Vec<DdlConstraint>, usize)> {
+    let mut query = db.prepare_cached(
+        "SELECT l.name, x.name, x.coll FROM pragma_index_list(?1, 'main') l
+           JOIN pragma_index_xinfo(l.name, 'main') x WHERE l.origin = 'u' AND x.\"key\" = 1
+         ORDER BY l.name COLLATE BINARY, x.seqno LIMIT ?2",
+    ).map_err(db_error)?;
+    let mut rows = query.query(rusqlite::params![table, *remaining + 1]).map_err(db_error)?;
+    let mut indexes = BTreeMap::<String, Vec<Option<String>>>::new();
+    while let Some(row) = rows.next().map_err(db_error)? {
+        *remaining = remaining.checked_sub(1).ok_or("관계도의 열·외래 키·고유 키 합계를 초과했습니다.")?;
+        let name: Option<String> = row.get(1).map_err(db_error)?;
+        let collation: Option<String> = row.get(2).map_err(db_error)?;
+        let column = name.as_ref().and_then(|name| canonical_names.get(&name.to_ascii_lowercase()))
+            .filter(|_| collation.is_some_and(|value| value.eq_ignore_ascii_case("BINARY")));
+        indexes.entry(row.get(0).map_err(db_error)?).or_default().push(column.map(|name| (*name).clone()));
+    }
+    let mut parsed_names = HashMap::new();
+    for constraint in sql.map(sqlite_catalog_unique_constraints).unwrap_or_default() {
+        if let DdlConstraint::Unique { name: Some(name), columns } = constraint {
+            if !name.trim().is_empty() && name.chars().count() <= 256 && !name.chars().any(char::is_control) {
+                parsed_names.entry(columns.iter().map(|name| name.to_ascii_lowercase()).collect::<Vec<_>>()).or_insert(name);
+            }
+        }
+    }
+    let mut emitted = HashSet::new();
+    let mut omitted = 0;
+    let constraints = indexes.into_values().filter_map(|parts| {
+        let columns = parts.into_iter().collect::<Option<Vec<_>>>();
+        let Some(columns) = columns.filter(|keys| keys.iter().collect::<HashSet<_>>().len() == keys.len()) else {
+            omitted += 1;
+            return None;
+        };
+        let key: Vec<_> = columns.iter().map(|name| name.to_ascii_lowercase()).collect();
+        let name = parsed_names.remove(&key).filter(|name| emitted.insert(name.to_ascii_lowercase()));
+        Some(DdlConstraint::Unique { name, columns })
+    }).collect();
+    Ok((constraints, omitted))
 }

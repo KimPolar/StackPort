@@ -7,7 +7,8 @@ type Column = DiagramTable["columns"][number] & { can_change_default: boolean };
 type CatalogIndex = { name: string; definition: NonNullable<DiagramTable["indexes"]>[number] | null; can_drop: boolean };
 export type PostgresDiagram = {
   tables: (PostgresDiagramTable & { columns: Column[]; indexes: CatalogIndex[]; label: string; can_add_columns: boolean;
-    can_apply_model: boolean; can_create_indexes: boolean; primary_key_name?: string })[];
+    can_apply_model: boolean; can_create_indexes: boolean; primary_key_name?: string; constraints?: DiagramTable["constraints"];
+    unmodeled_unique_keys?: number })[];
   foreign_keys: (Omit<ForeignKeyInfo, "target_table"> & { source: number; target: number })[];
 };
 
@@ -19,6 +20,7 @@ export function postgresDiagramTables(diagram: PostgresDiagram) {
     source: { schema: table.schema, name: table.name },
     indexes: table.indexes.flatMap(index => index.definition ? [index.definition] : []),
     unmodeled_indexes: table.indexes.filter(index => !index.definition).length,
+    constraints: table.constraints, unmodeled_unique_keys: table.unmodeled_unique_keys,
     ...(table.primary_key_name && { primary_key_name: table.primary_key_name }),
   }]));
   for (const { source, target, ...key } of diagram.foreign_keys) {

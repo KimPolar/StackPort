@@ -61,6 +61,24 @@ export function modelEntityLabel(entity: ModelEntity | undefined) {
     ? identifier : `"${identifier.replaceAll('"', '""')}"`).join(".") : name;
 }
 
+export function modelCandidateKeys(entity: ModelEntity | undefined) {
+  if (!entity) return [];
+  const primary = entity.columns.filter(column => column.primary_key)
+    .sort((a, b) => (a.primary_key_position ?? Infinity) - (b.primary_key_position ?? Infinity)).map(column => column.id);
+  const keys = primary.length ? [{ label: entity.primary_key_name ? `기본 키 · ${entity.primary_key_name}` : "기본 키", columns: primary }] : [];
+  for (const rule of entity.constraints ?? []) {
+    if (rule.kind === "unique" && rule.columns.length) keys.push({ label: rule.name ? `UNIQUE · ${rule.name}` : "UNIQUE", columns: rule.columns });
+  }
+  for (const index of entity.indexes ?? []) {
+    if (index.unique && index.where_sql === undefined && index.columns.length) keys.push({ label: `고유 인덱스 · ${index.name}`, columns: index.columns.map(part => part.column) });
+  }
+  return keys;
+}
+
+export function sameModelKey(key: readonly string[], columns: readonly string[]) {
+  return key.length === columns.length && key.every(column => columns.includes(column));
+}
+
 export function modelDiagram(document: ModelDocument) {
   const tables = new Map<string, DiagramTable>();
   const fields = new Map<string, Map<string, ModelColumn>>();

@@ -42,7 +42,8 @@ async function waitDraft(invoke, projectId, id, name) {
 async function verifySqliteImport(command, projectId, oldId) {
   const database = path.join(root, 'model-source.sqlite');
   const sqlite = new DatabaseSync(database);
-  sqlite.exec(`CREATE TABLE Parent (version INTEGER, code TEXT NOT NULL DEFAULT 'New', PRIMARY KEY(code, version));
+  sqlite.exec(`CREATE TABLE Parent (version INTEGER, code TEXT NOT NULL DEFAULT 'New', PRIMARY KEY(code, version),
+      CONSTRAINT uq_parent_version UNIQUE(version));
     CREATE TABLE Child (code TEXT, version INTEGER, FOREIGN KEY(code, version) REFERENCES Parent ON DELETE CASCADE ON UPDATE SET NULL);
     CREATE INDEX ix_parent_version ON Parent(version DESC) WHERE code <> 'archived';
     CREATE INDEX ix_parent_expression ON Parent(lower(code));
@@ -96,6 +97,9 @@ async function verifySqliteImport(command, projectId, oldId) {
     const parent = document.entities.find(entity => entity.name === 'Parent');
     assert.deepEqual(parent.columns.map(item => item.primary_key_position), [2, 1]);
     assert.equal(parent.columns[1].default_sql, "'New'");
+    assert.deepEqual(parent.constraints.map(({ kind, name, columns }) => ({ kind, name, columns })), [
+      { kind: 'unique', name: 'uq_parent_version', columns: [parent.columns[0].id] },
+    ]);
     assert.equal(parent.indexes.length, 1);
     assert.equal(parent.indexes[0].name, 'ix_parent_version');
     assert.deepEqual(parent.indexes[0].columns, [{ column: parent.columns[0].id, descending: true }]);
@@ -104,6 +108,13 @@ async function verifySqliteImport(command, projectId, oldId) {
     assert.equal(document.relationships[0].on_delete, 'CASCADE');
     assert.equal(document.engine, 'sqlite');
     assert.equal(document.format, 2);
+    await editor(page).getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'Child' });
+    const targetKey = editor(page).getByRole('combobox', { name: '대상 키', exact: true });
+    await targetKey.selectOption({ label: 'UNIQUE · uq_parent_version (version)' });
+    const sourceColumn = document.entities.find(entity => entity.name === 'Child').columns.find(column => column.name === 'version');
+    assert.equal(await editor(page).getByRole('combobox', { name: '시작 속성', exact: true }).inputValue(), sourceColumn.id);
+    assert.equal(await editor(page).getByRole('combobox', { name: '대상 속성', exact: true }).inputValue(), parent.columns[0].id);
+    await targetKey.selectOption({ label: '기본 키 (code, version)' });
     await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
     const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
     await ddl.getByText('테이블 생성 2개 · 외래 키 1개', { exact: true }).waitFor();
@@ -122,6 +133,7 @@ async function verifySqliteImport(command, projectId, oldId) {
     try {
       generated.exec(fs.readFileSync(destination, 'utf8'));
       assert.deepEqual(generated.prepare('PRAGMA table_info(Parent)').all().map(column => column.pk), [2, 1]);
+      assert.equal(generated.prepare("SELECT count(*) AS count FROM pragma_index_list('Parent') WHERE origin = 'u'").get().count, 1);
       assert.equal(generated.prepare("SELECT partial FROM pragma_index_list('Parent') WHERE name = 'ix_parent_version'").get().partial, 1);
       assert.throws(() => generated.exec("INSERT INTO Child VALUES ('missing', 7)"), /FOREIGN KEY constraint failed/);
       generated.exec('INSERT INTO Parent (version) VALUES (7)');

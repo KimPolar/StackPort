@@ -83,18 +83,17 @@ pub(super) async fn validate(
                 .columns
                 .iter()
                 .filter(|column| column.primary_key_position > 0);
-            if target.object.kind != "BASE TABLE"
-                || target.object.engine.as_deref() != Some("InnoDB")
-                || primary.count() != key.pairs.len()
-                || !key.pairs.iter().enumerate().all(|(index, (_, to))| {
-                    target.diagram.columns.iter().any(|column| {
-                        column.primary_key_position == index as i64 + 1
-                            && column.name.to_lowercase() == to.to_lowercase()
-                    })
-                })
+            let referenced: Vec<_> = key.pairs.iter().map(|(_, name)| name.to_lowercase()).collect();
+            let has_primary = primary.count() == referenced.len() && referenced.iter().enumerate().all(|(index, name)| {
+                target.diagram.columns.iter().any(|column| column.primary_key_position == index as i64 + 1 && column.name.to_lowercase() == *name)
+            });
+            let has_unique = target.diagram.indexes.iter().any(|index| {
+                index.unique && index.columns.iter().map(|column| column.column.to_lowercase()).eq(referenced.iter().cloned())
+            });
+            if target.object.kind != "BASE TABLE" || target.object.engine.as_deref() != Some("InnoDB") || (!has_primary && !has_unique)
             {
                 return Err(ReadError::InvalidQuery(format!(
-                    "외래 키 참조 대상 {}의 InnoDB 기본 키 구성이 모델과 다릅니다.",
+                    "외래 키 참조 대상 {}에서 같은 열 순서의 InnoDB 기본 키나 전체 UNIQUE 키를 찾을 수 없습니다.",
                     qualified(&key.schema, &key.table)
                 )));
             }

@@ -40,10 +40,7 @@ pub(crate) struct CreatedForeignKey {
 
 impl PostgresModelCreate {
     pub(crate) fn finish_sql(&self) -> impl Iterator<Item = &str> {
-        self.indexes
-            .iter()
-            .map(|index| index.sql.as_str())
-            .chain(self.foreign_keys.iter().map(|key| key.sql.as_str()))
+        self.foreign_keys.iter().map(|key| key.sql.as_str())
             .chain(self.comments.iter().map(String::as_str))
     }
 }

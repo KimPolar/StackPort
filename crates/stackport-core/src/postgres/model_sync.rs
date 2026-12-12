@@ -207,6 +207,7 @@ impl Plan {
                     .flat_map(|target| target.steps.iter().map(|step| step.sql(ModelEngine::Postgres))),
             )
             .chain(self.targets.iter().flat_map(|target| target.indexes.iter().flat_map(ModelIndexChange::statements)))
+            .chain(self.creation.tables.iter().flat_map(|table| &table.indexes).map(|index| index.sql.clone()))
             .chain(self.creation.tables.iter().flat_map(|table| table.finish_sql()).map(str::to_owned))
             .chain(std::iter::once("COMMIT;\n".into()))
             .collect();
@@ -283,6 +284,9 @@ impl Plan {
                 for sql in target.indexes.iter().flat_map(ModelIndexChange::statements) {
                     tx.execute(&sql, &[]).await.map_err(pg_error)?;
                 }
+            }
+            for index in self.creation.tables.iter().flat_map(|table| &table.indexes) {
+                tx.execute(&index.sql, &[]).await.map_err(pg_error)?;
             }
             for table in &self.creation.tables {
                 for sql in table.finish_sql() {

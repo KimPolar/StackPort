@@ -66,6 +66,30 @@ test("compares independently imported models by SQLite names and preserves store
     merge: { kind: "identity", baseline: baseline.entities[0].id, current: renamed.entities[0].id } }]);
 });
 
+test("infers one-to-one from a full unique key and reports losing the referenced unique key", () => {
+  const tables = [
+    { name: "child", columns: [column("parent_part"), column("parent_tenant")],
+      indexes: [{ name: "uq_reference", unique: true, columns: [{ column: "parent_tenant" }, { column: "parent_part" }] }],
+      foreign_keys: [foreignKey(0, 0, "parent", "parent_part", "part"), foreignKey(0, 1, "parent", "parent_tenant", "tenant")] },
+    { name: "parent", columns: [column("id", 1), column("tenant"), column("part")],
+      constraints: [{ kind: "unique", name: "uq_parts", columns: ["tenant", "part"] }], foreign_keys: [], unmodeled_unique_keys: 1 },
+  ];
+  const prepare = () => prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["child", "parent"]));
+  const source = prepare();
+  assert.equal(source.unmodeledUniqueKeys, 1);
+  const current = toImportedModel(source, "Unique references", "sqlite");
+  assert.equal(current.relationships[0].cardinality, "one_to_one");
+  assert.equal(current.relationships[0].identifying, false);
+  tables[0].indexes[0].where_sql = "parent_part IS NOT NULL";
+  assert.equal(toImportedModel(prepare(), "Partial index", "sqlite").relationships[0].cardinality, "many_to_one");
+  const baseline = structuredClone(current);
+  baseline.entities[1].constraints = [];
+  const comparison = compareSchemaModels(baseline, current, { sameModel: true });
+  const change = comparison.differences.flatMap(entry => entry.members).find(member => member.category === "제약").merge;
+  const merged = mergeSchemaModel(current, baseline, comparison.matches, [change]);
+  assert.match(merged.warnings[0], /참조 열에 해당하는 기본 키 또는 UNIQUE 키가 사라졌습니다/);
+});
+
 test("compares and merges existing SQLite indexes individually", () => {
   const table = { name: "entry", columns: [column("id", 1), column("score")], foreign_keys: [], unmodeled_indexes: 1,
     indexes: [

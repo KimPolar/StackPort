@@ -1,4 +1,4 @@
-import { modelReferenceActions, type ModelColumn, type ModelDocument, type ModelEngine, type ModelReferenceAction } from "./schemaModel";
+import { modelCandidateKeys, modelReferenceActions, sameModelKey, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity, type ModelReferenceAction } from "./schemaModel";
 import type { DiagramTable, DiagramRelationship } from "./sqlSchemaDiagram";
 
 const defaultLimit = 4096;
@@ -15,8 +15,10 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
   let longDefaults = 0;
   let unmodeledColumns = 0;
   let unmodeledIndexes = 0;
+  let unmodeledUniqueKeys = 0;
   for (const table of included) {
     unmodeledIndexes += table.unmodeled_indexes ?? 0;
+    unmodeledUniqueKeys += table.unmodeled_unique_keys ?? 0;
     for (const column of table.columns) {
       if (column.default_sql && Array.from(column.default_sql).length > defaultLimit) longDefaults++;
       if (column.has_unmodeled_options) unmodeledColumns++;
@@ -28,11 +30,11 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
       else links.push(link);
     }
   }
-  return { tables: included, links, excluded, unresolved, longDefaults, unmodeledColumns, unmodeledIndexes };
+  return { tables: included, links, excluded, unresolved, longDefaults, unmodeledColumns, unmodeledIndexes, unmodeledUniqueKeys };
 }
 
 export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, name: string, engine: ModelEngine): ModelDocument {
-  const stores = new Map<string, { id: string; columns: Map<string, ModelColumn>; primary: number }>();
+  const stores = new Map<string, { entity: ModelEntity; columns: Map<string, ModelColumn> }>();
   const entities = preview.tables.map(table => {
     const id = crypto.randomUUID();
     const columns: ModelColumn[] = table.columns.map(column => ({
@@ -47,8 +49,6 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       ...(column.identity && { identity: column.identity }),
     }));
     const byName = new Map(columns.map(column => [column.name, column]));
-    stores.set(table.name, { id, columns: byName,
-      primary: columns.filter(column => column.primary_key).length });
     function columnId(name: string) {
       const column = byName.get(name);
       if (!column) throw new Error(`모델에 가져올 ${name} 열을 찾을 수 없습니다.`);
@@ -59,9 +59,11 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
     });
     const indexes = table.indexes?.map(index => ({ ...index, id: crypto.randomUUID(),
       columns: index.columns.map(part => ({ ...part, column: columnId(part.column) })) }));
-    return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
+    const entity: ModelEntity = { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
       ...(table.primary_key_name && { primary_key_name: table.primary_key_name }),
       ...(constraints?.length && { constraints }), ...(indexes?.length && { indexes }) };
+    stores.set(table.name, { entity, columns: byName });
+    return entity;
   });
   const relationships = preview.links.map(link => {
     const source = stores.get(link.source);
@@ -74,12 +76,13 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       return { from, to };
     });
     const identifying = mapped.every(({ from }) => from.primary_key);
+    const sourceKey = mapped.map(({ from }) => from.id);
     return {
       id: crypto.randomUUID(),
-      source: source.id,
-      target: target.id,
+      source: source.entity.id,
+      target: target.entity.id,
       fields: mapped.map(({ from, to }) => ({ source: from.id, target: to.id })),
-      cardinality: identifying && mapped.length === source.primary ? "one_to_one" as const : "many_to_one" as const,
+      cardinality: modelCandidateKeys(source.entity).some(key => sameModelKey(key.columns, sourceKey)) ? "one_to_one" as const : "many_to_one" as const,
       identifying,
       optional: mapped.some(({ from }) => !from.required),
       on_delete: action(link.onDelete),

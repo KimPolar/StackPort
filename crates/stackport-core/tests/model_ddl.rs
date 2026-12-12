@@ -160,6 +160,54 @@ fn manual_model() -> ModelDefinition {
 }
 
 #[test]
+fn foreign_key_uses_the_full_unique_key_and_keeps_column_pairs() {
+    let column = |name: &str| json!({ "id": uuid::Uuid::new_v4(), "name": name, "data_type": "INTEGER", "required": false, "primary_key": false });
+    let parent_id = uuid::Uuid::new_v4();
+    let child_id = uuid::Uuid::new_v4();
+    let parent_part = column("part");
+    let parent_tenant = column("tenant");
+    let child_part = column("part_ref");
+    let child_tenant = column("tenant_ref");
+    let mut model = json!({
+        "format": 2, "name": "Alternate references", "kind": "physical",
+        "entities": [
+            { "id": child_id, "name": "child", "columns": [child_tenant, child_part],
+              "constraints": [{ "id": uuid::Uuid::new_v4(), "kind": "unique", "columns": [child_tenant["id"], child_part["id"]] }] },
+            { "id": parent_id, "name": "parent", "columns": [parent_tenant, parent_part],
+              "indexes": [{ "id": uuid::Uuid::new_v4(), "name": "uq_parent_parts", "unique": true, "columns": [
+                  { "column": parent_part["id"], "descending": true }, { "column": parent_tenant["id"], "descending": false }
+              ] }] }
+        ],
+        "relationships": [{ "id": uuid::Uuid::new_v4(), "source": child_id, "target": parent_id,
+            "cardinality": "one_to_one", "identifying": false, "optional": true, "fields": [
+                { "source": child_tenant["id"], "target": parent_tenant["id"] },
+                { "source": child_part["id"], "target": parent_part["id"] }
+            ] }]
+    });
+    let document = serde_json::from_value(model.clone()).unwrap();
+    for engine in [ModelEngine::Sqlite, ModelEngine::Postgres, ModelEngine::Mysql, ModelEngine::MariaDb] {
+        let preview = serde_json::to_value(preview_schema_model_ddl(&document, engine).unwrap()).unwrap();
+        let sql = preview["sql"].as_str().unwrap();
+        if matches!(engine, ModelEngine::Mysql | ModelEngine::MariaDb) {
+            assert!(sql.contains("FOREIGN KEY (`part_ref`, `tenant_ref`) REFERENCES `parent` (`part`, `tenant`)"), "{sql}");
+        } else {
+            assert!(sql.contains("FOREIGN KEY (\"tenant_ref\", \"part_ref\") REFERENCES"), "{sql}");
+            assert!(sql.contains("(\"tenant\", \"part\")"), "{sql}");
+        }
+        assert!(preview["warnings"].as_array().unwrap().iter().all(|warning| !warning.as_str().unwrap().contains("카디널리티")));
+        if engine == ModelEngine::Sqlite {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch(sql).unwrap();
+            db.execute_batch("INSERT INTO parent VALUES (1, 2); INSERT INTO child VALUES (1, 2);").unwrap();
+            assert!(db.execute("INSERT INTO child VALUES (2, 1)", []).is_err());
+        }
+    }
+    model["entities"][1]["indexes"][0]["where_sql"] = json!("part > 0");
+    let partial = serde_json::from_value(model).unwrap();
+    assert!(preview_schema_model_ddl(&partial, ModelEngine::Sqlite).err().unwrap().contains("전체 기본 키 또는 UNIQUE 키"));
+}
+
+#[test]
 fn model_indexes_preserve_order_and_partial_predicates_in_supported_engines() {
     let mut document = serde_json::to_value(manual_model()).unwrap();
     document["entities"][0]["columns"].as_array_mut().unwrap().push(json!({

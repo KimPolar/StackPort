@@ -15,6 +15,7 @@ export type DiagramTable = {
   ))[];
   indexes?: { name: string; unique: boolean; columns: { column: string; descending: boolean }[]; where_sql?: string }[];
   unmodeled_indexes?: number;
+  unmodeled_unique_keys?: number;
 };
 
 export type DiagramRelationship = {

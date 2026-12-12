@@ -80,8 +80,13 @@ struct Table<'a> {
     schema: &'a str,
     columns: HashMap<Uuid, &'a ModelColumn>,
     primary: Vec<&'a ModelColumn>,
+    keys: Vec<Vec<Uuid>>,
     definitions: Vec<String>,
     indexes: Vec<CreatedIndex>,
+}
+
+fn same_key_columns(key: &[Uuid], columns: &[Uuid]) -> bool {
+    key.len() == columns.len() && columns.iter().all(|column| key.contains(column))
 }
 
 fn quoted(name: &str) -> String {
@@ -223,7 +228,15 @@ fn table_metadata(entity: &ModelEntity, engine: ModelEngine) -> Result<Table<'_>
         .filter(|column| column.primary_key)
         .collect();
     primary.sort_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX));
-    Ok(Table { name, schema, columns, primary, definitions: Vec::new(), indexes: Vec::new() })
+    let primary_key = (!primary.is_empty()).then(|| primary.iter().map(|column| column.id).collect());
+    let unique = entity.constraints.iter().filter_map(|constraint| match constraint {
+        ModelTableConstraint::Unique { columns, .. } => Some(columns.clone()),
+        ModelTableConstraint::Check { .. } => None,
+    });
+    let unique_indexes = entity.indexes.iter().filter(|index| index.unique && index.where_sql.is_none())
+        .map(|index| index.columns.iter().map(|part| part.column).collect());
+    let keys = primary_key.into_iter().chain(unique).chain(unique_indexes).collect();
+    Ok(Table { name, schema, columns, primary, keys, definitions: Vec::new(), indexes: Vec::new() })
 }
 
 fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn Dialect) -> Result<Table<'a>> {
@@ -355,6 +368,7 @@ pub fn preview_schema_model_changes(
                 return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
                     .chain(columns.into_iter().map(|step| step.sql(engine)))
                     .chain(indexes.iter().flat_map(ModelIndexChange::statements))
+                    .chain(tables.iter().flat_map(|table| &table.indexes).map(|index| index.sql.clone()))
                     .chain(tables.iter().flat_map(PostgresModelCreate::finish_sql).map(str::to_owned)));
             }
             ModelEngine::Mysql | ModelEngine::MariaDb => {
@@ -682,13 +696,14 @@ fn foreign_key_columns<'a>(
     if engine == ModelEngine::Sqlite && source.schema != target.schema {
         return Err(format!("{label} 관계의 두 테이블을 같은 SQLite 스키마에 두세요."));
     }
-    if relation.fields.len() != target.primary.len() || relation.fields.iter().any(|pair| !target.columns[&pair.target].primary_key) {
-        return Err(format!("{label} 관계가 대상 테이블의 전체 기본 키를 참조하도록 열을 연결하세요."));
-    }
+    let target_columns: Vec<_> = relation.fields.iter().map(|pair| pair.target).collect();
+    let mut candidates = target.keys.iter().filter(|key| same_key_columns(key, &target_columns));
+    let key = candidates.clone().find(|key| **key == target_columns).or_else(|| candidates.next())
+        .ok_or_else(|| format!("{label} 관계가 대상 테이블의 전체 기본 키 또는 UNIQUE 키를 참조하도록 열을 연결하세요."))?;
     let mut pairs: Vec<_> = relation.fields.iter().collect();
     if engine.mysql_family() {
         // InnoDB requires the referenced columns in index order.
-        pairs.sort_by_key(|pair| target.primary.iter().position(|column| column.id == pair.target));
+        pairs.sort_by_key(|pair| key.iter().position(|column| *column == pair.target));
     }
     let from = pairs.iter().map(|pair| source.columns[&pair.source]).collect();
     let to = pairs.iter().map(|pair| target.columns[&pair.target]).collect();
@@ -773,8 +788,8 @@ pub fn preview_schema_model_ddl(
         let target = &tables[indexes[&relation.target]];
         let label = format!("{} → {}", source.name, target.name);
         let (from, to) = foreign_key_columns(source, target, relation, engine)?;
-        let unique_source =
-            source.primary.len() == from.len() && from.iter().all(|column| column.primary_key);
+        let source_columns: Vec<_> = from.iter().map(|column| column.id).collect();
+        let unique_source = source.keys.iter().any(|key| same_key_columns(key, &source_columns));
         if !matches!(
             (relation.cardinality, unique_source),
             (ModelCardinality::OneToOne, true) | (ModelCardinality::ManyToOne, false)

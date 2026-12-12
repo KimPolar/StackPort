@@ -35,8 +35,6 @@ struct DdlTable {
     diagram: DiagramTable,
     source: DdlName,
     label: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    constraints: Vec<DdlConstraint>,
 }
 
 #[derive(Serialize)]
@@ -72,9 +70,9 @@ pub(crate) struct DdlIndexColumn {
     pub(crate) descending: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum DdlConstraint {
+pub(crate) enum DdlConstraint {
     Unique {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -321,10 +319,16 @@ fn add_constraint(
 }
 
 fn add_unique(table: &mut TableSpec, key: UniqueConstraint, column: Option<&str>, engine: ModelEngine) -> usize {
+    let Some(rule) = decode_unique(&key, column, engine) else { return 1 };
+    table.constraints.push(rule);
+    0
+}
+
+fn decode_unique(key: &UniqueConstraint, column: Option<&str>, engine: ModelEngine) -> Option<DdlConstraint> {
     if key.nulls_distinct == NullsDistinctOption::NotDistinct || key.characteristics.is_some()
         || key.index_type.is_some() || !key.index_options.is_empty() || !key.include.is_empty()
     {
-        return 1;
+        return None;
     }
     let columns = if let Some(column) = column {
         vec![column.to_owned()]
@@ -334,14 +338,42 @@ fn add_unique(table: &mut TableSpec, key: UniqueConstraint, column: Option<&str>
                 && column.column.options == Default::default() && column.column.with_fill.is_none() => Some(name_part(ident, engine)),
             _ => None,
         }).collect::<Option<Vec<_>>>();
-        let Some(columns) = columns.filter(|columns| !columns.is_empty()) else { return 1 };
-        columns
+        columns.filter(|columns| !columns.is_empty())?
     };
-    table.constraints.push(DdlConstraint::Unique {
+    Some(DdlConstraint::Unique {
         name: key.name.as_ref().or(key.index_name.as_ref()).map(|name| name_part(name, engine)),
         columns,
-    });
-    0
+    })
+}
+
+pub(crate) fn sqlite_catalog_unique_constraints(sql: &str) -> Vec<DdlConstraint> {
+    let engine = ModelEngine::Sqlite;
+    if sql.len() > SQLITE_INDEX_SQL_LIMIT { return Vec::new(); }
+    let Ok(mut parser) = Parser::new(engine_dialect(engine)).with_recursion_limit(48).try_with_sql(sql) else { return Vec::new() };
+    let Ok(statements) = parser.parse_statements() else { return Vec::new() };
+    let [Statement::CreateTable(table)] = statements.as_slice() else { return Vec::new() };
+    let inline = table.columns.iter().flat_map(|column| column.options.iter().filter_map(|option| {
+        let ColumnOption::Unique(key) = &option.option else { return None };
+        let mut constraint = decode_unique(key, Some(&column.name.value), engine)?;
+        if let DdlConstraint::Unique { name, .. } = &mut constraint {
+            if let Some(label) = &option.name { *name = Some(name_part(label, engine)); }
+        }
+        Some(constraint)
+    }));
+    inline.chain(table.constraints.iter().filter_map(|item| {
+        let TableConstraint::Unique(key) = item else { return None };
+        decode_unique(key, None, engine)
+    })).collect()
+}
+
+pub(crate) fn postgres_catalog_unique_constraint(name: String, definition: &str) -> Option<DdlConstraint> {
+    let engine = ModelEngine::Postgres;
+    let ddl = format!("CREATE TABLE stackport_key ({definition})");
+    let statements = Parser::new(engine_dialect(engine)).with_recursion_limit(48).try_with_sql(&ddl).ok()?.parse_statements().ok()?;
+    let [Statement::CreateTable(table)] = statements.as_slice() else { return None };
+    let [TableConstraint::Unique(key)] = table.constraints.as_slice() else { return None };
+    let DdlConstraint::Unique { columns, .. } = decode_unique(key, None, engine)? else { return None };
+    Some(DdlConstraint::Unique { name: Some(name), columns })
 }
 
 fn add_check(table: &mut TableSpec, rule: CheckConstraint, engine: ModelEngine) -> usize {
@@ -786,12 +818,13 @@ impl Catalog {
                 Ok(DdlTable {
                     label,
                     source,
-                    constraints: table.constraints,
                     diagram: DiagramTable {
                         name: index.to_string(),
                         columns: table.columns,
                         foreign_keys,
                         primary_key_name: table.primary_key_name,
+                        constraints: table.constraints,
+                        unmodeled_unique_keys: 0,
                         indexes: table.indexes,
                         unmodeled_indexes: 0,
                     },

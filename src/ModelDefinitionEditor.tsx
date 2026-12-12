@@ -5,7 +5,7 @@ import { ArrowUp, Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
 import { modelDiagramLayout } from "./modelDiagramLayout";
-import { cardinalities, isMysqlModel, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, type ModelColumn, type ModelDocument,
+import { cardinalities, isMysqlModel, modelCandidateKeys, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, sameModelKey, type ModelColumn, type ModelDocument,
   type ModelEngine, type ModelEntity, type ModelIndex, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
 
 const identity = (id: string) => id;
@@ -347,6 +347,38 @@ function RelationshipEditor({ entities, relation, physical, onChange, onDelete }
   const target = entities.find(entity => entity.id === relation.target);
   const freeSource = source?.columns.find(column => !relation.fields.some(pair => pair.source === column.id));
   const freeTarget = target?.columns.find(column => !relation.fields.some(pair => pair.target === column.id));
+  const targetColumns = new Map(target?.columns.map(column => [column.id, column.name]));
+  const availableKeys = new Map<string, ReturnType<typeof modelCandidateKeys>[number]>();
+  const keyId = (columns: string[]) => JSON.stringify(columns);
+  for (const key of physical ? modelCandidateKeys(target) : []) {
+    const id = keyId(key.columns);
+    if (!availableKeys.has(id)) availableKeys.set(id, key);
+  }
+  const mappedTargets = relation.fields.map(pair => pair.target);
+  const mappedKey = keyId(mappedTargets);
+  const selectedKey = availableKeys.has(mappedKey) ? mappedKey
+    : [...availableKeys].find(([, key]) => sameModelKey(key.columns, mappedTargets))?.[0] ?? "";
+
+  function selectTargetKey(id: string) {
+    const key = availableKeys.get(id);
+    if (!source || !key || key.columns.length > source.columns.length) return;
+    const remaining = new Map(source.columns.map(column => [column.id, column]));
+    const existing = new Map(relation.fields.map(pair => [pair.target, pair.source]));
+    for (const column of key.columns) {
+      const mapped = existing.get(column);
+      if (mapped) remaining.delete(mapped);
+    }
+    const fields = key.columns.map(target => {
+      const name = targetColumns.get(target);
+      const prior = existing.get(target);
+      const matching = [...remaining.values()].find(column => column.name === name);
+      const sourceId = prior ?? matching?.id ?? remaining.keys().next().value!;
+      remaining.delete(sourceId);
+      return { source: sourceId, target };
+    });
+    onChange({ ...relation, fields });
+  }
+
   return <fieldset className="model-field-row">
     <legend>{modelEntityLabel(source)} → {modelEntityLabel(target)}</legend>
     <label className="field">외래 키 이름
@@ -384,6 +416,14 @@ function RelationshipEditor({ entities, relation, physical, onChange, onDelete }
       <label className="files-check"><input type="checkbox" checked={relation.optional}
         onChange={event => onChange({ ...relation, optional: event.target.checked })} /> 선택 관계</label>
     </div>
+    {availableKeys.size > 0 && <label className="field">대상 키
+      <select value={selectedKey} onChange={event => selectTargetKey(event.target.value)}>
+        <option value="" disabled>기본 키 또는 UNIQUE 키 선택</option>
+        {[...availableKeys].map(([id, key]) => <option key={id} value={id} disabled={key.columns.length > (source?.columns.length ?? 0)}>
+          {key.label} ({key.columns.map(column => targetColumns.get(column)).join(", ")})
+        </option>)}
+      </select>
+    </label>}
     {relation.fields.map((pair, index) => <div className="model-mapping" key={index}>
       {(["source", "target"] as const).map(side => <label className="field" key={side}>{side === "source" ? "시작 속성" : "대상 속성"}
         <select value={pair[side]} onChange={event => onChange({

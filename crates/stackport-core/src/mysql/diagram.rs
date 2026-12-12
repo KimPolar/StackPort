@@ -32,6 +32,8 @@ impl MysqlDiagramTable {
                 columns: Vec::new(),
                 foreign_keys: Vec::new(),
                 primary_key_name: None,
+                constraints: Vec::new(),
+                unmodeled_unique_keys: 0,
                 indexes: Vec::new(),
                 unmodeled_indexes: 0,
             },

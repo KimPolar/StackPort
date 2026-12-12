@@ -26,7 +26,8 @@ type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerp
 type Source = "model" | "sqlite" | "postgres" | "mysql";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
-type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number; unmodeledIndexes?: number;
+type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
+  unmodeledIndexes?: number; unmodeledUniqueKeys?: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string> };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
@@ -47,7 +48,8 @@ function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
     const omitted = entity.columns.filter((column, position) => column.default_sql === undefined && tables[index].columns[position].default_sql != null);
     if (omitted.length) omittedDefaults.set(entity.id, new Set(omitted.map(column => column.name)));
   }
-  return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults, unmodeledIndexes: prepared.unmodeledIndexes };
+  return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults,
+    unmodeledIndexes: prepared.unmodeledIndexes, unmodeledUniqueKeys: prepared.unmodeledUniqueKeys };
 }
 
 export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
@@ -506,6 +508,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
         {!!result.unmodeledIndexes && <p className="form-note">모델에서 표현할 수 없는 인덱스 {result.unmodeledIndexes}개를 비교에서 제외했습니다.</p>}
+        {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>

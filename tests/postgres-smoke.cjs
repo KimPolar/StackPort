@@ -2873,7 +2873,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
     CREATE INDEX idx_seed_expression ON buildscope.owned_seed(lower(note));
     CREATE TABLE archive.hidden_seed(token text REFERENCES buildscope.owned_seed(token));
     INSERT INTO archive.hidden_seed VALUES ('one');
-    CREATE TABLE archive.create_reference(code integer PRIMARY KEY, secret text);
+    CREATE TABLE archive.create_reference(code integer CONSTRAINT create_reference_code_key UNIQUE, secret text);
     INSERT INTO archive.create_reference VALUES (1, 'hidden');
     GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;
     CREATE TYPE buildscope.name_collision AS ENUM ('occupied');`);
@@ -2886,25 +2886,30 @@ async function verifyPostgresModelCreate(browser, fixture) {
     { id: randomUUID(), name: 'idx_seed_review', columns: [{ column: seed.columns[3].id, descending: false }] },
   ];
   const parent = entity('buildscope', 'model_batch', [column('id', 'bigint', { primary_key: true, identity: 'by_default' }),
-    column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" })]);
+    column('title', 'text', { required: true, default_sql: "'대기'", comment: "설명 '테스트' \\ 경로" }), column('tag', 'text')]);
   parent.primary_key_name = 'model_batch_pk';
-  const child = entity('buildscope', 'model_item', [column('batch_id', 'bigint', { required: true }), column('ref_id', 'integer', { required: true })]);
+  parent.indexes = [{ id: randomUUID(), name: 'uq_model_batch_tag', unique: true,
+    columns: [{ column: parent.columns[2].id, descending: false }] }];
+  const child = entity('buildscope', 'model_item', [column('batch_id', 'bigint', { required: true }),
+    column('ref_id', 'integer', { required: true }), column('batch_tag', 'text')]);
   child.constraints = [
-    { id: randomUUID(), kind: 'unique', name: 'item_batch_reference_key', columns: child.columns.map(column => column.id) },
+    { id: randomUUID(), kind: 'unique', name: 'item_batch_reference_key', columns: child.columns.slice(0, 2).map(column => column.id) },
     { id: randomUUID(), kind: 'check', name: 'item_ref_positive', expression: 'ref_id > 0' },
   ];
   child.indexes = [{ id: randomUUID(), name: 'idx_model_item_ref', unique: false, where_sql: 'ref_id > 0',
     columns: [{ column: child.columns[1].id, descending: true }, { column: child.columns[0].id, descending: false }] }];
-  const ref = entity('archive', 'create_reference', [column('code', 'integer', { required: true, primary_key: true })]);
+  const ref = entity('archive', 'create_reference', [column('code', 'integer')]);
+  ref.constraints = [{ id: randomUUID(), kind: 'unique', name: 'create_reference_code_key', columns: [ref.columns[0].id] }];
   const collision = entity('buildscope', 'name_collision', [column('id', 'integer')]);
   const outsideScope = entity('archive', 'unwritable_table', [column('id', 'integer')]);
   const unused = entity('buildscope', 'unused_table', [column('id', 'integer')]);
-  const relation = (source, target, from, name, on_delete) => ({ id: randomUUID(), source: source.id, target: target.id, name,
+  const relation = (source, target, from, name, on_delete, to = 0) => ({ id: randomUUID(), source: source.id, target: target.id, name,
     cardinality: 'many_to_one', identifying: false, optional: false, on_delete, on_update: 'CASCADE',
-    fields: [{ source: source.columns[from].id, target: target.columns[0].id }] });
+    fields: [{ source: source.columns[from].id, target: target.columns[to].id }] });
   const document = { format: 2, name: 'PostgreSQL 테이블 설계', kind: 'physical', engine: 'postgres',
     entities: [child, parent, seed, ref, collision, outsideScope, unused], relationships: [
       relation(child, parent, 0, 'item_batch_fk', 'CASCADE'), relation(child, ref, 1, 'item_archive_fk', 'RESTRICT'),
+      relation(child, parent, 2, 'item_batch_tag_fk', 'CASCADE', 2),
     ] };
   const { id: projectId } = await command('create_project', { name: 'PostgreSQL 모델 생성 검증' });
   await command('create_postgres_profile', { projectId, input: {
@@ -2962,10 +2967,17 @@ async function verifyPostgresModelCreate(browser, fixture) {
     admin('GRANT CREATE ON SCHEMA buildscope TO fixture_reader;');
     const review = await prepare(refreshed, [create(child), create(parent)]);
     admin(`ALTER TABLE archive.create_reference RENAME TO old_create_reference;
-      CREATE TABLE archive.create_reference(code integer PRIMARY KEY);
+      CREATE TABLE archive.create_reference(code integer UNIQUE);
       GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;`);
     await assert.rejects(apply(review), /참조하는 테이블이나 열이 변경/);
     admin('DROP TABLE archive.create_reference; ALTER TABLE archive.old_create_reference RENAME TO create_reference;');
+    const keyReview = await prepare(await baseline(), [create(child), create(parent)]);
+    admin(`ALTER TABLE archive.create_reference DROP CONSTRAINT create_reference_code_key;
+      ALTER TABLE archive.create_reference ADD CONSTRAINT create_reference_code_key UNIQUE (code);`);
+    await assert.rejects(apply(keyReview), /참조하는 테이블이나 열이 변경/);
+    admin('ALTER TABLE archive.create_reference DROP CONSTRAINT create_reference_code_key;');
+    await assert.rejects(prepare(await baseline(), [create(child), create(parent)]), /유효한 기본 키나 UNIQUE 키가 없습니다/);
+    admin('ALTER TABLE archive.create_reference ADD CONSTRAINT create_reference_code_key UNIQUE (code);');
 
     const broken = structuredClone(document);
     broken.entities[0].columns[1].data_type = 'text';
@@ -3017,6 +3029,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
   assert.match(sql, /DROP INDEX "buildscope"\."idx_seed_legacy"/);
   assert.doesNotMatch(sql, /idx_seed_token|idx_seed_expression/);
   assert.match(sql, /CREATE TABLE "buildscope"\."model_item"[\s\S]*CREATE TABLE "buildscope"\."model_batch"[\s\S]*ALTER TABLE "buildscope"\."model_item" ADD CONSTRAINT "item_archive_fk"/);
+  assert.match(sql, /CREATE UNIQUE INDEX "uq_model_batch_tag"[\s\S]*ADD CONSTRAINT "item_batch_tag_fk" FOREIGN KEY \("batch_tag"\) REFERENCES "buildscope"\."model_batch" \("tag"\)/);
   assert.match(sql, /CONSTRAINT "item_batch_reference_key" UNIQUE \("batch_id", "ref_id"\)/);
   assert.match(sql, /CONSTRAINT "item_ref_positive" CHECK \(ref_id > 0\)/);
   assert.match(sql, /"id" BIGINT NOT NULL GENERATED ALWAYS AS IDENTITY/i);
@@ -3033,12 +3046,14 @@ async function verifyPostgresModelCreate(browser, fixture) {
   await dialog.getByRole('status').getByText('테이블 3개 변경 적용 및 검증 완료', { exact: true }).waitFor();
   await differences.getByRole('button', { name: /^buildscope\.owned_seed / }).click();
   assert.equal(await dialog.getByRole('checkbox', { name: /idx_seed_(review|update|legacy) 변경 SQL에 포함/ }).count(), 0);
-  admin(`INSERT INTO buildscope.model_batch DEFAULT VALUES;
-    INSERT INTO buildscope.model_item VALUES (1, 1);
+  admin(`INSERT INTO buildscope.model_batch (tag) VALUES ('first');
+    INSERT INTO buildscope.model_item VALUES (1, 1, 'first');
     UPDATE archive.create_reference SET code = 9;
+    UPDATE buildscope.model_batch SET tag = 'updated';
     DO $$ BEGIN
       IF (SELECT title FROM buildscope.model_batch) IS DISTINCT FROM '대기'
         OR (SELECT ref_id FROM buildscope.model_item) IS DISTINCT FROM 9
+        OR (SELECT batch_tag FROM buildscope.model_item) IS DISTINCT FROM 'updated'
         OR (SELECT note FROM buildscope.owned_seed WHERE id = 1) IS DISTINCT FROM 'keep'
         OR pg_get_indexdef('buildscope.idx_seed_update'::regclass) NOT LIKE '%(note DESC) WHERE %archived%'
         OR to_regclass('buildscope.idx_seed_review') IS NULL OR to_regclass('buildscope.idx_seed_legacy') IS NOT NULL
@@ -3064,7 +3079,9 @@ async function verifyPostgresModelImport(browser, fixture) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   const indexFixture = path.join(root, 'postgres-model-import-index.sql');
-  fs.writeFileSync(indexFixture, 'CREATE INDEX idx_import_child ON report.meta_child (parent_id DESC, tenant) WHERE parent_id > 0;');
+  fs.writeFileSync(indexFixture, `CREATE INDEX idx_import_child ON report.meta_child (parent_id DESC, tenant) WHERE parent_id > 0;
+    ALTER TABLE report.meta_parent ADD CONSTRAINT uq_import_parent UNIQUE (parent_id);
+    ALTER TABLE report.meta_parent ADD CONSTRAINT uq_import_deferred UNIQUE (tenant) DEFERRABLE;`);
   fixture.runScript(indexFixture);
   const { id: projectId } = await command('create_project', { name: 'PostgreSQL 모델 가져오기 검증' });
   await command('create_postgres_profile', { projectId, input: {
@@ -3114,6 +3131,7 @@ async function verifyPostgresModelImport(browser, fixture) {
   }
   await importer.getByRole('status').getByText('테이블 4개 · 관계 3개', { exact: true }).waitFor();
   await importer.getByText(/모델에서 표현할 수 없는 인덱스 .*개 제외/).waitFor();
+  await importer.getByText('모델에서 표현할 수 없는 UNIQUE 제약 1개 제외', { exact: true }).waitFor();
   await importer.getByLabel('모델 이름', { exact: true }).fill('PG 물리 모델');
   await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
   const modelPane = page.getByRole('region', { name: '모델 문서 편집', exact: true });
@@ -3130,6 +3148,10 @@ async function verifyPostgresModelImport(browser, fixture) {
   assert.equal(selfRelation.fields[0].source, caseTable.columns.find(column => column.name === 'key').id);
   assert.equal(selfRelation.fields[0].target, caseTable.columns.find(column => column.name === 'Key').id);
   const archive = document.entities.find(entity => entity.schema === 'archive');
+  const importedParent = document.entities.find(entity => entity.name === 'meta_parent');
+  assert.deepEqual(importedParent.constraints.map(({ kind, name, columns }) => ({ kind, name, columns })), [
+    { kind: 'unique', name: 'uq_import_parent', columns: [importedParent.columns[0].id] },
+  ]);
   const namedTable = document.entities.find(entity => entity.schema === 'report' && entity.name === 'meta_child');
   assert.equal(namedTable.primary_key_name, 'meta_child_pkey');
   const importedIndex = namedTable.indexes.find(index => index.name === 'idx_import_child');
@@ -3166,6 +3188,7 @@ async function verifyPostgresModelImport(browser, fixture) {
     DO $$ BEGIN
       IF (SELECT archive_only FROM archive.meta_child) <> 9
         OR (SELECT status FROM report.meta_child) IS DISTINCT FROM '대기'
+        OR to_regclass('report.uq_import_parent') IS NULL
         OR pg_get_indexdef('report.idx_import_child'::regclass) NOT LIKE '%(parent_id DESC, tenant) WHERE (parent_id > 0)' THEN
         RAISE EXCEPTION 'Generated DDL did not preserve the default or cascading foreign key';
       END IF;

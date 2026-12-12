@@ -1,16 +1,16 @@
 import { primaryPositions, type ModelMatch, type ModelMergeChange } from "./modelComparison";
 import { withoutRemovedEntities } from "./modelDiagramLayout";
-import { modelEntityLabel, type ModelColumn, type ModelDocument, type ModelEntity, type ModelIndex, type ModelRelation } from "./schemaModel";
+import { modelCandidateKeys, modelEntityLabel, sameModelKey, type ModelColumn, type ModelDocument, type ModelEntity, type ModelIndex, type ModelRelation } from "./schemaModel";
 
 type EntityMapping = { entity: string; columns: Map<string, string> };
 
-function primaryKeys(entities: Iterable<ModelEntity>) {
-  return new Map(Array.from(entities, entity => [entity.id, new Set(entity.columns.filter(column => column.primary_key).map(column => column.id))]));
+function candidateKeys(entities: Iterable<ModelEntity>) {
+  return new Map(Array.from(entities, entity => [entity.id, modelCandidateKeys(entity).map(key => key.columns)]));
 }
 
-function usesPrimaryKey(relation: ModelRelation, keys: ReadonlyMap<string, ReadonlySet<string>>) {
-  const target = keys.get(relation.target);
-  return !!target?.size && relation.fields.length === target.size && relation.fields.every(pair => target.has(pair.target));
+function usesCandidateKey(relation: ModelRelation, keys: ReadonlyMap<string, string[][]>) {
+  const columns = relation.fields.map(pair => pair.target);
+  return !!keys.get(relation.target)?.some(key => sameModelKey(key, columns));
 }
 
 function copyIndexes(indexes: ModelIndex[] | undefined, remapColumn: (id: string) => string) {
@@ -32,9 +32,9 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" ? [change.current] : []));
   const indexChanges = new Set(changes.flatMap(change => change.kind === "indexes" ? [change.current] : []));
   const replacedIndexes = new Set(changes.flatMap(change => change.kind === "index" && change.current ? [change.current] : []));
-  const originalKeys = primaryKeys(current.entities);
-  const donorKeys = primaryKeys(baseline.entities);
-  const keyedRelations = new Set(current.relationships.filter(relation => usesPrimaryKey(relation, originalKeys)).map(relation => relation.id));
+  const originalKeys = candidateKeys(current.entities);
+  const donorKeys = candidateKeys(baseline.entities);
+  const keyedRelations = new Set(current.relationships.filter(relation => usesCandidateKey(relation, originalKeys)).map(relation => relation.id));
 
   function entityAt(id: string) {
     const entity = entities.get(id);
@@ -167,13 +167,13 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       ...(change.keepKeyName && { name: previous.name }),
     } : {};
     relations.set(id, { ...donor, ...options, id, source, target, fields });
-    if (usesPrimaryKey(donor, donorKeys)) keyedRelations.add(id);
+    if (usesCandidateKey(donor, donorKeys)) keyedRelations.add(id);
     else keyedRelations.delete(id);
   }
 
   const names = new Map([...entities.values()].map(entity => [entity.id, modelEntityLabel(entity)]));
   const columns = new Map([...entities.values()].map(entity => [entity.id, new Set(entity.columns.map(column => column.id))]));
-  const keys = primaryKeys(entities.values());
+  const keys = candidateKeys(entities.values());
   const physical = current.engine || current.kind === "physical";
   const warnings = new Set<string>();
   for (const relation of relations.values()) {
@@ -183,8 +183,8 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       const label = (id: string) => names.get(id) ?? originalNames.get(id) ?? id;
       throw new Error(`${label(relation.source)} → ${label(relation.target)} 관계가 삭제할 엔터티나 열을 사용합니다. 관계 변경을 함께 선택하세요.`);
     }
-    if (physical && keyedRelations.has(relation.id) && !usesPrimaryKey(relation, keys)) {
-      warnings.add(`${names.get(relation.source)} → ${names.get(relation.target)} 관계의 참조 열이 변경된 기본 키와 다릅니다.`);
+    if (physical && keyedRelations.has(relation.id) && !usesCandidateKey(relation, keys)) {
+      warnings.add(`${names.get(relation.source)} → ${names.get(relation.target)} 관계의 참조 열에 해당하는 기본 키 또는 UNIQUE 키가 사라졌습니다.`);
     }
   }
 

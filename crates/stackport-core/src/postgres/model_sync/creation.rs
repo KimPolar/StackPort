@@ -22,6 +22,7 @@ pub(super) struct CreationPlan {
 struct Reference {
     oid: u32,
     columns: BTreeMap<String, i16>,
+    keys: BTreeMap<Vec<i16>, BTreeSet<u32>>,
 }
 
 impl CreationPlan {
@@ -100,18 +101,20 @@ impl CreationPlan {
             .iter()
             .map(|table| (table.schema.clone(), table.table.clone()))
             .collect();
-        let mut needed = BTreeMap::<TableName, BTreeSet<String>>::new();
+        let mut needed = BTreeMap::<TableName, BTreeSet<Vec<String>>>::new();
         for key in self.tables.iter().flat_map(|table| &table.foreign_keys) {
             if !selected.contains(&key.target) {
+                let mut columns = key.to.clone();
+                columns.sort();
                 needed
                     .entry(key.target.clone())
                     .or_default()
-                    .extend(key.to.iter().cloned());
+                    .insert(columns);
             }
         }
         let mut dependencies = BTreeMap::new();
-        for ((schema, table), columns) in needed {
-            let columns: Vec<_> = columns.into_iter().collect();
+        for ((schema, table), keys) in needed {
+            let columns: Vec<_> = keys.iter().flatten().collect::<BTreeSet<_>>().into_iter().collect();
             let rows = tx
                 .query(
                     "SELECT c.oid, a.attname::text, a.attnum
@@ -128,13 +131,30 @@ impl CreationPlan {
             let Some(first) = rows.first().filter(|_| rows.len() == columns.len()) else {
                 return Err(format!("{schema}.{table}의 참조 열과 REFERENCES 권한을 확인하세요. 아직 만들지 않은 테이블은 함께 선택하세요."));
             };
-            let reference = Reference {
-                oid: field(first, 0)?,
-                columns: rows
-                    .iter()
-                    .map(|row| Ok((field(row, 1)?, field(row, 2)?)))
-                    .collect::<Result<_>>()?,
-            };
+            let oid: u32 = field(first, 0)?;
+            let columns = rows.iter().map(|row| Ok((field::<String>(row, 1)?, field::<i16>(row, 2)?))).collect::<Result<BTreeMap<_, _>>>()?;
+            let mut matched: BTreeMap<_, BTreeSet<u32>> = keys.into_iter().map(|key| {
+                let mut numbers: Vec<_> = key.iter().map(|column| columns[column]).collect();
+                numbers.sort_unstable();
+                (numbers, BTreeSet::new())
+            }).collect();
+            let indexes = tx.query(
+                "SELECT i.indexrelid, ARRAY(SELECT part.number
+                      FROM pg_catalog.unnest(i.indkey::smallint[]) WITH ORDINALITY AS part(number, position)
+                      WHERE part.position <= i.indnkeyatts ORDER BY part.number)
+                 FROM pg_catalog.pg_index i WHERE i.indrelid = $1 AND i.indisunique AND i.indimmediate
+                   AND i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL AND i.indexprs IS NULL",
+                &[&oid],
+            ).await.map_err(pg_error)?;
+            for row in &indexes {
+                if let Some(candidates) = matched.get_mut(&field::<Vec<i16>>(row, 1)?) {
+                    candidates.insert(field(row, 0)?);
+                }
+            }
+            if matched.values().any(BTreeSet::is_empty) {
+                return Err(format!("{schema}.{table}에 참조할 열 전체를 포함하는 유효한 기본 키나 UNIQUE 키가 없습니다. 다시 비교하세요."));
+            }
+            let reference = Reference { oid, columns, keys: matched };
             dependencies.insert((schema, table), reference);
         }
         Ok(dependencies)
@@ -208,7 +228,7 @@ impl CreationPlan {
                 ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY AS cols(number, pos)
                       JOIN pg_catalog.pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = cols.number ORDER BY cols.pos),
                 ARRAY(SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY AS cols(number, pos)
-                      JOIN pg_catalog.pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = cols.number ORDER BY cols.pos), k.convalidated
+                      JOIN pg_catalog.pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = cols.number ORDER BY cols.pos), k.convalidated, k.conindid
              FROM pg_catalog.pg_constraint k WHERE k.conrelid = $1 AND k.contype = 'f'",
             &[&id],
         ).await.map_err(pg_error)?;
@@ -222,6 +242,9 @@ impl CreationPlan {
             let from = field::<Vec<String>>(row, 5)?;
             let to = field::<Vec<String>>(row, 6)?;
             let validated = field::<bool>(row, 7)?;
+            let referenced_index: u32 = field(row, 8)?;
+            let mut key_columns = numbers.clone();
+            key_columns.sort_unstable();
             let found = expected.iter().position(|key| {
                 let target_matches =
                     if let Some(created) = created.get(&key.target) {
@@ -229,6 +252,7 @@ impl CreationPlan {
                     } else {
                         self.references.get(&key.target).is_some_and(|target| {
                             target.oid == oid
+                                && target.keys.get(&key_columns).is_some_and(|keys| keys.contains(&referenced_index))
                                 && key.to.len() == numbers.len()
                                 && key.to.iter().zip(&numbers).all(|(column, number)| {
                                     target.columns.get(column) == Some(number)

@@ -1,5 +1,5 @@
 use super::session::{field, kind, pg_error};
-use crate::{schema_model::ModelIdentity, Result};
+use crate::{model_ddl::DdlConstraint, schema_model::ModelIdentity, Result};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::Transaction;
@@ -46,6 +46,9 @@ pub(super) struct Table {
     pub(super) can_create_indexes: bool,
     pub(super) columns: Vec<Column>,
     pub(super) indexes: Vec<CatalogIndex>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    constraints: Vec<DdlConstraint>,
+    unmodeled_unique_keys: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     primary_key_name: Option<String>,
 }
@@ -257,11 +260,14 @@ pub(super) async fn read_diagram(
                 can_create_indexes: field(row, 9)?,
                 columns: columns.remove(&id).unwrap_or_default(),
                 indexes: Vec::new(),
+                constraints: Vec::new(),
+                unmodeled_unique_keys: 0,
                 primary_key_name: field(row, 8)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
     indexes::read(tx, &mut tables).await?;
+    indexes::read_unique_constraints(tx, &mut tables).await?;
     Ok(PostgresSchemaDiagram {
         tables,
         foreign_keys,
