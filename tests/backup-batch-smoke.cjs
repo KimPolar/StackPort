@@ -449,7 +449,7 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = emptyState.getByRole('heading');
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = emptyState.getByText('배치 편집 화면에서 ‘템플릿으로 저장’을 누르면 이 목록에 추가됩니다.', { exact: true });
+  const emptyCopy = emptyState.getByText('배치 편집에서 ‘템플릿으로 저장’을 누르면 다음에 다시 불러올 수 있습니다.', { exact: true });
   const createBatch = library.getByRole('button', { name: '새 배치 만들기', exact: true });
   assert.equal(await importTemplate.count(), 1);
   const [frame, title, state, importAction, closeAction, copy, emptyTitle, createAction] = await Promise.all([
@@ -509,11 +509,19 @@ async function verifyBackupFavorites(page, command, define) {
 
   const template = await save('주간 백업 배치', [first, second]);
   const task = { kind: 'backup_batch_template', template_id: template.id };
-  await save('개발 백업 배치', [first, second]);
+  const developmentTemplate = await save('개발 백업 배치', [first, second]);
+  const longTemplateName = '매주 운영 백업과 검증용 데이터베이스 스냅샷을 보관하는 장기 보존 백업 배치';
+  const longTemplate = await save(longTemplateName, [first, second]);
   await openLibrary.click();
   const weekly = catalog.getByRole('button', { name: /^주간 백업 배치 / });
   await weekly.waitFor();
   await preview.getByRole('heading', { level: 3 }).waitFor();
+  const longEntry = catalog.getByRole('button', { name: new RegExp(`^${longTemplateName} `) });
+  assert.equal(await longEntry.getAttribute('title'), longTemplateName);
+  assert.ok(await longEntry.locator('strong').evaluate(label =>
+    label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'));
+  await longEntry.press('Enter');
+  await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
   await weekly.press('Enter');
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
@@ -563,8 +571,10 @@ async function verifyBackupFavorites(page, command, define) {
       'The narrow catalog scrolls with the preview.');
     assert.equal(await weekly.isVisible(), false);
     assert.equal(await picker.inputValue(), template.id);
-    await picker.selectOption({ label: '개발 백업 배치' });
+    await picker.selectOption(developmentTemplate.id);
     await preview.getByRole('heading', { name: '개발 백업 배치', exact: true }).waitFor();
+    await picker.selectOption(longTemplate.id);
+    await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
     await picker.selectOption(template.id);
     await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
     const [label, select] = await Promise.all([catalog.getByRole('heading').boundingBox(), picker.boundingBox()]);

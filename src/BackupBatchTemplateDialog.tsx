@@ -122,7 +122,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         <span className="backup-template-empty-icon"><Archive size={20} aria-hidden /></span>
         <div>
           <h3 id="batch-template-empty-title">저장된 템플릿이 없습니다</h3>
-          <p>배치 편집 화면에서 ‘템플릿으로 저장’을 누르면 이 목록에 추가됩니다.</p>
+          <p>배치 편집에서 ‘템플릿으로 저장’을 누르면 다음에 다시 불러올 수 있습니다.</p>
         </div>
       </section>}
       {hasTemplates && <div className="backup-template-browser">
@@ -137,7 +137,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
           </select>
           <ul>
             {catalog?.map(entry => <li key={entry.id}>
-              <button type="button" aria-pressed={entry.id === preview?.id} aria-disabled={busy}
+              <button type="button" aria-pressed={entry.id === preview?.id} aria-disabled={busy} title={entry.name}
                 onClick={() => void act(() => read(entry.id, null))}>
                 <strong>{entry.name}</strong>
                 <small>v{entry.revision} · 계획 {entry.item_count}개{entry.reviewed ? "" : " · 검토 대기"}</small>

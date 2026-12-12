@@ -1,6 +1,6 @@
 .dialog.backup-template-dialog {
   --template-inset: 20px;
-  width: min(416px, calc(100vw - 32px));
+  width: min(432px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -28,6 +28,15 @@
   gap: 12px;
   padding: 10px var(--template-inset);
   border-bottom: 1px solid var(--divider);
+}
+
+.backup-template-dialog .dialog-heading h2 {
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.backup-template-dialog .dialog-heading .icon-button {
+  flex: none;
 }
 
 .backup-template-dialog h2,
@@ -65,7 +74,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 14px;
-  padding: 18px var(--template-inset) 20px;
+  padding: 20px var(--template-inset) 22px;
   overflow: auto;
 }
 
@@ -74,20 +83,20 @@
   inline-size: 40px;
   block-size: 40px;
   place-items: center;
-  border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-inset);
+  background: var(--surface-selected);
   color: var(--text-accent);
 }
 
 .backup-template-empty h3 {
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1.4;
 }
 
 .backup-template-empty p {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   color: var(--text-muted);
+  font-size: 13px;
   line-height: 1.55;
   word-break: keep-all;
 }
@@ -136,8 +145,10 @@
 
 .backup-template-catalog button {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   width: 100%;
+  min-width: 0;
   padding: 8px 10px 9px;
   border: 1px solid transparent;
   border-inline-start-width: 3px;
@@ -152,7 +163,6 @@
 }
 
 .backup-template-catalog button[aria-pressed="true"] {
-  border-color: var(--border-accent);
   border-inline-start-color: var(--primary);
   background: var(--surface-selected);
   color: var(--text-accent);
@@ -160,6 +170,12 @@
 
 .backup-template-catalog button:focus-visible {
   outline-offset: -2px;
+}
+
+.backup-template-catalog strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .backup-template-catalog small {
@@ -260,12 +276,13 @@
 
 .backup-template-items {
   margin: 0;
-  padding: 0 0 0 24px;
+  padding: 0;
   border-block: 1px solid var(--divider);
 }
 
 .backup-template-items li {
-  padding: 7px 0;
+  margin-inline-start: 24px;
+  padding: 9px 0;
 }
 
 .backup-template-items li + li {
@@ -301,7 +318,7 @@
   gap: 8px;
   padding: 10px var(--template-inset);
   border-top: 1px solid var(--divider);
-  background: var(--surface-inset);
+  background: var(--surface);
 }
 
 .backup-template-footer .secondary {
@@ -310,6 +327,12 @@
 
 .backup-template-footer button {
   min-height: 32px;
+}
+
+@media (max-width: 480px) {
+  .backup-template-footer .secondary {
+    margin-inline-end: 0;
+  }
 }
 
 @media (max-width: 360px) {
