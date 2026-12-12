@@ -9,10 +9,10 @@ export type MysqlModelSyncReport = {
   tables: { table: string; state: "applied" | "partial" | "rejected" | "unverified" | "skipped"; detail: string | null }[];
   audit_warning: boolean;
 };
-export type MysqlModelSyncPreview = SchemaSyncPreview & { created_tables: number };
+export type MysqlModelSyncPreview = SchemaSyncPreview & { created_tables: number; index_tables: number; implicit_index_drops: string[] };
 
-export function MysqlModelSyncReview({ review, connection, database, unavailable, onBusy, onApplied, onClose }: {
-  review: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; unavailable: boolean;
+export function MysqlModelSyncReview({ review, connection, database, indexImpact, unavailable, onBusy, onApplied, onClose }: {
+  review: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; indexImpact: string; unavailable: boolean;
   onBusy: (busy: boolean) => void; onApplied: (report: MysqlModelSyncReport) => Promise<void>; onClose: () => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
@@ -43,7 +43,12 @@ export function MysqlModelSyncReview({ review, connection, database, unavailable
         <p className="form-note">대상 연결 {connection.name} · {connection.environment} · {database}</p>
         <p className="form-note">선택한 테이블 {review.objects.length}개 · {review.objects.join(", ")}</p>
         {review.created_tables > 0 && <p className="form-note">새 테이블 {review.created_tables}개를 만든 뒤 외래 키를 추가합니다.</p>}
-        {review.created_tables < review.objects.length && <p className="form-note">기존 테이블은 잠근 뒤 INSTANT 방식으로 변경합니다. 새 열은 기존 행에서 NULL로 읽힙니다.</p>}
+        {review.created_tables + review.index_tables < review.objects.length && <p className="form-note">열만 변경하는 테이블에는 INSTANT 방식을 사용합니다. 새 열은 기존 행에서 NULL로 읽힙니다.</p>}
+        {indexImpact && <p className="form-note">{indexImpact} · 해당 테이블을 잠근 뒤 테이블당 한 SQL 문을 INPLACE 방식으로 실행합니다.</p>}
+        {review.implicit_index_drops.length > 0 && <div className="form-note">
+          기존 외래 키 보조 인덱스를 서버가 정리할 수 있습니다.
+          <ul>{review.implicit_index_drops.map(index => <li key={index}>{index}</li>)}</ul>
+        </div>}
         <p className="form-note">SQL 문마다 변경이 확정됩니다. 중간에 실패하면 앞서 완료한 변경은 유지됩니다.</p>
         <pre aria-label="적용할 SQL" tabIndex={0}>{review.sql}</pre>
         <button type="button" className="secondary small" disabled={busy || unavailable} onClick={() => setBackupOpen(true)}>사전 백업</button>

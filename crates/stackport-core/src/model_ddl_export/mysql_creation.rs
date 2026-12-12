@@ -1,10 +1,10 @@
 use super::{
-    create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
-    foreign_key_sql, mysql_change_script, mysql_generation, split_model_changes, table_metadata,
-    CreatedIndex, ModelDdlStep,
+    compile_index_changes, create_table, create_table_sql, created_constraints, engine_dialect,
+    foreign_key_columns, foreign_key_sql, mysql_change_script, mysql_generation, partition_index_requests,
+    split_model_changes, table_metadata, CreatedIndex, ModelDdlStep, ModelIndexChange,
 };
 use crate::{schema_model::ModelIdentity, ModelDdlChange, ModelDefinition, ModelEngine, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) struct MysqlModelCreate {
     pub(crate) schema: String,
@@ -36,15 +36,58 @@ pub(crate) struct CreatedKey {
     pub(crate) on_delete: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct MysqlModelAlter {
+    pub(crate) schema: String,
+    pub(crate) table: String,
+    pub(crate) columns: Vec<ModelDdlStep>,
+    pub(crate) indexes: Vec<ModelIndexChange>,
+    pub(crate) implicit_index_drops: Vec<String>,
+}
+
+impl MysqlModelAlter {
+    pub(crate) fn sql(&self) -> String {
+        let clauses = self.columns.iter().map(|step| step.clause.clone())
+            .chain(self.indexes.iter().flat_map(ModelIndexChange::mysql_clauses))
+            .collect::<Vec<_>>().join(",\n  ");
+        let schema = crate::mysql::quoted(&self.schema);
+        let table = crate::mysql::quoted(&self.table);
+        let label = if self.schema.is_empty() { table } else { format!("{schema}.{table}") };
+        let algorithm = if self.indexes.is_empty() { "INSTANT" } else { "INPLACE" };
+        format!("ALTER TABLE {label}\n  {clauses},\n  ALGORITHM={algorithm};")
+    }
+
+    pub(crate) fn script(&self, engine: ModelEngine) -> Vec<String> {
+        if self.indexes.is_empty() {
+            self.columns.iter().map(|change| change.sql(engine)).collect()
+        } else {
+            vec![self.reviewed_sql()]
+        }
+    }
+
+    pub(crate) fn reviewed_sql(&self) -> String {
+        let sql = self.sql();
+        if self.implicit_index_drops.is_empty() {
+            return sql;
+        }
+        let names = self.implicit_index_drops.iter().map(|name| {
+            let safe: String = name.chars().filter(|character| !character.is_control()).collect();
+            crate::mysql::quoted(&safe)
+        }).collect::<Vec<_>>().join(", ");
+        format!("-- 기존 외래 키 보조 인덱스가 자동으로 정리될 수 있습니다. {names}\n{sql}")
+    }
+}
+
 pub(crate) fn mysql_model_steps(
     document: &ModelDefinition,
     engine: ModelEngine,
     changes: &[ModelDdlChange],
-) -> Result<(Vec<MysqlModelCreate>, Vec<ModelDdlStep>)> {
+) -> Result<(Vec<MysqlModelCreate>, Vec<MysqlModelAlter>)> {
     if changes.is_empty() || changes.len() > 30_000 {
         return Err("대상 엔진과 변경 항목을 확인하세요.".into());
     }
-    let (selected, alterations) = split_model_changes(document, changes, engine)?;
+    let (index_requests, table_requests) = partition_index_requests(changes);
+    let (selected, columns) = split_model_changes(document, &table_requests, engine)?;
     let by_id: HashMap<_, _> = document
         .entities
         .iter()
@@ -52,6 +95,7 @@ pub(crate) fn mysql_model_steps(
         .collect();
     let mut names = HashSet::new();
     let mut mysql_key_names = HashSet::new();
+    let new_entities = selected.iter().map(|entity| entity.id).collect();
     let mut created = Vec::with_capacity(selected.len());
     for entity in selected {
         let table = create_table(entity, engine, engine_dialect(engine))?;
@@ -133,15 +177,24 @@ pub(crate) fn mysql_model_steps(
             keys,
         });
     }
-    Ok((created, alterations))
+    let indexes = compile_index_changes(engine, index_requests, &by_id, &new_entities, &mut HashSet::new())?;
+    let mut alterations = BTreeMap::new();
+    for column in columns {
+        alterations.entry((column.schema.clone(), column.table.clone())).or_insert_with(MysqlModelAlter::default).columns.push(column);
+    }
+    for index in indexes {
+        alterations.entry((index.schema.clone(), index.table.clone())).or_insert_with(MysqlModelAlter::default).indexes.push(index);
+    }
+    Ok((created, alterations.into_iter().map(|((schema, table), change)| MysqlModelAlter { schema, table, ..change }).collect()))
 }
 
 pub(crate) fn mysql_model_script(
     tables: &[MysqlModelCreate],
     alterations: impl IntoIterator<Item = String>,
+    indexes_changed: bool,
 ) -> Result<String> {
     let keys = tables.iter().filter_map(|table| table.key_sql.clone());
-    let enforce_keys = tables.iter().any(|table| table.key_sql.is_some());
+    let enforce_keys = indexes_changed || tables.iter().any(|table| table.key_sql.is_some());
     mysql_change_script(
         enforce_keys.then_some("SET @stackport_model_fk_checks = @@SESSION.foreign_key_checks;\nSET SESSION foreign_key_checks = 1;".to_owned())
             .into_iter()

@@ -461,3 +461,30 @@ fn mysql_family_change_ddl_adds_nullable_columns_and_sets_or_drops_defaults() {
         assert!(preview_schema_model_changes(&model, engine, &add).is_err());
     }
 }
+
+#[test]
+fn mysql_family_groups_each_index_replacement_in_one_alter_statement() {
+    for engine in [ModelEngine::Mysql, ModelEngine::MariaDb] {
+        let mut document = manual_model();
+        let table = &mut document.entities[0];
+        table.schema = Some("sales".into());
+        table.columns[0].name = "amount".into();
+        table.columns[0].primary_key = false;
+        table.columns[0].required = false;
+        let entity = table.id;
+        let column = table.columns[0].id;
+        let index = uuid::Uuid::new_v4();
+        table.indexes = serde_json::from_value(serde_json::json!([
+            { "id": index, "name": "idx_amount", "unique": true, "columns": [{ "column": column, "descending": true }] }
+        ])).unwrap();
+        let sql = preview_schema_model_changes(&document, engine, &[
+            ModelDdlChange::SetIndex { entity, index, replace: true },
+            ModelDdlChange::AddColumn { entity, column },
+            ModelDdlChange::DropIndex { entity, name: "legacy".into() },
+        ]).unwrap();
+        assert_eq!(sql.matches("ALTER TABLE").count(), 1);
+        assert!(sql.contains("ADD COLUMN `amount` INTEGER NULL,\n  DROP INDEX `idx_amount`,\n  ADD UNIQUE KEY `idx_amount` (`amount` DESC),\n  DROP INDEX `legacy`,\n  ALGORITHM=INPLACE;"));
+        assert!(sql.contains("SET SESSION foreign_key_checks = 1;"));
+        assert!(preview_schema_model_changes(&document, engine, &[ModelDdlChange::DropIndex { entity, name: "PRIMARY".into() }]).is_err());
+    }
+}

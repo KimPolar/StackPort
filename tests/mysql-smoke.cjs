@@ -117,6 +117,7 @@ async function fixture() {
       ) ENGINE=InnoDB;
       ${maria ? 'ALTER TABLE visible_db.catalog_child ADD COLUMN code_lower VARCHAR(80) AS (LOWER(code)) VIRTUAL, ADD INDEX idx_catalog_expression (code_lower);'
         : 'CREATE INDEX idx_catalog_expression ON visible_db.catalog_child ((LOWER(code)));'}
+      CREATE INDEX idx_catalog_scan ON visible_db.catalog_child (amount DESC, id);
       CREATE TABLE visible_db.check_pages (
         id INT, ${Array.from({ length: 101 }, (_, i) => `CONSTRAINT chk_${String(i).padStart(3, '0')} CHECK (id <> ${i})`).join(',')}
       ) ENGINE=InnoDB;
@@ -587,6 +588,7 @@ async function verifyDiagramModelImport(page, workspace, command, projectId, ser
   const unmodeledColumns = maria ? 3 : 2;
   await picker.getByText(`열 ${unmodeledColumns}개의 생성식, 자동 갱신 또는 숨김 옵션 제외`, { exact: true }).waitFor();
   await picker.getByText('참조 대상을 확인할 수 없는 관계 1개 제외', { exact: true }).waitFor();
+  await picker.getByText(/모델에서 표현할 수 없는 인덱스 .*개 제외/).waitFor();
   const name = `${engine} 가져온 관계 모델`;
   await picker.getByLabel('모델 이름', { exact: true }).fill(name);
   if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
@@ -613,6 +615,9 @@ async function verifyDiagramModelImport(page, workspace, command, projectId, ser
   assert.equal(col('digits').default_sql, "'0007'");
   assert.match(col('changed_at').default_sql, /^current_timestamp(?:\(\))?$/i);
   const child = model.entities.find(table => table.name === 'catalog_child');
+  const scan = child.indexes.find(index => index.name === 'idx_catalog_scan');
+  assert.deepEqual(scan.columns.map(part => [child.columns.find(column => column.id === part.column).name, !!part.descending]), [['amount', true], ['id', false]]);
+  assert.equal(child.indexes.some(index => ['idx_catalog_expression', 'idx_catalog_prefix'].includes(index.name)), false);
   const parent = model.entities.find(table => table.name === 'catalog_parent');
   assert.deepEqual(parent.columns.map(column => [column.name, column.primary_key_position]), [['tenant_id', 2], ['part_id', 1]]);
   const relation = model.relationships.find(item => item.name === 'fk_catalog_parent');
@@ -874,7 +879,11 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     columns: [{ column: child.columns[1].id, descending: false }, { column: child.columns[0].id, descending: true }] }];
   const source = entity('model_create_reference', [column('tenant_id', 'INT', { ...primary, primary_key_position: 2 }),
     column('part_id', 'INT', { ...primary, primary_key_position: 1 })], 'linked_db');
-  const seed = entity('model_create_seed', [column('id', 'INT', primary), column('note', 'INT')]);
+  const seed = entity('model_create_seed', [column('id', 'INT', primary), column('code', 'VARCHAR(32)'), column('ref_id', 'INT'), column('note', 'INT')]);
+  seed.indexes = [
+    { id: randomUUID(), name: 'idx_seed_review', columns: [{ column: seed.columns[3].id }] },
+    { id: randomUUID(), name: 'idx_seed_replace', columns: [{ column: seed.columns[0].id, descending: true }, { column: seed.columns[1].id }] },
+  ];
   const collision = entity('order_view', [column('id', 'INT')]);
   const broken = entity('model_bad_item', [column('batch_id', 'VARCHAR(24)'), column('tenant_id', 'INT')]);
   const waiting = entity('model_waiting_item', [column('batch_id', 'INT')]);
@@ -892,9 +901,13 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       relation(broken, source, 'fk_invalid_model_item', [[0, 1], [1, 0]], 'RESTRICT'),
       relation(waiting, parent, 'fk_waiting_batch', [[0, 0]], 'CASCADE'),
     ] };
-  admin(port, `CREATE TABLE visible_db.model_create_seed (id INT PRIMARY KEY) ENGINE=InnoDB;
+  admin(port, `CREATE TABLE visible_db.model_create_seed (id INT PRIMARY KEY, code VARCHAR(32), ref_id INT,
+      UNIQUE INDEX idx_seed_fk (ref_id), INDEX idx_seed_replace (id), INDEX idx_seed_legacy (code), INDEX idx_seed_prefix (code(4))) ENGINE=InnoDB;
+    CREATE TABLE visible_db.model_seed_dependent (ref_id INT, CONSTRAINT fk_model_seed_support FOREIGN KEY (ref_id)
+      REFERENCES visible_db.model_create_seed(ref_id)) ENGINE=InnoDB;
     CREATE TABLE linked_db.model_create_reference (tenant_id INT, part_id INT, PRIMARY KEY(part_id, tenant_id)) ENGINE=InnoDB;
-    INSERT INTO visible_db.model_create_seed VALUES (1);
+    INSERT INTO visible_db.model_create_seed VALUES (1, 'preserve', 17);
+    INSERT INTO visible_db.model_seed_dependent VALUES (17);
     GRANT CREATE, ALTER, INSERT, REFERENCES, LOCK TABLES ON visible_db.* TO 'catalog_reader'@'%';
     GRANT SELECT, REFERENCES ON linked_db.model_create_reference TO 'catalog_reader'@'%';`);
   await command('create_schema_model', { projectId, document });
@@ -907,10 +920,23 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     const apply = review => command('apply_mysql_model_sync', { id, token: review.token, confirmed: true, production: 'PROD' });
     const snapshot = await baseline();
     assert.ok(snapshot.occupied_names.includes('order_view'));
+    const dropSeed = name => ({ operation: 'drop_index', entity: seed.id, name });
+    const seedChange = (index, replace) => ({ operation: 'set_index', entity: seed.id, index: index.id, replace });
+    const baselineSeed = snapshot.tables.find(table => table.object.name === seed.name);
+    assert.equal(baselineSeed.index_catalog.find(index => index.name === 'idx_seed_fk').can_drop, false);
+    assert.equal(baselineSeed.indexes.some(index => index.name === 'idx_seed_prefix'), false);
+    assert.equal(baselineSeed.indexes.find(index => index.name === 'idx_seed_replace').columns[0].descending, false);
+    await assert.rejects(prepare(snapshot, [dropSeed('idx_seed_fk')]), /교체하거나 삭제할 수 있는/);
+    await assert.rejects(prepare(snapshot, [dropSeed('idx_seed_prefix')]), /교체하거나 삭제할 수 있는/);
+    await assert.rejects(prepare(snapshot, [seedChange(seed.indexes[0], false)]), /열을 함께 선택/);
+    const staleIndex = await prepare(snapshot, [dropSeed('idx_seed_legacy')]);
+    admin(port, 'ALTER TABLE visible_db.model_create_seed DROP INDEX idx_seed_legacy, ADD INDEX idx_seed_legacy (code DESC);');
+    await assert.rejects(apply(staleIndex), /검토 이후 데이터베이스 구조가 바뀌었습니다/);
+    admin(port, 'ALTER TABLE visible_db.model_create_seed DROP INDEX idx_seed_legacy, ADD INDEX idx_seed_legacy (code);');
     await assert.rejects(prepare(snapshot, [create(collision)]), /이름이 이미 사용 중/);
     await assert.rejects(prepare(snapshot, [create(source)]), /비교한 데이터베이스/);
     await assert.rejects(prepare(snapshot, [create(child)]), /새 테이블이면 함께 선택/);
-    const stale = await prepare(snapshot, [create(child), create(parent)]);
+    const stale = await prepare(await baseline(), [create(child), create(parent)]);
     admin(port, 'CREATE VIEW visible_db.model_new_item AS SELECT 1 AS id;');
     await assert.rejects(apply(stale), /검토 이후 데이터베이스 구조가 바뀌었습니다/);
     admin(port, 'DROP VIEW visible_db.model_new_item;');
@@ -944,6 +970,11 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     }
     await select(seed);
     await dialog.getByRole('checkbox', { name: `${database}.${seed.name} note 변경 SQL에 포함`, exact: true }).check();
+    for (const name of ['idx_seed_review', 'idx_seed_replace', 'idx_seed_legacy']) {
+      await dialog.getByRole('checkbox', { name: `${database}.${seed.name} ${name} 변경 SQL에 포함`, exact: true }).check();
+    }
+    await dialog.getByText(/교체·삭제 제한/).waitFor();
+    assert.equal(await dialog.getByRole('checkbox', { name: `${database}.${seed.name} idx_seed_fk 변경 SQL에 포함`, exact: true }).count(), 0);
     await dialog.getByRole('button', { name: `${engine} 적용 검토`, exact: true }).click();
     const review = page.getByRole('dialog', { name: `${engine} 모델 변경 적용`, exact: true });
     const sql = await review.getByLabel('적용할 SQL', { exact: true }).textContent();
@@ -953,13 +984,19 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     assert.match(sql, /CONSTRAINT `ck_model_item_positive` CHECK \(id > 0\)/);
     assert.match(sql, /`id` INT NOT NULL AUTO_INCREMENT/);
     assert.match(sql, /UNIQUE KEY `idx_model_item_batch_scan` \(`batch_id` ASC, `id` DESC\)/);
-    assert.match(sql, /ALGORITHM=INSTANT/);
+    assert.match(sql, /ALTER TABLE `visible_db`\.`model_create_seed`\s+ADD COLUMN `note` INT NULL,[\s\S]*ALGORITHM=INPLACE;/i);
+    assert.match(sql, /DROP INDEX `idx_seed_replace`,\s+ADD KEY `idx_seed_replace` \(`id` DESC, `code` ASC\)/);
+    assert.match(sql, /ADD KEY `idx_seed_review` \(`note` ASC\)/);
+    assert.match(sql, /DROP INDEX `idx_seed_legacy`/);
+    assert.doesNotMatch(sql, /idx_seed_prefix|idx_seed_fk/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*model_unselected/);
     assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item';").trim(), '0');
     const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
     await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
     assert.equal(await confirm.isDisabled(), true);
     await review.getByLabel('운영 환경 확인').fill('PROD');
+    await review.getByText(/인덱스 1개 추가 · 인덱스 1개 교체 · 인덱스 1개 삭제/).waitFor();
+    admin(port, 'ANALYZE TABLE visible_db.model_create_seed;');
     if (process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR) {
       await review.screenshot({ path: path.join(process.env.STACKPORT_TEST_MYSQL_DIAGRAM_DIR, `stackport-${engine}-model-create.png`) });
     }
@@ -985,6 +1022,12 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item' AND INDEX_NAME='idx_model_item_batch_scan' ORDER BY SEQ_IN_INDEX;`)
       .trim().split(/\r?\n/), ['batch_id\tA\t0', 'id\tD\t0']);
     assert.equal((await baseline()).tables.find(table => table.object.name === 'model_new_batch').columns[0].identity, 'by_default');
+    assert.deepEqual(admin(port, `SELECT INDEX_NAME,COLUMN_NAME,COLLATION FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_create_seed' AND INDEX_NAME IN ('idx_seed_replace','idx_seed_review','idx_seed_legacy')
+      ORDER BY INDEX_NAME, SEQ_IN_INDEX;`).trim().split(/\r?\n/), ['idx_seed_replace\tid\tD', 'idx_seed_replace\tcode\tA', 'idx_seed_review\tnote\tA']);
+    await select(seed);
+    assert.equal(await dialog.getByRole('checkbox', { name: /idx_seed_(replace|review|legacy) 변경 SQL에 포함/ }).count(), 0);
+    assert.deepEqual(admin(port, 'SELECT code, ref_id FROM visible_db.model_create_seed;').trim().split('\t'), ['preserve', '17']);
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (3, 1, 302, 401);'), /uq_model_item_catalog/i);
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (0, 1, NULL, NULL);'), /ck_model_item_positive/i);
 
@@ -999,7 +1042,70 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       AND TABLE_NAME IN ('model_bad_item', 'model_waiting_item', 'model_unselected');`).trim(), '3');
     assert.equal(admin(port, 'INSERT INTO visible_db.model_unselected () VALUES (); SELECT LAST_INSERT_ID();').trim(), '1');
     await assert.rejects(apply(partial), /이미 실행/);
+    await verifyPartialIndexSync(command, projectId, id, port, document.engine);
   } finally { await command('close_mysql', { id }); }
+}
+
+async function verifyPartialIndexSync(command, projectId, id, port, modelEngine) {
+  const database = 'visible_db';
+  const names = ['model_index_a', 'model_index_b', 'model_index_c'];
+  admin(port, names.map(name => `CREATE TABLE ${database}.${name} (id INT PRIMARY KEY, note INT, INDEX idx_test (id)) ENGINE=InnoDB;`).join('\n') +
+    `\nINSERT INTO ${database}.${names[1]} VALUES (1, 42), (2, 42);
+      ALTER TABLE ${database}.${names[1]} ADD INDEX idx_old (note);`);
+  const entities = names.map((name, offset) => {
+    const field = (name, required = false) => ({ id: randomUUID(), name, data_type: 'INT', required, primary_key: name === 'id' });
+    const columns = [field('id', true), field('note'), ...(offset === 1 ? [field('rolled_back')] : [])];
+    return { id: randomUUID(), name, schema: database, columns, indexes: [
+      { id: randomUUID(), name: offset === 1 ? 'idx_test' : 'idx_add', unique: offset === 1, columns: [{ column: columns[1].id }] },
+    ] };
+  });
+  const pending = entities[1];
+  const document = { format: 2, name: '인덱스 부분 적용 검증', kind: 'physical', engine: modelEngine, entities, relationships: [] };
+  const changes = [
+    ...entities.map((entity, index) => ({ operation: 'set_index', entity: entity.id, index: entity.indexes[0].id, replace: index === 1 })),
+    { operation: 'drop_index', entity: pending.id, name: 'idx_old' },
+    { operation: 'add_column', entity: pending.id, column: pending.columns[2].id },
+  ];
+  const args = { id, projectId, database };
+  const snapshot = await command('mysql_model_baseline', args);
+  const request = { ...args, document, changes, fingerprint: snapshot.fingerprint };
+  const exported = await command('preview_mysql_model_changes', request);
+  assert.match(exported, /SET SESSION foreign_key_checks = 1;/);
+  assert.match(exported, /DROP INDEX `idx_test`,\s+ADD UNIQUE KEY `idx_test` \(`note` ASC\),\s+DROP INDEX `idx_old`,\s+ALGORITHM=INPLACE;/);
+  const review = await command('preview_mysql_model_sync', request);
+  assert.equal(review.sql, exported);
+  const report = await command('apply_mysql_model_sync', { id, token: review.token, confirmed: true, production: 'PROD' });
+  assert.deepEqual(report.tables.map(table => table.state), ['applied', 'rejected', 'skipped'], JSON.stringify(report));
+  assert.match(report.tables[1].detail, /중복값.*1062/);
+  assert.deepEqual(admin(port, `SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA='${database}' AND TABLE_NAME IN ('${names[0]}','${names[1]}','${names[2]}') AND INDEX_NAME IN ('idx_add','idx_test','idx_old')
+    ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX;`).trim().split(/\r?\n/), [
+    'model_index_a\tidx_add\tnote\t1', 'model_index_a\tidx_test\tid\t1', 'model_index_b\tidx_old\tnote\t1',
+    'model_index_b\tidx_test\tid\t1', 'model_index_c\tidx_test\tid\t1',
+  ]);
+  assert.equal(admin(port, `SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='${database}' AND COLUMN_NAME='rolled_back';`).trim(), '0');
+
+  const child = { id: randomUUID(), name: 'model_index_child', schema: database,
+    columns: ['id', 'owner_id'].map((name, offset) => ({ id: randomUUID(), name, data_type: 'INT', required: offset === 0, primary_key: offset === 0 })) };
+  admin(port, `CREATE TABLE ${database}.${child.name} (id INT PRIMARY KEY, owner_id INT,
+    CONSTRAINT fk_auto_index FOREIGN KEY (owner_id) REFERENCES ${database}.${names[0]}(id)) ENGINE=InnoDB;
+    INSERT INTO ${database}.${names[0]} VALUES (1, 7);
+    INSERT INTO ${database}.${child.name} VALUES (1, 1);`);
+  const helper = admin(port, `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='${database}' AND TABLE_NAME='${child.name}' AND COLUMN_NAME='owner_id';`).trim();
+  assert.ok(helper);
+  const cover = { id: randomUUID(), name: 'idx_owner_cover', columns: [child.columns[1], child.columns[0]].map(column => ({ column: column.id })) };
+  child.indexes = [cover];
+  const fresh = await command('mysql_model_baseline', args);
+  const coverReview = await command('preview_mysql_model_sync', { ...args, fingerprint: fresh.fingerprint,
+    document: { ...document, entities: [child] }, changes: [{ operation: 'set_index', entity: child.id, index: cover.id, replace: false }] });
+  assert.deepEqual(coverReview.implicit_index_drops, [`\`${database}\`.\`${child.name}\` · ${helper}`]);
+  assert.match(coverReview.sql, /외래 키 보조 인덱스가 자동으로 정리될 수 있습니다/);
+  const coverReport = await command('apply_mysql_model_sync', { id, token: coverReview.token, confirmed: true, production: 'PROD' });
+  assert.equal(coverReport.tables[0].state, 'applied', JSON.stringify(coverReport));
+  const current = admin(port, `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='${database}' AND TABLE_NAME='${child.name}' AND COLUMN_NAME='owner_id';`).trim().split(/\r?\n/);
+  assert.ok(current.includes(cover.name));
+  if (!current.includes(helper)) assert.match(coverReport.tables[0].detail, /서버가 기존 외래 키 보조 인덱스를 정리했습니다/);
+  assert.throws(() => admin(port, `INSERT INTO ${database}.${child.name} VALUES (2, 999);`), /foreign key/i);
 }
 
 async function verifyConvertedModelDdl(command, port) {
@@ -2649,7 +2755,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_MODEL_CREATE_ONLY === '1') {
       await verify(page, server, 'model-create');
-      console.log(`${engine} Windows model table creation passed (review, cyclic and cross-database keys, refresh and partial outcomes).`);
+      console.log(`${engine} Windows model creation and index changes passed (combined ALTER, catalog verification and partial outcomes).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_FILE_ONLY === '1') {

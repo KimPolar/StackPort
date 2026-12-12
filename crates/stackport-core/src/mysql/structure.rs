@@ -54,20 +54,26 @@ pub struct MysqlDefinition {
 
 #[derive(Serialize)]
 pub struct MysqlIndex {
-    name: String,
-    method: String,
-    unique: bool,
-    visible: Option<bool>,
-    parts: Vec<MysqlIndexPart>,
+    pub(super) name: String,
+    pub(super) method: String,
+    pub(super) unique: bool,
+    pub(super) visible: Option<bool>,
+    pub(super) parts: Vec<MysqlIndexPart>,
+    #[serde(skip_serializing)]
+    pub(super) comment: String,
+    #[serde(skip_serializing)]
+    pub(super) status: String,
 }
 
 #[derive(Serialize)]
-struct MysqlIndexPart {
-    column: Option<String>,
-    expression: Option<MysqlDefinition>,
-    order: Option<String>,
-    prefix: Option<u64>,
+pub(super) struct MysqlIndexPart {
+    pub(super) column: Option<String>,
+    pub(super) expression: Option<MysqlDefinition>,
+    pub(super) order: Option<String>,
+    pub(super) prefix: Option<u64>,
     cardinality: Option<String>,
+    #[serde(skip_serializing)]
+    pub(super) expression_digest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -503,6 +509,19 @@ async fn indexes_for(
     offset: u64,
     limit: usize,
 ) -> ReadResult<Vec<(String, MysqlIndex)>> {
+    let rows = index_groups(connection,
+        "CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY) AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)",
+        vec![Value::from(database), table.map_or(Value::NULL, Value::from)], offset, limit).await?;
+    Ok(rows.into_iter().map(|(_, table, index)| (table, index)).collect())
+}
+
+pub(super) async fn index_groups(
+    connection: &mut Conn,
+    scope: &str,
+    mut parameters: Vec<Value>,
+    offset: u64,
+    limit: usize,
+) -> ReadResult<Vec<(String, String, MysqlIndex)>> {
     let fields = catalog_columns(connection, "STATISTICS").await?;
     let has = |name| fields.iter().any(|column| column == name);
     let expression = if has("EXPRESSION") {
@@ -518,48 +537,53 @@ async fn indexes_for(
         "NULL"
     };
     let sql = format!(
-        "SELECT s.TABLE_NAME AS object_name, s.INDEX_NAME AS index_name, s.INDEX_TYPE AS method, s.NON_UNIQUE = 0 AS unique_key,
+        "SELECT s.TABLE_SCHEMA AS schema_name, s.TABLE_NAME AS object_name, s.INDEX_NAME AS index_name, s.INDEX_TYPE AS method, s.NON_UNIQUE = 0 AS unique_key,
                 s.COLUMN_NAME AS column_name, s.COLLATION AS sort_order, s.SUB_PART AS prefix_length,
                 CAST(s.CARDINALITY AS CHAR) AS cardinality,
                 LEFT({expression}, {EXPRESSION_LIMIT}) AS expression_text,
                 COALESCE(CHAR_LENGTH({expression}) > {EXPRESSION_LIMIT}, 0) AS expression_cut,
+                SHA2({expression}, 256) AS expression_digest, s.INDEX_COMMENT AS index_comment, s.COMMENT AS index_status,
                 {visible} AS visible
          FROM information_schema.STATISTICS s
          JOIN (
-           SELECT DISTINCT CAST(TABLE_NAME AS BINARY) AS table_key, CAST(INDEX_NAME AS BINARY) AS index_key FROM information_schema.STATISTICS
-           WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-             AND CAST(TABLE_NAME AS BINARY) = CAST(COALESCE(?, TABLE_NAME) AS BINARY)
-           ORDER BY table_key, index_key LIMIT ? OFFSET ?
-         ) page ON page.table_key = CAST(s.TABLE_NAME AS BINARY) AND page.index_key = CAST(s.INDEX_NAME AS BINARY)
-         WHERE CAST(s.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-         ORDER BY page.table_key, page.index_key, s.SEQ_IN_INDEX"
+           SELECT DISTINCT CAST(TABLE_SCHEMA AS BINARY) AS schema_key, CAST(TABLE_NAME AS BINARY) AS table_key,
+                           CAST(INDEX_NAME AS BINARY) AS index_key FROM information_schema.STATISTICS
+           WHERE {scope}
+           ORDER BY schema_key, table_key, index_key LIMIT ? OFFSET ?
+         ) page ON page.schema_key = CAST(s.TABLE_SCHEMA AS BINARY) AND page.table_key = CAST(s.TABLE_NAME AS BINARY)
+                AND page.index_key = CAST(s.INDEX_NAME AS BINARY)
+         ORDER BY page.schema_key, page.table_key, page.index_key, s.SEQ_IN_INDEX"
     );
+    parameters.extend([Value::from(limit as u64), Value::from(offset)]);
     let rows = connection
-        .exec::<Row, _, _>(sql, (database, table, limit as u64, offset, database))
+        .exec::<Row, _, _>(sql, Params::Positional(parameters))
         .await?;
-    let mut output: Vec<(String, MysqlIndex)> = Vec::new();
+    let mut output: Vec<(String, String, MysqlIndex)> = Vec::new();
     for row in rows {
+        let schema: String = field(&row, "schema_name")?;
         let owner: String = field(&row, "object_name")?;
         let name: String = field(&row, "index_name")?;
         if output
             .last()
-            .is_none_or(|(table, index)| *table != owner || index.name != name)
+            .is_none_or(|(database, table, index)| *database != schema || *table != owner || index.name != name)
         {
             output.push((
-                owner,
+                schema, owner,
                 MysqlIndex {
                     name,
                     method: field(&row, "method")?,
                     unique: field(&row, "unique_key")?,
                     visible: field(&row, "visible")?,
                     parts: Vec::new(),
+                    comment: field(&row, "index_comment")?,
+                    status: field(&row, "index_status")?,
                 },
             ));
         }
         output
             .last_mut()
             .ok_or(ReadError::Shape)?
-            .1
+            .2
             .parts
             .push(MysqlIndexPart {
                 column: field(&row, "column_name")?,
@@ -567,6 +591,7 @@ async fn indexes_for(
                 order: field(&row, "sort_order")?,
                 prefix: field(&row, "prefix_length")?,
                 cardinality: field(&row, "cardinality")?,
+                expression_digest: field(&row, "expression_digest")?,
             });
     }
     Ok(output)

@@ -4,16 +4,14 @@ use super::{
 };
 use crate::{
     model_ddl_export::{
-        mysql_model_script, mysql_model_steps, ModelDdlOperation, ModelDdlStep, MysqlModelCreate,
+        mysql_model_script, mysql_model_steps, CreatedIndex, ModelDdlOperation, MysqlModelAlter, MysqlModelCreate,
     },
+    schema_model::{ModelEntity, ModelTableConstraint},
     ModelDdlChange, ModelDefinition, ModelEngine, Result,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
 mod apply;
 mod creation;
@@ -73,7 +71,7 @@ impl MysqlManager {
         changes: Vec<ModelDdlChange>,
     ) -> Result<String> {
         let (_, engine) = self.model_session(id, project).await?;
-        let (creations, steps) = scoped_steps(&database, engine, &document, &changes)?;
+        let (creations, mut steps) = scoped_steps(&database, engine, &document, &changes)?;
         self.read(id, |connection| {
             Box::pin(async move {
                 let baseline = snapshot(connection, &database, engine).await?;
@@ -83,11 +81,12 @@ impl MysqlManager {
                     &database,
                     &fingerprint,
                     &document,
-                    &steps,
+                    &mut steps,
                 )
                 .await?;
                 creation::validate(connection, &baseline, &database, &creations).await?;
-                mysql_model_script(&creations, steps.into_iter().map(|step| step.sql(engine)))
+                mysql_model_script(&creations, steps.iter().flat_map(|change| change.script(engine)),
+                    steps.iter().any(|change| !change.indexes.is_empty()))
                     .map_err(ReadError::InvalidQuery)
             })
         })
@@ -100,13 +99,13 @@ fn scoped_steps(
     engine: ModelEngine,
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
-) -> Result<(Vec<MysqlModelCreate>, Vec<ModelDdlStep>)> {
+) -> Result<(Vec<MysqlModelCreate>, Vec<MysqlModelAlter>)> {
     require_identifier(database)?;
     let (creations, steps) = mysql_model_steps(document, engine, changes)?;
     if creations.iter().any(|item| item.schema != database)
         || steps.iter().any(|step| step.schema != database)
     {
-        return Err("비교한 데이터베이스에 속한 테이블과 열을 선택하세요.".into());
+        return Err("비교한 데이터베이스에 속한 테이블, 열 또는 인덱스를 선택하세요.".into());
     }
     Ok((creations, steps))
 }
@@ -117,7 +116,7 @@ async fn validate_changes(
     database: &str,
     fingerprint: &str,
     document: &ModelDefinition,
-    steps: &[ModelDdlStep],
+    steps: &mut [MysqlModelAlter],
 ) -> ReadResult<()> {
     if actual.fingerprint != fingerprint {
         return Err(ReadError::InvalidQuery(
@@ -136,14 +135,22 @@ async fn validate_changes(
         .filter(|entity| entity.schema.as_deref() == Some(database))
         .map(|entity| (entity.name.as_str(), entity))
         .collect();
-    let mut checked_tables = HashSet::new();
-    for step in steps {
-        let table = tables.get(step.table.as_str()).ok_or_else(|| {
+    validate_index_order(connection, actual.engine, steps.iter().flat_map(|step| &step.indexes).filter_map(|change| change.create.as_ref()))?;
+    for alteration in steps {
+        let table = tables.get(alteration.table.as_str()).ok_or_else(|| {
             ReadError::InvalidQuery("선택한 테이블을 현재 계정에서 확인할 수 없습니다.".into())
         })?;
-        if checked_tables.insert(step.table.as_str()) {
-            check_column_access(connection, &qualified(database, &step.table)).await?;
-        }
+        check_column_access(connection, &qualified(database, &alteration.table)).await?;
+        let entity = entities.get(alteration.table.as_str()).copied().ok_or(ReadError::Shape)?;
+        validate_indexes(table, entity, alteration)?;
+        validate_columns(table, entity, alteration)?;
+        alteration.implicit_index_drops = implicit_index_drops(table, alteration);
+    }
+    Ok(())
+}
+
+fn validate_columns(table: &MysqlDiagramTable, entity: &ModelEntity, alteration: &MysqlModelAlter) -> ReadResult<()> {
+    for step in &alteration.columns {
         let current = table
             .diagram
             .columns
@@ -152,14 +159,7 @@ async fn validate_changes(
         match (&step.operation, current) {
             (ModelDdlOperation::AddColumn, None) => {}
             (ModelDdlOperation::ChangeDefault { .. }, Some(previous)) => {
-                let desired = entities
-                    .get(step.table.as_str())
-                    .and_then(|entity| {
-                        entity
-                            .columns
-                            .iter()
-                            .find(|column| column.name == step.column)
-                    })
+                let desired = entity.columns.iter().find(|column| column.name == step.column)
                     .ok_or(ReadError::Shape)?;
                 if previous.name != desired.name
                     || previous.declared_type != desired.data_type.trim()
@@ -194,6 +194,73 @@ async fn validate_changes(
         }
     }
     Ok(())
+}
+
+fn validate_indexes(table: &MysqlDiagramTable, entity: &ModelEntity, alteration: &MysqlModelAlter) -> ReadResult<()> {
+    if alteration.indexes.is_empty() { return Ok(()); }
+    if table.object.kind != "BASE TABLE" || table.object.engine.as_deref() != Some("InnoDB") {
+        return Err(ReadError::InvalidQuery(format!("{}의 InnoDB 일반 테이블에서 인덱스를 변경하세요.", table.diagram.name)));
+    }
+    let unsupported = |name: &str| ReadError::InvalidQuery(format!("{}에서 교체하거나 삭제할 수 있는 {name} 인덱스를 확인하세요.", table.diagram.name));
+    for change in &alteration.indexes {
+        let name_key = change.name.to_lowercase();
+        let current = table.index_catalog.iter().find(|index| index.name.to_lowercase() == name_key);
+        if change.drop {
+            let prior = current.filter(|index| index.can_drop).and_then(|index| index.definition.as_ref())
+                .ok_or_else(|| unsupported(&change.name))?;
+            if prior.unique && entity.constraints.iter().any(|constraint| {
+                let ModelTableConstraint::Unique { name, columns, .. } = constraint else { return false };
+                if let Some(name) = name { return name.to_lowercase() == name_key; }
+                columns.len() == prior.columns.len() && columns.iter().zip(&prior.columns).all(|(id, actual)| {
+                    entity.columns.iter().any(|column| column.id == *id && column.name.to_lowercase() == actual.column.to_lowercase())
+                })
+            }) {
+                return Err(unsupported(&change.name));
+            }
+        } else if current.is_some() {
+            return Err(ReadError::InvalidQuery(format!("{}에서 {} 인덱스 이름이 이미 사용 중입니다.", table.diagram.name, change.name)));
+        }
+        if let Some(index) = &change.create {
+            for (name, _) in &index.columns {
+                let key = name.to_lowercase();
+                let existing = table.diagram.columns.iter().find(|column| column.name.to_lowercase() == key);
+                if existing.is_some_and(|column| column.has_unmodeled_options == Some(true)) {
+                    return Err(ReadError::InvalidQuery(format!("{} 인덱스에 지정한 {name} 열에 모델에서 표현할 수 없는 옵션이 있습니다.", index.name)));
+                }
+                if existing.is_none()
+                    && !alteration.columns.iter().any(|step| matches!(step.operation, ModelDdlOperation::AddColumn) && step.column.to_lowercase() == key) {
+                    return Err(ReadError::InvalidQuery(format!("{} 인덱스에 필요한 {name} 열을 함께 선택하세요.", index.name)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_index_order<'a>(connection: &Conn, engine: ModelEngine, indexes: impl Iterator<Item = &'a CreatedIndex>) -> ReadResult<()> {
+    let (minimum, name) = if engine == ModelEngine::MariaDb { ((10, 8, 0), "MariaDB 10.8") } else { ((8, 0, 0), "MySQL 8.0") };
+    if connection.server_version() < minimum && indexes.flat_map(|index| &index.columns).any(|(_, descending)| *descending) {
+        return Err(ReadError::InvalidQuery(format!("내림차순 인덱스를 적용하려면 {name} 이상에 연결하세요.")));
+    }
+    Ok(())
+}
+
+fn implicit_index_drops(table: &MysqlDiagramTable, alteration: &MysqlModelAlter) -> Vec<String> {
+    let mut columns_by_key = BTreeMap::new();
+    for key in &table.diagram.foreign_keys {
+        columns_by_key.entry(key.id).or_insert_with(Vec::new).push(key.from_column.to_lowercase());
+    }
+    // InnoDB can discard an automatically created foreign-key index when a new index can serve the same constraint.
+    let replaced_keys: Vec<_> = columns_by_key.values().filter(|columns| {
+        alteration.indexes.iter().filter_map(|change| change.create.as_ref()).any(|index| {
+            index.columns.len() >= columns.len() && index.columns.iter().zip(*columns)
+                .all(|((column, descending), expected)| !descending && column.to_lowercase() == *expected)
+        })
+    }).collect();
+    table.index_catalog.iter().filter(|index| {
+        replaced_keys.iter().any(|columns| index.could_be_fk_helper(columns))
+            && !alteration.indexes.iter().any(|change| change.name.to_lowercase() == index.name.to_lowercase())
+    }).map(|index| index.name.clone()).collect()
 }
 
 fn qualified(database: &str, table: &str) -> String {

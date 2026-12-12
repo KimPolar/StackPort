@@ -1,5 +1,5 @@
 use super::{
-    qualified, same_default, Conn, MysqlDiagramTable, MysqlModelBaseline, Queryable, ReadError,
+    qualified, same_default, validate_index_order, Conn, MysqlDiagramTable, MysqlModelBaseline, Queryable, ReadError,
     ReadResult,
 };
 use crate::{
@@ -23,16 +23,7 @@ pub(super) async fn validate(
     database: &str,
     creations: &[MysqlModelCreate],
 ) -> ReadResult<Vec<u8>> {
-    let (minimum, minimum_name) = if snapshot.engine == ModelEngine::MariaDb {
-        ((10, 8, 0), "MariaDB 10.8")
-    } else {
-        ((8, 0, 0), "MySQL 8.0")
-    };
-    if connection.server_version() < minimum && creations.iter().flat_map(|table| &table.indexes)
-        .flat_map(|index| &index.columns).any(|(_, descending)| *descending)
-    {
-        return Err(ReadError::InvalidQuery(format!("내림차순 인덱스를 적용하려면 {minimum_name} 이상에 연결하세요.")));
-    }
+    validate_index_order(connection, snapshot.engine, creations.iter().flat_map(|table| &table.indexes))?;
     let insensitive = snapshot.case_insensitive_names;
     let mut occupied: HashSet<_> = snapshot
         .occupied_names

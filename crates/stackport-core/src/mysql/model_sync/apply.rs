@@ -1,11 +1,11 @@
 use super::{
-    check_column_access, creation, qualified, scoped_steps, snapshot, validate_changes,
+    check_column_access, creation, qualified, scoped_steps, snapshot, validate_changes, validate_index_order,
     MysqlModelBaseline,
 };
 use crate::{
     insert_audit,
     model_ddl_export::{
-        mysql_model_script, ModelDdlOperation, ModelDdlStep, MysqlModelCreate, MYSQL_MODEL_MODE,
+        mysql_model_script, ModelDdlOperation, MysqlModelAlter, MysqlModelCreate, MYSQL_MODEL_MODE,
     },
     mysql::{
         diagram::read_diagram_table, read_message, sql::open_request_connection, through_tunnel,
@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 const MAX_CHANGES: usize = 32;
 const REVIEW_TTL: Duration = Duration::from_secs(600);
+const INDEX_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(in crate::mysql) struct Plan {
     token: String,
@@ -40,7 +41,7 @@ pub(in crate::mysql) struct Plan {
 
 struct Target {
     before: MysqlDiagramTable,
-    changes: Vec<ModelDdlStep>,
+    changes: MysqlModelAlter,
     sql: String,
 }
 
@@ -50,6 +51,8 @@ pub struct MysqlModelSyncPreview {
     objects: Vec<String>,
     sql: String,
     created_tables: usize,
+    index_tables: usize,
+    implicit_index_drops: Vec<String>,
     requires_production_confirmation: bool,
 }
 
@@ -90,7 +93,7 @@ impl MysqlManager {
             return Err(format!("적용할 변경을 1~{MAX_CHANGES}개 선택하세요."));
         }
         let (session, engine) = self.model_session(id, project).await?;
-        let (creations, steps) = scoped_steps(&database, engine, &document, &changes)?;
+        let (creations, mut steps) = scoped_steps(&database, engine, &document, &changes)?;
         let mut slot = session
             .pending_model_sync
             .try_lock()
@@ -106,7 +109,7 @@ impl MysqlManager {
                         &database,
                         &fingerprint,
                         &document,
-                        &steps,
+                        &mut steps,
                     )
                     .await?;
                     let references =
@@ -125,9 +128,14 @@ impl MysqlManager {
                 .collect(),
             sql: mysql_model_script(
                 &plan.creations,
-                plan.targets.iter().map(|target| target.sql.clone()),
+                plan.targets.iter().map(|target| target.changes.reviewed_sql()),
+                plan.targets.iter().any(|target| !target.changes.indexes.is_empty()),
             )?,
             created_tables: plan.creations.len(),
+            index_tables: plan.targets.iter().filter(|target| !target.changes.indexes.is_empty()).count(),
+            implicit_index_drops: plan.targets.iter().flat_map(|target| {
+                target.changes.implicit_index_drops.iter().map(|name| format!("{} · {name}", target.label()))
+            }).collect(),
             requires_production_confirmation: session.environment == "PROD",
         };
         *slot = Some(plan);
@@ -193,7 +201,8 @@ impl MysqlManager {
                     "검토 이후 외래 키 참조 테이블의 구조가 바뀌었습니다. 다시 비교하세요.".into(),
                 ));
             }
-            if plan.creations.iter().any(|item| item.key_sql.is_some()) {
+            validate_index_order(&connection, plan.engine, plan.targets.iter().flat_map(|target| &target.changes.indexes).filter_map(|change| change.create.as_ref()))?;
+            if plan.creations.iter().any(|item| item.key_sql.is_some()) || plan.targets.iter().any(|target| !target.changes.indexes.is_empty()) {
                 connection
                     .query_drop("SET SESSION foreign_key_checks = 1")
                     .await?;
@@ -276,12 +285,9 @@ fn prepare(
     database: String,
     creations: Vec<MysqlModelCreate>,
     references: Vec<u8>,
-    steps: Vec<ModelDdlStep>,
+    steps: Vec<MysqlModelAlter>,
 ) -> ReadResult<Plan> {
-    let mut groups: BTreeMap<String, Vec<ModelDdlStep>> = BTreeMap::new();
-    for step in steps {
-        groups.entry(step.table.clone()).or_default().push(step);
-    }
+    let mut groups: BTreeMap<_, _> = steps.into_iter().map(|step| (step.table.clone(), step)).collect();
     let mut targets = Vec::with_capacity(groups.len());
     for before in baseline
         .tables
@@ -297,12 +303,7 @@ fn prepare(
                 "{label}은 InnoDB 일반 테이블에서만 직접 적용할 수 있습니다."
             )));
         }
-        let clauses = changes
-            .iter()
-            .map(|step| step.clause.as_str())
-            .collect::<Vec<_>>()
-            .join(",\n  ");
-        let sql = format!("ALTER TABLE {label}\n  {clauses},\n  ALGORITHM=INSTANT;");
+        let sql = changes.sql();
         targets.push(Target {
             before,
             changes,
@@ -474,19 +475,27 @@ async fn execute_creation_sql(
 }
 
 async fn task<T>(session: &Session, future: impl Future<Output = ReadResult<T>>) -> Result<T> {
+    task_with_timeout(session, READ, future).await
+}
+
+async fn task_with_timeout<T>(session: &Session, limit: Duration, future: impl Future<Output = ReadResult<T>>) -> Result<T> {
     let mut closed = session.closed.subscribe();
     through_tunnel(session.tunnel.as_ref(), async {
         tokio::select! {
             biased;
             _ = closed.wait_for(|closed| *closed) => Err("연결이 닫혔습니다. 다시 연결해 비교하세요.".into()),
-            result = timeout(READ, future) => result.map_err(|_| "변경 처리 시간이 초과되었습니다.")?
+            result = timeout(limit, future) => result.map_err(|_| "변경 처리 시간이 초과되었습니다.")?
                 .map_err(|error| read_message(&error).to_owned()),
         }
     }).await
 }
 
 fn table_signature(table: &MysqlDiagramTable) -> ReadResult<Vec<u8>> {
-    serde_json::to_vec(&(&table.object, &table.diagram.columns)).map_err(|_| ReadError::Shape)
+    let indexes: Vec<_> = table.index_catalog.iter().map(|index| (&index.name, &index.fingerprint)).collect();
+    let keys: Vec<_> = table.diagram.foreign_keys.iter().map(|key| (
+        &key.name, key.sequence, &key.from_column, &key.target_table, &key.to_column, &key.on_update, &key.on_delete,
+    )).collect();
+    serde_json::to_vec(&(&table.object, &table.diagram.columns, indexes, keys)).map_err(|_| ReadError::Shape)
 }
 
 impl Target {
@@ -544,7 +553,9 @@ impl Target {
 
         // A missing response after dispatch cannot establish whether the statement committed.
         report.state = ApplyState::Unverified;
-        let server_error = task(session, async {
+        let index_change = !self.changes.indexes.is_empty();
+        let limit = if index_change { INDEX_TIMEOUT } else { READ };
+        let server_error = task_with_timeout(session, limit, async {
             match connection.query_drop(&self.sql).await {
                 Ok(()) => Ok(None),
                 Err(Error::Server(error)) => Ok(Some(error)),
@@ -557,7 +568,14 @@ impl Target {
             let code = error.code;
             let message = match code {
                 1142 | 1143 => "테이블 변경 권한을 확인하세요.",
+                1061 => "같은 이름의 인덱스가 있습니다. 다시 비교하세요.",
+                1062 => "기존 데이터에 중복값이 있어 UNIQUE 인덱스를 만들 수 없습니다.",
+                1075 => "자동 증가 열에 필요한 키 또는 인덱스를 확인하세요.",
+                1553 => "외래 키에 필요한 인덱스입니다. 참조 관계를 확인하세요.",
                 1205 | 1213 => "잠금을 얻지 못했습니다. 다른 작업이 끝난 뒤 다시 비교하세요.",
+                1845 | 1846 | 1847 | 4092 | 4158 if index_change => {
+                    "대상 테이블에서 ALGORITHM=INPLACE로 변경할 수 없습니다. 테이블 구조와 인덱스를 확인하세요."
+                }
                 1845 | 1846 | 1847 | 4092 | 4158 => {
                     "대상 테이블에서 ALGORITHM=INSTANT로 변경할 수 없습니다. 비교 화면에서 변경 SQL을 저장할 수 있습니다."
                 }
@@ -565,27 +583,53 @@ impl Target {
             };
             return Err(format!("{message} (서버 코드 {code})"));
         }
-        task(session, async {
-            if !self.verified(&self.current(connection, plan).await?) {
-                return Err(ReadError::InvalidQuery(
-                    "서버에 반영된 구조를 변경 세트와 대조할 수 없습니다. 다시 비교하세요.".into(),
-                ));
-            }
-            Ok(())
+        let removed = task(session, async {
+            let after = self.current(connection, plan).await?;
+            self.verified_indexes(&after).filter(|_| self.verified_columns(&after)).ok_or_else(|| ReadError::InvalidQuery(
+                "서버에 반영된 구조를 변경 세트와 대조할 수 없습니다. 다시 비교하세요.".into(),
+            ))
         })
         .await?;
         report.state = ApplyState::Applied;
+        if !removed.is_empty() {
+            report.detail = Some(format!("서버가 기존 외래 키 보조 인덱스를 정리했습니다. {}", removed.join(", ")));
+        }
         task(session, async {
             Ok(connection.query_drop("UNLOCK TABLES").await?)
         })
         .await
     }
 
-    fn verified(&self, after: &MysqlDiagramTable) -> bool {
+    fn verified_indexes(&self, after: &MysqlDiagramTable) -> Option<Vec<String>> {
+        let mut remaining: BTreeMap<_, _> = after.index_catalog.iter().map(|index| (index.name.to_lowercase(), index)).collect();
+        for change in &self.changes.indexes {
+            let actual = remaining.remove(&change.name.to_lowercase());
+            if !match &change.create {
+                Some(index) => actual.is_some_and(|actual| actual.matches(index)),
+                None => actual.is_none(),
+            } {
+                return None;
+            }
+        }
+        let mut implicit_drops = Vec::new();
+        for before in &self.before.index_catalog {
+            let key = before.name.to_lowercase();
+            if self.changes.indexes.iter().any(|change| change.name.to_lowercase() == key) { continue; }
+            match remaining.remove(&key) {
+                Some(actual) if actual.fingerprint == before.fingerprint => {}
+                None if self.changes.implicit_index_drops.contains(&before.name) => implicit_drops.push(before.name.clone()),
+                _ => return None,
+            }
+        }
+        remaining.is_empty().then_some(implicit_drops)
+    }
+
+    fn verified_columns(&self, after: &MysqlDiagramTable) -> bool {
         let before = &self.before.diagram.columns;
         let columns = &after.diagram.columns;
         let added: Vec<_> = self
             .changes
+            .columns
             .iter()
             .filter(|step| matches!(step.operation, ModelDdlOperation::AddColumn))
             .collect();
@@ -597,7 +641,7 @@ impl Target {
         }
         let (existing, new) = columns.split_at(before.len());
         before.iter().zip(existing).all(|(old, current)| {
-            let default = self.changes.iter().find_map(|step| match step.operation {
+            let default = self.changes.columns.iter().find_map(|step| match step.operation {
                 ModelDdlOperation::ChangeDefault { present } if step.column == old.name => {
                     Some(present)
                 }

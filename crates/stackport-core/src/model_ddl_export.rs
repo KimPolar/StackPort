@@ -358,8 +358,9 @@ pub fn preview_schema_model_changes(
                     .chain(tables.iter().flat_map(PostgresModelCreate::finish_sql).map(str::to_owned)));
             }
             ModelEngine::Mysql | ModelEngine::MariaDb => {
-                let (tables, columns) = mysql_model_steps(document, engine, changes)?;
-                return mysql_model_script(&tables, columns.into_iter().map(|step| step.sql(engine)));
+                let (tables, alterations) = mysql_model_steps(document, engine, changes)?;
+                return mysql_model_script(&tables, alterations.iter().flat_map(|change| change.script(engine)),
+                    alterations.iter().any(|change| !change.indexes.is_empty()));
             }
         }
     }
@@ -414,7 +415,7 @@ pub(crate) fn model_ddl_steps(
             ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
             ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
             ModelDdlChange::CreateTable { .. } => return Err("새 테이블은 테이블 생성 변경으로 준비하세요.".into()),
-            ModelDdlChange::SetIndex { .. } | ModelDdlChange::DropIndex { .. } => return Err("이 인덱스 변경은 SQLite와 PostgreSQL에서 사용할 수 있습니다.".into()),
+            ModelDdlChange::SetIndex { .. } | ModelDdlChange::DropIndex { .. } => return Err("인덱스 작업은 인덱스 변경으로 준비하세요.".into()),
         };
         if !seen.insert((entity_id, column_id)) {
             return Err("같은 열을 한 번만 선택하세요.".into());
@@ -519,6 +520,11 @@ impl ModelIndexChange {
     pub(crate) fn statements(&self) -> impl Iterator<Item = String> + '_ {
         self.drop_sql().into_iter().chain(self.create.iter().map(|index| index.sql.clone()))
     }
+
+    fn mysql_clauses(&self) -> impl Iterator<Item = String> + '_ {
+        self.drop.then(|| format!("DROP INDEX {}", crate::mysql::quoted(&self.name)))
+            .into_iter().chain(self.create.iter().map(|index| format!("ADD {}", index.sql)))
+    }
 }
 
 pub(crate) fn sqlite_model_steps(
@@ -576,7 +582,12 @@ fn compile_index_changes<'a>(
     new_entities: &HashSet<Uuid>,
     names: &mut HashSet<(&'a str, String)>,
 ) -> Result<Vec<ModelIndexChange>> {
-    let key = |name: &str| if engine == ModelEngine::Sqlite { name.to_ascii_lowercase() } else { name.to_owned() };
+    let key = |name: &str| match engine {
+        ModelEngine::Sqlite => name.to_ascii_lowercase(),
+        ModelEngine::Postgres => name.to_owned(),
+        _ => name.to_lowercase(),
+    };
+    let mut mysql_names = HashSet::new();
     let mut indexes = Vec::with_capacity(index_requests.len());
     for request in index_requests {
         let (entity, desired, replace, dropped) = match request {
@@ -601,12 +612,18 @@ fn compile_index_changes<'a>(
             if name.trim().is_empty() || name.chars().count() > 256 || name.chars().any(char::is_control)
                 || (engine == ModelEngine::Sqlite && name.to_ascii_lowercase().starts_with("sqlite_"))
                 || (engine == ModelEngine::Postgres && name.len() > POSTGRES_IDENTIFIER_BYTES)
+                || (engine.mysql_family() && (name.chars().count() > 64 || name.ends_with(' ') || name.eq_ignore_ascii_case("PRIMARY")))
                 || entity.indexes.iter().any(|index| key(&index.name) == key(&name)) {
                 return Err("모델에서 제거한 사용자 인덱스를 선택하세요.".into());
             }
             name
         } else { create.as_ref().expect("selected index compiled").name.clone() };
-        if !names.insert((table.schema, key(&name))) {
+        let claimed = if engine.mysql_family() {
+            mysql_names.insert((table.schema, entity.name.as_str(), key(&name)))
+        } else {
+            names.insert((table.schema, key(&name)))
+        };
+        if !claimed {
             return Err(format!("{name} 인덱스 작업을 한 번만 선택하세요."));
         }
         indexes.push(ModelIndexChange { schema: table.schema.into(), table: entity.name.clone(), name, drop: replace, create });
@@ -650,7 +667,7 @@ fn split_model_changes<'a>(
 mod postgres_creation;
 pub(crate) use postgres_creation::{postgres_model_steps, PostgresModelCreate};
 mod mysql_creation;
-pub(crate) use mysql_creation::{mysql_model_script, mysql_model_steps, MysqlModelCreate};
+pub(crate) use mysql_creation::{mysql_model_script, mysql_model_steps, MysqlModelAlter, MysqlModelCreate};
 
 fn foreign_key_columns<'a>(
     source: &Table<'a>,

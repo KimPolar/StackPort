@@ -115,8 +115,10 @@ function predicateTokens(value: string, postgres: boolean) {
 }
 
 function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined,
-  access: IndexAccess, postgres: boolean, checkpoint: boolean): Member[] {
-  const nameKey = postgres ? (value: string) => value : sqliteNameKey;
+  access: IndexAccess, engine: ModelEngine, checkpoint: boolean): Member[] {
+  const postgres = engine === "postgres";
+  const mysql = isMysqlModel(engine);
+  const nameKey = postgres ? (value: string) => value : mysql ? (value: string) => value.toLowerCase() : sqliteNameKey;
   const textColumns = postgres ? new Set(before.columns.filter(column => column.data_type === "text").map(column => column.name)) : new Set<string>();
   const textColumn = (token: SqlEditorToken) => token.kind === "word" ? textColumns.has(sqliteNameKey(token.text))
     : token.kind === "identifier" && textColumns.has(token.text.slice(1, -1).replaceAll('""', '"'));
@@ -134,16 +136,22 @@ function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: M
     && JSON.stringify(conditionKey(left.condition)) === JSON.stringify(conditionKey(right.condition));
   const indexKey = (index: ModelIndex) => nameKey(index.name);
   const common = new Map(ancestor?.indexes?.map(index => [indexKey(index), indexDefinition(ancestor, index)]));
+  const modelColumns = new Map(after.columns.map(column => [column.id, nameKey(column.name)]));
+  const representedByConstraint = (index: ModelIndex, current: Definition) => mysql && index.unique && after.constraints?.some(rule =>
+    rule.kind === "unique" && (!rule.name || nameKey(rule.name) === indexKey(index)) && rule.columns.length === current.columns.length
+    && rule.columns.every((id, position) => modelColumns.get(id) === nameKey(current.columns[position][0])));
   return pairs(before.indexes ?? [], after.indexes ?? [], false, indexKey).flatMap(([old, desired]) => {
     const index = desired ?? old;
     if (!index) return [];
     const previous = old && indexDefinition(before, old);
     const next = desired && indexDefinition(after, desired);
+    if (old && previous && !desired && representedByConstraint(old, previous)) return [];
     if (previous && next && equal(previous, next)) return [];
     const key = indexKey(index);
     const occupied = !old && access.occupied.has(key);
     const protectedIndex = access.protectedNames?.has(key);
-    const allowed = !occupied && !protectedIndex && (postgres || !key.startsWith("sqlite_"))
+    const legalName = engine === "sqlite" ? !key.startsWith("sqlite_") : !mysql || key !== "primary";
+    const allowed = !occupied && !protectedIndex && legalName
       && (!desired || access.create) && (!old || access.drop);
     const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied);
     const change: ModelDdlChange | undefined = allowed ? desired
@@ -383,8 +391,8 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       appendRelation(link, undefined);
     }
     const indexAccess = before && live?.indexes?.get(before.id);
-    if (mayAlter && indexAccess) {
-      members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine === "postgres", !!common));
+    if (mayAlter && indexAccess && engine) {
+      members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine, !!common));
     }
     if (!live || canCreate) {
       const previous = describeConstraints(before);

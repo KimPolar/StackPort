@@ -8,6 +8,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod indexes;
+
 const TABLE_LIMIT: usize = 150;
 const KEY_LIMIT: usize = 4_000;
 const COLUMN_LIMIT: usize = 16_000;
@@ -17,6 +19,7 @@ type TableKey = (String, String);
 pub struct MysqlDiagramTable {
     pub(super) schema: String,
     pub(super) object: MysqlObject,
+    pub(super) index_catalog: Vec<indexes::CatalogIndex>,
     #[serde(flatten)]
     pub(super) diagram: DiagramTable,
 }
@@ -34,6 +37,7 @@ impl MysqlDiagramTable {
             },
             schema,
             object: MysqlObject { name, kind, engine },
+            index_catalog: Vec::new(),
         }
     }
 }
@@ -93,6 +97,9 @@ pub(super) async fn read_diagram_table(
         maria,
     )
     .await?;
+    let keys = key_columns(connection, database, Some(table)).await?;
+    indexes::read(connection, &mut tables, &keys).await?;
+    attach_keys(&mut tables, keys);
     tables.remove(&key).ok_or(ReadError::Missing)
 }
 
@@ -140,7 +147,15 @@ pub(super) async fn read_diagram(
         ));
     }
     read_columns(connection, &endpoints, &mut tables, maria).await?;
+    indexes::read(connection, &mut tables, &keys).await?;
+    attach_keys(&mut tables, keys);
 
+    let mut result: Vec<_> = tables.into_values().collect();
+    result.sort_by_key(|table| table.schema != database);
+    Ok(result)
+}
+
+fn attach_keys(tables: &mut BTreeMap<TableKey, MysqlDiagramTable>, keys: Vec<KeyColumn>) {
     let mut groups = BTreeMap::new();
     for key in keys {
         let target_column = key.target_column.map(|column| {
@@ -167,9 +182,6 @@ pub(super) async fn read_diagram(
             name: Some(key.constraint),
         });
     }
-    let mut result: Vec<_> = tables.into_values().collect();
-    result.sort_by_key(|table| table.schema != database);
-    Ok(result)
 }
 
 pub(super) async fn key_columns(connection: &mut Conn, database: &str, table: Option<&str>) -> ReadResult<Vec<KeyColumn>> {

@@ -82,7 +82,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; impact: string } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string; indexImpact: string } | null>(null);
-  const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
+  const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; indexImpact: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [backup, setBackup] = useState("");
   const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
@@ -270,10 +270,17 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const snapshot = await invoke<MysqlBaseline>("mysql_model_baseline", { projectId, id: connectionId, database });
     const tables = mysqlDiagramTables(snapshot.tables);
     const { model, omittedDefaults, ...warnings } = diagramModel(tables, snapshot.engine);
+    const indexes = new Map(model.entities.map((entity, index) => {
+      const table = tables[index];
+      const allowed = table.object.kind === "BASE TABLE" && table.object.engine === "InnoDB";
+      return [entity.id, { create: allowed, drop: allowed,
+        occupied: new Set(table.index_catalog.map(index => index.name.toLowerCase())),
+        protectedNames: new Set(table.index_catalog.filter(index => !index.can_drop).map(index => index.name.toLowerCase())) }];
+    }));
     const blockedDefaults = new Map(model.entities.map((entity, index) => [entity.id, new Set(tables[index].columns
       .filter(column => column.has_unmodeled_options || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name))]));
     const compared = compareSchemaModels(model, document, { sameModel: false,
-      live: { schema: database, blockedAdds: new Set(), blockedDefaults, omittedDefaults, common: checkpoint?.document,
+      live: { schema: database, blockedAdds: new Set(), blockedDefaults, omittedDefaults, indexes, common: checkpoint?.document,
         limitedCatalog: true, unresolvedRelations: warnings.unresolved > 0, keyNamesKnown: true,
         mysqlCreationScope: { caseInsensitive: snapshot.case_insensitive_names, occupiedNames: new Set(snapshot.occupied_names.map(name =>
           snapshot.case_insensitive_names ? name.toLowerCase() : name)) } } });
@@ -537,7 +544,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
               <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
-                {(sqliteToken || result.postgresToken) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
+                {(sqliteToken || result.postgresToken || result.mysqlSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
               <div className="model-actions">
@@ -567,7 +574,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     const target = result.mysqlSnapshot;
                     if (!target) return;
                     const plan = await invoke<MysqlModelSyncPreview>("preview_mysql_model_sync", { projectId, ...target, document, changes: selectedSqlChanges });
-                    setMysqlReview({ plan, connection: mysql, database: target.database });
+                    setMysqlReview({ plan, connection: mysql, database: target.database, indexImpact: indexImpact(selectedSqlChanges) });
                   })}>{modelEngines[mysql.engine]} 적용 검토</button>}
               </div>
               {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
@@ -592,7 +599,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       schemaName={postgresReview.name} indexImpact={postgresReview.indexImpact} unavailable={!postgresConnections.some(item => item.id === postgresReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setPostgresReview(null)}
       onApplied={(report, backup) => reportPostgresApplied(report, postgresReview.connection.id, postgresReview.schema, backup)} />}
-    {mysqlReview && <MysqlModelSyncReview review={mysqlReview.plan} connection={mysqlReview.connection} database={mysqlReview.database}
+    {mysqlReview && <MysqlModelSyncReview review={mysqlReview.plan} connection={mysqlReview.connection} database={mysqlReview.database} indexImpact={mysqlReview.indexImpact}
       unavailable={!mysqlConnections.some(item => item.id === mysqlReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setMysqlReview(null)}
       onApplied={report => reportMysqlApplied(report, mysqlReview.connection.id, mysqlReview.database)} />}

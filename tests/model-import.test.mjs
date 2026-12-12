@@ -126,6 +126,29 @@ test("compares PostgreSQL index predicates and keeps protected indexes read-only
   assert.equal(differences.get("ix_fk").change.replace, false);
 });
 
+test("compares MySQL and MariaDB index names without dropping modeled unique constraints", () => {
+  for (const engine of ["mysql", "maria_db"]) {
+    const table = { name: "app.entry", source: { schema: "app", name: "entry" }, columns: [column("id"), column("code")], foreign_keys: [],
+      indexes: [
+        { name: "CodeUnique", unique: true, columns: [{ column: "code", descending: false }] },
+        { name: "OLDkey", unique: false, columns: [{ column: "id", descending: false }] },
+        { name: "FkHelper", unique: false, columns: [{ column: "code", descending: false }] },
+      ] };
+    const baseline = toImportedModel(prepareModelImport([table], new Map(), new Set(["app.entry"])), "Existing indexes", engine);
+    const model = structuredClone(baseline);
+    const current = model.entities[0];
+    current.constraints = [{ id: "unique", kind: "unique", columns: [current.columns[1].id] }];
+    current.indexes = [{ ...current.indexes[1], name: "oldkey", columns: [{ column: current.columns[0].id, descending: true }] }];
+    const result = compareSchemaModels(baseline, model, { sameModel: false, live: { schema: "app", blockedAdds: new Set(),
+      indexes: new Map([[baseline.entities[0].id, { create: true, drop: true, occupied: new Set(["codeunique", "oldkey", "fkhelper"]),
+        protectedNames: new Set(["fkhelper"]) }]]) } });
+    const differences = new Map(result.differences[0].members.map(member => [member.name, member]));
+    assert.equal(differences.has("CodeUnique"), false);
+    assert.equal(differences.get("oldkey").change.replace, true);
+    assert.equal(differences.get("FkHelper").change, undefined);
+  }
+});
+
 test("imports and merges table constraints using the receiving column IDs", () => {
   const table = { name: "Line", columns: [column("order_id"), column("slot")], foreign_keys: [], constraints: [
     { kind: "unique", name: "line_slot_key", columns: ["order_id", "slot"] },
