@@ -3,7 +3,7 @@ use super::{
     snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, ColumnInfo, ModelDdlChange,
     IndexInfo, ModelDefinition, ModelEngine, Profile, Result, SchemaDefinition, Store,
 };
-use crate::model_ddl_export::sqlite_model_steps;
+use crate::{model_ddl::{sqlite_catalog_index, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, model_ddl_export::{sqlite_model_steps, SqliteModelIndexChange}};
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
     Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -66,6 +66,7 @@ enum SyncSource {
     Model {
         additions: BTreeMap<String, ModelTableAddition>,
         created: BTreeMap<String, ModelTableCreation>,
+        indexes: Vec<SqliteModelIndexChange>,
     },
     View(ViewChange),
 }
@@ -110,6 +111,37 @@ fn require_available_name(db: &Connection, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn read_model_index(db: &Connection, table: &str, name: &str) -> Result<Option<DdlIndex>> {
+    let definition: Option<(String, String)> = db.query_row(
+        "SELECT name, substr(sql, 1, ?3) FROM main.sqlite_schema
+         WHERE type = 'index' AND tbl_name = ?1 AND name = ?2 COLLATE NOCASE AND sql IS NOT NULL",
+        rusqlite::params![table, name, SQLITE_INDEX_SQL_LIMIT + 1], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(db_error)?;
+    Ok(definition.and_then(|(name, sql)| sqlite_catalog_index(&sql, &name, table)))
+}
+
+impl SqliteModelIndexChange {
+    fn verify(&self, db: &Connection) -> Result<()> {
+        let actual = read_model_index(db, &self.table, &self.name)?;
+        let Some(index) = &self.create else {
+            return require_available_name(db, &self.name);
+        };
+        let expected = sqlite_catalog_index(&index.sql, &index.name, &self.table)
+            .ok_or("검토한 인덱스 정의를 읽을 수 없습니다.")?;
+        let details = Store::describe_object_on(db, &self.table)?;
+        let verified = details.indexes.iter().any(|current| current.name == index.name
+            && current.unique == index.unique && current.partial == index.partial
+            && current.columns.len() == index.columns.len()
+            && current.columns.iter().zip(&index.columns).all(|(actual, (name, descending))| {
+                actual.name.as_ref().is_some_and(|column| column.eq_ignore_ascii_case(name)) && actual.descending == *descending
+            }));
+        if actual.as_ref() != Some(&expected) || !verified {
+            return Err(format!("{} 인덱스가 검토한 정의와 일치하지 않습니다.", self.name));
+        }
+        Ok(())
+    }
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum StepKind {
     Table,
@@ -117,6 +149,7 @@ enum StepKind {
     DropView,
     View,
     Index,
+    DropIndex,
     Trigger,
 }
 
@@ -259,10 +292,10 @@ impl Store {
             || changes.iter().any(|change| matches!(change, ModelDdlChange::ChangeDefault { .. }))
         {
             return Err(format!(
-                "테이블 생성 또는 일반 열 추가를 1~{MAX_OBJECTS}개 선택하세요."
+                "테이블 생성, 일반 열 추가 또는 인덱스 변경을 1~{MAX_OBJECTS}개 선택하세요."
             ));
         }
-        let (tables, planned) = sqlite_model_steps(document, changes)?;
+        let (tables, planned, mut indexes) = sqlite_model_steps(document, changes)?;
         let (target, target_identity, target_digest) = {
             let mut baselines = self
                 .schema_sync
@@ -356,12 +389,38 @@ impl Store {
                 sql,
             });
         }
-        let objects = created.keys().chain(additions.keys())
+        for index in &mut indexes {
+            index.table = db.query_row(
+                "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
+                  AND name = ?1 COLLATE NOCASE AND substr(name, 1, 7) <> 'sqlite_' COLLATE NOCASE",
+                [&index.table], |row| row.get::<_, String>(0),
+            ).optional().map_err(db_error)?.ok_or_else(|| format!("{}은 대상의 일반 테이블이 아닙니다.", index.table))?;
+            if let Some(sql) = index.drop_sql() {
+                if read_model_index(&db, &index.table, &index.name)?.is_none() {
+                    return Err(format!("{}에서 변경할 수 있는 {} 인덱스를 찾을 수 없습니다. 다시 비교하세요.", index.table, index.name));
+                }
+                steps.push(Step { kind: StepKind::DropIndex, object: index.table.clone(), sql });
+            } else {
+                require_available_name(&db, &index.name)?;
+            }
+            if let Some(create) = &index.create {
+                let columns = Self::object_columns(&db, &index.table)?;
+                for (name, _) in &create.columns {
+                    if !columns.iter().any(|column| column.name.eq_ignore_ascii_case(name))
+                        && !additions.get(&index.table).is_some_and(|addition| addition.added.iter().any(|column| column.eq_ignore_ascii_case(name))) {
+                        return Err(format!("{} 인덱스에 필요한 {} 열을 함께 선택하세요.", index.name, name));
+                    }
+                }
+                steps.push(Step { kind: StepKind::Index, object: index.table.clone(), sql: create.sql.clone() });
+            }
+        }
+        let objects = created.keys().chain(additions.keys()).chain(indexes.iter().map(|index| &index.table))
+            .collect::<BTreeSet<_>>().into_iter()
             .map(|name| (name.clone(), "table".into()))
             .collect();
         self.register_schema_review(PendingSync {
             created: Instant::now(),
-            source: SyncSource::Model { additions, created },
+            source: SyncSource::Model { additions, created, indexes },
             target,
             target_identity,
             target_digest,
@@ -576,7 +635,7 @@ fn apply_review(
                 }
             }
         }
-        if let SyncSource::Model { additions, created } = &review.source {
+        if let SyncSource::Model { additions, created, indexes } = &review.source {
             for (table, expected) in created {
                 if ModelTableCreation::read(&tx, table)? != *expected {
                     return Err(format!("{table}의 테이블 또는 인덱스가 검토한 정의와 일치하지 않습니다."));
@@ -601,6 +660,9 @@ fn apply_review(
                         "{table}의 열 구성이 검토한 변경과 일치하지 않습니다."
                     ));
                 }
+            }
+            for index in indexes {
+                index.verify(&tx)?;
             }
         }
         for (name, kind) in &review.objects {
@@ -654,6 +716,7 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
         StepKind::View => "view",
         StepKind::DropView => "drop_view",
         StepKind::Index => "index",
+        StepKind::DropIndex => "drop_index",
         StepKind::Trigger => "trigger",
     };
     db.authorizer(Some(move |context: AuthContext<'_>| {
@@ -681,6 +744,9 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
                 main && matches!(allowed_kind, "index" | "table")
                     && table_name.eq_ignore_ascii_case(&name)
             }
+            AuthAction::DropIndex { table_name, .. } => {
+                main && allowed_kind == "drop_index" && table_name.eq_ignore_ascii_case(&name)
+            }
             AuthAction::CreateTrigger { table_name, .. } => {
                 main && allowed_kind == "trigger" && table_name.eq_ignore_ascii_case(&name)
             }
@@ -695,6 +761,8 @@ fn execute_step(db: &Connection, step: &Step) -> Result<()> {
                         && main
                         && allowed_kind == "drop_view"
                         && table_name.eq_ignore_ascii_case(&name)
+                    || matches!(context.action, AuthAction::Delete { .. }) && main && allowed_kind == "drop_index"
+                        && matches!(table_name, "sqlite_stat1" | "sqlite_stat4")
             }
             AuthAction::Read { .. } | AuthAction::Reindex { .. } => main,
             AuthAction::Select => matches!(allowed_kind, "view" | "trigger" | "add_column"),

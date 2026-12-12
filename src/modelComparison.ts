@@ -1,14 +1,18 @@
-import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity } from "./schemaModel";
+import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity, type ModelIndex } from "./schemaModel";
+import { sqliteEditorTokens } from "./editorSyntax";
 import { sqliteNameKey } from "./sqlCompletion";
 
 export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string }
-  | { operation: "create_table"; entity: string };
+  | { operation: "create_table"; entity: string }
+  | { operation: "set_index"; entity: string; index: string; replace: boolean }
+  | { operation: "drop_index"; entity: string; name: string };
 export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
   | { kind: "constraints"; baseline: string; current: string }
   | { kind: "indexes"; baseline: string; current: string }
+  | { kind: "index"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string }
   | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string; keepComment?: boolean }
   | { kind: "relation"; baseline?: string; current?: string; physicalOnly?: boolean; keepKeyName?: boolean }
   | { kind: "model_kind" };
@@ -27,6 +31,7 @@ type LiveBaseline = {
   unresolvedRelations?: boolean;
   keyNamesKnown?: boolean;
   sqliteOccupiedNames?: ReadonlySet<string>;
+  sqliteIndexableTables?: ReadonlySet<string>;
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
 };
@@ -78,13 +83,44 @@ function describeConstraints(entity: ModelEntity | undefined) {
   }).sort();
 }
 
+function indexDefinition(entity: ModelEntity, index: ModelIndex) {
+  const names = new Map(entity.columns.map(column => [column.id, column.name]));
+  const columns = index.columns.map(part => [names.get(part.column) ?? "?", part.descending] as const);
+  const keys = columns.map(([name, descending]) => `${name} ${descending ? "DESC" : "ASC"}`).join(", ");
+  const condition = index.where_sql?.trim();
+  return { columns, unique: index.unique, condition, label: `${index.unique ? "UNIQUE " : ""}(${keys})${condition ? ` WHERE ${condition}` : ""}` };
+}
+
 function describeIndexes(entity: ModelEntity | undefined) {
-  const names = new Map(entity?.columns.map(column => [column.id, column.name]));
-  return (entity?.indexes ?? []).map(index => {
-    const keys = index.columns.map(part => `${names.get(part.column) ?? "?"} ${part.descending ? "DESC" : "ASC"}`).join(", ");
-    const condition = index.where_sql?.trim();
-    return `${index.name} · ${index.unique ? "UNIQUE " : ""}(${keys})${condition ? ` WHERE ${condition}` : ""}`;
-  }).sort();
+  return entity?.indexes?.map(index => `${index.name} · ${indexDefinition(entity, index).label}`).sort() ?? [];
+}
+
+function compareSqliteIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined, live: LiveBaseline): Member[] {
+  const conditionKey = (condition?: string) => condition && sqliteEditorTokens(condition).map(token =>
+    token.kind === "word" ? sqliteNameKey(token.text) : token.text);
+  type Definition = ReturnType<typeof indexDefinition>;
+  const equal = (left: Definition, right: Definition) => left.unique === right.unique && left.columns.length === right.columns.length
+    && left.columns.every(([name, desc], position) => sqliteNameKey(name) === sqliteNameKey(right.columns[position][0]) && desc === right.columns[position][1])
+    && JSON.stringify(conditionKey(left.condition)) === JSON.stringify(conditionKey(right.condition));
+  const indexKey = (index: ModelIndex) => sqliteNameKey(index.name);
+  const common = new Map(ancestor?.indexes?.map(index => [indexKey(index), indexDefinition(ancestor, index)]));
+  return pairs(before.indexes ?? [], after.indexes ?? [], false, indexKey).flatMap(([old, desired]) => {
+    const index = desired ?? old;
+    if (!index) return [];
+    const previous = old && indexDefinition(before, old);
+    const next = desired && indexDefinition(after, desired);
+    if (previous && next && equal(previous, next)) return [];
+    const key = indexKey(index);
+    const occupied = !old && live.sqliteOccupiedNames?.has(key);
+    const allowed = !occupied && !key.startsWith("sqlite_") && live.sqliteIndexableTables?.has(before.id);
+    const origin = live.common && changeOrigin(common.get(key), previous, next, equal, value => value.label, !!occupied);
+    const change: ModelDdlChange | undefined = allowed ? desired
+      ? { operation: "set_index", entity: after.id, index: desired.id, replace: !!old }
+      : { operation: "drop_index", entity: after.id, name: index.name } : undefined;
+    return [{ category: "인덱스", name: index.name, before: previous?.label ?? (occupied ? "이름이 이미 사용 중" : null), after: next?.label ?? null,
+      ...(change && { change }), ...(origin && { origin }), ...(!occupied && { merge: { kind: "index" as const,
+        baselineEntity: before.id, currentEntity: after.id, baseline: old?.id, current: desired?.id } }) }];
+  });
 }
 
 function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: boolean) {
@@ -312,6 +348,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     }
     for (const links of available.values()) for (const link of links) {
       appendRelation(link, undefined);
+    }
+    if (mayAlter && live?.sqliteIndexableTables && engine === "sqlite") {
+      members.push(...compareSqliteIndexes(before, after, ancestor, live));
     }
     if (!live || canCreate) {
       const previous = describeConstraints(before);

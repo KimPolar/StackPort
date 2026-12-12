@@ -29,6 +29,8 @@ impl MysqlDiagramTable {
                 columns: Vec::new(),
                 foreign_keys: Vec::new(),
                 primary_key_name: None,
+                indexes: Vec::new(),
+                unmodeled_indexes: 0,
             },
             schema,
             object: MysqlObject { name, kind, engine },

@@ -85,12 +85,13 @@ export function SchemaModelImportDialog({ project, engine, connection, sourceLab
         </ul> : <p className="form-note">검색에 맞는 테이블이 없습니다.</p>}
       </div>
       <p className="form-note" role="status">테이블 {preview.tables.length}개 · 관계 {preview.links.length}개</p>
-      {(preview.excluded > 0 || preview.unresolved > 0 || preview.longDefaults > 0 || preview.unmodeledColumns > 0 || ignoredStatements > 0 || omittedOptions > 0) &&
+      {(preview.excluded > 0 || preview.unresolved > 0 || preview.longDefaults > 0 || preview.unmodeledColumns > 0 || preview.unmodeledIndexes > 0 || ignoredStatements > 0 || omittedOptions > 0) &&
         <ul className="model-import-warnings">
           {preview.excluded > 0 && <li>선택 범위 밖의 관계 {preview.excluded}개 제외</li>}
           {preview.unresolved > 0 && <li>참조 대상을 확인할 수 없는 관계 {preview.unresolved}개 제외</li>}
           {preview.longDefaults > 0 && <li>4,096자를 넘는 기본값 표현식 {preview.longDefaults}개 제외</li>}
           {preview.unmodeledColumns > 0 && <li>열 {preview.unmodeledColumns}개의 생성식, 자동 갱신 또는 숨김 옵션 제외</li>}
+          {preview.unmodeledIndexes > 0 && <li>모델에서 표현할 수 없는 인덱스 {preview.unmodeledIndexes}개 제외</li>}
           {ignoredStatements > 0 && <li>모델로 옮기지 않은 SQL 문장 {ignoredStatements}개</li>}
           {omittedOptions > 0 && <li>모델로 옮기지 않은 세부 옵션 {omittedOptions}개</li>}
         </ul>}

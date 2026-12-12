@@ -1,6 +1,6 @@
 use super::{check_expression, quoted_for, Table};
 use crate::{
-    schema_model::{ModelEntity, ModelTableConstraint},
+    schema_model::{ModelEntity, ModelIndex, ModelTableConstraint},
     ModelEngine, Result,
 };
 use sqlparser::dialect::Dialect;
@@ -14,11 +14,12 @@ pub(crate) struct CreatedIndex {
     pub(crate) sql: String,
 }
 
-pub(super) fn build(
+pub(super) fn build<'a>(
     entity: &ModelEntity,
     table: &Table<'_>,
     engine: ModelEngine,
     dialect: &dyn Dialect,
+    selected: impl Iterator<Item = &'a ModelIndex>,
 ) -> Result<Vec<CreatedIndex>> {
     let mut mysql_names: HashSet<_> = entity
         .constraints
@@ -30,7 +31,7 @@ pub(super) fn build(
             _ => None,
         })
         .collect();
-    entity.indexes.iter().map(|index| {
+    selected.map(|index| {
         let name = quoted_for(&index.name, engine);
         let label = format!("{}의 {name} 인덱스", table.name);
         if engine == ModelEngine::Postgres && index.name.len() > super::POSTGRES_IDENTIFIER_BYTES {

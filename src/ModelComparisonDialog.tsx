@@ -16,7 +16,7 @@ import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
-type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; occupied_names: string[]; review_token: string };
+type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; indexable_tables: string[]; occupied_names: string[]; review_token: string };
 type PostgresBaseline = { schema: string | null; diagram: PostgresDiagram; review_token: string;
   creation_scopes: { name: string; occupied_names: string[] }[] };
 type PostgresSchema = { id: number; name: string; accessible: boolean };
@@ -26,7 +26,7 @@ type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerp
 type Source = "model" | "sqlite" | "postgres" | "mysql";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
-type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
+type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number; unmodeledIndexes?: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string> };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
@@ -47,7 +47,7 @@ function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
     const omitted = entity.columns.filter((column, position) => column.default_sql === undefined && tables[index].columns[position].default_sql != null);
     if (omitted.length) omittedDefaults.set(entity.id, new Set(omitted.map(column => column.name)));
   }
-  return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults };
+  return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults, unmodeledIndexes: prepared.unmodeledIndexes };
 }
 
 export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
@@ -80,7 +80,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mode, setMode] = useState<"sql" | "merge">("sql");
   const [selectedMerge, setSelectedMerge] = useState<Set<string>>(new Set());
   const [mergePreview, setMergePreview] = useState<{ document: ModelDocument; items: MergeItem[]; warnings: string[] } | null>(null);
-  const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; columns: number; tables: number } | null>(null);
+  const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; impact: string } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string } | null>(null);
   const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -220,9 +220,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const { model, omittedDefaults, ...warnings } = diagramModel(baseline.tables, "sqlite");
     const restricted = new Set(baseline.restricted_tables.map(sqliteNameKey));
     const blockedAdds = new Set(model.entities.filter(entity => restricted.has(sqliteNameKey(entity.name))).map(entity => entity.id));
+    const indexable = new Set(baseline.indexable_tables.map(sqliteNameKey));
+    const sqliteIndexableTables = new Set(model.entities.filter(entity => indexable.has(sqliteNameKey(entity.name))).map(entity => entity.id));
     return { ...compareSchemaModels(model, document, { sameModel: false,
       live: { blockedAdds, omittedDefaults, common: checkpoint?.document, unresolvedRelations: warnings.unresolved > 0,
-        sqliteOccupiedNames: new Set(baseline.occupied_names.map(sqliteNameKey)) } }),
+        sqliteOccupiedNames: new Set(baseline.occupied_names.map(sqliteNameKey)), sqliteIndexableTables } }),
       baseline: model, ...warnings, checkpoint, sqliteToken: baseline.review_token };
   }
 
@@ -484,6 +486,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
         {result.longDefaults > 0 && <p className="form-note">기준에서 길이 제한을 넘는 기본값 {result.longDefaults}개를 제외했습니다.</p>}
+        {!!result.unmodeledIndexes && <p className="form-note">모델에서 표현할 수 없는 인덱스 {result.unmodeledIndexes}개를 비교에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
@@ -522,6 +525,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
               <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
+                {sqliteToken && " 기존 테이블의 인덱스는 추가·교체·삭제할 수 있습니다."}
                 {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
               <div className="model-actions">
@@ -534,8 +538,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                 {sqliteToken && <button type="button" className="secondary small" disabled={busy || !selectedChanges.size || selectedChanges.size > 32}
                   onClick={() => void run(async () => {
                     const plan = await invoke<SchemaSyncPreview>("preview_sqlite_model_sync", { baseline: sqliteToken, document, changes: selectedSqlChanges });
-                    const tables = selectedSqlChanges.filter(change => change.operation === "create_table").length;
-                    setReview({ plan, profile, tables, columns: selectedSqlChanges.length - tables });
+                    setReview({ plan, profile, impact: sqliteImpact(selectedSqlChanges) });
                   })}>SQLite 적용 검토</button>}
                 {postgres && result.postgresToken && canReviewPostgres && <button type="button" className="secondary small"
                   disabled={busy || !selectedChanges.size || selectedChanges.size > 32 || unsupportedPostgresSelection}
@@ -566,8 +569,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     {review && <Dialog title="SQLite 모델 변경 적용" className="model-ddl-preview" busy={reviewBusy} onClose={() => setReview(null)}>
       <div className="schema-compare-body">
         <SchemaSyncReviewForm review={review.plan} target={target ? `${target.name} · ${target.environment}` : "SQLite"}
-          impact={[review.tables ? `테이블 ${review.tables}개 생성` : "",
-            review.columns ? `열 ${review.columns}개 추가 · 기존 행은 새 열에서 NULL로 읽힙니다.` : ""].filter(Boolean).join(" · ")}
+          impact={review.impact}
           backup={backup} onBackup={setBackup}
           onBack={() => setReview(null)} onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }}
           onApplied={report => reportSchemaApplied(report, review.profile)} />
@@ -584,7 +586,17 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   </Dialog>;
 }
 
-const changeKey = (change: ModelDdlChange) => JSON.stringify([change.entity, change.operation, "column" in change ? change.column : null]);
+function sqliteImpact(changes: ModelDdlChange[]) {
+  const tables = changes.filter(change => change.operation === "create_table").length;
+  const columns = changes.filter(change => change.operation === "add_column").length;
+  const added = changes.filter(change => change.operation === "set_index" && !change.replace).length;
+  const replaced = changes.filter(change => change.operation === "set_index" && change.replace).length;
+  const removed = changes.filter(change => change.operation === "drop_index").length;
+  return [tables && `테이블 ${tables}개 생성`, columns && `열 ${columns}개 추가. 기존 행은 새 열에서 NULL로 읽힙니다.`,
+    added && `인덱스 ${added}개 추가`, replaced && `인덱스 ${replaced}개 교체`, removed && `인덱스 ${removed}개 삭제`].filter(Boolean).join(" · ");
+}
+
+const changeKey = (change: ModelDdlChange) => JSON.stringify(change);
 const mergeKey = (change: ModelMergeChange) => JSON.stringify(change);
 
 function Difference({ item, busy, selected, onSelect, checkpoint, conflictsOnly, mergeMode, selectedMerge, onSelectMerge }: {

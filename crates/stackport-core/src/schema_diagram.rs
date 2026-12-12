@@ -1,8 +1,8 @@
 use super::{db_error, open_schema_db, ForeignKeyInfo, Result, Store};
-use crate::{model_ddl::sqlite_identity_column, schema_model::ModelIdentity};
+use crate::{model_ddl::{sqlite_catalog_index, sqlite_identity_column, DdlIndex, SQLITE_INDEX_SQL_LIMIT}, schema_model::ModelIdentity};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 const TABLE_LIMIT: usize = 512;
 const FIELD_LIMIT: usize = 30_000;
@@ -30,12 +30,19 @@ pub struct DiagramTable {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_key_name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) indexes: Vec<DdlIndex>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) unmodeled_indexes: usize,
 }
+
+fn is_zero(count: &usize) -> bool { *count == 0 }
 
 #[derive(Serialize)]
 pub struct SqliteModelBaseline {
     tables: Vec<DiagramTable>,
     restricted_tables: Vec<String>,
+    indexable_tables: Vec<String>,
     occupied_names: Vec<String>,
     pub review_token: String,
 }
@@ -106,13 +113,14 @@ impl Store {
         let db = open_schema_db(Path::new(&profile.path))?;
         let tables = Self::schema_diagram_on(&db)?;
         let mut restricted = db.prepare(
-            "SELECT name FROM pragma_table_list WHERE schema = 'main' AND (type = 'virtual' OR strict <> 0) LIMIT ?1",
+            "SELECT name, type = 'table', strict <> 0 FROM pragma_table_list WHERE schema = 'main'",
         ).map_err(db_error)?;
-        let restricted_tables = restricted
-            .query_map([TABLE_LIMIT], |row| row.get(0))
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db_error)?;
+        let table_kinds = restricted.query_map([], |row| Ok((row.get::<_, String>(0)?, (row.get::<_, bool>(1)?, row.get::<_, bool>(2)?))))
+            .map_err(db_error)?.collect::<rusqlite::Result<HashMap<_, _>>>().map_err(db_error)?;
+        let restricted_tables = tables.iter().filter(|table| table_kinds.get(&table.name) != Some(&(true, false)))
+            .map(|table| table.name.clone()).collect();
+        let indexable_tables = tables.iter().filter(|table| table_kinds.get(&table.name).is_some_and(|(regular, _)| *regular))
+            .map(|table| table.name.clone()).collect();
         let mut catalog = db.prepare("SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view', 'index') ORDER BY name")
             .map_err(db_error)?;
         let occupied_names = catalog.query_map([], |row| row.get(0)).map_err(db_error)?
@@ -121,6 +129,7 @@ impl Store {
         Ok(SqliteModelBaseline {
             tables,
             restricted_tables,
+            indexable_tables,
             occupied_names,
             review_token,
         })
@@ -143,6 +152,8 @@ impl Store {
         let mut identity_definition = db.prepare(
             "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1 AND instr(upper(sql), 'AUTOINCREMENT') > 0",
         ).map_err(db_error)?;
+        let mut index_definitions = db.prepare("SELECT name, substr(sql, 1, ?3) FROM main.sqlite_schema
+            WHERE type = 'index' AND tbl_name = ?1 AND sql IS NOT NULL ORDER BY name LIMIT ?2").map_err(db_error)?;
         let mut remaining = FIELD_LIMIT;
         let mut tables = Vec::with_capacity(names.len());
         for name in names {
@@ -182,11 +193,30 @@ impl Store {
             remaining = remaining.checked_sub(foreign_keys.len()).ok_or_else(|| {
                 "관계도로 표시할 수 있는 열과 외래 키의 합계를 초과했습니다.".to_owned()
             })?;
+            let column_names: HashMap<_, _> = columns.iter().map(|column| (column.name.to_ascii_lowercase(), &column.name)).collect();
+            let mut indexes = Vec::new();
+            let mut unmodeled_indexes = 0;
+            let mut rows = index_definitions.query(rusqlite::params![name, remaining + 1, SQLITE_INDEX_SQL_LIMIT + 1]).map_err(db_error)?;
+            while let Some(row) = rows.next().map_err(db_error)? {
+                let index_name: String = row.get(0).map_err(db_error)?;
+                let sql: String = row.get(1).map_err(db_error)?;
+                let index = sqlite_catalog_index(&sql, &index_name, &name).and_then(|mut definition| {
+                    for part in &mut definition.columns {
+                        part.column = (*column_names.get(&part.column.to_ascii_lowercase())?).clone();
+                    }
+                    Some(definition)
+                });
+                let count = index.as_ref().map_or(1, |index| index.columns.len() + 1);
+                remaining = remaining.checked_sub(count).ok_or("관계도로 표시할 수 있는 열·외래 키·인덱스의 합계를 초과했습니다.")?;
+                if let Some(index) = index { indexes.push(index); } else { unmodeled_indexes += 1; }
+            }
             tables.push(DiagramTable {
                 name,
                 columns,
                 foreign_keys,
                 primary_key_name: None,
+                indexes,
+                unmodeled_indexes,
             });
         }
         Ok(tables)

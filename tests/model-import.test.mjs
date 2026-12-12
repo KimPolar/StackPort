@@ -66,6 +66,39 @@ test("compares independently imported models by SQLite names and preserves store
     merge: { kind: "identity", baseline: baseline.entities[0].id, current: renamed.entities[0].id } }]);
 });
 
+test("compares and merges existing SQLite indexes individually", () => {
+  const table = { name: "entry", columns: [column("id", 1), column("score")], foreign_keys: [], unmodeled_indexes: 1,
+    indexes: [
+      { name: "entry_replace", unique: false, columns: [{ column: "score", descending: false }], where_sql: "score > 0" },
+      { name: "entry_remove", unique: false, columns: [{ column: "id", descending: false }] },
+    ] };
+  const imported = prepareModelImport([table], new Map(), new Set(["entry"]));
+  assert.equal(imported.unmodeledIndexes, 1);
+  const baseline = toImportedModel(imported, "Existing indexes", "sqlite");
+  const [existing] = baseline.entities;
+  const model = structuredClone(baseline);
+  const [target] = model.entities;
+  target.indexes[0].where_sql = "score>0";
+  const live = { blockedAdds: new Set(), sqliteIndexableTables: new Set([existing.id]),
+    sqliteOccupiedNames: new Set(["entry", "entry_replace", "entry_remove", "entry_expression"]) };
+  const compare = () => compareSchemaModels(baseline, model, { sameModel: false, live });
+  assert.equal(compare().unchanged, 1);
+  target.indexes[0].columns[0].descending = true;
+  target.indexes.pop();
+  target.indexes.push({ id: "new-index", name: "entry_add", unique: false, columns: [{ column: target.columns[1].id, descending: false }] });
+  target.indexes.push({ ...target.indexes[1], id: "occupied-name", name: "entry_expression" });
+  const result = compare();
+  const members = new Map(result.differences[0].members.map(member => [member.name, member]));
+  assert.deepEqual(members.get("entry_replace").change, { operation: "set_index", entity: target.id, index: target.indexes[0].id, replace: true });
+  assert.deepEqual(members.get("entry_remove").change, { operation: "drop_index", entity: target.id, name: "entry_remove" });
+  assert.equal(members.get("entry_add").change.replace, false);
+  assert.equal(members.get("entry_expression").change, undefined);
+  assert.equal(members.get("entry_expression").merge, undefined);
+  const merged = mergeSchemaModel(model, baseline, result.matches, [members.get("entry_replace").merge, members.get("entry_remove").merge]);
+  assert.deepEqual(merged.document.entities[0].indexes.map(index => index.name).sort(), ["entry_add", "entry_expression", "entry_remove", "entry_replace"]);
+  assert.equal(merged.document.entities[0].indexes.find(index => index.name === "entry_replace").columns[0].descending, false);
+});
+
 test("imports and merges table constraints using the receiving column IDs", () => {
   const table = { name: "Line", columns: [column("order_id"), column("slot")], foreign_keys: [], constraints: [
     { kind: "unique", name: "line_slot_key", columns: ["order_id", "slot"] },

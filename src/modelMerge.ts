@@ -31,6 +31,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const primaryChanges = new Set(changes.flatMap(change => change.kind === "primary_key" ? [change.current] : []));
   const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" ? [change.current] : []));
   const indexChanges = new Set(changes.flatMap(change => change.kind === "indexes" ? [change.current] : []));
+  const replacedIndexes = new Set(changes.flatMap(change => change.kind === "index" && change.current ? [change.current] : []));
   const originalKeys = primaryKeys(current.entities);
   const donorKeys = primaryKeys(baseline.entities);
   const keyedRelations = new Set(current.relationships.filter(relation => usesPrimaryKey(relation, originalKeys)).map(relation => relation.id));
@@ -84,7 +85,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       if (prior && !constraintChanges.has(entity.id) && entity.constraints?.some(rule => rule.kind === "unique" && rule.columns.includes(prior.id))) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 UNIQUE·CHECK 제약 변경도 선택하세요.`);
       }
-      if (prior && !indexChanges.has(entity.id) && entity.indexes?.some(index => index.columns.some(part => part.column === prior.id))) {
+      if (prior && !indexChanges.has(entity.id) && entity.indexes?.some(index => !replacedIndexes.has(index.id) && index.columns.some(part => part.column === prior.id))) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 인덱스 변경도 선택하세요.`);
       }
       if (prior) entity.columns.splice(index, 1);
@@ -111,6 +112,19 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   }
 
   for (const change of changes) {
+    if (change.kind === "index") {
+      const donor = sourceEntity(change.baselineEntity);
+      const entity = entityAt(change.currentEntity);
+      const previous = entity.indexes ?? [];
+      const source = donor.indexes?.find(index => index.id === change.baseline);
+      if ((change.baseline && !source) || (change.current && !previous.some(index => index.id === change.current))) {
+        throw new Error("병합할 인덱스를 찾을 수 없습니다. 다시 비교하세요.");
+      }
+      const retained = previous.filter(index => index.id !== change.current);
+      entity.indexes = source ? [...retained, { ...source, id: change.current ?? crypto.randomUUID(),
+        columns: source.columns.map(part => ({ ...part, column: translatedColumn(donor, part.column) })) }] : retained;
+      continue;
+    }
     if (change.kind === "indexes") {
       const donor = sourceEntity(change.baseline);
       entityAt(change.current).indexes = copyIndexes(donor.indexes, column => translatedColumn(donor, column));

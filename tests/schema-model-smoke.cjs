@@ -44,6 +44,8 @@ async function verifySqliteImport(command, projectId, oldId) {
   const sqlite = new DatabaseSync(database);
   sqlite.exec(`CREATE TABLE Parent (version INTEGER, code TEXT NOT NULL DEFAULT 'New', PRIMARY KEY(code, version));
     CREATE TABLE Child (code TEXT, version INTEGER, FOREIGN KEY(code, version) REFERENCES Parent ON DELETE CASCADE ON UPDATE SET NULL);
+    CREATE INDEX ix_parent_version ON Parent(version DESC) WHERE code <> 'archived';
+    CREATE INDEX ix_parent_expression ON Parent(lower(code));
     INSERT INTO Parent(version, code) VALUES (1, 'fixture');`);
   sqlite.close();
   const original = fs.readFileSync(database);
@@ -80,6 +82,7 @@ async function verifySqliteImport(command, projectId, oldId) {
     await importDialog.getByLabel('테이블 검색', { exact: true }).fill('Parent');
     await importDialog.getByRole('button', { name: '표시된 테이블 선택', exact: true }).click();
     await importDialog.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+    await importDialog.getByText('모델에서 표현할 수 없는 인덱스 1개 제외', { exact: true }).waitFor();
     await importDialog.getByLabel('모델 이름', { exact: true }).fill('SQLite 가져온 모델');
     if (process.env.STACKPORT_TEST_MODEL_IMPORT_SCREENSHOT) {
       await importDialog.screenshot({ path: process.env.STACKPORT_TEST_MODEL_IMPORT_SCREENSHOT });
@@ -93,6 +96,10 @@ async function verifySqliteImport(command, projectId, oldId) {
     const parent = document.entities.find(entity => entity.name === 'Parent');
     assert.deepEqual(parent.columns.map(item => item.primary_key_position), [2, 1]);
     assert.equal(parent.columns[1].default_sql, "'New'");
+    assert.equal(parent.indexes.length, 1);
+    assert.equal(parent.indexes[0].name, 'ix_parent_version');
+    assert.deepEqual(parent.indexes[0].columns, [{ column: parent.columns[0].id, descending: true }]);
+    assert.equal(parent.indexes[0].where_sql, "code <> 'archived'");
     assert.equal(document.relationships[0].on_update, 'SET NULL');
     assert.equal(document.relationships[0].on_delete, 'CASCADE');
     assert.equal(document.engine, 'sqlite');
@@ -115,6 +122,7 @@ async function verifySqliteImport(command, projectId, oldId) {
     try {
       generated.exec(fs.readFileSync(destination, 'utf8'));
       assert.deepEqual(generated.prepare('PRAGMA table_info(Parent)').all().map(column => column.pk), [2, 1]);
+      assert.equal(generated.prepare("SELECT partial FROM pragma_index_list('Parent') WHERE name = 'ix_parent_version'").get().partial, 1);
       assert.throws(() => generated.exec("INSERT INTO Child VALUES ('missing', 7)"), /FOREIGN KEY constraint failed/);
       generated.exec('INSERT INTO Parent (version) VALUES (7)');
       assert.equal(generated.prepare('SELECT code FROM Parent').get().code, 'New');
@@ -1002,6 +1010,7 @@ async function verifySqliteModelCreate(command, page, projectId) {
     const field = (name, type, extra = {}) => ({ id: randomUUID(), name, data_type: type, required: false, primary_key: false, ...extra });
     const entity = (name, columns) => ({ id: randomUUID(), name, columns });
     const warehouse = entity('warehouse', [field('code', 'TEXT', { required: true, primary_key: true }), field('notes', 'TEXT')]);
+    warehouse.indexes = [{ id: randomUUID(), name: 'ix_warehouse_notes', columns: [{ column: warehouse.columns[1].id, descending: false }] }];
     const parent = entity('batch', [field('sku', 'TEXT', { required: true, primary_key: true, primary_key_position: 2 }),
       field('number', 'INTEGER', { primary_key: true, primary_key_position: 1 }), field('warehouse_code', 'TEXT', { required: true }),
       field('status', 'TEXT', { required: true, default_sql: "'대기'", comment: '처리 상태\n운영 메모' })]);
@@ -1123,7 +1132,9 @@ async function verifySqliteModelCreate(command, page, projectId) {
       .map(row => [row.name, row.desc]), [['label', 1], ['id', 0]]);
     assert.equal(db.prepare(`SELECT partial FROM pragma_index_list('batch_sequence') WHERE name='ix_sequence_label'`).get().partial, 1);
     const live = await command('sqlite_model_baseline', { projectId, profileId: profile.id });
-    assert.equal(live.tables.find(table => table.name === 'batch_sequence').columns[0].identity, 'by_default');
+    const liveSequence = live.tables.find(table => table.name === 'batch_sequence');
+    assert.equal(liveSequence.columns[0].identity, 'by_default');
+    assert.equal(liveSequence.indexes[0].where_sql, 'label IS NOT NULL');
     db.exec('DELETE FROM batch');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM batch_item').get().count, 0);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'optional_batch'").get().count, 0);
@@ -1132,6 +1143,34 @@ async function verifySqliteModelCreate(command, page, projectId) {
       assert.deepEqual(before.prepare('PRAGMA table_info(warehouse)').all().map(column => column.name), ['code']);
       assert.equal(before.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name IN ('batch', 'batch_item', 'batch_sequence')").get().count, 0);
     } finally { before.close(); }
+
+    db.exec('DROP INDEX ix_sequence_label; CREATE INDEX ix_sequence_label ON batch_sequence(label); CREATE INDEX ix_legacy ON batch_sequence(id);');
+    await comparison.getByRole('button', { name: '비교', exact: true }).click();
+    await select('batch_sequence');
+    await comparison.getByRole('checkbox', { name: 'batch_sequence ix_sequence_label 변경 SQL에 포함', exact: true }).check();
+    await comparison.getByRole('checkbox', { name: 'batch_sequence ix_legacy 변경 SQL에 포함', exact: true }).check();
+    await select('warehouse');
+    await comparison.getByRole('checkbox', { name: 'warehouse ix_warehouse_notes 변경 SQL에 포함', exact: true }).check();
+    await apply.click();
+    await review.getByText('인덱스 1개 추가 · 인덱스 1개 교체 · 인덱스 1개 삭제', { exact: true }).waitFor();
+    const reviewedSql = await review.getByLabel('적용할 SQL', { exact: true }).innerText();
+    assert.match(reviewedSql, /DROP INDEX "main"\."ix_sequence_label";[\s\S]*CREATE INDEX "main"\."ix_sequence_label"/);
+    assert.match(reviewedSql, /DROP INDEX "main"\."ix_legacy"/);
+    assert.match(reviewedSql, /CREATE INDEX "main"\."ix_warehouse_notes" ON "warehouse"/);
+    const indexBackup = path.join(root, 'sqlite-model-before-index-change.sqlite');
+    await review.getByLabel('대상 사전 백업 경로').fill(indexBackup);
+    await review.getByLabel('선택한 대상 백업과 SQL을 검토했습니다.').check();
+    await review.getByLabel('운영 환경 확인').fill('PROD');
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await review.screenshot({ path: path.join(root, 'sqlite-model-existing-index-review.png') });
+    }
+    await commit.click();
+    await comparison.getByRole('status').getByText('테이블 2개 변경 적용 및 검증 완료', { exact: true }).waitFor();
+    assert.equal(db.prepare("SELECT partial FROM pragma_index_list('batch_sequence') WHERE name='ix_sequence_label'").get().partial, 1);
+    assert.equal(db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE name='ix_legacy'").get().count, 0);
+    assert.equal(db.prepare("SELECT name FROM pragma_index_info('ix_warehouse_notes')").get().name, 'notes');
+    assert.equal(db.prepare('SELECT id FROM batch_sequence').get().id, 2);
+    assert.equal(await comparison.getByRole('button', { name: /^batch_sequence / }).count(), 0);
   } finally { db.close(); mismatch.close(); }
 }
 
@@ -1146,7 +1185,7 @@ async function main() {
       primary.on('pageerror', error => errors.push(String(error)));
       await verifySqliteModelCreate(command, primary, projectId);
       assert.deepEqual(errors, []);
-      console.log('Windows SQLite model table creation passed (comparison, selected DDL, mixed changes, backup, keys, defaults, comments and rollback).');
+      console.log('Windows SQLite model table creation and existing index changes passed (comparison, reviewed DDL, backup and verified catalog).');
       return;
     }
     let id;

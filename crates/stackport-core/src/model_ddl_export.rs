@@ -44,12 +44,14 @@ struct DdlDependency {
     target_columns: Vec<String>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelDdlChange {
     AddColumn { entity: Uuid, column: Uuid },
     ChangeDefault { entity: Uuid, column: Uuid },
     CreateTable { entity: Uuid },
+    SetIndex { entity: Uuid, index: Uuid, replace: bool },
+    DropIndex { entity: Uuid, name: String },
 }
 
 pub(crate) struct ModelDdlStep {
@@ -270,7 +272,7 @@ fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn 
         };
         table.definitions.push(definition);
     }
-    table.indexes = indexes::build(entity, &table, engine, dialect)?;
+    table.indexes = indexes::build(entity, &table, engine, dialect, entity.indexes.iter())?;
     if engine.mysql_family() {
         table.definitions.extend(table.indexes.iter().map(|index| index.sql.clone()));
     }
@@ -338,14 +340,16 @@ pub fn preview_schema_model_changes(
     engine: ModelEngine,
     changes: &[ModelDdlChange],
 ) -> Result<String> {
+    if engine == ModelEngine::Sqlite {
+        let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
+        return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
+            .chain(table.indexes.into_iter().map(|index| index.sql)))
+            .chain(columns.into_iter().map(|step| step.sql(engine)))
+            .chain(changes.into_iter().flat_map(|change| change.drop_sql().into_iter().chain(change.create.map(|index| index.sql)))));
+    }
     if changes.iter().any(|change| matches!(change, ModelDdlChange::CreateTable { .. })) {
         match engine {
-            ModelEngine::Sqlite => {
-                let (tables, columns) = sqlite_model_steps(document, changes)?;
-                return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
-                    .chain(table.indexes.into_iter().map(|index| index.sql)))
-                    .chain(columns.into_iter().map(|step| step.sql(engine))));
-            }
+            ModelEngine::Sqlite => unreachable!("SQLite handled above"),
             ModelEngine::Postgres => {
                 let (tables, columns) = postgres_model_steps(document, changes)?;
                 return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
@@ -409,6 +413,7 @@ pub(crate) fn model_ddl_steps(
             ModelDdlChange::AddColumn { entity, column } => (entity, column, true),
             ModelDdlChange::ChangeDefault { entity, column } => (entity, column, false),
             ModelDdlChange::CreateTable { .. } => return Err("새 테이블은 테이블 생성 변경으로 준비하세요.".into()),
+            ModelDdlChange::SetIndex { .. } | ModelDdlChange::DropIndex { .. } => return Err("이 인덱스 변경은 SQLite에서 사용할 수 있습니다.".into()),
         };
         if !seen.insert((entity_id, column_id)) {
             return Err("같은 열을 한 번만 선택하세요.".into());
@@ -497,15 +502,34 @@ pub(crate) struct SqliteModelCreate {
     pub(crate) indexes: Vec<CreatedIndex>,
 }
 
+pub(crate) struct SqliteModelIndexChange {
+    pub(crate) table: String,
+    pub(crate) name: String,
+    pub(crate) drop: bool,
+    pub(crate) create: Option<CreatedIndex>,
+}
+
+impl SqliteModelIndexChange {
+    pub(crate) fn drop_sql(&self) -> Option<String> {
+        self.drop.then(|| format!("DROP INDEX \"main\".{};", quoted(&self.name)))
+    }
+}
+
 pub(crate) fn sqlite_model_steps(
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
-) -> Result<(Vec<SqliteModelCreate>, Vec<ModelDdlStep>)> {
+) -> Result<(Vec<SqliteModelCreate>, Vec<ModelDdlStep>, Vec<SqliteModelIndexChange>)> {
     let engine = ModelEngine::Sqlite;
-    let (selected, columns) = split_model_changes(document, changes, engine)?;
+    if changes.is_empty() || changes.len() > 30_000 {
+        return Err("대상 엔진과 변경 항목을 확인하세요.".into());
+    }
+    let (index_requests, table_requests): (Vec<_>, Vec<_>) = changes.iter().cloned().partition(|change|
+        matches!(change, ModelDdlChange::SetIndex { .. } | ModelDdlChange::DropIndex { .. }));
+    let (selected, columns) = split_model_changes(document, &table_requests, engine)?;
     let entities: HashMap<_, _> = document.entities.iter().map(|entity| (entity.id, entity)).collect();
     let mut names = HashSet::new();
     let mut tables = Vec::with_capacity(selected.len());
+    let new_entities: HashSet<_> = selected.iter().map(|entity| entity.id).collect();
     for entity in selected {
         let mut table = create_table(entity, engine, engine_dialect(engine))?;
         let name = entity.name.to_ascii_lowercase();
@@ -531,7 +555,37 @@ pub(crate) fn sqlite_model_steps(
         }
         tables.push(SqliteModelCreate { table: entity.name.clone(), sql: create_table_sql(&table, ""), references, indexes: table.indexes });
     }
-    Ok((tables, columns))
+    let mut indexes = Vec::new();
+    for request in index_requests {
+        let (entity, desired, replace, dropped) = match request {
+            ModelDdlChange::SetIndex { entity, index, replace } => (entity, Some(index), replace, None),
+            ModelDdlChange::DropIndex { entity, name } => (entity, None, true, Some(name)),
+            _ => unreachable!("partitioned index change"),
+        };
+        let entity = entities.get(&entity).filter(|entity| !new_entities.contains(&entity.id))
+            .ok_or("인덱스를 변경할 기존 테이블을 선택하세요.")?;
+        let table = table_metadata(entity, engine)?;
+        if table.schema != "main" {
+            return Err("SQLite 기본 스키마의 인덱스를 선택하세요.".into());
+        }
+        let create = if let Some(id) = desired {
+            let index = entity.indexes.iter().find(|index| index.id == id).ok_or("모델 인덱스를 찾을 수 없습니다.")?;
+            indexes::build(entity, &table, engine, engine_dialect(engine), std::iter::once(index))?.pop()
+        } else { None };
+        let name = if let Some(name) = dropped {
+            if name.trim().is_empty() || name.chars().count() > 256 || name.chars().any(char::is_control)
+                || name.to_ascii_lowercase().starts_with("sqlite_")
+                || entity.indexes.iter().any(|index| index.name.eq_ignore_ascii_case(&name)) {
+                return Err("모델에서 제거한 SQLite 사용자 인덱스를 선택하세요.".into());
+            }
+            name
+        } else { create.as_ref().expect("selected index compiled").name.clone() };
+        if !names.insert((table.schema, name.to_ascii_lowercase())) {
+            return Err(format!("{name} 인덱스 작업을 한 번만 선택하세요."));
+        }
+        indexes.push(SqliteModelIndexChange { table: entity.name.clone(), name, drop: replace, create });
+    }
+    Ok((tables, columns, indexes))
 }
 
 fn split_model_changes<'a>(
@@ -548,7 +602,7 @@ fn split_model_changes<'a>(
                     return Err("같은 테이블을 한 번만 선택하세요.".into());
                 }
             }
-            _ => alterations.push(*change),
+            _ => alterations.push(change.clone()),
         }
     }
     let columns = if alterations.is_empty() {

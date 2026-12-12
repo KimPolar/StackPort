@@ -37,8 +37,6 @@ struct DdlTable {
     label: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     constraints: Vec<DdlConstraint>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    indexes: Vec<DdlIndex>,
 }
 
 #[derive(Serialize)]
@@ -59,18 +57,18 @@ struct TableSpec {
     indexes: Vec<DdlIndex>,
 }
 
-#[derive(Serialize)]
-struct DdlIndex {
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DdlIndex {
     name: String,
     unique: bool,
-    columns: Vec<DdlIndexColumn>,
+    pub(crate) columns: Vec<DdlIndexColumn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     where_sql: Option<String>,
 }
 
-#[derive(Serialize)]
-struct DdlIndexColumn {
-    column: String,
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DdlIndexColumn {
+    pub(crate) column: String,
     descending: bool,
 }
 
@@ -465,6 +463,53 @@ pub(crate) fn sqlite_identity_column(sql: &str) -> Option<String> {
         .map(|column| column.name.value)
 }
 
+fn decode_index(index: &CreateIndex, name: String, engine: ModelEngine) -> Option<DdlIndex> {
+    if !matches!(index.using, None | Some(IndexType::BTree)) || !index.include.is_empty()
+        || index.nulls_distinct == Some(false) || !index.with.is_empty() || !index.index_options.is_empty()
+        || !index.alter_options.is_empty() || index.columns.is_empty()
+    {
+        return None;
+    }
+    let columns = index.columns.iter().map(|part| {
+        let Expr::Identifier(column) = &part.column.expr else { return None };
+        if part.operator_class.is_some() || part.column.with_fill.is_some() || part.column.options.nulls_first.is_some()
+            || matches!(part.column.options.sort, Some(OrderBySort::Using(_))) {
+            return None;
+        }
+        Some(DdlIndexColumn { column: name_part(column, engine), descending: part.column.options.sort == Some(OrderBySort::Desc) })
+    }).collect::<Option<Vec<_>>>()?;
+    let where_sql = if let Some(predicate) = &index.predicate {
+        let source = bounded_default(predicate);
+        if source.chars().count() > crate::schema_model::DEFAULT_SQL_LIMIT {
+            return None;
+        }
+        Some(check_expression(&source, engine, engine_dialect(engine))?)
+    } else { None };
+    Some(DdlIndex { name, unique: index.unique, columns, where_sql })
+}
+
+pub(crate) const SQLITE_INDEX_SQL_LIMIT: usize = 128 * 1024;
+
+pub(crate) fn sqlite_catalog_index(sql: &str, name: &str, table: &str) -> Option<DdlIndex> {
+    let engine = ModelEngine::Sqlite;
+    if sql.len() > SQLITE_INDEX_SQL_LIMIT || name.trim().is_empty() || name.chars().count() > 256
+        || name.chars().any(char::is_control) {
+        return None;
+    }
+    let statements = Parser::new(engine_dialect(engine)).with_recursion_limit(48)
+        .try_with_sql(sql).ok()?.parse_statements().ok()?;
+    let [Statement::CreateIndex(index)] = statements.as_slice() else { return None };
+    let index_name = object_name(index.name.as_ref()?, engine).ok()?;
+    let owner = object_name(&index.table_name, engine).ok()?;
+    if !index_name.name.eq_ignore_ascii_case(name) || !owner.name.eq_ignore_ascii_case(table)
+        || [index_name.schema, owner.schema].iter().flatten().any(|schema| !schema.eq_ignore_ascii_case("main")) {
+        return None;
+    }
+    let decoded = decode_index(index, name.to_owned(), engine)?;
+    let mut keys = HashSet::new();
+    decoded.columns.iter().all(|part| keys.insert(part.column.to_ascii_lowercase())).then_some(decoded)
+}
+
 impl Catalog {
     fn add_index(&mut self, index: CreateIndex) -> Result<()> {
         let Some(name) = index.name.as_ref() else {
@@ -482,39 +527,14 @@ impl Catalog {
             return Ok(());
         };
         let table = &mut self.tables[position];
-        if !matches!(index.using, None | Some(IndexType::BTree)) || !index.include.is_empty()
-            || index.nulls_distinct == Some(false) || !index.with.is_empty() || !index.index_options.is_empty()
-            || !index.alter_options.is_empty()
-        {
-            self.omitted += 1;
-            return Ok(());
-        }
-        let columns = index.columns.iter().map(|part| {
-            let Expr::Identifier(column) = &part.column.expr else { return None };
-            if part.operator_class.is_some() || part.column.with_fill.is_some() || part.column.options.nulls_first.is_some()
-                || matches!(part.column.options.sort, Some(OrderBySort::Using(_))) {
-                return None;
-            }
-            Some(DdlIndexColumn { column: name_part(column, self.engine), descending: part.column.options.sort == Some(OrderBySort::Desc) })
-        }).collect::<Option<Vec<_>>>();
-        let Some(columns) = columns.filter(|columns| !columns.is_empty()) else {
+        let Some(decoded) = decode_index(&index, name.name, self.engine) else {
             self.omitted += 1;
             return Ok(());
         };
-        let where_sql = if let Some(predicate) = index.predicate {
-            let source = bounded_default(&predicate);
-            let checked = (source.chars().count() <= crate::schema_model::DEFAULT_SQL_LIMIT)
-                .then(|| check_expression(&source, self.engine, engine_dialect(self.engine))).flatten();
-            let Some(checked) = checked else {
-                self.omitted += 1;
-                return Ok(());
-            };
-            Some(checked)
-        } else { None };
-        if table.indexes.iter().any(|index| key_part(&index.name, self.engine) == key_part(&name.name, self.engine)) {
+        if table.indexes.iter().any(|index| key_part(&index.name, self.engine) == key_part(&decoded.name, self.engine)) {
             return if index.if_not_exists { Ok(()) } else { Err("같은 인덱스가 여러 번 선언되었습니다.".into()) };
         }
-        table.indexes.push(DdlIndex { name: name.name, unique: index.unique, columns, where_sql });
+        table.indexes.push(decoded);
         Ok(())
     }
 
@@ -743,12 +763,13 @@ impl Catalog {
                     label,
                     source,
                     constraints: table.constraints,
-                    indexes: table.indexes,
                     diagram: DiagramTable {
                         name: index.to_string(),
                         columns: table.columns,
                         foreign_keys,
                         primary_key_name: table.primary_key_name,
+                        indexes: table.indexes,
+                        unmodeled_indexes: 0,
                     },
                 })
             })

@@ -13,6 +13,99 @@ fn exists(db: &Connection, name: &str) -> bool {
 }
 
 #[test]
+fn existing_model_indexes_can_be_imported_changed_and_verified() {
+    let root = tempfile::tempdir().unwrap();
+    let target_path = root.path().join("index-target.sqlite");
+    let target = Connection::open(&target_path).unwrap();
+    target.execute_batch("CREATE TABLE entry (id INTEGER PRIMARY KEY, label TEXT NOT NULL, score INTEGER);
+        INSERT INTO entry VALUES (1, 'A', 1), (2, 'A', 0);
+        CREATE INDEX idx_replace ON entry (score);
+        CREATE INDEX idx_remove ON entry (id);
+        CREATE INDEX idx_expression ON entry (lower(label));
+        ANALYZE;").unwrap();
+    let store = Store::open(root.path().join("manager.sqlite")).unwrap();
+    let project = store.create_project("index sync").unwrap();
+    let profile = store.create_sqlite_profile(&project.id, "target", path(&target_path), "PROD").unwrap();
+    let entity = Uuid::new_v4();
+    let label = Uuid::new_v4();
+    let score = Uuid::new_v4();
+    let added_column = Uuid::new_v4();
+    let replace = Uuid::new_v4();
+    let added = Uuid::new_v4();
+    let mut document: ModelDefinition = serde_json::from_value(serde_json::json!({
+        "format": 2, "kind": "physical", "engine": "sqlite", "name": "index sync", "relationships": [],
+        "entities": [{"id": entity, "name": "entry", "columns": [
+            {"id": label, "name": "label", "data_type": "TEXT", "required": true, "primary_key": false},
+            {"id": score, "name": "score", "data_type": "INTEGER", "required": false, "primary_key": false},
+            {"id": added_column, "name": "note", "data_type": "TEXT", "required": false, "primary_key": false}
+        ], "indexes": [
+            {"id": replace, "name": "idx_replace", "unique": true, "columns": [{"column": label, "descending": true}], "where_sql": "score>0"},
+            {"id": added, "name": "idx_add", "columns": [{"column": added_column}, {"column": score, "descending": true}]}
+        ]}]
+    })).unwrap();
+    let baseline = store.sqlite_model_baseline(&project.id, &profile.id).unwrap();
+    let exported = serde_json::to_value(&baseline).unwrap();
+    assert_eq!(exported["tables"][0]["indexes"].as_array().unwrap().len(), 2);
+    assert_eq!(exported["tables"][0]["unmodeled_indexes"], 1);
+    let drop = |name: &str| ModelDdlChange::DropIndex { entity, name: name.into() };
+    let add = ModelDdlChange::SetIndex { entity, index: added, replace: false };
+    assert!(store.preview_sqlite_model_sync(&baseline.review_token, &document, &[drop("idx_expression")]).is_err());
+    assert!(store.preview_sqlite_model_sync(&baseline.review_token, &document, &[add.clone()]).unwrap_err().contains("열을 함께"));
+    let changes = [add, drop("idx_remove"), ModelDdlChange::SetIndex { entity, index: replace, replace: true },
+        ModelDdlChange::AddColumn { entity, column: added_column }];
+    let predicate = document.entities[0].indexes[0].where_sql.take();
+    let rejected = store.preview_sqlite_model_sync(&baseline.review_token, &document, &changes).unwrap();
+    document.entities[0].indexes[0].where_sql = predicate;
+    let rejected_backup = root.path().join("before-rejected-index.sqlite");
+    let error = store.apply_schema_sync(&rejected.token, path(&rejected_backup), true, "PROD").unwrap_err();
+    assert!(error.contains("UNIQUE constraint failed") && error.contains("되돌렸습니다"), "{error}");
+    assert!(exists(&target, "idx_remove") && exists(&target, "idx_replace") && !exists(&target, "idx_add"));
+    assert!(target.prepare("SELECT note FROM entry").is_err());
+    let review = store.preview_sqlite_model_sync(&baseline.review_token, &document, &changes).unwrap();
+    assert_eq!(review.objects, ["entry"]);
+    assert!(review.sql.find("ADD COLUMN").unwrap() < review.sql.find("CREATE INDEX").unwrap());
+    assert!(review.sql.find("DROP INDEX \"main\".\"idx_replace\"").unwrap() < review.sql.find("CREATE UNIQUE INDEX").unwrap());
+    let backup = root.path().join("before-index-review.sqlite");
+    assert!(store.apply_schema_sync(&review.token, path(&backup), true, "").is_err());
+    store.apply_schema_sync(&review.token, path(&backup), true, "PROD").unwrap();
+    let before = Connection::open(&backup).unwrap();
+    assert!(exists(&before, "idx_remove") && !exists(&before, "idx_add"));
+    assert!(!exists(&target, "idx_remove") && exists(&target, "idx_expression"));
+    let desc: bool = target.query_row("SELECT \"desc\" FROM pragma_index_xinfo('idx_replace') WHERE seqno = 0", [], |row| row.get(0)).unwrap();
+    assert!(desc);
+    assert!(target.execute("INSERT INTO entry VALUES (3, 'A', 2, NULL)", []).is_err());
+    target.execute("INSERT INTO entry VALUES (3, 'A', 0, NULL)", []).unwrap();
+}
+
+#[test]
+fn index_drop_rolls_back_if_a_foreign_key_needs_it() {
+    let root = tempfile::tempdir().unwrap();
+    let target_path = root.path().join("index-reference.sqlite");
+    let target = Connection::open(&target_path).unwrap();
+    target.execute_batch("CREATE TABLE parent (code TEXT);
+        CREATE UNIQUE INDEX parent_code ON parent (code);
+        CREATE TABLE child (code TEXT REFERENCES parent(code));
+        INSERT INTO parent VALUES ('A'); INSERT INTO child VALUES ('A');").unwrap();
+    let store = Store::open(root.path().join("manager.sqlite")).unwrap();
+    let project = store.create_project("reference sync").unwrap();
+    let profile = store.create_sqlite_profile(&project.id, "target", path(&target_path), "DEV").unwrap();
+    let entity = Uuid::new_v4();
+    let document: ModelDefinition = serde_json::from_value(serde_json::json!({
+        "format": 2, "kind": "physical", "engine": "sqlite", "name": "reference sync", "relationships": [],
+        "entities": [{"id": entity, "name": "parent", "columns": [
+            {"id": Uuid::new_v4(), "name": "code", "data_type": "TEXT", "required": false, "primary_key": false}
+        ]}]
+    })).unwrap();
+    let baseline = store.sqlite_model_baseline(&project.id, &profile.id).unwrap();
+    let review = store.preview_sqlite_model_sync(&baseline.review_token, &document,
+        &[ModelDdlChange::DropIndex { entity, name: "parent_code".into() }]).unwrap();
+    let backup = root.path().join("before-failed-drop.sqlite");
+    let error = store.apply_schema_sync(&review.token, path(&backup), true, "").unwrap_err();
+    assert!(error.contains("foreign key mismatch") && error.contains("되돌렸습니다"), "{error}");
+    assert!(exists(&target, "parent_code") && backup.is_file());
+}
+
+#[test]
 fn applies_only_reviewed_model_columns_and_rejects_a_stale_baseline() {
     let root = tempfile::tempdir().unwrap();
     let target_path = root.path().join("model-target.sqlite");
