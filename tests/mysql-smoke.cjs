@@ -2715,12 +2715,85 @@ async function verifySqlFile(page, server) {
   assert.deepEqual(errors, []);
 }
 
+async function verifyModelDdlImport(page, { port }) {
+  const schema = 'ddl_model_source';
+  const lookup = 'ddl_model_lookup';
+  admin(port, String.raw`
+    CREATE DATABASE ${schema};
+    CREATE DATABASE ${lookup};
+    USE ${schema};
+    CREATE TABLE ${lookup}.parent (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code INT NOT NULL,
+      location VARCHAR(64) NOT NULL DEFAULT 'C:\\reports\\draft' COMMENT 'C:\\archive''note',
+      UNIQUE KEY uq_parent_code (code), KEY ix_parent_location (location DESC));
+    CREATE TABLE ${schema}.parent (id BIGINT UNSIGNED PRIMARY KEY, code INT NOT NULL);
+    CREATE TABLE ${lookup}.local_item (id BIGINT UNSIGNED, FOREIGN KEY (id) REFERENCES parent(id));
+    CREATE TABLE ${schema}.item (id INT PRIMARY KEY, parent_code INT,
+      CONSTRAINT fk_item_code FOREIGN KEY (parent_code) REFERENCES ${lookup}.parent(code) ON UPDATE CASCADE);
+    CREATE VIEW ${schema}.item_summary AS SELECT id FROM ${schema}.item;
+  `);
+  const localScope = admin(port, `SELECT REFERENCED_TABLE_SCHEMA FROM information_schema.KEY_COLUMN_USAGE
+    WHERE TABLE_SCHEMA='${lookup}' AND TABLE_NAME='local_item' AND REFERENCED_TABLE_NAME='parent';`).trim();
+  assert.equal(localScope, lookup);
+  const exportFile = path.join(root, 'model-source.sql');
+  const dump = run(path.join(binaryDir, maria ? 'mariadb-dump.exe' : 'mysqldump.exe'), [
+    '--no-defaults', '--protocol=TCP', '-h', '127.0.0.1', '-P', String(port), '-u', 'root',
+    maria ? '--skip-ssl' : '--ssl-mode=DISABLED', '--no-data', '--skip-triggers',
+    ...(maria ? [] : ['--set-gtid-purged=OFF', '--no-tablespaces']), '--databases', lookup, schema,
+  ], { env: { ...process.env, MYSQL_PWD: maria ? rootPassword : '' } });
+  fs.writeFileSync(exportFile, dump);
+
+  const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  const { id: projectId } = await command('create_project', { name: `${engine} SQL DDL 가져오기 검증` });
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(projectId);
+  await page.getByRole('button', { name: '모델', exact: true }).click();
+  await page.getByRole('button', { name: 'SQL DDL 가져오기', exact: true }).click();
+  const file = page.getByRole('dialog', { name: 'SQL DDL 가져오기', exact: true });
+  await file.getByLabel('SQL DDL 파일 경로').fill(exportFile);
+  const modelEngine = maria ? 'maria_db' : 'mysql';
+  await file.getByLabel('SQL 방언').selectOption(modelEngine);
+  await file.getByRole('button', { name: '구조 읽기', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await preview.getByRole('status').getByText('테이블 4개 · 관계 2개', { exact: true }).waitFor({ timeout: 10_000 }).catch(async error => {
+    throw new Error(`${error.message}\n${await page.getByRole('dialog').allTextContents()}`, { cause: error });
+  });
+  await preview.getByRole('checkbox', { name: `${lookup}.parent`, exact: true }).uncheck();
+  await preview.getByText('선택 범위 밖의 관계 2개 제외', { exact: true }).waitFor();
+  await preview.getByRole('checkbox', { name: `${lookup}.parent`, exact: true }).check();
+  assert.deepEqual(await command('list_schema_models', { projectId }), []);
+  await preview.getByLabel('모델 이름', { exact: true }).fill(`${engine} SQL 모델`);
+  await preview.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  await page.getByRole('heading', { name: `${engine} SQL 모델`, exact: true }).waitFor();
+  const [{ id }] = await command('list_schema_models', { projectId });
+  const { document } = await command('open_schema_model', { projectId, id });
+  assert.equal(document.engine, modelEngine);
+  const parent = document.entities.find(entity => entity.schema === lookup && entity.name === 'parent');
+  assert.equal(parent.columns[0].identity, 'by_default');
+  assert.equal(parent.columns[2].comment, "C:\\archive'note");
+  assert.equal(parent.indexes.find(index => index.name === 'ix_parent_location').columns[0].descending, true);
+  assert.ok(document.relationships.every(relation => relation.target === parent.id));
+  const { sql } = await command('preview_schema_model_ddl', { document, engine: modelEngine });
+  const replay = sql.replaceAll('`' + lookup + '`', '`ddl_model_restored_lookup`').replaceAll('`' + schema + '`', '`ddl_model_restored_source`');
+  admin(port, replay);
+  const result = admin(port, `INSERT INTO ddl_model_restored_lookup.parent (code) VALUES (1);
+    INSERT INTO ddl_model_restored_source.item (id, parent_code) VALUES (1, 1);
+    UPDATE ddl_model_restored_lookup.parent SET code=2;
+    SELECT HEX(location), (SELECT parent_code FROM ddl_model_restored_source.item) FROM ddl_model_restored_lookup.parent;`).trim();
+  assert.equal(result, Buffer.from('C:\\reports\\draft').toString('hex').toUpperCase() + '\t2');
+  assert.equal(fs.readFileSync(exportFile, 'utf8'), dump);
+}
+
 async function main() {
   let server, browser;
   try {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_MYSQL_MODEL_DDL_ONLY === '1') {
+      await verifyModelDdlImport(page, server);
+      console.log(`${engine} native schema dump was imported through the Windows model editor and replayed on the server.`);
+      return;
+    }
     if (process.env.STACKPORT_NETWORK_DICTIONARY_ONLY === '1') {
       await require('./relational-dictionary-schedule.cjs').verifyNetworkDictionarySchedule(page, {
         root, engine: 'mysql', label: engine, password: secret, schema: 'visible_db', object: 'catalog_child', metadata: /ck_catalog_amount/,

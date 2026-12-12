@@ -94,6 +94,78 @@ last$$);
 }
 
 #[test]
+fn mysql_family_reads_scoped_dump_definitions_without_rewriting_literal_escapes() {
+    let ddl = r#"
+        /*M!999999\- enable the sandbox mode */
+        /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+        CREATE DATABASE /*!32312 IF NOT EXISTS*/ `archive` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;
+        USE `archive`;
+        DROP TABLE IF EXISTS `Parent`;
+        CREATE TABLE `Parent` (
+            `Part` BIGINT UNSIGNED AUTO_INCREMENT,
+            `Tenant` INT NOT NULL,
+            `Path` VARCHAR(64) DEFAULT 'C:\\reports\'draft' COMMENT 'C:\\reports\'note',
+            `Status` ENUM('a\\b','it\'s') DEFAULT 'a\\b',
+            PRIMARY KEY (`PART`),
+            UNIQUE KEY `uq_tenant_part` (`tenant`, `part` DESC),
+            KEY `by_path_prefix` (`Path`(8)),
+            CONSTRAINT `ck_path` CHECK (Path <> 'C:\\skip')
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        USE `operations`;
+        CREATE TABLE `Parent` (`part` BIGINT UNSIGNED PRIMARY KEY);
+        CREATE TABLE `archive`.`local_child` (`part` BIGINT UNSIGNED,
+            CONSTRAINT `fk_local` FOREIGN KEY (`part`) REFERENCES `Parent` (`part`));
+        DROP TABLE IF EXISTS `Event`;
+        CREATE TABLE `Event` (`id` INT PRIMARY KEY, `TenantRef` INT, `PartRef` BIGINT UNSIGNED,
+            KEY `by_ref` (`tenantref`, `partref` DESC),
+            CONSTRAINT `fk_event` FOREIGN KEY (`tenantref`, `partref`) REFERENCES `archive`.`Parent` (`tenant`, `part`) ON UPDATE CASCADE);
+        DROP TABLE IF EXISTS `event_summary`;
+        /*!50001 DROP VIEW IF EXISTS `event_summary`*/;
+        /*!50001 CREATE VIEW `event_summary` AS SELECT 1 AS `id`*/;
+        /*!50001 CREATE ALGORITHM=UNDEFINED */ /*!50001 VIEW `event_summary` AS SELECT id FROM `Event` */;
+        INSERT INTO `Event` (id) VALUES (1);
+    "#;
+    for engine in [ModelEngine::Mysql, ModelEngine::MariaDb] {
+        let snapshot = read(ddl, engine).unwrap();
+        assert_eq!(snapshot["ignored_statements"], 7);
+        assert_eq!(snapshot["tables"].as_array().unwrap().len(), 4);
+        assert_eq!(snapshot["omitted_options"], 2);
+        let parent = &snapshot["tables"][0];
+        assert_eq!(parent["source"], json!({"schema": "archive", "name": "Parent"}));
+        assert_eq!(parent["columns"][0]["identity"], "by_default");
+        assert_eq!(parent["columns"][0]["not_null"], true);
+        assert_eq!(parent["columns"][2]["default_sql"], r#"'C:\\reports\'draft'"#);
+        assert_eq!(parent["columns"][2]["comment"], r#"C:\reports'note"#);
+        assert_eq!(parent["columns"][3]["declared_type"], r#"ENUM('a\\b', 'it\'s')"#);
+        assert!(parent["constraints"][0]["expression"].as_str().unwrap().contains(r#"'C:\\skip'"#));
+        assert_eq!(parent["indexes"], json!([{"name":"uq_tenant_part","unique":true,"columns":[
+            {"column":"Tenant","descending":false}, {"column":"Part","descending":true}
+        ]}]));
+        let child = &snapshot["tables"][2];
+        assert_eq!(child["foreign_keys"][0]["target_table"], parent["name"]);
+        assert_eq!(child["foreign_keys"][0]["to_column"], "Part");
+        let event = &snapshot["tables"][3];
+        assert_eq!(event["source"]["schema"], "operations");
+        assert_eq!(event["indexes"][0]["columns"][1]["column"], "PartRef");
+        assert_eq!(event["foreign_keys"][0]["target_table"], parent["name"]);
+        assert_eq!(event["foreign_keys"][0]["from_column"], "TenantRef");
+        assert_eq!(event["foreign_keys"][1]["on_update"], "CASCADE");
+    }
+}
+
+#[test]
+fn mysql_family_requires_a_known_final_table_shape() {
+    assert!(read("DROP TABLE IF EXISTS stale; CREATE TABLE fresh (id INT);", ModelEngine::Mysql)
+        .unwrap_err().contains("같은 테이블의 CREATE TABLE"));
+    assert!(read("CREATE TABLE t (id INT); DROP TABLE IF EXISTS t;", ModelEngine::MariaDb)
+        .unwrap_err().contains("이미 읽은 테이블"));
+    assert!(read("CREATE TABLE t(id INT, KEY ix(id) /*!80000 INVISIBLE */);", ModelEngine::Mysql)
+        .unwrap_err().contains("버전에 따라 달라지는"));
+    assert!(read("/*!40101 SET SQL_MODE='ANSI_QUOTES' */; CREATE TABLE \"t\" (id INT);", ModelEngine::MariaDb)
+        .unwrap_err().contains("표준 인용"));
+}
+
+#[test]
 fn reads_the_explicit_file_encoding() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("schema.sql");

@@ -945,7 +945,9 @@ SQLite·PostgreSQL **관계도 → 모델로 가져오기**에서 테이블을 �
 
 물리 모델의 원본 엔진, 스키마 이름, 키 순서와 외래 키 동작은 모델 문서 포맷 v2에 저장합니다. 기존 v1 문서는 버전 이력이나 편집기에서 그대로 열 수 있습니다.
 
-**모델 → SQL DDL 가져오기**에서 `.sql` 파일, SQLite 또는 PostgreSQL 방언과 인코딩을 고릅니다. DB 접속과 SQL 실행 없이 로컬 파일의 `CREATE TABLE`, 열·제약 추가와 일부 `ALTER COLUMN`을 읽습니다. 미리보기에서 제외된 문장과 세부 옵션의 수를 확인하고, 테이블을 골라 새 물리 모델로 저장할 수 있습니다. 열 이름 변경이나 테이블 삭제처럼 모델에 반영할 수 없는 구조 변경이 있으면 최종 테이블 정의가 담긴 파일을 요청합니다.
+**모델 → SQL DDL 가져오기**에서 `.sql` 파일, SQLite·PostgreSQL·MySQL·MariaDB 방언과 인코딩을 고릅니다. `CREATE TABLE`, 열·제약 추가와 일부 `ALTER COLUMN`을 로컬에서 읽기 전용으로 분석합니다. 미리보기에서 제외된 문장과 세부 옵션의 수를 확인하고, 테이블을 골라 새 물리 모델로 저장할 수 있습니다. 열 이름 변경이나 테이블 삭제처럼 모델에 반영할 수 없는 구조 변경이 있으면 최종 테이블 정의가 담긴 파일을 요청합니다.
+
+MySQL·MariaDB는 표준 인용 규칙으로 작성한 테이블 DDL과 구조 전용 덤프를 읽습니다. `USE`로 바뀌는 데이터베이스 범위와 교차 데이터베이스 외래 키, `AUTO_INCREMENT` 열, 열 주석, 기본값과 일반 열 기반 인덱스를 보존합니다. 덤프의 `DROP TABLE IF EXISTS`는 뒤따르는 테이블 정의 또는 덤프용 임시 뷰와 짝이 맞는지 확인합니다. 뷰는 제외 문장에, 인덱스 접두 길이와 테이블 저장 옵션은 생략 건수에 표시합니다. 서버 버전 조건이 테이블 정의를 바꾸는 경우 확정된 `CREATE TABLE` 파일을 사용하세요. [MySQL SQL 덤프](https://dev.mysql.com/doc/refman/8.4/en/mysqldump-sql-format.html) · [MariaDB 구조 덤프](https://mariadb.com/docs/server/clients-and-utilities/backup-restore-and-import-clients/mariadb-dump)
 
 모델 편집기의 **DDL 미리보기**에서 현재 편집 중인 초안 또는 저장본으로 새 테이블을 만드는 SQL을 확인하고 UTF-8 `.sql` 파일로 저장할 수 있습니다. 모델의 자료형, 필수 여부, 기본값, 기본 키 순서 및 복합 외래 키의 열 대응과 삭제·갱신 동작을 사용합니다. PostgreSQL은 스키마와 테이블을 만든 뒤 외래 키를 추가하고, SQLite는 테이블 정의에 외래 키를 포함합니다. 미리보기에서 생성 범위, 참조 방향과 카디널리티 경고를 확인합니다. 출력은 모델에 기록된 열과 키를 대상으로 합니다. 사용자 정의 자료형이나 기본값의 참조 객체는 대상 DB에 필요합니다. [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html) · [PostgreSQL 제약 조건](https://www.postgresql.org/docs/current/ddl-constraints.html)
 
