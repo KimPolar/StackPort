@@ -870,13 +870,17 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     { id: randomUUID(), kind: 'unique', name: 'uq_model_item_catalog', columns: [child.columns[3].id, child.columns[2].id] },
     { id: randomUUID(), kind: 'check', name: 'ck_model_item_positive', expression: 'id > 0' },
   ];
+  child.indexes = [{ id: randomUUID(), name: 'idx_model_item_batch_scan', unique: true,
+    columns: [{ column: child.columns[1].id, descending: false }, { column: child.columns[0].id, descending: true }] }];
   const source = entity('model_create_reference', [column('tenant_id', 'INT', { ...primary, primary_key_position: 2 }),
     column('part_id', 'INT', { ...primary, primary_key_position: 1 })], 'linked_db');
   const seed = entity('model_create_seed', [column('id', 'INT', primary), column('note', 'INT')]);
   const collision = entity('order_view', [column('id', 'INT')]);
   const broken = entity('model_bad_item', [column('batch_id', 'VARCHAR(24)'), column('tenant_id', 'INT')]);
   const waiting = entity('model_waiting_item', [column('batch_id', 'INT')]);
-  const unused = entity('model_unselected', [column('id', 'INT')]);
+  const unused = entity('model_unselected', [column('id', 'INT', { identity: 'by_default' })]);
+  unused.indexes = [{ id: randomUUID(), name: 'idx_unselected_id', unique: false,
+    columns: [{ column: unused.columns[0].id, descending: false }] }];
   const relation = (from, to, name, pairs, on_delete) => ({ id: randomUUID(), name, source: from.id, target: to.id,
     cardinality: 'many_to_one', identifying: false, optional: true, on_delete, on_update: 'CASCADE',
     fields: pairs.map(([left, right]) => ({ source: from.columns[left].id, target: to.columns[right].id })) });
@@ -948,6 +952,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
     assert.match(sql, /UNIQUE KEY `uq_model_item_catalog` \(`part_id`, `tenant_id`\)/);
     assert.match(sql, /CONSTRAINT `ck_model_item_positive` CHECK \(id > 0\)/);
     assert.match(sql, /`id` INT NOT NULL AUTO_INCREMENT/);
+    assert.match(sql, /UNIQUE KEY `idx_model_item_batch_scan` \(`batch_id` ASC, `id` DESC\)/);
     assert.match(sql, /ALGORITHM=INSTANT/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*model_unselected/);
     assert.equal(admin(port, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item';").trim(), '0');
@@ -976,6 +981,9 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       SELECT note IS NULL FROM visible_db.model_create_seed WHERE id=1;`).trim().split(/\r?\n/);
     assert.deepEqual(resultRows, ['대기\t2', '302\t401', Buffer.from(note).toString('hex').toUpperCase(), '1']);
     assert.equal(admin(port, 'INSERT INTO visible_db.model_new_batch () VALUES (); SELECT LAST_INSERT_ID();').trim(), '2');
+    assert.deepEqual(admin(port, `SELECT COLUMN_NAME, COLLATION, NON_UNIQUE FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA='visible_db' AND TABLE_NAME='model_new_item' AND INDEX_NAME='idx_model_item_batch_scan' ORDER BY SEQ_IN_INDEX;`)
+      .trim().split(/\r?\n/), ['batch_id\tA\t0', 'id\tD\t0']);
     assert.equal((await baseline()).tables.find(table => table.object.name === 'model_new_batch').columns[0].identity, 'by_default');
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (3, 1, 302, 401);'), /uq_model_item_catalog/i);
     assert.throws(() => admin(port, 'INSERT INTO visible_db.model_new_item VALUES (0, 1, NULL, NULL);'), /ck_model_item_positive/i);
@@ -989,6 +997,7 @@ async function verifyModelTableCreation(page, command, projectId, profile, serve
       AND TABLE_NAME IN ('model_bad_item', 'model_waiting_item');`).trim(), '0');
     assert.equal(admin(port, `SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='visible_db'
       AND TABLE_NAME IN ('model_bad_item', 'model_waiting_item', 'model_unselected');`).trim(), '3');
+    assert.equal(admin(port, 'INSERT INTO visible_db.model_unselected () VALUES (); SELECT LAST_INSERT_ID();').trim(), '1');
     await assert.rejects(apply(partial), /이미 실행/);
   } finally { await command('close_mysql', { id }); }
 }

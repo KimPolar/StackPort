@@ -26,7 +26,7 @@ fn sqlite_preserves_composite_keys_and_resolves_case_insensitively() {
         INSERT INTO Parent VALUES (1, 'demo');
     "#;
     let snapshot = read(ddl, ModelEngine::Sqlite).unwrap();
-    assert_eq!(snapshot["ignored_statements"], 2);
+    assert_eq!(snapshot["ignored_statements"], 1);
     assert_eq!(snapshot["omitted_options"], 0);
     let parent = &snapshot["tables"][1];
     assert_eq!(parent["source"], json!({"name": "Parent"}));
@@ -38,6 +38,7 @@ fn sqlite_preserves_composite_keys_and_resolves_case_insensitively() {
     assert_eq!(parent["columns"][1]["primary_key_position"], 1);
     assert_eq!(parent["columns"][1]["default_sql"], "'New'");
     let child = &snapshot["tables"][0];
+    assert_eq!(child["indexes"], json!([{"name": "child_code", "unique": false, "columns": [{"column": "code", "descending": false}]}]));
     assert_eq!(child["columns"][2]["not_null"], true);
     assert_eq!(child["columns"][2]["default_sql"], "1");
     let keys = child["foreign_keys"].as_array().unwrap();
@@ -156,6 +157,47 @@ fn manual_model() -> ModelDefinition {
         "relationships": []
     }))
     .unwrap()
+}
+
+#[test]
+fn model_indexes_preserve_order_and_partial_predicates_in_supported_engines() {
+    let mut document = serde_json::to_value(manual_model()).unwrap();
+    document["entities"][0]["columns"].as_array_mut().unwrap().push(json!({
+        "id": "81d484e7-8b0d-4b13-9152-bcc6073bd5af", "name": "amount",
+        "data_type": "INTEGER", "required": true, "primary_key": false
+    }));
+    document["entities"][0]["indexes"] = json!([{
+        "id": "bc35bd48-71cd-463f-98f6-04694dbb306b", "name": "positive_amount", "unique": true,
+        "columns": [{"column": "81d484e7-8b0d-4b13-9152-bcc6073bd5af", "descending": true}], "where_sql": "amount > 0"
+    }]);
+    let model: ModelDefinition = serde_json::from_value(document.clone()).unwrap();
+    for engine in [ModelEngine::Sqlite, ModelEngine::Postgres] {
+        let result = serde_json::to_value(preview_schema_model_ddl(&model, engine).unwrap()).unwrap();
+        let sql = result["sql"].as_str().unwrap();
+        assert!(sql.contains("(\"amount\" DESC) WHERE amount > 0"), "{sql}");
+        let parsed = read(sql, engine).unwrap();
+        assert_eq!(parsed["tables"][0]["indexes"], json!([{
+            "name": "positive_amount", "unique": true, "where_sql": "amount > 0",
+            "columns": [{"column": "amount", "descending": true}]
+        }]));
+        if engine == ModelEngine::Sqlite {
+            let database = rusqlite::Connection::open_in_memory().unwrap();
+            database.execute_batch(sql).unwrap();
+            database.execute_batch("INSERT INTO \"Order\" (amount) VALUES (-1), (-1), (1);").unwrap();
+            assert!(database.execute("INSERT INTO \"Order\" (amount) VALUES (1)", []).is_err());
+        }
+    }
+    for engine in [ModelEngine::Mysql, ModelEngine::MariaDb] {
+        assert!(preview_schema_model_ddl(&model, engine).err().unwrap().contains("WHERE"));
+    }
+    let removed = read("CREATE TABLE t (id INT); CREATE INDEX ix ON t (id); DROP INDEX ix;", ModelEngine::Sqlite).unwrap();
+    assert!(removed["tables"][0]["indexes"].is_null());
+    let unsupported = read("CREATE TABLE t (id TEXT); CREATE INDEX ix ON t ((lower(id)));", ModelEngine::Postgres).unwrap();
+    assert!(unsupported["tables"][0]["indexes"].is_null());
+    assert_eq!(unsupported["omitted_options"], 1);
+    document["entities"][0]["indexes"][0]["name"] = json!("Order");
+    let collision: ModelDefinition = serde_json::from_value(document).unwrap();
+    assert!(preview_schema_model_ddl(&collision, ModelEngine::Postgres).err().unwrap().contains("중복"));
 }
 
 #[test]

@@ -47,16 +47,19 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
     const byName = new Map(columns.map(column => [column.name, column]));
     stores.set(table.name, { id, columns: byName,
       primary: columns.filter(column => column.primary_key).length });
+    function columnId(name: string) {
+      const column = byName.get(name);
+      if (!column) throw new Error(`모델에 가져올 ${name} 열을 찾을 수 없습니다.`);
+      return column.id;
+    }
     const constraints = table.constraints?.map(rule => rule.kind === "check" ? { ...rule, id: crypto.randomUUID() } : {
-      ...rule, id: crypto.randomUUID(), columns: rule.columns.map(name => {
-        const column = byName.get(name);
-        if (!column) throw new Error("UNIQUE 제약에 해당하는 열을 찾을 수 없습니다.");
-        return column.id;
-      }),
+      ...rule, id: crypto.randomUUID(), columns: rule.columns.map(columnId),
     });
+    const indexes = table.indexes?.map(index => ({ ...index, id: crypto.randomUUID(),
+      columns: index.columns.map(part => ({ ...part, column: columnId(part.column) })) }));
     return { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
       ...(table.primary_key_name && { primary_key_name: table.primary_key_name }),
-      ...(constraints?.length && { constraints }) };
+      ...(constraints?.length && { constraints }), ...(indexes?.length && { indexes }) };
   });
   const relationships = preview.links.map(link => {
     const source = stores.get(link.source);

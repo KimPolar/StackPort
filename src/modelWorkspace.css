@@ -294,6 +294,7 @@
 .model-mapping .icon-button,
 .model-constraint-column .icon-button { margin-bottom: 10px; }
 .model-constraint-column { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.model-index-actions { display: flex; }
 
 .model-history {
   display: flex;

@@ -1,12 +1,12 @@
 import { useCallback, useId, useMemo, useState } from "react";
 import { DiagramAnalysisDialog } from "./DiagramAnalysisDialog";
 import { analyzeDiagram } from "./diagramAnalysis";
-import { Plus, Trash2 } from "lucide-react";
+import { ArrowUp, Plus, Trash2 } from "lucide-react";
 import { DiagramCanvas } from "./SqlSchemaDiagramDialog";
 import { ModelLayoutCanvas } from "./ModelLayoutCanvas";
 import { modelDiagramLayout } from "./modelDiagramLayout";
 import { cardinalities, isMysqlModel, modelDiagram, modelEntityLabel, modelKinds, modelReferenceActions, modelTypeLimit, type ModelColumn, type ModelDocument,
-  type ModelEngine, type ModelEntity, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
+  type ModelEngine, type ModelEntity, type ModelIndex, type ModelKind, type ModelReferenceAction, type ModelRelation, type ModelTableConstraint } from "./schemaModel";
 
 const identity = (id: string) => id;
 
@@ -40,7 +40,8 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
   function updateEntity(next: ModelEntity, removeColumn?: string) {
     const primary_key_name = next.columns.some(column => column.primary_key) ? next.primary_key_name : undefined;
     onChange({
-      ...document, format: primary_key_name || next.constraints?.length || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined || column.identity) ? 2 : document.format,
+      ...document, format: primary_key_name || next.constraints?.length || next.indexes?.length
+        || next.columns.some(column => column.default_sql !== undefined || column.comment !== undefined || column.identity) ? 2 : document.format,
       entities: document.entities.map(item => item.id === next.id ? { ...next, primary_key_name } : item),
       relationships: removeColumn ? document.relationships.map(relation => ({
         ...relation,
@@ -145,6 +146,7 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
   const updateColumn = (column: ModelColumn) => onChange({ ...entity, columns: entity.columns.map(item => item.id === column.id ? column : item) });
   const lastPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
   const uniqueColumns = new Set(entity.constraints?.flatMap(rule => rule.kind === "unique" ? rule.columns : []));
+  const indexedColumns = new Set(entity.indexes?.flatMap(index => index.columns.map(part => part.column)));
   return <section aria-label="엔터티 속성">
     <div className="model-section-heading">
       <h3>엔터티</h3>
@@ -191,7 +193,7 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
             onChange={event => updateColumn({ ...column, identity: event.target.checked ? "by_default" : undefined })} /> 자동 증가
         </label>}
         {column.primary_key_position && <span className="form-note">키 순서 {column.primary_key_position}</span>}
-        <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`} disabled={uniqueColumns.has(column.id)}
+        <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`} disabled={uniqueColumns.has(column.id) || indexedColumns.has(column.id)}
           onClick={() => onChange({ ...entity, columns: entity.columns.filter(item => item.id !== column.id) }, column.id)}>
           <Trash2 size={14} aria-hidden />
         </button>
@@ -203,14 +205,81 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
         </select>
       </label>}
       {column.identity && engine === "sqlite" && <p className="form-note">단일 INTEGER 기본 키에서 삭제한 행의 번호를 재사용하지 않습니다.</p>}
-      {column.identity && isMysqlModel(engine) && <p className="form-note">정수 자료형과 기본 키 또는 UNIQUE의 첫 번째 열을 사용합니다.</p>}
+      {column.identity && isMysqlModel(engine) && <p className="form-note">정수 자료형과 키 또는 인덱스의 첫 번째 오름차순 열을 사용합니다.</p>}
       {uniqueColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 먼저 UNIQUE 제약에서 제외하세요.</p>}
+      {indexedColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 인덱스에서 제외하세요.</p>}
     </fieldset>)}
     <button type="button" className="secondary small" onClick={() => onChange({ ...entity, columns: [...entity.columns, {
       id: crypto.randomUUID(), name: availableName("field", entity.columns), data_type: "", required: false, primary_key: false,
     }] })}><Plus size={14} aria-hidden /> 속성 추가</button>
     {(physical || !!entity.constraints?.length) && <TableConstraintsEditor entity={entity}
       onChange={rules => onChange({ ...entity, constraints: rules.length ? rules : undefined })} />}
+    {(physical || !!entity.indexes?.length) && <IndexesEditor entity={entity} supportsPartial={!isMysqlModel(engine)}
+      onChange={indexes => onChange({ ...entity, indexes: indexes.length ? indexes : undefined })} />}
+  </section>;
+}
+
+function IndexesEditor({ entity, supportsPartial, onChange }: { entity: ModelEntity; supportsPartial: boolean; onChange: (indexes: ModelIndex[]) => void }) {
+  const indexes = entity.indexes ?? [];
+  const prefix = `ix_${Array.from(entity.name.toLowerCase().replace(/\s+/g, "_")).slice(0, 12).join("")}`;
+  const replace = (index: ModelIndex) => onChange(indexes.map(item => item.id === index.id ? index : item));
+  return <section className="model-relations" aria-label="테이블 인덱스">
+    <div className="model-section-heading"><h3>인덱스</h3>
+      <button type="button" className="secondary small" disabled={!entity.columns.length} onClick={() => onChange([...indexes, {
+        id: crypto.randomUUID(), name: availableName(prefix, indexes), unique: false,
+        columns: [{ column: entity.columns[0].id, descending: false }],
+      }])}><Plus size={14} aria-hidden /> 인덱스 추가</button>
+    </div>
+    {indexes.map(index => {
+      const columns = new Set(index.columns.map(part => part.column));
+      const nextColumn = entity.columns.find(column => !columns.has(column.id));
+      return <fieldset className="model-field-row" key={index.id}>
+        <legend>{index.name || "이름 없는 인덱스"}</legend>
+        <div className="model-constraint-column">
+          <label className="field">인덱스 이름<input value={index.name} maxLength={256} onChange={event => replace({ ...index, name: event.target.value })} /></label>
+          <button type="button" className="icon-button" aria-label={`${index.name || "이름 없는 인덱스"} 삭제`}
+            onClick={() => onChange(indexes.filter(item => item.id !== index.id))}><Trash2 size={14} aria-hidden /></button>
+        </div>
+        <div className="model-column-flags">
+          <label className="files-check"><input type="checkbox" checked={index.unique}
+            onChange={event => replace({ ...index, unique: event.target.checked })} /> UNIQUE</label>
+          {(supportsPartial || index.where_sql !== undefined) && <label className="files-check">
+            <input type="checkbox" checked={index.where_sql !== undefined}
+              onChange={event => replace({ ...index, where_sql: event.target.checked ? "" : undefined })} /> 부분 인덱스
+          </label>}
+        </div>
+        {index.columns.map((part, position) => {
+          const updatePart = (next: typeof part) => replace({ ...index, columns: index.columns.map((item, slot) => slot === position ? next : item) });
+          return <div className="model-mapping" key={part.column}>
+            <label className="field">인덱스 열 {position + 1}<select value={part.column}
+              onChange={event => updatePart({ ...part, column: event.target.value })}>
+              {entity.columns.map(column => <option key={column.id} value={column.id}
+                disabled={column.id !== part.column && columns.has(column.id)}>{column.name}</option>)}
+            </select></label>
+            <label className="field">정렬 방향 {position + 1}<select value={part.descending ? "desc" : "asc"}
+              onChange={event => updatePart({ ...part, descending: event.target.value === "desc" })}>
+              <option value="asc">오름차순</option><option value="desc">내림차순</option>
+            </select></label>
+            <div className="model-index-actions">
+              <button type="button" className="icon-button" aria-label={`인덱스 열 ${position + 1} 위로 이동`} disabled={position === 0} onClick={() => {
+                const reordered = [...index.columns];
+                [reordered[position - 1], reordered[position]] = [reordered[position], reordered[position - 1]];
+                replace({ ...index, columns: reordered });
+              }}><ArrowUp size={14} aria-hidden /></button>
+              <button type="button" className="icon-button" aria-label={`인덱스 열 ${position + 1} 제외`} disabled={index.columns.length === 1}
+                onClick={() => replace({ ...index, columns: index.columns.filter(item => item.column !== part.column) })}><Trash2 size={14} aria-hidden /></button>
+            </div>
+          </div>;
+        })}
+        {index.where_sql !== undefined && <label className="field">WHERE 조건
+          <textarea className="edit-value" rows={2} maxLength={4096} spellCheck={false} value={index.where_sql}
+            onChange={event => replace({ ...index, where_sql: event.target.value })} />
+        </label>}
+        <button type="button" className="secondary small" disabled={!nextColumn} onClick={() => {
+          if (nextColumn) replace({ ...index, columns: [...index.columns, { column: nextColumn.id, descending: false }] });
+        }}><Plus size={14} aria-hidden /> 인덱스 열 추가</button>
+      </fieldset>;
+    })}
   </section>;
 }
 

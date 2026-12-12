@@ -93,10 +93,16 @@ pub(super) fn validate(
                                 columns.first() == Some(&column.id)
                             }
                             ModelTableConstraint::Check { .. } => false,
-                        });
+                        })
+                    || entity.indexes.iter().any(|index| {
+                        index
+                            .columns
+                            .first()
+                            .is_some_and(|part| part.column == column.id && !part.descending)
+                    });
                 if !first_key {
                     return Err(format!(
-                        "{label}을 기본 키 또는 UNIQUE의 첫 번째 열로 지정하세요."
+                        "{label}을 기본 키, UNIQUE 또는 인덱스의 첫 번째 오름차순 열로 지정하세요."
                     ));
                 }
             }

@@ -113,6 +113,28 @@ pub struct ModelEntity {
     pub primary_key_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ModelTableConstraint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<ModelIndex>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelIndex {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub unique: bool,
+    pub columns: Vec<ModelIndexColumn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub where_sql: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelIndexColumn {
+    pub column: Uuid,
+    #[serde(default)]
+    pub descending: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -272,6 +294,7 @@ impl ModelDefinition {
         let mut names = HashSet::new();
         let mut key_names = HashMap::<Uuid, HashSet<String>>::new();
         let mut constraint_ids = HashSet::new();
+        let mut index_ids = HashSet::new();
         for entity in &self.entities {
             identifier(&entity.name)?;
             if let Some(schema) = &entity.schema {
@@ -392,6 +415,22 @@ impl ModelDefinition {
                     {
                         return Err(format!("테이블에 같은 키 이름이 있습니다. {name}"));
                     }
+                }
+            }
+            let mut index_names = HashSet::new();
+            for index in &entity.indexes {
+                identifier(&index.name)?;
+                if !index_ids.insert(index.id) || !index_names.insert(self.identifier_key(&index.name)) {
+                    return Err(format!("{}의 인덱스 이름 또는 식별자가 중복되었습니다.", entity.name));
+                }
+                let mut used = HashSet::new();
+                if index.columns.is_empty() || !index.columns.iter().all(|part| {
+                    columns.contains(&part.column) && used.insert(part.column)
+                }) {
+                    return Err(format!("{} 인덱스에 사용할 서로 다른 열을 선택하세요.", index.name));
+                }
+                if index.where_sql.as_ref().is_some_and(|sql| sql.trim().is_empty() || sql.chars().count() > DEFAULT_SQL_LIMIT || sql.contains('\0')) {
+                    return Err(format!("{} 인덱스의 WHERE 조건을 1~4,096자로 입력하세요.", index.name));
                 }
             }
             entities.insert(entity.id, columns);

@@ -1,6 +1,7 @@
 use super::{
     create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
-    foreign_key_sql, quoted, split_model_changes, table_metadata, ModelDdlChange, ModelDdlStep,
+    foreign_key_sql, indexes, quoted, split_model_changes, table_metadata, CreatedIndex,
+    ModelDdlChange, ModelDdlStep,
 };
 use crate::{schema_model::ModelIdentity, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
@@ -13,6 +14,7 @@ pub(crate) struct PostgresModelCreate {
     pub(crate) primary_name: Option<String>,
     pub(crate) columns: Vec<CreatedColumn>,
     pub(crate) constraints: Vec<super::CreatedConstraint>,
+    pub(crate) indexes: Vec<CreatedIndex>,
     pub(crate) foreign_keys: Vec<CreatedForeignKey>,
     pub(crate) comments: Vec<String>,
 }
@@ -38,9 +40,10 @@ pub(crate) struct CreatedForeignKey {
 
 impl PostgresModelCreate {
     pub(crate) fn finish_sql(&self) -> impl Iterator<Item = &str> {
-        self.foreign_keys
+        self.indexes
             .iter()
-            .map(|key| key.sql.as_str())
+            .map(|index| index.sql.as_str())
+            .chain(self.foreign_keys.iter().map(|key| key.sql.as_str()))
             .chain(self.comments.iter().map(String::as_str))
     }
 }
@@ -62,19 +65,7 @@ pub(crate) fn postgres_model_steps(
         if schema.starts_with("pg_") || schema == "information_schema" {
             return Err("PostgreSQL 사용자 스키마를 선택하세요.".into());
         }
-        let primary_name = entity
-            .primary_key_name
-            .as_deref()
-            .filter(|_| entity.columns.iter().any(|column| column.primary_key));
-        for name in std::iter::once(entity.name.as_str()).chain(primary_name) {
-            if !names.insert((schema, name)) {
-                return Err(format!(
-                    "출력 스키마에서 {}.{} 이름이 중복됩니다.",
-                    quoted(schema),
-                    quoted(name)
-                ));
-            }
-        }
+        indexes::claim_namespace(&mut names, schema, entity, engine)?;
     }
     let mut created = Vec::with_capacity(selected.len());
     for entity in selected {
@@ -127,7 +118,10 @@ pub(crate) fn postgres_model_steps(
                 );
                 CreatedColumn {
                     name: column.name.clone(),
-                    not_null: column.required || serial || primary_position > 0 || column.identity.is_some(),
+                    not_null: column.required
+                        || serial
+                        || primary_position > 0
+                        || column.identity.is_some(),
                     identity: column.identity,
                     has_default: if serial {
                         Some(true)
@@ -152,6 +146,7 @@ pub(crate) fn postgres_model_steps(
                 .filter(|_| !table.primary.is_empty()),
             columns,
             constraints: created_constraints::expected(entity),
+            indexes: table.indexes,
             foreign_keys,
             comments,
         });

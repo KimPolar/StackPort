@@ -105,6 +105,24 @@ test("compares the identity mode and keeps generated columns out of simple ALTER
   assert.equal(added.change, undefined);
 });
 
+test("imports and merges index order, uniqueness, and its predicate with remapped columns", () => {
+  const table = { name: "entries", columns: [column("label"), column("sort_key")], foreign_keys: [], indexes: [{
+    name: "idx_order", unique: true, where_sql: "sort_key > 0",
+    columns: [{ column: "sort_key", descending: true }, { column: "label", descending: false }],
+  }] };
+  const load = source => toImportedModel(prepareModelImport([source], new Map(), new Set([source.name])), "Fixture", "sqlite");
+  const donor = load(table);
+  const target = load({ ...table, indexes: undefined });
+  const comparison = compareSchemaModels(donor, target, { sameModel: false });
+  const change = comparison.differences[0].members.find(member => member.merge?.kind === "indexes");
+  assert.match(change.before, /UNIQUE \(sort_key DESC, label ASC\) WHERE sort_key > 0/);
+  const merged = mergeSchemaModel(target, donor, comparison.matches, [change.merge]).document;
+  assert.deepEqual(merged.entities[0].indexes[0].columns, [
+    { column: target.entities[0].columns[1].id, descending: true }, { column: target.entities[0].columns[0].id, descending: false },
+  ]);
+  assert.equal(compareSchemaModels(donor, merged, { sameModel: false }).unchanged, 1);
+});
+
 test("offers creation only for complete SQLite main tables with available names", () => {
   const database = { format: 2, name: "Database", kind: "physical", engine: "sqlite", entities: [], relationships: [] };
   const entity = (name, schema) => ({ id: name, name, schema, columns: [{ id: `id-${name}`, name: "id",

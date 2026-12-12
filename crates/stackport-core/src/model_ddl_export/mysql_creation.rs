@@ -1,7 +1,7 @@
 use super::{
     create_table, create_table_sql, created_constraints, engine_dialect, foreign_key_columns,
     foreign_key_sql, mysql_change_script, mysql_generation, split_model_changes, table_metadata,
-    ModelDdlStep,
+    CreatedIndex, ModelDdlStep,
 };
 use crate::{schema_model::ModelIdentity, ModelDdlChange, ModelDefinition, ModelEngine, Result};
 use std::collections::{HashMap, HashSet};
@@ -14,6 +14,7 @@ pub(crate) struct MysqlModelCreate {
     pub(crate) key_sql: Option<String>,
     pub(crate) columns: Vec<CreatedColumn>,
     pub(crate) constraints: Vec<super::CreatedConstraint>,
+    pub(crate) indexes: Vec<CreatedIndex>,
     pub(crate) keys: Vec<CreatedKey>,
 }
 
@@ -128,6 +129,7 @@ pub(crate) fn mysql_model_steps(
             label: table.name,
             columns,
             constraints: created_constraints::expected(entity),
+            indexes: table.indexes,
             keys,
         });
     }

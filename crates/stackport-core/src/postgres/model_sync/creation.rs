@@ -65,19 +65,25 @@ impl CreationPlan {
 
     async fn check_destinations(&self, tx: &Transaction<'_>) -> Result<()> {
         for table in &self.tables {
+            let index_names: Vec<&str> = table.indexes.iter().map(|index| index.name.as_str())
+                .chain(table.primary_name.as_deref())
+                .chain(table.constraints.iter().filter_map(|rule| match &rule.kind {
+                    ConstraintKind::Unique(_) => rule.name.as_deref(),
+                    ConstraintKind::Check => None,
+                })).collect();
             let row = tx.query_opt(
                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relname = $3)
                      OR EXISTS(SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = $3),
-                     EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relname = $4)
+                     EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relname::text = ANY($4::text[]))
                  FROM pg_catalog.pg_namespace n WHERE n.oid = $1 AND n.nspname = $2
                    AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_schema_privilege(n.oid, 'CREATE')",
-                &[&self.schemas[&table.schema], &table.schema, &table.table, &table.primary_name],
+                &[&self.schemas[&table.schema], &table.schema, &table.table, &index_names],
             ).await.map_err(pg_error)?.ok_or_else(|| {
                 format!("{}의 대상 스키마나 CREATE 권한이 변경되었습니다. 다시 비교하세요.", table.label)
             })?;
             if field::<bool>(&row, 0)? || field::<bool>(&row, 1)? {
                 return Err(format!(
-                    "{}의 테이블 또는 기본 키 인덱스 이름이 이미 사용 중입니다. 다시 비교하세요.",
+                    "{}의 테이블 또는 인덱스 이름이 이미 사용 중입니다. 다시 비교하세요.",
                     table.label
                 ));
             }
@@ -184,6 +190,7 @@ impl CreationPlan {
                 ));
             }
             verify_table_constraints(tx, id, table).await?;
+            verify_indexes(tx, id, table).await?;
             self.verify_keys(tx, id, table, &created).await?;
         }
         Ok(())
@@ -253,6 +260,40 @@ impl CreationPlan {
         }
         Ok(())
     }
+}
+
+async fn verify_indexes(tx: &Transaction<'_>, id: u32, table: &PostgresModelCreate) -> Result<()> {
+    if table.indexes.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<_> = table.indexes.iter().map(|index| index.name.as_str()).collect();
+    let rows = tx.query(
+        "SELECT r.relname::text, i.indisunique, i.indpred IS NOT NULL,
+                 i.indisvalid AND i.indisready AND m.amname = 'btree' AND i.indnkeyatts = i.indnatts,
+                 ARRAY(SELECT a.attname::text FROM unnest(i.indkey::smallint[]) WITH ORDINALITY AS cols(number, pos)
+                       JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = cols.number ORDER BY cols.pos),
+                 ARRAY(SELECT (value::int & 1) = 1 FROM unnest(i.indoption::smallint[]) WITH ORDINALITY AS opts(value, pos) ORDER BY pos)
+         FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class r ON r.oid = i.indexrelid
+         JOIN pg_catalog.pg_am m ON m.oid = r.relam
+         WHERE i.indrelid = $1 AND r.relname::text = ANY($2::text[])", &[&id, &names],
+    ).await.map_err(pg_error)?;
+    let mismatch = || format!("{}의 인덱스가 검토한 정의와 일치하지 않습니다.", table.label);
+    if rows.len() != table.indexes.len() {
+        return Err(mismatch());
+    }
+    for row in &rows {
+        let name: String = field(row, 0)?;
+        let index = table.indexes.iter().find(|index| index.name == name).ok_or_else(mismatch)?;
+        let columns: Vec<String> = field(row, 4)?;
+        let ordering: Vec<bool> = field(row, 5)?;
+        if field::<bool>(row, 1)? != index.unique || field::<bool>(row, 2)? != index.partial
+            || !field::<bool>(row, 3)? || columns.len() != index.columns.len() || ordering.len() != index.columns.len()
+            || !columns.into_iter().zip(ordering).eq(index.columns.iter().cloned())
+        {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
 }
 
 async fn verify_table_constraints(

@@ -1,7 +1,7 @@
 use super::{
     db_error, insert_audit, open_schema_db, open_user_db, quote_identifier, schema_compare,
     snapshot_sqlite, sql_statement::statement_ranges, AuditRecord, ColumnInfo, ModelDdlChange,
-    ModelDefinition, ModelEngine, Profile, Result, Store,
+    IndexInfo, ModelDefinition, ModelEngine, Profile, Result, SchemaDefinition, Store,
 };
 use crate::model_ddl_export::sqlite_model_steps;
 use rusqlite::{
@@ -65,7 +65,7 @@ enum SyncSource {
     },
     Model {
         additions: BTreeMap<String, ModelTableAddition>,
-        created: BTreeMap<String, String>,
+        created: BTreeMap<String, ModelTableCreation>,
     },
     View(ViewChange),
 }
@@ -80,6 +80,34 @@ struct ModelBaselineReview {
 struct ModelTableAddition {
     previous: Vec<ColumnInfo>,
     added: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ModelTableCreation {
+    ddl: String,
+    index_definitions: Vec<SchemaDefinition>,
+    indexes: Vec<IndexInfo>,
+}
+
+impl ModelTableCreation {
+    fn read(db: &Connection, table: &str) -> Result<Self> {
+        let actual = Store::read_object(db, table)?;
+        let ddl = actual.ddl.filter(|_| actual.kind == "table").ok_or("새 테이블 정의를 확인할 수 없습니다.")?;
+        let index_definitions: Vec<_> = Store::schema_definitions(db, table)?.into_iter()
+            .filter(|definition| definition.kind == "index").collect();
+        let indexes = if index_definitions.is_empty() { Vec::new() } else { Store::describe_object_on(db, table)?.indexes };
+        Ok(Self { ddl, index_definitions, indexes })
+    }
+}
+
+fn require_available_name(db: &Connection, name: &str) -> Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE AND type IN ('table', 'view', 'index'))",
+        [name], |row| row.get::<_, bool>(0),
+    ).map_err(db_error)? {
+        return Err(format!("{name} 이름을 사용하는 객체가 이미 있습니다. 다시 비교하세요."));
+    }
+    Ok(())
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -267,12 +295,7 @@ impl Store {
             let names: BTreeSet<_> = tables.iter().map(|table| table.table.to_ascii_lowercase()).collect();
             let staging = Connection::open_in_memory().map_err(db_error)?;
             for table in tables {
-                if db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE AND type IN ('table', 'view', 'index'))",
-                    [&table.table], |row| row.get::<_, bool>(0),
-                ).map_err(db_error)? {
-                    return Err(format!("{} 이름을 사용하는 객체가 이미 있습니다. 다시 비교하세요.", table.table));
-                }
+                require_available_name(&db, &table.table)?;
                 for parent in table.references {
                     if !names.contains(&parent.to_ascii_lowercase()) && !db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name = ?1 COLLATE NOCASE)",
@@ -281,11 +304,16 @@ impl Store {
                         return Err(format!("{}의 외래 키가 참조하는 {parent} 테이블을 함께 선택하세요.", table.table));
                     }
                 }
-                let step = Step { kind: StepKind::Table, object: table.table, sql: table.sql };
+                let step = Step { kind: StepKind::Table, object: table.table.clone(), sql: table.sql };
                 execute_step(&staging, &step)?;
-                let ddl = Self::read_object(&staging, &step.object)?.ddl.ok_or("새 테이블 정의를 확인할 수 없습니다.")?;
-                created.insert(step.object.clone(), ddl);
                 steps.push(step);
+                for index in table.indexes {
+                    require_available_name(&db, &index.name)?;
+                    let step = Step { kind: StepKind::Index, object: table.table.clone(), sql: index.sql };
+                    execute_step(&staging, &step)?;
+                    steps.push(step);
+                }
+                created.insert(table.table.clone(), ModelTableCreation::read(&staging, &table.table)?);
             }
         }
         for planned in planned {
@@ -550,9 +578,8 @@ fn apply_review(
         }
         if let SyncSource::Model { additions, created } = &review.source {
             for (table, expected) in created {
-                let actual = Store::read_object(&tx, table)?;
-                if actual.kind != "table" || actual.ddl.as_ref() != Some(expected) {
-                    return Err(format!("{table}의 생성 SQL이 검토한 정의와 일치하지 않습니다."));
+                if ModelTableCreation::read(&tx, table)? != *expected {
+                    return Err(format!("{table}의 테이블 또는 인덱스가 검토한 정의와 일치하지 않습니다."));
                 }
             }
             for (table, expected) in additions {

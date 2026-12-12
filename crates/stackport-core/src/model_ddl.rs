@@ -1,4 +1,5 @@
 use crate::{
+    model_ddl_export::{check_expression, engine_dialect},
     open_sql_file_with_encoding,
     schema_diagram::{DiagramColumn, DiagramTable},
     schema_model::ModelIdentity,
@@ -8,8 +9,8 @@ use serde::Serialize;
 use sqlparser::{
     ast::{
         AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, Expr,
-        CheckConstraint, ForeignKeyConstraint, GeneratedAs, Ident, NullsDistinctOption, ObjectName, ObjectType,
-        PrimaryKeyConstraint, Set, Statement, TableConstraint, UniqueConstraint, Value,
+        CheckConstraint, CreateIndex, ForeignKeyConstraint, GeneratedAs, Ident, IndexType, NullsDistinctOption, ObjectName, ObjectType,
+        OrderBySort, PrimaryKeyConstraint, Set, Statement, TableConstraint, UniqueConstraint, Value,
     },
     dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
@@ -36,6 +37,8 @@ struct DdlTable {
     label: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     constraints: Vec<DdlConstraint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    indexes: Vec<DdlIndex>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +56,22 @@ struct TableSpec {
     foreign_keys: Vec<ForeignKeySpec>,
     primary_key_name: Option<String>,
     constraints: Vec<DdlConstraint>,
+    indexes: Vec<DdlIndex>,
+}
+
+#[derive(Serialize)]
+struct DdlIndex {
+    name: String,
+    unique: bool,
+    columns: Vec<DdlIndexColumn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    where_sql: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DdlIndexColumn {
+    column: String,
+    descending: bool,
 }
 
 #[derive(Serialize)]
@@ -447,6 +466,58 @@ pub(crate) fn sqlite_identity_column(sql: &str) -> Option<String> {
 }
 
 impl Catalog {
+    fn add_index(&mut self, index: CreateIndex) -> Result<()> {
+        let Some(name) = index.name.as_ref() else {
+            self.omitted += 1;
+            return Ok(());
+        };
+        let name = object_name(name, self.engine)?;
+        let mut owner = object_name(&index.table_name, self.engine)?;
+        if self.engine == ModelEngine::Sqlite && owner.schema.is_none() {
+            owner.schema = name.schema.clone();
+        }
+        let Some(position) = key_candidates(&owner, &self.search_path, self.engine).iter()
+            .find_map(|key| self.by_name.get(key)).copied() else {
+            self.ignored += 1;
+            return Ok(());
+        };
+        let table = &mut self.tables[position];
+        if !matches!(index.using, None | Some(IndexType::BTree)) || !index.include.is_empty()
+            || index.nulls_distinct == Some(false) || !index.with.is_empty() || !index.index_options.is_empty()
+            || !index.alter_options.is_empty()
+        {
+            self.omitted += 1;
+            return Ok(());
+        }
+        let columns = index.columns.iter().map(|part| {
+            let Expr::Identifier(column) = &part.column.expr else { return None };
+            if part.operator_class.is_some() || part.column.with_fill.is_some() || part.column.options.nulls_first.is_some()
+                || matches!(part.column.options.sort, Some(OrderBySort::Using(_))) {
+                return None;
+            }
+            Some(DdlIndexColumn { column: name_part(column, self.engine), descending: part.column.options.sort == Some(OrderBySort::Desc) })
+        }).collect::<Option<Vec<_>>>();
+        let Some(columns) = columns.filter(|columns| !columns.is_empty()) else {
+            self.omitted += 1;
+            return Ok(());
+        };
+        let where_sql = if let Some(predicate) = index.predicate {
+            let source = bounded_default(&predicate);
+            let checked = (source.chars().count() <= crate::schema_model::DEFAULT_SQL_LIMIT)
+                .then(|| check_expression(&source, self.engine, engine_dialect(self.engine))).flatten();
+            let Some(checked) = checked else {
+                self.omitted += 1;
+                return Ok(());
+            };
+            Some(checked)
+        } else { None };
+        if table.indexes.iter().any(|index| key_part(&index.name, self.engine) == key_part(&name.name, self.engine)) {
+            return if index.if_not_exists { Ok(()) } else { Err("같은 인덱스가 여러 번 선언되었습니다.".into()) };
+        }
+        table.indexes.push(DdlIndex { name: name.name, unique: index.unique, columns, where_sql });
+        Ok(())
+    }
+
     fn set_path(&mut self, values: Vec<Expr>) -> Result<()> {
         let mut search = Vec::new();
         for value in values {
@@ -495,7 +566,7 @@ impl Catalog {
                 if self.tables.len() >= TABLE_LIMIT {
                     return Err("DDL 파일에서 최대 512개 테이블을 가져올 수 있습니다.".into());
                 }
-                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None, constraints: Vec::new() };
+                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None, constraints: Vec::new(), indexes: Vec::new() };
                 self.omitted += usize::from(table.strict || table.without_rowid || table.partition_by.is_some() || table.temporary || table.unlogged);
                 for column in table.columns {
                     self.omitted += add_column(&mut spec, column, false, &self.search_path, self.engine)?;
@@ -550,6 +621,24 @@ impl Catalog {
             }
             Statement::Set(Set::SingleAssignment { variable, values, .. })
                 if self.engine == ModelEngine::Postgres && variable.to_string().eq_ignore_ascii_case("search_path") => self.set_path(values)?,
+            Statement::CreateIndex(index) => self.add_index(index)?,
+            Statement::Drop { object_type: ObjectType::Index, names, .. } => {
+                for name in names {
+                    let name = object_name(&name, self.engine)?;
+                    let keys = key_candidates(&name, &self.search_path, self.engine);
+                    'candidates: for (schema, key) in keys {
+                        for table in &mut self.tables {
+                            let owner = key_candidates(&table.name, &self.search_path, self.engine).remove(0).0;
+                            if owner == schema {
+                                if let Some(position) = table.indexes.iter().position(|index| key_part(&index.name, self.engine) == key) {
+                                    table.indexes.remove(position);
+                                    break 'candidates;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Statement::Drop { object_type: ObjectType::Table | ObjectType::Schema, .. } =>
                 return Err("테이블 또는 스키마를 삭제하는 DDL이 있습니다. 최종 테이블 정의가 담긴 SQL 파일을 선택하세요.".into()),
             _ => self.ignored += 1,
@@ -633,6 +722,13 @@ impl Catalog {
                         }
                     }
                 }
+                for key in &mut table.indexes {
+                    remaining = remaining.checked_sub(key.columns.len()).ok_or("DDL 파일의 열과 인덱스 열이 30,000개를 넘습니다.")?;
+                    for part in &mut key.columns {
+                        part.column = columns[index].get(&key_part(&part.column, self.engine)).cloned()
+                            .ok_or("인덱스에 해당하는 열을 찾을 수 없습니다.")?;
+                    }
+                }
                 let label = table.name.label(self.engine);
                 let mut source = table.name;
                 if self.engine == ModelEngine::Sqlite
@@ -647,6 +743,7 @@ impl Catalog {
                     label,
                     source,
                     constraints: table.constraints,
+                    indexes: table.indexes,
                     diagram: DiagramTable {
                         name: index.to_string(),
                         columns: table.columns,

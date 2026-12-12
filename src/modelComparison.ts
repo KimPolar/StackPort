@@ -8,6 +8,7 @@ export type ModelMergeChange =
   | { kind: "identity"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
   | { kind: "constraints"; baseline: string; current: string }
+  | { kind: "indexes"; baseline: string; current: string }
   | { kind: "column"; baselineEntity: string; currentEntity: string; baseline?: string; current?: string; keepComment?: boolean }
   | { kind: "relation"; baseline?: string; current?: string; physicalOnly?: boolean; keepKeyName?: boolean }
   | { kind: "model_kind" };
@@ -74,6 +75,15 @@ function describeConstraints(entity: ModelEntity | undefined) {
     const definition = rule.kind === "unique" ? `UNIQUE (${rule.columns.map(id => names.get(id) ?? "?").join(", ")})`
       : `CHECK (${rule.expression.trim()})`;
     return rule.name ? `${rule.name} · ${definition}` : definition;
+  }).sort();
+}
+
+function describeIndexes(entity: ModelEntity | undefined) {
+  const names = new Map(entity?.columns.map(column => [column.id, column.name]));
+  return (entity?.indexes ?? []).map(index => {
+    const keys = index.columns.map(part => `${names.get(part.column) ?? "?"} ${part.descending ? "DESC" : "ASC"}`).join(", ");
+    const condition = index.where_sql?.trim();
+    return `${index.name} · ${index.unique ? "UNIQUE " : ""}(${keys})${condition ? ` WHERE ${condition}` : ""}`;
   }).sort();
 }
 
@@ -309,6 +319,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       if (previous.length !== next.length || previous.some((item, index) => item !== next[index])) {
         members.push({ category: "제약", name: "UNIQUE·CHECK", before: previous.join(" · ") || null, after: next.join(" · ") || null,
           ...(before && after && !live && { merge: { kind: "constraints", baseline: before.id, current: after.id } }) });
+      }
+      const previousIndexes = describeIndexes(before);
+      const nextIndexes = describeIndexes(after);
+      if (previousIndexes.length !== nextIndexes.length || previousIndexes.some((item, index) => item !== nextIndexes[index])) {
+        members.push({ category: "인덱스", name: "구성", before: previousIndexes.join(" · ") || null, after: nextIndexes.join(" · ") || null,
+          ...(before && after && !live && { merge: { kind: "indexes", baseline: before.id, current: after.id } }) });
       }
     }
     const create = canCreate && after

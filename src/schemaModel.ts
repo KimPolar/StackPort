@@ -22,8 +22,10 @@ export type ModelTableConstraint = { id: string; name?: string } & (
   | { kind: "unique"; columns: string[] }
   | { kind: "check"; expression: string }
 );
+export type ModelIndex = { id: string; name: string; unique: boolean;
+  columns: { column: string; descending: boolean }[]; where_sql?: string };
 export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string;
-  constraints?: ModelTableConstraint[] };
+  constraints?: ModelTableConstraint[]; indexes?: ModelIndex[] };
 export type ModelRelation = {
   id: string;
   source: string;

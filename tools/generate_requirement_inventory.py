@@ -109,7 +109,7 @@ PARTIAL = {
     "SP-DB-007": "한 프로젝트에 여러 SQLite·PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 연결 정의",
     "SP-DB-009": "SQLite 테이블·뷰 목록, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake 스키마 및 테이블·뷰의 지연 조회와 접근 불가 표시, Oracle·Snowflake 구체화 뷰 표시",
     "SP-DB-010": "SQLite 테이블·뷰의 열·기본 키·외래 키·인덱스, PostgreSQL 테이블·파티션 테이블·뷰·구체화 뷰의 열·제약조건·인덱스·트리거·파티션, MySQL·MariaDB·SQL Server 열·인덱스·제약조건·양방향 외래 키, Oracle·Snowflake 열 타입·NULL·IDENTITY",
-    "SP-DB-011": "SQLite·PostgreSQL·MySQL·MariaDB 모델 비교에서 새 테이블 선택 및 생성. 자료형·NULL·기본값·자동 증가·복합 PK·FK·열 주석·UNIQUE·CHECK 적용. SQLite 사전 백업, PostgreSQL 권한 재확인과 트랜잭션 적용, MySQL·MariaDB InnoDB의 SQL 문장별 반영과 일부 적용 표시",
+    "SP-DB-011": "SQLite·PostgreSQL·MySQL·MariaDB 모델 비교에서 새 테이블 선택 및 생성. 자료형·NULL·기본값·자동 증가·복합 PK·FK·열 주석·UNIQUE·CHECK·인덱스 적용. SQLite 사전 백업, PostgreSQL 권한 재확인과 트랜잭션 적용, MySQL·MariaDB InnoDB의 SQL 문장별 반영과 일부 적용 표시",
     "SP-DB-014": "SQLite 테이블·뷰의 생성 SQL 열람, PostgreSQL 뷰·인덱스·트리거·일부 속성 정의 열람·복사·저장, MySQL·MariaDB·Oracle·Snowflake 테이블·뷰 정의, SQL Server 일반 테이블 생성 SQL과 뷰 정의 열람·복사·저장. Snowflake 실제 계정 검증 대기",
     "SP-DB-015": "SQLite 쿼리 빌더의 테이블·뷰 선택, 조인·조건·집계·정렬로 뷰를 생성하거나 기존 뷰의 조회를 다시 구성. 적용 SQL 검토, 사전 백업, 기존 열 이름·순서와 트리거 유지",
     "SP-DB-017": "PostgreSQL 트리거의 생성 SQL로 실행 시점 확인 및 활성 상태 열람",
@@ -164,9 +164,9 @@ PARTIAL = {
     "SP-MD-002": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 ERD와 모델 문서의 편집 가능한 관계형 ERD",
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집",
-    "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB 물리 모델의 선언 자료형, 필수 여부, 기본값, 자동 증가, 기본 키 순서와 외래 키 동작 보존. PostgreSQL IDENTITY의 BY DEFAULT·ALWAYS 선택",
+    "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL의 부분 인덱스 지정",
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키와 관계를 담은 편집 가능한 물리 모델 생성",
-    "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의와 자동 증가·외래 키·UNIQUE·CHECK를 실행 없이 분석하고 선택한 테이블을 편집 가능한 물리 모델로 저장",
+    "SP-MD-007": "SQLite·PostgreSQL SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 지원되는 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 참조 의존 관계 미리보기, 네 엔진의 NULL 허용 열 추가 및 PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, 네 엔진의 새 테이블 및 지원되는 열 변경 적용과 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
@@ -317,6 +317,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/model_ddl_export/mysql_creation.rs; crates/stackport-core/src/mysql/model_sync/creation.rs; tests/mysql-smoke.cjs"
                 evidence += "; src/ModelDefinitionEditor.tsx; crates/stackport-core/tests/model_ddl.rs"
                 evidence += "; crates/stackport-core/src/model_ddl_export/identity.rs"
+                evidence += "; crates/stackport-core/src/model_ddl_export/indexes.rs"
             elif requirement_id == "SP-DB-015":
                 evidence = "src/SqlQueryBuilderDialog.tsx; src/SqliteViewSave.tsx; src/sqlQueryBuilder.ts; crates/stackport-core/src/schema_sync/view.rs; tests/desktop-smoke.cjs"
             elif requirement_id in {"SP-DB-017", "SP-DB-020"}:
@@ -484,6 +485,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/modelImport.ts; tests/model-import.test.mjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-005":
                     evidence += "; crates/stackport-core/src/model_ddl_export/identity.rs; crates/stackport-core/tests/model_ddl.rs; tests/mysql-smoke.cjs"
+                    evidence += "; crates/stackport-core/src/model_ddl_export/indexes.rs"
                 if requirement_id == "SP-MD-018":
                     evidence += "; crates/stackport-core/src/schema_model/archive.rs; crates/stackport-core/tests/model_archive.rs; src/ModelArchiveDialogs.tsx; src-tauri/src/main.rs"
             elif requirement_id == "SP-MD-007":

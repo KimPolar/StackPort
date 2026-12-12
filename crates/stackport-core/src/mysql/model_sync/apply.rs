@@ -395,6 +395,7 @@ impl Plan {
             .await?;
             creation::verify_shape(item, &table)?;
             creation::verify_table_constraints(connection, item, &table, self.engine).await?;
+            crate::mysql::structure::verify_model_indexes(connection, &table.schema, &table.object.name, &item.indexes).await?;
             Ok(table)
         })
         .await
@@ -425,6 +426,7 @@ impl Plan {
             }
             creation::ensure_keys_absent(connection, &table).await?;
             creation::verify_table_constraints(connection, item, &table, self.engine).await?;
+            crate::mysql::structure::verify_model_indexes(connection, &table.schema, &table.object.name, &item.indexes).await?;
             Ok(table)
         })
         .await?;

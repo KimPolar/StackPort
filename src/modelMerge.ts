@@ -1,6 +1,6 @@
 import { primaryPositions, type ModelMatch, type ModelMergeChange } from "./modelComparison";
 import { withoutRemovedEntities } from "./modelDiagramLayout";
-import { modelEntityLabel, type ModelColumn, type ModelDocument, type ModelEntity, type ModelRelation } from "./schemaModel";
+import { modelEntityLabel, type ModelColumn, type ModelDocument, type ModelEntity, type ModelIndex, type ModelRelation } from "./schemaModel";
 
 type EntityMapping = { entity: string; columns: Map<string, string> };
 
@@ -11,6 +11,11 @@ function primaryKeys(entities: Iterable<ModelEntity>) {
 function usesPrimaryKey(relation: ModelRelation, keys: ReadonlyMap<string, ReadonlySet<string>>) {
   const target = keys.get(relation.target);
   return !!target?.size && relation.fields.length === target.size && relation.fields.every(pair => target.has(pair.target));
+}
+
+function copyIndexes(indexes: ModelIndex[] | undefined, remapColumn: (id: string) => string) {
+  return indexes?.map(index => ({ ...index, id: crypto.randomUUID(),
+    columns: index.columns.map(part => ({ ...part, column: remapColumn(part.column) })) }));
 }
 
 export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument, matches: ModelMatch[], changes: ModelMergeChange[]) {
@@ -25,6 +30,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const originalNames = new Map(current.entities.map(entity => [entity.id, modelEntityLabel(entity)]));
   const primaryChanges = new Set(changes.flatMap(change => change.kind === "primary_key" ? [change.current] : []));
   const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" ? [change.current] : []));
+  const indexChanges = new Set(changes.flatMap(change => change.kind === "indexes" ? [change.current] : []));
   const originalKeys = primaryKeys(current.entities);
   const donorKeys = primaryKeys(baseline.entities);
   const keyedRelations = new Set(current.relationships.filter(relation => usesPrimaryKey(relation, originalKeys)).map(relation => relation.id));
@@ -52,7 +58,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       const constraints = donor.constraints?.map(rule => rule.kind === "unique"
         ? { ...rule, id: crypto.randomUUID(), columns: rule.columns.map(column => mapping.get(column)!) }
         : { ...rule, id: crypto.randomUUID() });
-      entities.set(id, { ...donor, id, columns, constraints });
+      entities.set(id, { ...donor, id, columns, constraints, indexes: copyIndexes(donor.indexes, column => mapping.get(column)!) });
       references.set(donor.id, { entity: id, columns: mapping });
     }
   }
@@ -78,6 +84,9 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       if (prior && !constraintChanges.has(entity.id) && entity.constraints?.some(rule => rule.kind === "unique" && rule.columns.includes(prior.id))) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 UNIQUE·CHECK 제약 변경도 선택하세요.`);
       }
+      if (prior && !indexChanges.has(entity.id) && entity.indexes?.some(index => index.columns.some(part => part.column === prior.id))) {
+        throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 인덱스 변경도 선택하세요.`);
+      }
       if (prior) entity.columns.splice(index, 1);
       continue;
     }
@@ -102,6 +111,11 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   }
 
   for (const change of changes) {
+    if (change.kind === "indexes") {
+      const donor = sourceEntity(change.baseline);
+      entityAt(change.current).indexes = copyIndexes(donor.indexes, column => translatedColumn(donor, column));
+      continue;
+    }
     if (change.kind === "constraints") {
       const donor = sourceEntity(change.baseline);
       const entity = entityAt(change.current);

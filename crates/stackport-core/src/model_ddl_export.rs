@@ -18,6 +18,8 @@ pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
 mod created_constraints;
 pub(crate) use created_constraints::{constraints_match, CreatedConstraint, ConstraintKind};
 mod identity;
+mod indexes;
+pub(crate) use indexes::CreatedIndex;
 
 #[derive(Serialize)]
 pub struct ModelDdlPreview {
@@ -77,6 +79,7 @@ struct Table<'a> {
     columns: HashMap<Uuid, &'a ModelColumn>,
     primary: Vec<&'a ModelColumn>,
     definitions: Vec<String>,
+    indexes: Vec<CreatedIndex>,
 }
 
 fn quoted(name: &str) -> String {
@@ -218,7 +221,7 @@ fn table_metadata(entity: &ModelEntity, engine: ModelEngine) -> Result<Table<'_>
         .filter(|column| column.primary_key)
         .collect();
     primary.sort_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX));
-    Ok(Table { name, schema, columns, primary, definitions: Vec::new() })
+    Ok(Table { name, schema, columns, primary, definitions: Vec::new(), indexes: Vec::new() })
 }
 
 fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn Dialect) -> Result<Table<'a>> {
@@ -267,10 +270,14 @@ fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn 
         };
         table.definitions.push(definition);
     }
+    table.indexes = indexes::build(entity, &table, engine, dialect)?;
+    if engine.mysql_family() {
+        table.definitions.extend(table.indexes.iter().map(|index| index.sql.clone()));
+    }
     Ok(table)
 }
 
-fn check_expression(value: &str, engine: ModelEngine, dialect: &dyn Dialect) -> Option<String> {
+pub(crate) fn check_expression(value: &str, engine: ModelEngine, dialect: &dyn Dialect) -> Option<String> {
     let value = value.trim();
     let tokens = Tokenizer::new(dialect, value).tokenize().ok()?;
     if tokens.iter().any(|token| match token {
@@ -335,7 +342,9 @@ pub fn preview_schema_model_changes(
         match engine {
             ModelEngine::Sqlite => {
                 let (tables, columns) = sqlite_model_steps(document, changes)?;
-                return transaction_sql(engine, tables.into_iter().map(|table| table.sql).chain(columns.into_iter().map(|step| step.sql(engine))));
+                return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
+                    .chain(table.indexes.into_iter().map(|index| index.sql)))
+                    .chain(columns.into_iter().map(|step| step.sql(engine))));
             }
             ModelEngine::Postgres => {
                 let (tables, columns) = postgres_model_steps(document, changes)?;
@@ -485,6 +494,7 @@ pub(crate) struct SqliteModelCreate {
     pub(crate) table: String,
     pub(crate) sql: String,
     pub(crate) references: BTreeSet<String>,
+    pub(crate) indexes: Vec<CreatedIndex>,
 }
 
 pub(crate) fn sqlite_model_steps(
@@ -502,9 +512,7 @@ pub(crate) fn sqlite_model_steps(
         if table.schema != "main" || name.starts_with("sqlite_") {
             return Err(format!("{}은 SQLite 기본 스키마에 만들 수 없는 이름입니다.", table.name));
         }
-        if !names.insert(name) {
-            return Err(format!("출력 스키마에서 {} 이름이 중복됩니다.", table.name));
-        }
+        indexes::claim_namespace(&mut names, table.schema, entity, engine)?;
         for (column, definition) in entity.columns.iter().zip(&mut table.definitions) {
             if let Some(comment) = &column.comment {
                 let lines = comment.replace("\r\n", "\n").replace('\r', "\n");
@@ -521,7 +529,7 @@ pub(crate) fn sqlite_model_steps(
             table.definitions.push(definition);
             references.insert(target_entity.name.clone());
         }
-        tables.push(SqliteModelCreate { table: entity.name.clone(), sql: create_table_sql(&table, ""), references });
+        tables.push(SqliteModelCreate { table: entity.name.clone(), sql: create_table_sql(&table, ""), references, indexes: table.indexes });
     }
     Ok((tables, columns))
 }
@@ -638,11 +646,9 @@ pub fn preview_schema_model_ddl(
     let mut seen = HashSet::new();
     let mut schemas = BTreeSet::new();
     for (entity, table) in document.entities.iter().zip(&tables) {
-        let name = match engine {
-            ModelEngine::Sqlite => entity.name.to_ascii_lowercase(),
-            _ => entity.name.clone(),
-        };
-        if !seen.insert((table.schema, name)) {
+        if !engine.mysql_family() {
+            indexes::claim_namespace(&mut seen, table.schema, entity, engine)?;
+        } else if !seen.insert((table.schema, entity.name.clone())) {
             return Err(format!("출력 스키마에서 {} 이름이 중복됩니다.", table.name));
         }
         if engine == ModelEngine::Postgres && table.schema != "public" {
@@ -652,20 +658,6 @@ pub fn preview_schema_model_ddl(
             schemas.insert(table.schema);
         }
     }
-    if engine == ModelEngine::Postgres {
-        for (entity, table) in document.entities.iter().zip(&tables) {
-            if let Some(name) = &entity.primary_key_name {
-                if !seen.insert((table.schema, name.clone())) {
-                    return Err(format!(
-                        "{}.{} 기본 키의 인덱스 이름이 대상 스키마에서 중복됩니다.",
-                        quoted(table.schema),
-                        quoted(name)
-                    ));
-                }
-            }
-        }
-    }
-
     let indexes: HashMap<_, _> = document
         .entities
         .iter()
@@ -753,6 +745,9 @@ pub fn preview_schema_model_ddl(
     }));
     let table_options = if engine.mysql_family() { " ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4" } else { "" };
     statements.extend(tables.iter().map(|table| create_table_sql(table, table_options)));
+    if !engine.mysql_family() {
+        statements.extend(tables.iter().flat_map(|table| &table.indexes).map(|index| index.sql.clone()));
+    }
     statements.extend(alter);
     for (entity, table) in document.entities.iter().zip(&tables) {
         for column in &entity.columns {

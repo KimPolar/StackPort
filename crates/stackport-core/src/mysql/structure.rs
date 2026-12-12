@@ -572,6 +572,32 @@ async fn indexes_for(
     Ok(output)
 }
 
+pub(super) async fn verify_model_indexes(
+    connection: &mut Conn,
+    database: &str,
+    table: &str,
+    expected: &[crate::model_ddl_export::CreatedIndex],
+) -> ReadResult<()> {
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let actual = indexes_for(connection, database, Some(table), 0, CATALOG_LIMIT).await?;
+    for index in expected {
+        let found = actual.iter().any(|(_, observed)| {
+            observed.name == index.name && observed.method == "BTREE" && observed.unique == index.unique
+                && observed.visible != Some(false) && observed.parts.len() == index.columns.len()
+                && observed.parts.iter().zip(&index.columns).all(|(part, (name, descending))| {
+                    part.column.as_ref() == Some(name) && part.prefix.is_none() && part.expression.is_none()
+                        && part.order.as_deref() == Some(if *descending { "D" } else { "A" })
+                })
+        });
+        if !found {
+            return Err(ReadError::InvalidQuery(format!("{} 인덱스를 검토한 정의와 대조할 수 없습니다.", index.name)));
+        }
+    }
+    Ok(())
+}
+
 async fn constraints(
     connection: &mut Conn,
     database: &str,

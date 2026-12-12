@@ -1052,6 +1052,18 @@ async function verifySqliteModelCreate(command, page, projectId) {
     await idField.getByRole('checkbox', { name: '자동 증가', exact: true }).check();
     assert.equal(await idField.getByRole('checkbox', { name: '필수', exact: true }).isChecked(), true);
     assert.equal(await idField.getByLabel('기본값 표현식').count(), 0);
+    const indexes = model.getByRole('region', { name: '테이블 인덱스', exact: true });
+    await indexes.getByRole('button', { name: '인덱스 추가', exact: true }).click();
+    await indexes.getByLabel('인덱스 이름', { exact: true }).fill('ix_sequence_label');
+    await indexes.getByRole('button', { name: '인덱스 열 추가', exact: true }).click();
+    await indexes.getByRole('button', { name: '인덱스 열 2 위로 이동', exact: true }).click();
+    assert.equal(await indexes.getByRole('combobox', { name: /^인덱스 열 1/ }).inputValue(), sequence.columns[1].id);
+    await indexes.getByRole('combobox', { name: /^정렬 방향 1/ }).selectOption('desc');
+    await indexes.getByRole('checkbox', { name: '부분 인덱스', exact: true }).check();
+    await indexes.getByLabel('WHERE 조건', { exact: true }).fill('label IS NOT NULL');
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await indexes.screenshot({ path: path.join(root, 'sqlite-model-index-editor.png') });
+    }
     await model.getByRole('button', { name: '새 버전 저장', exact: true }).click();
     await model.getByText('버전 2 저장 완료', { exact: true }).waitFor();
     await editor(page).getByRole('button', { name: '모델 비교', exact: true }).click();
@@ -1081,6 +1093,7 @@ async function verifySqliteModelCreate(command, page, projectId) {
     assert.match(sql, /CONSTRAINT "batch_warehouse_sku" UNIQUE \("warehouse_code", "sku"\)/);
     assert.match(sql, /CONSTRAINT "batch_positive_number" CHECK \(number > 0\)/);
     assert.match(sql, /CREATE TABLE "main"\."batch_sequence"\s*\(\s*"id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT/);
+    assert.match(sql, /CREATE INDEX "main"\."ix_sequence_label" ON "batch_sequence" \("label" DESC, "id" ASC\) WHERE label IS NOT NULL/);
     assert.doesNotMatch(sql, /CREATE TABLE[^\n]*(?:optional_batch|warehouse|name_collision)/);
     await apply.click();
     await review.getByText(/테이블 3개 생성 · 열 1개 추가/).waitFor();
@@ -1106,6 +1119,9 @@ async function verifySqliteModelCreate(command, page, projectId) {
     assert.throws(() => db.exec("INSERT INTO batch(sku, number, warehouse_code) VALUES ('B', 0, 'main')"), /batch_positive_number/);
     db.exec("INSERT INTO batch_sequence(label) VALUES ('first'); DELETE FROM batch_sequence; INSERT INTO batch_sequence(label) VALUES ('second');");
     assert.equal(db.prepare('SELECT id FROM batch_sequence').get().id, 2);
+    assert.deepEqual(db.prepare(`SELECT name, "desc" FROM pragma_index_xinfo('ix_sequence_label') WHERE "key" = 1 ORDER BY seqno`).all()
+      .map(row => [row.name, row.desc]), [['label', 1], ['id', 0]]);
+    assert.equal(db.prepare(`SELECT partial FROM pragma_index_list('batch_sequence') WHERE name='ix_sequence_label'`).get().partial, 1);
     const live = await command('sqlite_model_baseline', { projectId, profileId: profile.id });
     assert.equal(live.tables.find(table => table.name === 'batch_sequence').columns[0].identity, 'by_default');
     db.exec('DELETE FROM batch');

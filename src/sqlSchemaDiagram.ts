@@ -13,6 +13,7 @@ export type DiagramTable = {
   constraints?: ({ name?: string } & (
     { kind: "unique"; columns: string[] } | { kind: "check"; expression: string }
   ))[];
+  indexes?: { name: string; unique: boolean; columns: { column: string; descending: boolean }[]; where_sql?: string }[];
 };
 
 export type DiagramRelationship = {

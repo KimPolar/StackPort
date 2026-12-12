@@ -2882,6 +2882,8 @@ async function verifyPostgresModelCreate(browser, fixture) {
     { id: randomUUID(), kind: 'unique', name: 'item_batch_reference_key', columns: child.columns.map(column => column.id) },
     { id: randomUUID(), kind: 'check', name: 'item_ref_positive', expression: 'ref_id > 0' },
   ];
+  child.indexes = [{ id: randomUUID(), name: 'idx_model_item_ref', unique: false, where_sql: 'ref_id > 0',
+    columns: [{ column: child.columns[1].id, descending: true }, { column: child.columns[0].id, descending: false }] }];
   const ref = entity('archive', 'create_reference', [column('code', 'integer', { required: true, primary_key: true })]);
   const collision = entity('buildscope', 'name_collision', [column('id', 'integer')]);
   const outsideScope = entity('archive', 'unwritable_table', [column('id', 'integer')]);
@@ -2912,11 +2914,15 @@ async function verifyPostgresModelCreate(browser, fixture) {
     await assert.rejects(prepare(snapshot, [create(collision)]), /이름을 사용하는 객체/);
     await assert.rejects(prepare(snapshot, [create(outsideScope)]), /CREATE 권한/);
     await assert.rejects(prepare(snapshot, [create(child)]), /참조 열과 REFERENCES 권한/);
-    const revoked = await prepare(snapshot, [create(child), create(parent)]);
+    admin('CREATE INDEX idx_model_item_ref ON buildscope.owned_seed (id);');
+    await assert.rejects(prepare(await baseline(), [create(child), create(parent)]), /인덱스 이름이 이미 사용 중/);
+    admin('DROP INDEX buildscope.idx_model_item_ref;');
+    const refreshed = await baseline();
+    const revoked = await prepare(refreshed, [create(child), create(parent)]);
     admin('REVOKE CREATE ON SCHEMA buildscope FROM fixture_reader;');
     await assert.rejects(apply(revoked), /CREATE 권한이 변경/);
     admin('GRANT CREATE ON SCHEMA buildscope TO fixture_reader;');
-    const review = await prepare(snapshot, [create(child), create(parent)]);
+    const review = await prepare(refreshed, [create(child), create(parent)]);
     admin(`ALTER TABLE archive.create_reference RENAME TO old_create_reference;
       CREATE TABLE archive.create_reference(code integer PRIMARY KEY);
       GRANT REFERENCES (code) ON archive.create_reference TO fixture_reader;`);
@@ -2966,6 +2972,7 @@ async function verifyPostgresModelCreate(browser, fixture) {
   assert.match(sql, /CONSTRAINT "item_batch_reference_key" UNIQUE \("batch_id", "ref_id"\)/);
   assert.match(sql, /CONSTRAINT "item_ref_positive" CHECK \(ref_id > 0\)/);
   assert.match(sql, /"id" BIGINT NOT NULL GENERATED ALWAYS AS IDENTITY/i);
+  assert.match(sql, /CREATE INDEX "idx_model_item_ref" ON "buildscope"\."model_item" USING btree \("ref_id" DESC, "batch_id" ASC\) WHERE ref_id > 0/);
   assert.doesNotMatch(sql, /CREATE TABLE[^\n]*unused_table/);
   const confirm = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
   await review.getByLabel('대상 연결과 적용할 SQL을 검토했습니다.').check();
@@ -2992,6 +2999,8 @@ async function verifyPostgresModelCreate(browser, fixture) {
   admin(`DO $$ BEGIN
     INSERT INTO buildscope.model_batch DEFAULT VALUES;
     IF (SELECT max(id) FROM buildscope.model_batch) <> 2 THEN RAISE EXCEPTION 'Identity did not allocate the next value'; END IF;
+    IF (SELECT pg_get_indexdef('buildscope.idx_model_item_ref'::regclass)) NOT LIKE '%(ref_id DESC, batch_id) WHERE (ref_id > 0)'
+      THEN RAISE EXCEPTION 'Incorrect partial index'; END IF;
   END $$;`);
   assert.deepEqual(errors, []);
 }
