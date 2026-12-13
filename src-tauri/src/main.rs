@@ -2015,6 +2015,10 @@ async fn sql_server_structure(manager: State<'_, sql_server::Manager>, id: Strin
 }
 
 #[tauri::command]
+async fn sql_server_schema_diagram(manager: State<'_, sql_server::Manager>, id: String, schema: String)
+    -> Result<Vec<sql_server::SqlServerDiagramTable>, String> { manager.schema_diagram(&id, &schema).await }
+
+#[tauri::command]
 async fn sql_server_definition(manager: State<'_, sql_server::Manager>, id: String, object: i32) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4454,6 +4458,7 @@ fn main() {
             open_sql_server,
             close_sql_server,
             sql_server_schemas,
+            sql_server_schema_diagram,
             sql_server_objects,
             sql_server_search_objects,
             sql_server_resolve_catalog_object,

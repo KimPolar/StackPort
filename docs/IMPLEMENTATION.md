@@ -943,6 +943,8 @@ SQLite 복원은 독립된 백업의 경로·크기·SHA-256·사용자 버전·
 
 SQLite·PostgreSQL **관계도 → 모델로 가져오기**에서 테이블을 검색해 선택하고 새 물리 모델로 저장합니다. 관계도를 읽은 시점의 스키마 구조를 사용합니다. 선언 자료형·필수 여부·기본값과 기본 키 순서, 선택에 포함된 외래 키의 열 대응 및 삭제·갱신 동작을 보존합니다. PostgreSQL은 스키마 이름과 인용된 식별자의 대소문자도 보존합니다. 선택 범위 밖의 관계, 참조 대상을 확인할 수 없는 관계, 4,096자를 넘는 기본값 표현식은 저장 전에 개수를 표시합니다. 저장하면 모델 편집기를 열며, 열려 있던 모델에 미저장 변경이 있으면 먼저 보관 방법을 묻습니다.
 
+SQL Server 작업 공간에서 스키마를 고르고 **관계도**를 엽니다. 현재 계정에 테이블 조회 권한이 있는 최대 150개 테이블과 선택한 스키마에 직접 연결된 관계를 표시합니다. 관계도에서 비활성 외래 키와 미검증 외래 키를 확인할 수 있습니다. **모델로 가져오기**에서 테이블을 골라 SQL Server 물리 모델로 저장합니다. 열 자료형, 기본값, 열 주석, 기본 `IDENTITY`, 키 순서, 일반 열 기반 인덱스와 필터를 가져옵니다. 비활성 외래 키와 표현 범위를 벗어난 세부 옵션은 생략 건수에 표시합니다. [SQL Server 외래 키 카탈로그](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-key-columns-transact-sql) · [SQL Server 인덱스 열 카탈로그](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-index-columns-transact-sql)
+
 물리 모델의 원본 엔진, 스키마 이름, 키 순서와 외래 키 동작은 모델 문서 포맷 v2에 저장합니다. 기존 v1 문서는 버전 이력이나 편집기에서 그대로 열 수 있습니다.
 
 **모델 → SQL DDL 가져오기**에서 `.sql` 파일, SQLite·PostgreSQL·MySQL·MariaDB 방언과 인코딩을 고릅니다. `CREATE TABLE`, 열·제약 추가와 일부 `ALTER COLUMN`을 로컬에서 읽기 전용으로 분석합니다. 미리보기에서 제외된 문장과 세부 옵션의 수를 확인하고, 테이블을 골라 새 물리 모델로 저장할 수 있습니다. 열 이름 변경이나 테이블 삭제처럼 모델에 반영할 수 없는 구조 변경이 있으면 최종 테이블 정의가 담긴 파일을 요청합니다.

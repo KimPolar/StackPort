@@ -958,6 +958,9 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
+    if engine == ModelEngine::SqlServer {
+        return Err("SQL Server 모델은 연결한 데이터베이스의 관계도에서 가져오세요.".into());
+    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
     let (tokens, ignored) = if engine.mysql_family() {
@@ -993,7 +996,7 @@ pub fn read_schema_model_ddl(
         search_path: vec![match engine {
             ModelEngine::Sqlite => "main",
             ModelEngine::Postgres => "public",
-            ModelEngine::Mysql | ModelEngine::MariaDb => "",
+            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => "",
         }.into()],
         by_name: HashMap::new(),
         tables: Vec::new(),

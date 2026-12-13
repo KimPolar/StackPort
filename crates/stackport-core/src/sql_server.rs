@@ -6,6 +6,7 @@ mod export;
 mod profiles;
 mod query;
 mod structure;
+mod diagram;
 
 pub use crate::result_export::{
     ResultFileOptions as ExportOptions, ResultFileOutcome as ExportOutcome,
@@ -17,6 +18,7 @@ pub(crate) use backup::{backup_destination, schedule::{confirm_plan, inspect_pla
 pub use profiles::{Authentication, Encryption, Profile, ProfileSettings};
 pub use query::{FileInput, FileProgress, FileReport, QueryInput, QueryOutcome};
 pub use structure::{Structure, StructureSection};
+pub use diagram::SqlServerDiagramTable;
 
 use crate::{Result, Store};
 use serde::{Deserialize, Deserializer, Serialize};

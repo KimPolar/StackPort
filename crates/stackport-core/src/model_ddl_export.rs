@@ -208,6 +208,7 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
             }
         },
         ModelEngine::Mysql | ModelEngine::MariaDb => return mysql_generation::qualified_table(entity, engine),
+        ModelEngine::SqlServer => return Err(sql_server_export_error()),
     };
     Ok((
         schema,
@@ -327,7 +328,12 @@ pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
         ModelEngine::Sqlite => &SQLiteDialect {},
         ModelEngine::Postgres => &PostgreSqlDialect {},
         ModelEngine::Mysql | ModelEngine::MariaDb => &MySqlDialect {},
+        ModelEngine::SqlServer => &sqlparser::dialect::MsSqlDialect {},
     }
+}
+
+fn sql_server_export_error() -> String {
+    "SQL Server 모델의 생성 SQL은 데이터베이스 작업 공간의 객체 정의에서 확인하세요.".into()
 }
 
 fn transaction_sql(
@@ -338,6 +344,7 @@ fn transaction_sql(
         ModelEngine::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN;",
         ModelEngine::Postgres => "BEGIN;",
         ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
+        ModelEngine::SqlServer => return Err(sql_server_export_error()),
     };
     let sql = std::iter::once(begin.to_owned())
         .chain(statements)
@@ -353,6 +360,7 @@ pub fn preview_schema_model_changes(
     engine: ModelEngine,
     changes: &[ModelDdlChange],
 ) -> Result<String> {
+    if engine == ModelEngine::SqlServer { return Err(sql_server_export_error()); }
     if engine == ModelEngine::Sqlite {
         let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
         return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
@@ -363,6 +371,7 @@ pub fn preview_schema_model_changes(
     if changes.iter().any(|change| matches!(change, ModelDdlChange::CreateTable { .. } | ModelDdlChange::SetIndex { .. } | ModelDdlChange::DropIndex { .. })) {
         match engine {
             ModelEngine::Sqlite => unreachable!("SQLite handled above"),
+            ModelEngine::SqlServer => return Err(sql_server_export_error()),
             ModelEngine::Postgres => {
                 let (tables, columns, indexes) = postgres_model_steps(document, changes)?;
                 return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
@@ -741,6 +750,7 @@ pub fn preview_schema_model_ddl(
     document: &ModelDefinition,
     engine: ModelEngine,
 ) -> Result<ModelDdlPreview> {
+    if engine == ModelEngine::SqlServer { return Err(sql_server_export_error()); }
     document.encode(false)?;
     if document.engine.is_some_and(|source| source != engine) {
         return Err("모델의 원본 DB 엔진을 선택하세요.".into());
@@ -874,7 +884,7 @@ pub fn preview_schema_model_ddl(
                     let lines = text.split('\n').map(|line| format!("-- {line}")).collect::<Vec<_>>();
                     statements.push(format!("-- {name}\n{}", lines.join("\n")));
                 }
-                ModelEngine::Mysql | ModelEngine::MariaDb => {}
+                ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => {}
             }
         }
     }

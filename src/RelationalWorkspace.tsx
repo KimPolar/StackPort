@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, BookOpen, Database, Download, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
+import { Archive, BookOpen, Database, Download, Network, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
@@ -26,6 +26,8 @@ import { networkAddressText } from "./quickConnect";
 import { useNativeRead } from "./usePostgresRead";
 import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mysqlWorkspace.css";
+
+const SqlServerSchemaDiagramDialog = lazy(async () => ({ default: (await import("./SqlServerSchemaDiagramDialog")).SqlServerSchemaDiagramDialog }));
 
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
 type CatalogPage<T> = { items: T[]; has_next: boolean };
@@ -228,6 +230,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   const [view, setView] = useState<ObjectView>("data");
   const [searchOpen, setSearchOpen] = useState(false);
   const [dictionary, setDictionary] = useState<LiveSchemaDictionaryTarget | null>(null);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [favoriteError, setFavoriteError] = useState("");
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
@@ -257,6 +260,11 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
 
   return <div className="mysql-layout">
     {dictionary && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
+    {prefix === "sql_server" && diagramOpen && <Suspense><SqlServerSchemaDiagramDialog id={session.id} schema={schema}
+      connection={`${profile.settings.name} · ${session.database}`}
+      initialObject={object?.kind === "table" && typeof object.id === "number" ? object.id : null}
+      onOpen={table => { setDiagramOpen(false); openObject({ ...table, kind: "table" }, "columns"); }}
+      onClose={() => setDiagramOpen(false)} /></Suspense>}
     {searchOpen && <RelationalObjectSearchDialog<ServerObject> id={session.id} title={engine + " 객체 검색"} command={prefix + "_search_objects"}
       overallScope={`데이터베이스 전체 · ${session.database}`}
       currentScope={schema ? { name: schema, label: `현재 스키마 · ${schema}` } : undefined} materializedViews={prefix !== "sql_server"}
@@ -274,10 +282,15 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
         </button>} />
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
-        actions={<button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
-          id: session.id, profileId: profile.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
-          <BookOpen size={14} aria-hidden /> 데이터 사전
-        </button>}
+        actions={<>
+          {prefix === "sql_server" && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDiagramOpen(true)}>
+            <Network size={14} aria-hidden /> 관계도
+          </button>}
+          <button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
+            id: session.id, profileId: profile.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
+            <BookOpen size={14} aria-hidden /> 데이터 사전
+          </button>
+        </>}
         detail={item => objectKind[item.kind]} onSelect={next => {
           setFavoriteError("");
           if (next.id !== object?.id) setView("data");

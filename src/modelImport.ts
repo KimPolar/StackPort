@@ -16,9 +16,11 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
   let unmodeledColumns = 0;
   let unmodeledIndexes = 0;
   let unmodeledUniqueKeys = 0;
+  let unmodeledOptions = 0;
   for (const table of included) {
     unmodeledIndexes += table.unmodeled_indexes ?? 0;
     unmodeledUniqueKeys += table.unmodeled_unique_keys ?? 0;
+    unmodeledOptions += table.unmodeled_options ?? 0;
     for (const column of table.columns) {
       if (column.default_sql && Array.from(column.default_sql).length > defaultLimit) longDefaults++;
       if (column.has_unmodeled_options) unmodeledColumns++;
@@ -27,10 +29,11 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
       if (link.source !== table.name) continue;
       if (link.issue) unresolved++;
       else if (!selection.has(link.target)) excluded++;
+      else if (link.disabled) unmodeledOptions++;
       else links.push(link);
     }
   }
-  return { tables: included, links, excluded, unresolved, longDefaults, unmodeledColumns, unmodeledIndexes, unmodeledUniqueKeys };
+  return { tables: included, links, excluded, unresolved, longDefaults, unmodeledColumns, unmodeledIndexes, unmodeledUniqueKeys, unmodeledOptions };
 }
 
 export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, name: string, engine: ModelEngine): ModelDocument {

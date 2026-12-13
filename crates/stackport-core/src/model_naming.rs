@@ -242,7 +242,7 @@ fn keyword(name: &str, engine: ModelEngine) -> bool {
         ModelEngine::Postgres => POSTGRES_KEYWORDS
             .binary_search(&name.to_ascii_lowercase().as_str())
             .is_ok(),
-        ModelEngine::Mysql | ModelEngine::MariaDb => false,
+        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => false,
     }
 }
 
@@ -291,6 +291,9 @@ fn name_messages(
     }
     if engine.mysql_family() && length > 64 {
         messages.push(format!("{} 이름 한도 64자 · 현재 {length}자", engine.label()));
+    }
+    if engine == ModelEngine::SqlServer && length > 128 {
+        messages.push(format!("SQL Server 이름 한도 128자 · 현재 {length}자"));
     }
     if check_keywords && keyword(name, engine) {
         messages.push(

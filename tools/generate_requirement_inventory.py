@@ -166,7 +166,7 @@ PARTIAL = {
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집, 물리 관계의 기본 키·UNIQUE 참조 선택",
     "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL의 부분 인덱스 지정",
-    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL의 일반 UNIQUE 제약과 지원하는 인덱스 WHERE 가져오기",
+    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server의 일반 UNIQUE 제약과 지원하는 인덱스 WHERE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB 구조 덤프의 USE 범위와 열 주석 보존",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 기본 키·UNIQUE 키 참조 미리보기, 네 엔진의 NULL 허용 열 추가 및 인덱스 추가·교체·삭제 DDL 저장, PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite·PostgreSQL 일반 UNIQUE 제약 비교와 초안 병합, 새 테이블·지원 열 변경·열 기반 인덱스 적용과 재비교, SQLite·PostgreSQL 트랜잭션 및 MySQL·MariaDB 테이블별 반영 결과 표시",
@@ -179,7 +179,7 @@ PARTIAL = {
     "SP-MD-016": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 테이블·뷰 구조 문서와 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·공개 제약·관계 데이터 사전 생성",
     "SP-MD-017": "모델·SQLite·PostgreSQL·MySQL·MariaDB 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF, 모델 저장 배치와 페이지 보존 출력, 생성·변경 DDL의 SQL 파일 저장",
     "SP-MD-018": "모델 버전 이력·초안 복구·프로젝트 복제, 모델 문서 v1·v2 호환, 이력 또는 선택 버전·초안의 JSON 파일 교환과 새 모델로 가져오기",
-    "SP-MD-019": "SQLite·PostgreSQL·MySQL·MariaDB·모델의 고립 테이블, 유사·동명 식별자와 참조 문제 탐지 및 위치 이동, SQLite 외래 키 위반 행 검사, PostgreSQL 미검증 외래 키 표시",
+    "SP-MD-019": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·모델의 고립 테이블, 유사·동명 식별자와 참조 문제 탐지 및 위치 이동, SQLite 외래 키 위반 행 검사, PostgreSQL·SQL Server 미검증 외래 키 및 SQL Server 비활성 외래 키 표시",
     "SP-MD-020": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 테이블·뷰 사전과 모델 초안·버전 및 선택 엔터티 데이터 사전의 PDF·HTML·Markdown·CSV 저장",
     "SP-SQ-025": "SQL 파일 BOM 자동 확인, UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 수동 선택과 무손실 변환, 표현할 수 없는 문자 경고, DB 연결 문자 전송과 분리",
     "SP-SQ-026": "PostgreSQL 연결당 단일 실행, 읽기 전용 트랜잭션, 결과 100행·24열 및 서버 문장 제한 8초",
@@ -518,6 +518,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/mysql/diagram.rs; src/MysqlSchemaDiagramDialog.tsx; tests/mysql-smoke.cjs"
                 if requirement_id == "SP-MD-019":
                     evidence += "; src/diagramAnalysis.ts; src/DiagramAnalysisDialog.tsx; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
+                if requirement_id in {"SP-MD-006", "SP-MD-019"}:
+                    evidence += "; crates/stackport-core/src/sql_server/diagram.rs; crates/stackport-core/src/sql_server/diagram.sql; src/SqlServerSchemaDiagramDialog.tsx; tests/sql-server-smoke.cjs"
                 if requirement_id in {"SP-MD-002", "SP-MD-015"}:
                     evidence += "; src/ModelDefinitionEditor.tsx; tests/schema-model-smoke.cjs"
                 if requirement_id == "SP-MD-015":

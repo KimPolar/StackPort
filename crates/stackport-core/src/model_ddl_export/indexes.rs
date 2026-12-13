@@ -58,6 +58,7 @@ pub(super) fn build<'a>(
         }).collect::<Vec<_>>().join(", ");
         let unique = if index.unique { "UNIQUE " } else { "" };
         let mut sql = match engine {
+            ModelEngine::SqlServer => return Err(super::sql_server_export_error()),
             ModelEngine::Sqlite => format!("CREATE {unique}INDEX {}.{name} ON {} ({keys})", quoted_for(table.schema, engine), quoted_for(&entity.name, engine)),
             ModelEngine::Postgres => format!("CREATE {unique}INDEX {name} ON {} USING btree ({keys})", table.name),
             ModelEngine::Mysql | ModelEngine::MariaDb => format!("{unique}KEY {name} ({keys})"),

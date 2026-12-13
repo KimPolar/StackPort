@@ -1,4 +1,4 @@
-import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
+import { diagramTargetLabel, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
 
 export const analysisCategories = { reference: "참조 확인", naming: "중복 이름", isolated: "고립 테이블" } as const;
 export type AnalysisCategory = keyof typeof analysisCategories;
@@ -6,7 +6,7 @@ export type AnalysisLocation = { id: string; label: string };
 export type DiagramFinding = {
   id: string; category: AnalysisCategory; title: string; detail: string; tables: AnalysisLocation[];
 };
-type AnalysisOptions = { physicalModel?: boolean; postgresCatalog?: boolean };
+type AnalysisOptions = { physicalModel?: boolean; postgresCatalog?: boolean; sqlServerCatalog?: boolean };
 
 function similarName(name: string) {
   return name.normalize("NFKC").toLowerCase().replace(/[\s_-]+/gu, "");
@@ -44,13 +44,14 @@ export function analyzeDiagram(tables: readonly DiagramTable[], links: readonly 
     if (!source) continue;
     const target = byName.get(link.target);
     const affected = target ? [source, target] : [source];
-    const relationship = `${tableLabel(source)} → ${target ? tableLabel(target) : link.target}${link.name ? ` · ${link.name}` : ""}`;
+    const relationship = `${tableLabel(source)} → ${target ? tableLabel(target) : diagramTargetLabel(link.target)}${link.name ? ` · ${link.name}` : ""}`;
     if (!target || link.issue === "missing_table") {
       add("reference", "참조 대상 테이블을 확인할 수 없음", relationship, affected);
     } else if (link.issue === "missing_columns" || (options.physicalModel && !link.fields.length)) {
       add("reference", "참조 열 대응을 확인해야 함", relationship, affected);
     }
-    if (link.validated === false) add("reference", "PostgreSQL 미검증 외래 키", relationship, affected);
+    if (link.disabled) add("reference", "SQL Server 비활성 외래 키", relationship, affected);
+    else if (link.validated === false) add("reference", options.sqlServerCatalog ? "SQL Server 미검증 외래 키" : "PostgreSQL 미검증 외래 키", relationship, affected);
     const sourceColumns = columns.get(source.name)!;
     const actions = [["수정", link.onUpdate], ...(!options.postgresCatalog ? [["삭제", link.onDelete]] : [])];
     for (const [operation, action] of actions) {

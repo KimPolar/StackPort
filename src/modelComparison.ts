@@ -232,9 +232,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const common = live?.common;
   const liveMysql = !!live && isMysqlModel(engine);
   if (common?.engine && engine && common.engine !== engine) throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
-  const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" ? (name: string) => name : (name: string) => name.toLowerCase();
+  const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" || engine === "sql_server" ? (name: string) => name : (name: string) => name.toLowerCase();
   const tableNameKey = isMysqlModel(engine) ? (name: string) => name : nameKey;
-  const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : "");
+  const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : engine === "sql_server" ? "dbo" : "");
   const identity = (entity: ModelEntity) => JSON.stringify([tableNameKey(schema(entity)), tableNameKey(entity.name)]);
   const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, engine === "postgres" && !!live)
     || (liveMysql && !a.required && !b.required && [a.default_sql, b.default_sql].every(value => value === undefined || /^NULL$/i.test(value.trim())));

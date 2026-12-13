@@ -30,6 +30,7 @@ pub(super) fn validate(
         }
         let declared = column.data_type.trim();
         match engine {
+            ModelEngine::SqlServer => return Err(super::sql_server_export_error()),
             ModelEngine::Sqlite => {
                 if !declared.eq_ignore_ascii_case("INTEGER")
                     || table.primary.len() != 1

@@ -108,7 +108,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
         <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine} engine={document.engine}
-          scopeLabel={isMysqlModel(document.engine) ? "데이터베이스" : document.engine === "postgres" ? "스키마" : undefined}
+          scopeLabel={isMysqlModel(document.engine) ? "데이터베이스" : document.engine === "postgres" || document.engine === "sql_server" ? "스키마" : undefined}
           typeLimit={modelTypeLimit(document.engine)} onChange={updateEntity} onDelete={() => onChange({
           ...document,
           entities: document.entities.filter(item => item.id !== entity.id),

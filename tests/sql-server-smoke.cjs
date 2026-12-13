@@ -74,6 +74,16 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.deepEqual(objects.items.map(row => [row.kind, row.name]), [['table', 'metadata_only'], ['table', 'order]daily'], ['view', 'recent']]);
     const table = objects.items.find(row => row.name === 'order]daily');
     await verifyStructureCommands(command, id, table, objects.items[0], hiddenObject);
+    const graph = await command('sql_server_schema_diagram', { id, schema: 'catalog' });
+    const order = graph.find(item => item.id === table.id);
+    assert.equal(order.primary_key_name, 'fixture_pk');
+    assert.equal(order.columns.find(column => column.name === 'seq').identity, 'by_default');
+    assert.equal(order.columns.find(column => column.name === 'exact_value').declared_type, 'decimal(30,6)');
+    const visibleParent = graph.find(item => item.source.schema === 'archive' && item.source.name === 'accounts');
+    assert.deepEqual(order.foreign_keys.filter(key => key.name === 'fk_fixture_account').map(key => [key.target_table, key.from_column, key.to_column, key.on_update]),
+      [[String(visibleParent.id), 'account_region', 'tenant', 'CASCADE'], [String(visibleParent.id), 'account_id', 'account', 'CASCADE']]);
+    assert.match(order.foreign_keys.find(key => key.name === 'fk_fixture_private').target_table, /^missing:/);
+    assert.doesNotMatch(JSON.stringify(graph), /metadata_only|hidden_data|hidden_order_detail/);
     const search = (overrides = {}) => command('sql_server_search_objects', { id, input: {
       schema: null, field: 'name', kind: null, term: 'order]daily', page: 0, ...overrides,
     } });
@@ -671,6 +681,7 @@ async function verifyMockBindEditor(page) {
   const project = await command('create_project', { name: 'SQL Server 바인드 검증' });
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await assert.rejects(command('sql_server_schema_diagram', { id: 'missing-test-session', schema: 'dbo' }), /연결이 닫혔습니다/);
   const sql = 'SELECT @P3 AS entered, @P7 AS amount;';
   const selected = await command('sql_server_query_parameters', {
     input: { sql, first_line: 2, cursor_line: null }, withScope: true,
@@ -697,6 +708,19 @@ async function verifyMockBindEditor(page) {
       },
       sql_server_schemas: () => ({ items: ['dbo'], has_next: false }),
       sql_server_objects: () => ({ items: [], has_next: false }),
+      sql_server_schema_diagram: ({ id, schema }) => {
+        if (id !== 'tds-editor-fixture' || schema !== 'dbo') throw new Error('Invalid SQL Server diagram scope');
+        const column = (name, primary_key_position = 0) => ({ name, declared_type: 'int', primary_key_position, not_null: true });
+        const reference = (id, target_table, to_column, name) => ({ id, sequence: 0, target_table, from_column: 'id', to_column,
+          name, on_update: 'CASCADE', on_delete: 'NO ACTION' });
+        return [
+          { id: 42, name: '42', source: { schema: 'dbo', name: 'fixture' }, label: '[dbo].[fixture]', columns: [column('id', 1)],
+            foreign_keys: [reference(10, '55', 'id', 'fk_account'), reference(11, '55', 'id', 'fk_disabled'),
+              reference(12, 'missing:12', null, 'fk_private')],
+            reference_states: { 10: { disabled: false, validated: false }, 11: { disabled: true, validated: false } } },
+          { id: 55, name: '55', source: { schema: 'archive', name: 'account' }, label: '[archive].[account]', columns: [column('id', 1)], foreign_keys: [] },
+        ];
+      },
       sql_server_search_objects: ({ id, input }) => {
         if (id !== 'tds-editor-fixture' || input.schema !== 'dbo' || input.field !== 'column' ||
             input.kind !== null || input.term !== 'id' || input.page !== 0) {
@@ -777,6 +801,42 @@ async function verifyMockBindEditor(page) {
   await risk.waitFor({ state: 'detached' });
   await verifyBindForm(pane, input,
     pane.getByRole('table', { name: 'SQL Server SQL 결과 표', exact: true }));
+  await workspace.getByRole('button', { name: '객체 탐색', exact: true }).click();
+  await workspace.getByRole('button', { name: '관계도', exact: true }).click();
+  const diagram = page.getByRole('dialog', { name: 'SQL Server 관계도', exact: true });
+  const list = diagram.getByRole('complementary', { name: '관계도 테이블 목록', exact: true });
+  await list.getByRole('button', { name: '[dbo].[fixture]', exact: true, pressed: true }).waitFor();
+  await list.getByRole('button', { name: '[archive].[account]', exact: true }).waitFor();
+  const relations = diagram.getByRole('region', { name: '선택한 테이블의 외래 키' });
+  await relations.getByText('비활성', { exact: true }).waitFor();
+  await relations.getByText('미검증', { exact: true }).waitFor();
+  await relations.getByText(/조회할 수 없는 참조 테이블/).waitFor();
+  await diagram.getByRole('button', { name: '스키마 분석', exact: true }).click();
+  const analysis = page.getByRole('dialog', { name: '스키마 분석' });
+  await analysis.getByText('SQL Server 미검증 외래 키', { exact: true }).waitFor();
+  await analysis.getByText('SQL Server 비활성 외래 키', { exact: true }).waitFor();
+  await analysis.getByRole('button', { name: '닫기', exact: true }).click();
+  await list.getByRole('button', { name: '[archive].[account]', exact: true }).click();
+  await diagram.getByRole('button', { name: '테이블 열기', exact: true }).click();
+  const neighbor = workspace.getByRole('region', { name: 'SQL Server 객체 상세', exact: true });
+  await neighbor.getByRole('heading', { name: 'account', exact: true }).and(page.locator(':focus')).waitFor();
+  await neighbor.getByRole('button', { name: '열 구조', exact: true, pressed: true }).waitFor();
+  await workspace.getByRole('button', { name: 'dbo', exact: true }).click();
+  await workspace.getByRole('button', { name: '관계도', exact: true }).click();
+  await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
+  const importer = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await importer.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+  await importer.getByText('참조 대상을 확인할 수 없는 관계 1개 제외', { exact: true }).waitFor();
+  await importer.getByText('모델로 옮기지 않은 세부 옵션 1개', { exact: true }).waitFor();
+  await importer.getByLabel('모델 이름', { exact: true }).fill('SQL Server 관계 모델');
+  await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  await page.getByRole('heading', { name: 'SQL Server 관계 모델', exact: true }).waitFor();
+  const [{ id }] = await command('list_schema_models', { projectId: project.id });
+  const { document } = await command('open_schema_model', { projectId: project.id, id });
+  assert.equal(document.engine, 'sql_server');
+  assert.equal(document.relationships.length, 1);
+  assert.equal(document.relationships[0].name, 'fk_account');
+  assert.deepEqual(document.entities.map(entity => entity.schema).sort(), ['archive', 'dbo']);
 }
 
 async function verifySqlFile(page, folder) {
@@ -920,7 +980,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server object search and binding editor Windows E2E passed with mocked IPC.');
+    console.log('SQL Server object search, binding editor, schema diagram and model import passed with mocked IPC.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));

@@ -203,7 +203,7 @@ fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> Opt
             Uuid => "UUID",
             Json => "JSONB",
         },
-        ModelEngine::Mysql | ModelEngine::MariaDb => return None,
+        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => return None,
     })
 }
 
@@ -462,10 +462,14 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
+    if engine == ModelEngine::SqlServer || source == Some(ModelEngine::SqlServer) {
+        return Err("SQL Server 모델의 엔진 변환은 아직 지원하지 않습니다.".into());
+    }
     let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
         ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
+        ModelEngine::SqlServer => &[],
     }
     .to_vec();
     if engine == ModelEngine::MariaDb {
@@ -576,7 +580,7 @@ pub fn preview_schema_model_conversion(
                 entity.schema.as_deref().unwrap_or("public").to_owned(),
                 entity.name.clone(),
             ),
-            ModelEngine::Mysql | ModelEngine::MariaDb => (
+            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => (
                 entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
             ),

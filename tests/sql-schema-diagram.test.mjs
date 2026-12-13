@@ -3,8 +3,8 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(["./sqlCompletion", "./editorSyntax"].includes(specifier) &&
-    /\/src\/(sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
+  return next(["./sqlSchemaDiagram", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
+    /\/src\/(diagramAnalysis|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
 const { indexSchemaDiagram, layoutSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
 const { analyzeDiagram } = await import("../src/diagramAnalysis.ts");
@@ -13,6 +13,21 @@ hooks.deregister();
 const column = (name, primary_key_position = 0) => ({ name, primary_key_position, declared_type: "TEXT" });
 const key = (id, sequence, target_table, from_column, to_column = null) => ({
   id, sequence, target_table, from_column, to_column, on_update: "NO ACTION", on_delete: "CASCADE",
+});
+
+test("reports unknown explicit SQL Server reference columns and disabled keys", () => {
+  const parent = { name: "30", label: "[archive].[parent]", columns: [column("id", 1)], foreign_keys: [] };
+  const child = { name: "48", label: "[dbo].[child]", columns: [column("reference")], foreign_keys: [
+    { ...key(1, 0, "30", "reference"), target_column_unknown: true, validated: false },
+    { ...key(2, 0, "missing:2", "reference"), disabled: true, validated: false },
+  ] };
+  const { relationships } = indexSchemaDiagram([parent, child]);
+  const links = relationships.get("48");
+  assert.equal(links[0].issue, "missing_columns");
+  assert.equal(links[0].fields[0].target, null);
+  const issues = analyzeDiagram([parent, child], links, { sqlServerCatalog: true });
+  assert.ok(issues.some(issue => issue.title === "SQL Server 미검증 외래 키"));
+  assert.ok(issues.some(issue => issue.title === "SQL Server 비활성 외래 키" && issue.detail.includes("조회할 수 없는 참조 테이블")));
 });
 
 test("orders implicit composite keys by PK position and identifies unresolved definitions", () => {

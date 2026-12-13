@@ -16,6 +16,7 @@ export type DiagramTable = {
   indexes?: { name: string; unique: boolean; columns: { column: string; descending: boolean }[]; where_sql?: string }[];
   unmodeled_indexes?: number;
   unmodeled_unique_keys?: number;
+  unmodeled_options?: number;
 };
 
 export type DiagramRelationship = {
@@ -28,7 +29,12 @@ export type DiagramRelationship = {
   onUpdate: string;
   name?: string;
   validated?: boolean;
+  disabled?: boolean;
 };
+
+export function diagramTargetLabel(name: string) {
+  return name.startsWith("missing:") ? "조회할 수 없는 참조 테이블" : name;
+}
 
 export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifierKey = sqliteNameKey) {
   const byName = new Map(tables.map(table => [identifierKey(table.name), table]));
@@ -53,7 +59,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
       const fields = group.sort((a, b) => a.sequence - b.sequence).map(key => {
         const source = columns.get(table.name)?.get(identifierKey(key.from_column));
         const resolved = key.to_column === null
-          ? targetKey?.size === group.length ? targetKey.get(key.sequence + 1) : undefined
+          ? !key.target_column_unknown && targetKey?.size === group.length ? targetKey.get(key.sequence + 1) : undefined
           : targetColumns?.get(identifierKey(key.to_column));
         unresolved ||= resolved === undefined || source === undefined;
         return { source: source ?? key.from_column,
@@ -65,6 +71,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
         fields, onDelete: first.on_delete, onUpdate: first.on_update,
         ...(first.name && { name: first.name }),
         ...(first.validated !== undefined && { validated: first.validated }),
+        ...(first.disabled !== undefined && { disabled: first.disabled }),
       };
       relationships.get(table.name)?.push(relationship);
       if (target && target.name !== table.name) relationships.get(target.name)?.push(relationship);

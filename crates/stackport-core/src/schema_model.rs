@@ -49,6 +49,7 @@ pub enum ModelEngine {
     Postgres,
     Mysql,
     MariaDb,
+    SqlServer,
 }
 
 impl ModelEngine {
@@ -62,6 +63,7 @@ impl ModelEngine {
             Self::Postgres => "PostgreSQL",
             Self::Mysql => "MySQL",
             Self::MariaDb => "MariaDB",
+            Self::SqlServer => "SQL Server",
         }
     }
 }
@@ -253,7 +255,7 @@ impl ModelDefinition {
 
     fn identifier_key(&self, value: &str) -> String {
         match self.engine {
-            Some(ModelEngine::Postgres) => value.to_owned(),
+            Some(ModelEngine::Postgres | ModelEngine::SqlServer) => value.to_owned(),
             Some(ModelEngine::Sqlite) => value.to_ascii_lowercase(),
             Some(ModelEngine::Mysql | ModelEngine::MariaDb) | None => value.to_lowercase(),
         }

@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
-import { diagramCard, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
+import { diagramCard, diagramTargetLabel, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
 import { DiagramExportDialog } from "./DiagramExportDialog";
 import { DiagramAnalysisDialog, type ForeignKeyCheck } from "./DiagramAnalysisDialog";
 import { analyzeDiagram } from "./diagramAnalysis";
@@ -33,7 +33,7 @@ export function TableCard({ name, table, selected, x, y, onSelect, identifierKey
   const sourceKeys = new Set(table?.foreign_keys.map(key => identifierKey(key.from_column)));
   const columns = table?.columns.map(column => ({ ...column, foreign: sourceKeys.has(identifierKey(column.name)) }))
     .sort((a, b) => Number(!!b.primary_key_position || b.foreign) - Number(!!a.primary_key_position || a.foreign)) ?? [];
-  const label = displayName(table?.label ?? name);
+  const label = displayName(table?.label ?? diagramTargetLabel(name));
   const title = <><Table2 size={14} aria-hidden /><strong title={label}>{label}</strong></>;
   return <article className="erd-table" data-selected={selected || undefined} data-missing={!table || undefined} data-color={color}
     style={{ left: x, top: y, width: diagramCard.width, height: diagramCard.height }}>
@@ -146,11 +146,12 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   const index = useMemo(() => state.status === "ready" ? indexSchemaDiagram(state.tables, identifierKey) : null, [state, identifierKey]);
   const links = useMemo(() => state.status === "ready" && index ?
     state.tables.flatMap(table => index.relationships.get(table.name)?.filter(link => link.source === table.name) ?? []) : [], [state, index]);
-  const findings = useMemo(() => state.status === "ready" ? analyzeDiagram(state.tables, links, { postgresCatalog: modelEngine === "postgres" }) : [], [state, links, modelEngine]);
+  const findings = useMemo(() => state.status === "ready" ? analyzeDiagram(state.tables, links,
+    { postgresCatalog: modelEngine === "postgres", sqlServerCatalog: modelEngine === "sql_server" }) : [], [state, links, modelEngine]);
   const referenceTables = useMemo(() => new Set(findings.filter(item => item.category === "reference").flatMap(item => item.tables.map(table => table.id))), [findings]);
   const exportData = useMemo(() => exportOpen && state.status === "ready" ? diagramExportData(`${connection} · ${title}`, state.tables, links)
     : null, [exportOpen, state, links, connection, title]);
-  const labelFor = useCallback((name: string) => displayName(index?.byName.get(identifierKey(name))?.label ?? name), [index, identifierKey]);
+  const labelFor = useCallback((name: string) => displayName(index?.byName.get(identifierKey(name))?.label ?? diagramTargetLabel(name)), [index, identifierKey]);
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let live = true;
@@ -257,9 +258,11 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
           {pageRelations.map(link => <details key={JSON.stringify([link.source, link.id])}>
             <summary><strong>{labelFor(link.source)} → {labelFor(link.target)}</strong>
               {link.issue && <span className="erd-issue">{issueLabel[link.issue]}</span>}
-              {link.validated === false && <span className="erd-issue">미검증</span>}
+              {link.disabled ? <span className="erd-issue">비활성</span> : link.validated === false && <span className="erd-issue">미검증</span>}
             </summary>
-            <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {field.target === null ? "기본 키 확인 필요" : displayName(field.target)}</li>)}</ul>
+            <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {
+              field.target === null ? modelEngine === "sql_server" ? "대상 열 확인 필요" : "기본 키 확인 필요" : displayName(field.target)
+            }</li>)}</ul>
             <p className="form-note">삭제 {link.onDelete || "확인 필요"} · 수정 {link.onUpdate || "확인 필요"}</p>
           </details>)}
         </section>
