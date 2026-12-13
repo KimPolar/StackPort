@@ -40,6 +40,15 @@ pub(super) fn build<'a>(
         if engine == ModelEngine::Sqlite && index.name.to_ascii_lowercase().starts_with("sqlite_") {
             return Err(format!("{label}에 예약 접두어 sqlite_를 사용할 수 없습니다."));
         }
+        if engine == ModelEngine::SqlServer {
+            if !crate::sql_server::valid_identifier(&index.name) {
+                return Err(format!("{label} 이름을 SQL Server의 128자 제한에 맞추세요."));
+            }
+            if entity.primary_key_name.as_ref() == Some(&index.name)
+                || entity.constraints.iter().any(|rule| matches!(rule, ModelTableConstraint::Unique { name: Some(name), .. } if name == &index.name)) {
+                return Err(format!("{label} 이름이 테이블의 기본 키 또는 UNIQUE 인덱스와 중복됩니다."));
+            }
+        }
         if engine.mysql_family() {
             if index.name.chars().count() > 64 || index.name.ends_with(' ') || index.name.eq_ignore_ascii_case("PRIMARY") {
                 return Err(format!("{label} 이름은 끝 공백 없는 64자 이하로 입력하고 PRIMARY는 다른 이름으로 바꾸세요."));
@@ -58,7 +67,7 @@ pub(super) fn build<'a>(
         }).collect::<Vec<_>>().join(", ");
         let unique = if index.unique { "UNIQUE " } else { "" };
         let mut sql = match engine {
-            ModelEngine::SqlServer => return Err(super::sql_server_export_error()),
+            ModelEngine::SqlServer => format!("CREATE {unique}NONCLUSTERED INDEX {name} ON {} ({keys})", table.name),
             ModelEngine::Sqlite => format!("CREATE {unique}INDEX {}.{name} ON {} ({keys})", quoted_for(table.schema, engine), quoted_for(&entity.name, engine)),
             ModelEngine::Postgres => format!("CREATE {unique}INDEX {name} ON {} USING btree ({keys})", table.name),
             ModelEngine::Mysql | ModelEngine::MariaDb => format!("{unique}KEY {name} ({keys})"),
@@ -69,6 +78,10 @@ pub(super) fn build<'a>(
         }
         if !engine.mysql_family() {
             sql.push(';');
+        }
+        if engine == ModelEngine::SqlServer {
+            sql = if index.where_sql.is_some() { super::sql_server_generation::filtered_index(&sql) }
+                else { super::sql_server_generation::execute(&sql) };
         }
         Ok(CreatedIndex { name: index.name.clone(), unique: index.unique, columns, partial: index.where_sql.is_some(), sql })
     }).collect()

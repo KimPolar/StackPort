@@ -12,6 +12,8 @@ pub use crate::result_export::{
     ResultFileOptions as ExportOptions, ResultFileOutcome as ExportOutcome,
 };
 pub use catalog::{CatalogPage, Column, DataPage, Object};
+pub(crate) use catalog::ident as quoted_identifier;
+pub(crate) use profiles::valid_identifier;
 pub use crate::credential_store::CredentialStatus;
 pub use backup::{BackupCapabilities, BackupOptions, BackupOutcome, BackupPreview, BackupProgress, RestoreOptions, RestorePreview, VerifyInput};
 pub(crate) use backup::{backup_destination, schedule::{confirm_plan, inspect_plan_source}};

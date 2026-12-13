@@ -232,6 +232,71 @@ fn manual_model() -> ModelDefinition {
 }
 
 #[test]
+fn sql_server_generates_schemas_columns_indexes_and_ordered_dependencies() {
+    let entity = |name, schema, columns| json!({ "id": uuid::Uuid::new_v4(), "name": name, "schema": schema, "columns": columns });
+    let column = |name, data_type, required| json!({ "id": uuid::Uuid::new_v4(), "name": name, "data_type": data_type,
+        "primary_key": false, "required": required });
+    let mut id = column("id", "decimal(19,0)", false);
+    id["primary_key"] = json!(true);
+    id["identity"] = json!("by_default");
+    let tenant = column("tenant", "int", true);
+    let code = column("code", "int", true);
+    let mut note = column("note", "nvarchar(40)", false);
+    note["default_sql"] = json!(r"N'경로\archive''draft'");
+    note["comment"] = json!("초안 '보관'\n두 번째 줄");
+    let mut parent = entity("batch", "archive's", vec![id, tenant.clone(), code.clone(), note.clone()]);
+    parent["primary_key_name"] = json!("pk_batch");
+    parent["indexes"] = json!([
+        { "id": uuid::Uuid::new_v4(), "name": "uq_reference", "unique": true, "columns": [
+            { "column": tenant["id"], "descending": false }, { "column": code["id"], "descending": true }] },
+        { "id": uuid::Uuid::new_v4(), "name": "ix_note", "unique": false, "columns": [
+            { "column": note["id"], "descending": false }], "where_sql": "([note] IS NOT NULL)" },
+    ]);
+    let mut child_id = column("id", "int", false);
+    child_id["primary_key"] = json!(true);
+    let child_tenant = column("tenant_ref", "int", false);
+    let child_code = column("code_ref", "int", false);
+    let mut child = entity("order]line", "dbo", vec![child_id, child_tenant.clone(), child_code.clone()]);
+    child["constraints"] = json!([{ "id": uuid::Uuid::new_v4(), "kind": "check", "name": "ck_id", "expression": "[id] > 0" }]);
+    let mut document = json!({ "format": 2, "name": "SQL Server DDL", "kind": "physical", "engine": "sql_server",
+        "entities": [child, parent], "relationships": [{ "id": uuid::Uuid::new_v4(), "name": "fk_batch", "source": child["id"], "target": parent["id"],
+            "cardinality": "many_to_one", "optional": true, "identifying": false, "on_delete": "SET NULL", "on_update": "RESTRICT", "fields": [
+                { "source": child_code["id"], "target": code["id"] }, { "source": child_tenant["id"], "target": tenant["id"] }
+            ] }] });
+    let preview = |value: Value| -> Result<Value, String> {
+        let model = serde_json::from_value(value).unwrap();
+        preview_schema_model_ddl(&model, ModelEngine::SqlServer).map(|preview| serde_json::to_value(preview).unwrap())
+    };
+    let output = preview(document.clone()).unwrap();
+    let sql = output["sql"].as_str().unwrap();
+    assert_eq!(output["schemas"], 1);
+    assert_eq!(output["foreign_keys"][0]["source_columns"], json!(["tenant_ref", "code_ref"]));
+    assert_eq!(output["foreign_keys"][0]["target_columns"], json!(["tenant", "code"]));
+    assert!(output["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().unwrap().contains("NO ACTION")));
+    assert!(sql.contains("IF SCHEMA_ID(N'archive''s') IS NULL\n    EXEC sys.sp_executesql N'CREATE SCHEMA [archive''s];';"));
+    assert!(sql.contains("[id] decimal(19,0) IDENTITY(1, 1) NOT NULL"));
+    assert!(sql.contains("CREATE TABLE [dbo].[order]]line]"));
+    assert!(sql.contains("CONSTRAINT [ck_id] CHECK ([id] > 0)"));
+    assert!(sql.contains(r"[note] nvarchar(40) NULL DEFAULT (N''경로\archive''''draft'')"), "{sql}");
+    assert!(sql.contains("@value=N'초안 ''보관''\n두 번째 줄'"));
+    assert!(sql.contains("SET NUMERIC_ROUNDABORT OFF;\nCREATE NONCLUSTERED INDEX [ix_note]"));
+    assert!(sql.contains("FOREIGN KEY ([tenant_ref], [code_ref]) REFERENCES [archive''s].[batch] ([tenant], [code]) ON DELETE SET NULL ON UPDATE NO ACTION;"));
+    assert!(sql.find("CREATE UNIQUE NONCLUSTERED INDEX").unwrap() < sql.find("ADD CONSTRAINT [fk_batch]").unwrap());
+    assert!(sql.contains("SET IMPLICIT_TRANSACTIONS OFF;\n\nBEGIN TRY"));
+    assert!(sql.contains("IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;\n    IF @stackport_implicit_transactions = 2 SET IMPLICIT_TRANSACTIONS ON;\n    THROW;"));
+    assert!(sql.ends_with("END CATCH;\n\nIF @stackport_implicit_transactions = 2 SET IMPLICIT_TRANSACTIONS ON;\n"));
+
+    document["entities"][0]["columns"][1]["required"] = json!(true);
+    assert!(preview(document.clone()).unwrap_err().contains("SET NULL"));
+    document["relationships"][0]["on_delete"] = json!("NO ACTION");
+    document["entities"][1]["columns"][0]["data_type"] = json!("decimal(19,2)");
+    assert!(preview(document.clone()).unwrap_err().contains("IDENTITY"));
+    document["entities"][1]["columns"][0]["data_type"] = json!("bigint");
+    document["entities"][1]["columns"][3]["default_sql"] = json!("0; SELECT 1");
+    assert!(preview(document).unwrap_err().contains("기본값 표현식"));
+}
+
+#[test]
 fn foreign_key_uses_the_full_unique_key_and_keeps_column_pairs() {
     let column = |name: &str| json!({ "id": uuid::Uuid::new_v4(), "name": name, "data_type": "INTEGER", "required": false, "primary_key": false });
     let parent_id = uuid::Uuid::new_v4();

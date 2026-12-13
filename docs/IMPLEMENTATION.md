@@ -955,6 +955,8 @@ MySQL·MariaDB는 표준 인용 규칙으로 작성한 테이블 DDL과 구조 �
 
 MySQL·MariaDB 생성 SQL은 모델에 지정된 데이터베이스와 InnoDB 테이블을 먼저 만들고, 이후 교차 데이터베이스 외래 키와 자기 참조를 추가합니다. 복합 참조 열은 대상의 기본 키나 UNIQUE 키 순서에 맞춰 대응 관계를 유지합니다. 선언 자료형, 기본값과 열 주석을 출력하며, `SET DEFAULT`나 필수 열의 `SET NULL`처럼 대상 엔진에서 적용할 수 없는 관계에는 수정이 필요한 이유를 표시합니다. DDL은 문장별로 반영됩니다. 따옴표와 백슬래시의 해석에 필요한 경우 세션 SQL 모드를 조정하고 정상적으로 끝난 뒤 기존 값을 복구합니다. [MySQL 테이블 생성과 외래 키](https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html) · [MariaDB DDL의 암시적 커밋](https://mariadb.com/docs/server/reference/sql-statements/transactions/sql-statements-that-cause-an-implicit-commit)
 
+SQL Server 물리 모델의 생성 SQL은 지정된 스키마와 테이블을 만든 뒤 인덱스와 외래 키를 추가합니다. 스키마를 생략하면 `dbo`를 사용합니다. 열 기본값, 열 설명, `IDENTITY(1,1)`, UNIQUE·CHECK와 필터 인덱스가 출력됩니다. 생성 파일은 대상 데이터베이스에서 열린 트랜잭션이 없는 세션으로 실행합니다. 스크립트가 트랜잭션을 시작하고 DDL 처리 중 오류가 발생하면 해당 트랜잭션을 취소합니다. [SQL Server 테이블 생성](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql) · [SQL Server 인덱스 생성](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql)
+
 물리 모델의 관계 편집에서 **대상 키**로 기본 키, UNIQUE 제약 또는 전체 열에 적용한 고유 인덱스를 선택하고 각 열의 대응을 확인합니다. SQLite와 PostgreSQL 라이브 스키마를 가져올 때 일반 UNIQUE 제약을 보존하며, 모델이 표현할 수 없는 제약은 생략 건수에 표시합니다. MySQL·MariaDB는 카탈로그의 고유 인덱스를 사용합니다. 참조 열 전체에 고유성이 있어야 생성 SQL을 작성할 수 있으며, PostgreSQL에서 선택한 새 테이블의 고유 인덱스는 외래 키를 추가하기 전에 생성합니다. [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html) · [PostgreSQL 제약 조건](https://www.postgresql.org/docs/current/ddl-constraints.html) · [MariaDB 외래 키](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/optimization-and-indexes/foreign-keys)
 
 물리 모델의 **테이블 제약 조건**에서 UNIQUE에 사용할 열을 순서대로 선택하고 CHECK 조건을 대상 엔진의 SQL 표현식으로 입력합니다. 제약 이름은 선택 사항입니다. 저장 버전의 비교와 병합에 포함되며 SQLite·PostgreSQL의 SQL DDL 가져오기에서도 일반 UNIQUE·CHECK를 보존합니다. 네 엔진의 생성 SQL과 모델 비교에서 선택한 새 테이블에 반영됩니다. MySQL의 CHECK 생성에는 8.0.16 이상이 필요합니다. [SQLite CREATE TABLE](https://sqlite.org/lang_createtable.html) · [MySQL CHECK](https://dev.mysql.com/doc/refman/8.0/en/create-table-check-constraints.html) · [MariaDB 제약 조건](https://mariadb.com/docs/server/reference/sql-statements/data-definition/constraint)
@@ -1025,7 +1027,7 @@ v75부터 PostgreSQL·MySQL·MariaDB 데이터 사전에도 **예약 설정**을
 
 v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있습니다. SQL Server 로그인과 Oracle은 Windows에 저장한 암호를 사용하고, SQL Server Windows 통합 인증은 앱을 실행하는 Windows 계정을 사용합니다. Snowflake는 저장한 PAT 또는 OAuth 액세스 토큰으로 접속하고 예약할 때 확인한 역할과 웨어하우스가 현재 값과 일치하는지 검사합니다. 새 세션에서 저장한 스키마와 선택 객체를 이름으로 다시 확인합니다. 인증이나 조회 권한이 달라지면 실패 원인을 실행 이력에 표시합니다. v74 SQLite 예약과 v75 SQLite·PostgreSQL·MySQL·MariaDB 예약은 해당 실행 이력과 함께 v76으로 옮겨집니다.
 
-모델 편집기와 SQLite·PostgreSQL·MySQL·MariaDB의 관계도에서 **관계도 내보내기**를 엽니다. **자동 배치**에서는 전체 또는 선택한 테이블과 직접 연결된 관계를 미리 보고, 스키마를 포함한 이름과 전체 열, 기본 키 순서, 외래 키 및 참조 열 대응을 저장합니다. SVG는 벡터로, PNG는 1~4배율 이미지로 저장합니다. 자동 배치의 Windows PDF는 두 열로 배치하고 A4 가로 페이지로 나누어 벡터로 출력합니다. 모델 생성·변경 SQL은 **DDL 미리보기**에서 저장합니다.
+모델 편집기와 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server의 관계도에서 **관계도 내보내기**를 엽니다. **자동 배치**에서는 전체 또는 선택한 테이블과 직접 연결된 관계를 미리 보고, 스키마를 포함한 이름과 전체 열, 기본 키 순서, 외래 키 및 참조 열 대응을 저장합니다. SVG는 벡터로, PNG는 1~4배율 이미지로 저장합니다. 자동 배치의 Windows PDF는 두 열로 배치하고 A4 가로 페이지로 나누어 벡터로 출력합니다. 모델 생성·변경 SQL은 **DDL 미리보기**에서 저장합니다.
 
 모델 편집기의 버전 이력에서 **모델 파일 내보내기**를 선택합니다. 전체 이력이나 저장 버전 하나를 JSON으로 저장하고 최신 버전을 포함할 때 현재 초안을 함께 내보낼 수 있습니다. 대상 프로젝트의 **모델 파일 가져오기**에서 모델 이름과 버전별 저장 시각·엔터티·관계 수를 확인한 후 새 모델로 추가합니다. 새 문서에서 원래 버전 번호와 저장 시각, 모델 내부 식별자와 연결 관계를 이어 쓸 수 있습니다. 파일 사양 v1은 모델 문서 v1·v2를 읽으며, 최대 64 MiB와 저장 버전 1,024개를 지원합니다. 미리보기와 가져오기에서 파일 내용이 같은지 확인하고, 버전 이력과 선택한 초안을 한 트랜잭션으로 저장합니다.
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
-import { isMysqlModel, modelDdlEngines, modelEngines, type ModelDocument, type ModelEngine } from "./schemaModel";
+import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine } from "./schemaModel";
 
 type Preview = {
   sql: string;
@@ -41,7 +41,7 @@ export function ModelDdlPreviewDialog({ document, revision, dirty, onClose }: {
       <p className="form-note"><strong>{document.name}</strong> · {dirty ? "편집 중인 초안" : `버전 ${revision}`}{document.engine && ` · ${engineName}`}</p>
       {!document.engine && <label className="field">대상 DB 엔진
         <select value={engine} onChange={event => { setResult(null); setTarget(event.target.value as ModelEngine); }}>
-          {Object.entries(modelDdlEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(modelEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>}
       {!current && <p className="form-note" role="status">생성 SQL을 준비하는 중…</p>}

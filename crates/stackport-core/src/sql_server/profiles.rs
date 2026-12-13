@@ -81,7 +81,7 @@ impl Settings for ProfileSettings {
     }
 }
 
-pub(super) fn valid_identifier(value: &str) -> bool {
+pub(crate) fn valid_identifier(value: &str) -> bool {
     !value.trim().is_empty()
         && value.encode_utf16().count() <= 128
         && !value.chars().any(char::is_control)

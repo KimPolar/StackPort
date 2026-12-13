@@ -84,6 +84,7 @@ async function verify(page, hiddenObject, exportFolder) {
       [[String(visibleParent.id), 'account_region', 'tenant', 'CASCADE'], [String(visibleParent.id), 'account_id', 'account', 'CASCADE']]);
     assert.match(order.foreign_keys.find(key => key.name === 'fk_fixture_private').target_table, /^missing:/);
     assert.doesNotMatch(JSON.stringify(graph), /metadata_only|hidden_data|hidden_order_detail/);
+    await verifyGeneratedModelOnServer(command);
     const search = (overrides = {}) => command('sql_server_search_objects', { id, input: {
       schema: null, field: 'name', kind: null, term: 'order]daily', page: 0, ...overrides,
     } });
@@ -718,7 +719,10 @@ async function verifyMockBindEditor(page) {
             foreign_keys: [reference(10, '55', 'id', 'fk_account'), reference(11, '55', 'id', 'fk_disabled'),
               reference(12, 'missing:12', null, 'fk_private')],
             reference_states: { 10: { disabled: false, validated: false }, 11: { disabled: true, validated: false } } },
-          { id: 55, name: '55', source: { schema: 'archive', name: 'account' }, label: '[archive].[account]', columns: [column('id', 1)], foreign_keys: [] },
+          { id: 55, name: '55', source: { schema: 'archive', name: 'account' }, label: '[archive].[account]', columns: [
+            { ...column('id', 1), identity: 'by_default' },
+            { ...column('note'), declared_type: 'nvarchar(40)', not_null: false, default_sql: "N'검토'", comment: "작업자의 '메모'" },
+          ], foreign_keys: [], indexes: [{ name: 'ix_note', unique: false, columns: [{ column: 'note', descending: true }], where_sql: '([note] IS NOT NULL)' }] },
         ];
       },
       sql_server_search_objects: ({ id, input }) => {
@@ -837,6 +841,62 @@ async function verifyMockBindEditor(page) {
   assert.equal(document.relationships.length, 1);
   assert.equal(document.relationships[0].name, 'fk_account');
   assert.deepEqual(document.entities.map(entity => entity.schema).sort(), ['archive', 'dbo']);
+  const model = page.getByRole('region', { name: '모델 문서 편집', exact: true });
+  await model.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await ddl.getByText('스키마 준비 1개 · 테이블 생성 2개 · 외래 키 1개', { exact: true }).waitFor();
+  await ddl.getByText('외래 키 의존 관계', { exact: true }).click();
+  await ddl.getByRole('listitem').filter({ hasText: /\[dbo\]\.\[fixture\].*→.*\[archive\]\.\[account\]/ }).waitFor();
+  const generatedSql = await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent();
+  assert.match(generatedSql, /\[id\] int IDENTITY\(1, 1\) NOT NULL/);
+  assert.match(generatedSql, /CREATE NONCLUSTERED INDEX \[ix_note\].*WHERE \(\[note\] IS NOT NULL\)/);
+  assert.match(generatedSql, /@value=N'작업자의 ''메모'''/);
+  const folder = process.env.STACKPORT_TEST_ROOT ?? fs.mkdtempSync(path.join(os.tmpdir(), 'stackport-model-ddl-'));
+  const output = path.join(folder, 'sqlserver-model-generated.sql');
+  await ddl.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const save = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+  await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(output);
+  await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+  assert.equal(fs.readFileSync(output, 'utf8'), generatedSql);
+}
+
+async function verifyGeneratedModelOnServer(command) {
+  const { withAdmin } = require('./sql-server-fixture.cjs');
+  const column = (name, data_type, fields = {}) => ({ id: randomUUID(), name, data_type, required: true, primary_key: false, ...fields });
+  const tenant = column('tenant', 'int');
+  const code = column('code', 'int');
+  const note = column('note', 'nvarchar(40)', { required: false, default_sql: "N'대기'", comment: "열 '주석'" });
+  const parent = { id: randomUUID(), schema: 'model_fixture', name: 'parent', columns: [
+    column('id', 'bigint', { primary_key: true, identity: 'by_default' }), tenant, code, note,
+  ], indexes: [{ id: randomUUID(), name: 'uq_parent_key', unique: true,
+    columns: [tenant, code].map(column => ({ column: column.id, descending: false })) }] };
+  const fromTenant = column('tenant_ref', 'int', { required: false });
+  const fromCode = column('code_ref', 'int', { required: false });
+  const child = { id: randomUUID(), schema: 'model_fixture', name: 'child', columns: [column('id', 'int', { primary_key: true }), fromTenant, fromCode] };
+  const document = { format: 2, engine: 'sql_server', kind: 'physical', name: 'T-SQL 그래프 검증', entities: [child, parent], relationships: [
+    { id: randomUUID(), name: 'fk_model_parent', source: child.id, target: parent.id, fields: [
+      { source: fromCode.id, target: code.id }, { source: fromTenant.id, target: tenant.id },
+    ], cardinality: 'many_to_one', identifying: false, optional: true, on_delete: 'SET NULL' },
+  ] };
+  const { sql } = await command('preview_schema_model_ddl', { document, engine: 'sql_server' });
+  await withAdmin({ port, ca }, async execute => {
+    await execute(`USE [${database}]`);
+    await execute('SET IMPLICIT_TRANSACTIONS ON;');
+    await execute(sql);
+    const transactionState = await execute('SELECT @@TRANCOUNT, @@OPTIONS & 2;');
+    assert.deepEqual(transactionState[0].map(column => column.value), [0, 2]);
+    await execute('SET IMPLICIT_TRANSACTIONS OFF;');
+    const rows = await execute(`INSERT model_fixture.parent (tenant, code) VALUES (7, 8);
+      INSERT model_fixture.child VALUES (1, 7, 8);
+      DELETE model_fixture.parent WHERE tenant=7;
+      INSERT model_fixture.parent (tenant, code) VALUES (4, 8);
+      SELECT p.id, p.note, c.tenant_ref, c.code_ref,
+        (SELECT CONVERT(nvarchar(40),value) FROM sys.extended_properties WHERE major_id=OBJECT_ID(N'model_fixture.parent') AND name=N'MS_Description')
+      FROM model_fixture.parent AS p CROSS JOIN model_fixture.child AS c;`);
+    assert.deepEqual(rows.at(-1).map(column => column.value), ['2', '대기', null, null, "열 '주석'"]);
+    await assert.rejects(execute('INSERT model_fixture.child VALUES (2, 1, 2);'), /fk_model_parent/);
+  });
 }
 
 async function verifySqlFile(page, folder) {
@@ -980,7 +1040,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server object search, binding editor, schema diagram and model import passed with mocked IPC.');
+    console.log('SQL Server object search, binding editor, schema diagram, model import and DDL export passed.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));

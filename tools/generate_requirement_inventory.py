@@ -168,7 +168,7 @@ PARTIAL = {
     "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL의 부분 인덱스 지정",
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server의 일반 UNIQUE 제약과 지원하는 인덱스 WHERE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB 구조 덤프의 USE 범위와 열 주석 보존",
-    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB 모델의 생성 DDL과 기본 키·UNIQUE 키 참조 미리보기, 네 엔진의 NULL 허용 열 추가 및 인덱스 추가·교체·삭제 DDL 저장, PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
+    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 모델의 생성 DDL과 기본 키·UNIQUE 키 참조 미리보기 및 저장, SQLite·PostgreSQL·MySQL·MariaDB의 NULL 허용 열 추가 및 인덱스 추가·교체·삭제 DDL 저장, PostgreSQL·MySQL·MariaDB의 기본값 변경 DDL 저장",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB의 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 병합·변경 SQL 저장, SQLite·PostgreSQL 일반 UNIQUE 제약 비교와 초안 병합, 새 테이블·지원 열 변경·열 기반 인덱스 적용과 재비교, SQLite·PostgreSQL 트랜잭션 및 MySQL·MariaDB 테이블별 반영 결과 표시",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB 물리 모델 및 네 엔진 간 변환, 부호 없는 정수·길이와 정밀도 매핑, 이름 충돌·기본값·제약 변경 검토와 원본 초안을 보존하는 별도 모델 저장",
@@ -177,7 +177,7 @@ PARTIAL = {
     "SP-MD-014": "모델의 여러 테이블 열 이름·자료형·필수 조건·주석 표 편집, 선택 열에 프로젝트 명명 규칙 적용, 변경 미리보기 및 초안 반영",
     "SP-MD-015": "SQLite·PostgreSQL 인접 ERD 자동 배치와 확대·축소, 모델의 저장 배치·정렬 가이드·그룹·레이어·색상·주석·페이지 편집",
     "SP-MD-016": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 테이블·뷰 구조 문서와 모델 초안·저장 버전의 열·주석·자료형·기본값·키 순서·공개 제약·관계 데이터 사전 생성",
-    "SP-MD-017": "모델·SQLite·PostgreSQL·MySQL·MariaDB 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF, 모델 저장 배치와 페이지 보존 출력, 생성·변경 DDL의 SQL 파일 저장",
+    "SP-MD-017": "모델·SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 관계도의 전체·선택 범위 SVG·고해상도 PNG·Windows 벡터 PDF, 모델 저장 배치와 페이지 보존 출력, 생성·변경 DDL의 SQL 파일 저장",
     "SP-MD-018": "모델 버전 이력·초안 복구·프로젝트 복제, 모델 문서 v1·v2 호환, 이력 또는 선택 버전·초안의 JSON 파일 교환과 새 모델로 가져오기",
     "SP-MD-019": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·모델의 고립 테이블, 유사·동명 식별자와 참조 문제 탐지 및 위치 이동, SQLite 외래 키 위반 행 검사, PostgreSQL·SQL Server 미검증 외래 키 및 SQL Server 비활성 외래 키 표시",
     "SP-MD-020": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 테이블·뷰 사전과 모델 초안·버전 및 선택 엔터티 데이터 사전의 PDF·HTML·Markdown·CSV 저장",
@@ -494,11 +494,12 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 evidence += "; crates/stackport-core/src/model_ddl_export/mysql_generation.rs; tests/mysql-smoke.cjs"
+                evidence += "; crates/stackport-core/src/model_ddl_export/sql_server_generation.rs; tests/sql-server-smoke.cjs"
                 if requirement_id == "SP-MD-008":
                     evidence += "; crates/stackport-core/src/mysql/model_sync.rs"
                 if requirement_id == "SP-MD-017":
                     evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/src/diagram_export/saved_layout.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
-                    evidence += "; src/MysqlSchemaDiagramDialog.tsx"
+                    evidence += "; src/MysqlSchemaDiagramDialog.tsx; src/SqlServerSchemaDiagramDialog.tsx"
             elif requirement_id in {"SP-MD-009", "SP-MD-010"}:
                 evidence = "src/modelComparison.ts; src/ModelComparisonDialog.tsx; src/modelMerge.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/src/schema_diagram.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 if requirement_id == "SP-MD-009":

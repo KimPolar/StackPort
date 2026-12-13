@@ -492,7 +492,7 @@ pub(super) fn type_display(name: &str, length: i16, precision: u8, scale: u8) ->
     }
 }
 
-pub(super) fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
 }
 

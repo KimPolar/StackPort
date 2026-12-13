@@ -3,7 +3,7 @@ use crate::{
     schema_model::{ModelEntity, ModelIdentity, ModelTableConstraint},
     ModelEngine, Result,
 };
-use sqlparser::{ast::DataType, dialect::Dialect, parser::Parser};
+use sqlparser::{ast::{DataType, ExactNumberInfo}, dialect::Dialect, parser::Parser};
 
 pub(super) fn validate(
     entity: &ModelEntity,
@@ -30,7 +30,14 @@ pub(super) fn validate(
         }
         let declared = column.data_type.trim();
         match engine {
-            ModelEngine::SqlServer => return Err(super::sql_server_export_error()),
+            ModelEngine::SqlServer => {
+                if !matches!(fragment(dialect, declared, Parser::parse_data_type),
+                    Some(DataType::TinyInt(None) | DataType::SmallInt(None) | DataType::Int(None) | DataType::Integer(None) | DataType::BigInt(None)
+                        | DataType::Decimal(ExactNumberInfo::None | ExactNumberInfo::Precision(1..=38) | ExactNumberInfo::PrecisionAndScale(1..=38, 0))
+                        | DataType::Numeric(ExactNumberInfo::None | ExactNumberInfo::Precision(1..=38) | ExactNumberInfo::PrecisionAndScale(1..=38, 0)))) {
+                    return Err(format!("{label}의 SQL Server IDENTITY에 정수 또는 소수 자릿수가 0인 DECIMAL·NUMERIC 자료형을 사용하세요."));
+                }
+            }
             ModelEngine::Sqlite => {
                 if !declared.eq_ignore_ascii_case("INTEGER")
                     || table.primary.len() != 1

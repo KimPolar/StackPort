@@ -218,8 +218,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, mysq
           onClick={() => setShowNameCheck(true)}>이름 검사</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.some(entity => entity.columns.length)}
           onClick={() => setShowBulkEdit(true)}>열 일괄 편집</button>
-        {document.engine !== "sql_server" && <button type="button" className="secondary small" disabled={busy || !document.entities.length}
-          onClick={() => setShowDdl(true)}>DDL 미리보기</button>}
+        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          onClick={() => setShowDdl(true)}>DDL 미리보기</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.length} onClick={() => setShowDictionary(true)}>데이터 사전</button>
         <button type="button" className="secondary small" disabled={busy || (!document.entities.length && !document.diagram)}
           aria-haspopup="dialog" onClick={() => setShowDiagramExport(true)}>관계도 내보내기</button>
