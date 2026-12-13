@@ -162,6 +162,30 @@ test("compares Oracle catalog names exactly and merges selected verified definit
   assert.equal(document.relationships[0].on_delete, "SET NULL");
 });
 
+test("selects Oracle DDL in the owned schema and protects occupied names and FK indexes", () => {
+  const tables = [{ name: "1", source: { schema: "APP", name: "Orders" },
+    columns: [column("ID", 1, true), column("NOTE", 0, false, "'old'")], foreign_keys: [],
+    indexes: [{ name: "IX_FK", unique: false, columns: [{ column: "NOTE", descending: false }] }] }];
+  const baseline = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["1"])), "Live", "oracle");
+  const current = structuredClone(baseline);
+  const [entity] = current.entities;
+  entity.columns[1].default_sql = "'new'";
+  entity.columns.push({ id: "extra", name: "EXTRA", data_type: "NUMBER", primary_key: false, required: false },
+    { id: "hidden", name: "HIDDEN", data_type: "NUMBER", primary_key: false, required: false });
+  entity.indexes[0].columns[0].descending = true;
+  current.entities.push({ ...entity, id: "received", name: "Received" }, { ...entity, id: "shadowed", name: "UsedName" });
+  const compared = compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "APP", blockedAdds: new Set(), limitedCatalog: true,
+    oracleCoverage: { unknownPrimaryKeys: new Set(), unknownColumns: new Map(), knownConstraints: new Set(),
+      occupiedNames: new Set(["Orders", "UsedName"]), changeableTables: new Set([baseline.entities[0].id]),
+      hiddenColumns: new Map([[baseline.entities[0].id, new Set(["HIDDEN"])]]), },
+    indexes: new Map([[baseline.entities[0].id, { create: true, drop: true, occupied: new Set(["IX_FK"]), protectedNames: new Set(["IX_FK"]) }]]),
+  } });
+  const operations = compared.differences.flatMap(item => [item.create?.operation, ...item.members.map(member => member.change?.operation)]).filter(Boolean);
+  assert.deepEqual(operations.sort(), ["add_column", "change_default", "create_table"]);
+  assert.equal(compared.differences.find(item => item.name.includes("UsedName")).catalogUnknown, true);
+});
+
 test("selects SQL Server DDL only for confirmed catalog shapes and unused names", () => {
   const tables = [{ name: "41", source: { schema: "dbo", name: "entry" }, columns: [
     { ...column("note", 0, false, "((N'대기'))"), declared_type: "nvarchar(40)" },

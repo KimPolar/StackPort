@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 mod mysql_generation;
 pub(crate) mod oracle_generation;
+mod oracle_changes;
+pub(crate) use oracle_changes::oracle_change_sql;
 mod sql_server_generation;
 pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
@@ -382,7 +384,7 @@ pub fn preview_schema_model_changes(
     changes: &[ModelDdlChange],
 ) -> Result<String> {
     if engine == ModelEngine::SqlServer { return Err(sql_server_change_error()); }
-    if engine == ModelEngine::Oracle { return Err("Oracle 모델에서는 테이블 생성 DDL을 미리볼 수 있습니다.".into()); }
+    if engine == ModelEngine::Oracle { return Err("Oracle 연결과 모델을 비교한 뒤 변경 DDL을 미리보세요.".into()); }
     if engine == ModelEngine::Sqlite {
         let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
         return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
@@ -498,8 +500,12 @@ pub(crate) fn model_ddl_steps(
                 return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
             }
             let definition = column_sql(column, name, engine, dialect, true)?;
-            let keyword = if engine == ModelEngine::SqlServer { "ADD" } else { "ADD COLUMN" };
-            (format!("{keyword} {definition}"), ModelDdlOperation::AddColumn)
+            let clause = match engine {
+                ModelEngine::Oracle => format!("ADD ({definition})"),
+                ModelEngine::SqlServer => format!("ADD {definition}"),
+                _ => format!("ADD COLUMN {definition}"),
+            };
+            (clause, ModelDdlOperation::AddColumn)
         } else {
             if column.identity.is_some() {
                 return Err("자동 증가 열의 기본값은 별도로 변경할 수 없습니다.".into());
@@ -514,6 +520,20 @@ pub(crate) fn model_ddl_steps(
                 ));
             }
             let column_name = if engine.mysql_family() { mysql_generation::column_name(column, name, engine)? } else { quoted(&column.name) };
+            if engine == ModelEngine::Oracle {
+                oracle_generation::validate_identifier(&column.name, name)?;
+                let value = match &column.default_sql {
+                    Some(value) => check_expression(value, engine, dialect)
+                        .ok_or_else(|| format!("{name}.{column_name}의 Oracle 기본값 표현식을 확인하세요."))?,
+                    None => "NULL".into(),
+                };
+                statements.push(ModelDdlStep {
+                    schema: (*schema).into(), table: entity.name.clone(), column: column.name.clone(),
+                    clause: format!("MODIFY ({column_name} DEFAULT {value})"),
+                    operation: ModelDdlOperation::ChangeDefault { present: !value.eq_ignore_ascii_case("NULL") },
+                });
+                continue;
+            }
             let (update, present) = if let Some(value) = &column.default_sql {
                 let (expression, present) = if engine.mysql_family() { mysql_generation::default_value(column, name, engine, dialect, value)? }
                     else {
@@ -628,7 +648,7 @@ fn compile_index_changes<'a>(
 ) -> Result<Vec<ModelIndexChange>> {
     let key = |name: &str| match engine {
         ModelEngine::Sqlite => name.to_ascii_lowercase(),
-        ModelEngine::Postgres => name.to_owned(),
+        ModelEngine::Postgres | ModelEngine::Oracle => name.to_owned(),
         _ => name.to_lowercase(),
     };
     let mut mysql_names = HashSet::new();

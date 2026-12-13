@@ -28,7 +28,10 @@ type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerp
 type SqlServerBaseline = { schema: string | null; tables: SqlServerDiagramTable[]; database: string; fingerprint: string;
   creation_scopes: Record<string, string[]> };
 type SchemaNamesPage = { items: string[]; has_next: boolean };
-type OracleDiagramTable = CatalogDiagramTable & { unknown_primary_key?: boolean; unknown_checks?: boolean };
+type OracleDiagramTable = CatalogDiagramTable & { ordinary_table: boolean; unknown_primary_key?: boolean; unknown_checks?: boolean };
+type OracleBaseline = { tables: OracleDiagramTable[]; fingerprint: string; scope: {
+  occupied_objects: string[]; occupied_indexes: string[]; hidden_columns: Record<string, string[]>; protected_indexes: Record<string, string[]>;
+} | null };
 type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server" | "oracle";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
@@ -37,7 +40,7 @@ type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
   sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string };
-  oracleSnapshot?: { id: string; schema: string } };
+  oracleSnapshot?: { id: string; schema: string; fingerprint: string; canExport: boolean } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
@@ -425,28 +428,44 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   }
 
   async function readOracleComparison(connectionId: string, schema: string, checkpoint?: Checkpoint) {
-    const snapshot = await invoke<OracleDiagramTable[]>("oracle_model_baseline", { projectId, id: connectionId, schema });
-    const tables = catalogDiagramTables(snapshot);
+    const snapshot = await invoke<OracleBaseline>("oracle_model_baseline", { projectId, id: connectionId, schema });
+    const tables = catalogDiagramTables(snapshot.tables);
     const { model, omittedDefaults, ...warnings } = diagramModel(tables, "oracle");
     const knownUnique = knownUniqueConstraints(model, tables);
     const unknownPrimaryKeys = new Set<string>();
     const unknownColumns = new Map<string, Set<string>>();
     const knownConstraints = new Set<string>();
+    const changeableTables = new Set<string>();
+    const hiddenColumns = new Map<string, Set<string>>();
+    const occupiedIndexes = new Set(snapshot.scope?.occupied_indexes);
+    const blockedDefaults = new Map<string, Set<string>>();
     const indexes = new Map(model.entities.map((entity, index) => {
       const table = tables[index];
       if (table.unknown_primary_key) unknownPrimaryKeys.add(entity.id);
       if (!table.unknown_checks && knownUnique.has(entity.id)) knownConstraints.add(entity.id);
-      unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
-      return [entity.id, { create: false, drop: false, occupied: new Set<string>(), unknownMissing: !!table.unmodeled_indexes }];
+      const unavailable = new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name));
+      unknownColumns.set(entity.id, unavailable);
+      blockedDefaults.set(entity.id, new Set([...unavailable, ...(omittedDefaults.get(entity.id) ?? [])]));
+      const changeable = !!snapshot.scope && table.source.schema === schema && table.ordinary_table;
+      if (changeable) {
+        changeableTables.add(entity.id);
+        hiddenColumns.set(entity.id, new Set(snapshot.scope?.hidden_columns[entity.name]));
+      }
+      return [entity.id, { create: changeable, drop: changeable,
+        occupied: changeable ? occupiedIndexes : new Set<string>(),
+        protectedNames: changeable ? new Set(snapshot.scope?.protected_indexes[entity.name]) : undefined,
+        unknownMissing: !changeable && !!table.unmodeled_indexes }];
     }));
     const unresolvedRelations = warnings.unresolved > 0 || tables.some(table => table.source.schema === schema
       && Object.values(table.reference_states ?? {}).some(key => key.disabled || key.unmodeled));
     const compared = compareSchemaModels(model, document, { sameModel: false,
-      live: { schema, blockedAdds: new Set(), omittedDefaults, indexes, knownUniqueConstraints: knownUnique,
+      live: { schema, blockedAdds: new Set(), blockedDefaults, omittedDefaults, indexes, knownUniqueConstraints: knownUnique,
         common: checkpoint?.document, limitedCatalog: true, unresolvedRelations, keyNamesKnown: true,
-        oracleCoverage: { unknownPrimaryKeys, unknownColumns, knownConstraints } } });
+        oracleCoverage: { unknownPrimaryKeys, unknownColumns, knownConstraints, changeableTables, hiddenColumns,
+          occupiedNames: snapshot.scope ? new Set(snapshot.scope.occupied_objects) : undefined } } });
     return { ...compared, baseline: model, ...warnings, checkpoint,
-      unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions, oracleSnapshot: { id: connectionId, schema } };
+      unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions,
+      oracleSnapshot: { id: connectionId, schema, fingerprint: snapshot.fingerprint, canExport: !!snapshot.scope } };
   }
 
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
@@ -718,6 +737,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {(result.sqlServerSnapshot || result.oracleSnapshot) && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
+        {result.oracleSnapshot && !result.oracleSnapshot.canExport && <p className="form-note">변경 SQL은 연결 계정이 소유하고 이름 목록을 확인할 수 있는 스키마에서 준비할 수 있습니다.</p>}
         {!!result.unmodeledOptions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.unmodeledOptions}개를 발견했습니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
@@ -754,17 +774,24 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
+              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
-                {(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
-                {(engine === "postgres" || result.mysqlSnapshot || result.sqlServerSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
+                {(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
+                {(engine === "postgres" || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.sqlServerSnapshot && ` 저장한 SQL을 실행하면 대상 DB가 ${result.sqlServerSnapshot.database}인지, 테이블이 비교 시점과 같은지 확인합니다.`}
-                {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
+                {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}
+                {result.oracleSnapshot && " 미리보기 전에 비교 범위를 다시 읽습니다. Oracle은 DDL 문장마다 변경을 확정하며 이전 문장은 후속 오류가 나도 유지됩니다."}</p>
               <div className="model-actions">
                 <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
                   setSql("");
                   const target = result.mysqlSnapshot;
                   const sqlServerTarget = result.sqlServerSnapshot;
+                  const oracleTarget = result.oracleSnapshot;
+                  if (oracleTarget) {
+                    const { id, schema, fingerprint } = oracleTarget;
+                    setSql(await invoke<string>("preview_oracle_model_changes", { id, projectId, schema, fingerprint, document, changes: selectedSqlChanges }));
+                    return;
+                  }
                   if (sqlServerTarget) {
                     const { id, scope, fingerprint } = sqlServerTarget;
                     setSql(await invoke<string>("preview_sql_server_model_changes", {

@@ -12,7 +12,9 @@ use oracledb::{Connection, Row, ToDbValue};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
+mod model_changes;
 mod model_metadata;
+pub use model_changes::OracleModelBaseline;
 
 const SCOPE: &str = include_str!("diagram_scope.sql");
 const TABLE_LIMIT: usize = 150;
@@ -30,6 +32,7 @@ pub struct OracleDiagramTable {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reference_states: BTreeMap<i64, ReferenceState>,
     unmodeled_options: usize,
+    ordinary_table: bool,
     #[serde(skip_serializing_if = "is_false")]
     unknown_primary_key: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -55,33 +58,6 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Manager {
-    pub async fn model_baseline(
-        &self,
-        id: &str,
-        project_id: &str,
-        schema: String,
-    ) -> Result<Vec<OracleDiagramTable>> {
-        let profile = self.session(id)?.profile.clone();
-        if profile.project_id != project_id {
-            return Err("같은 프로젝트에서 연결된 Oracle 데이터베이스를 선택하세요.".into());
-        }
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let saved = store.oracle_profile(&profile.id, profile.revision)?;
-            if crate::workspace_resume::active_project_name(&store.connect()?, &profile.project_id)?
-                .is_none()
-                || saved.project_id != profile.project_id
-                || saved.settings != profile.settings
-            {
-                return Err("현재 프로젝트의 Oracle 연결을 다시 여세요.".into());
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|_| "Oracle 연결 설정을 읽을 수 없습니다.")??;
-        self.schema_diagram(id, schema, None).await
-    }
-
     pub async fn schema_diagram(
         &self,
         id: &str,
@@ -276,6 +252,7 @@ fn new_table(row: &Row) -> Result<OracleDiagramTable> {
         schema: row.get(1).map_err(query_error)?,
         name: row.get(2).map_err(query_error)?,
     };
+    let ordinary_table = row.get::<i64>(3).map_err(query_error)? == 0;
     Ok(OracleDiagramTable {
         id,
         label: format!("{}.{}", ident(&source.schema), ident(&source.name)),
@@ -291,7 +268,8 @@ fn new_table(row: &Row) -> Result<OracleDiagramTable> {
             unmodeled_indexes: 0,
         },
         reference_states: BTreeMap::new(),
-        unmodeled_options: usize::from(row.get::<i64>(3).map_err(query_error)? != 0),
+        unmodeled_options: usize::from(!ordinary_table),
+        ordinary_table,
         unknown_primary_key: false,
         unknown_checks: false,
     })

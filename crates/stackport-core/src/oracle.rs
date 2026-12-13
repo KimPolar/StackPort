@@ -10,7 +10,7 @@ pub use crate::result_export::{
     ResultFileOptions as ExportOptions, ResultFileOutcome as ExportOutcome,
 };
 pub use catalog::{CatalogPage, Column, DataPage, Object};
-pub use diagram::OracleDiagramTable;
+pub use diagram::{OracleDiagramTable, OracleModelBaseline};
 pub use crate::credential_store::CredentialStatus;
 pub use data_pump::{
     BackupScope, BackupSource, DumpHeader, PumpCapabilities, PumpExportOptions, PumpImportOptions, PumpImportOutcome,

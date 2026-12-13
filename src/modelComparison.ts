@@ -46,6 +46,9 @@ type LiveBaseline = {
     unknownPrimaryKeys: ReadonlySet<string>;
     unknownColumns: ReadonlyMap<string, ReadonlySet<string>>;
     knownConstraints: ReadonlySet<string>;
+    changeableTables?: ReadonlySet<string>;
+    hiddenColumns?: ReadonlyMap<string, ReadonlySet<string>>;
+    occupiedNames?: ReadonlySet<string>;
   };
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
@@ -212,6 +215,7 @@ function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: M
     const protectedIndex = access.protectedNames?.has(key);
     const legalName = engine === "sqlite" ? !key.startsWith("sqlite_") : !mysql || key !== "primary";
     const allowed = !occupied && !unknown && !protectedIndex && legalName
+      && (engine !== "oracle" || !desired?.where_sql)
       && (!desired || access.create) && (!old || access.drop);
     const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied || !!unknown);
     const change: ModelDdlChange | undefined = allowed ? desired
@@ -295,7 +299,8 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const schema = (entity: ModelEntity) => entity.schema ?? defaultSchema;
   const identity = (entity: ModelEntity) => JSON.stringify([tableNameKey(schema(entity)), tableNameKey(entity.name)]);
   const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, live ? engine : undefined)
-    || (liveMysql && !a.required && !b.required && [a.default_sql, b.default_sql].every(value => value === undefined || /^NULL$/i.test(value.trim())));
+    || ((liveOracle || liveMysql && !a.required && !b.required)
+      && [a.default_sql, b.default_sql].every(value => value === undefined || /^NULL$/i.test(value.trim())));
   const scoped = (document: ModelDocument) => live?.schema === undefined ? document
     : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
   const beforeModel = scoped(baseline);
@@ -337,11 +342,13 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const pgNames = after && live?.postgresCreationScopes?.get(schema(after));
     const mysqlScope = live?.mysqlCreationScope;
     const sqlServerNames = after && sqlServerCoverage?.creationScopes?.get(schema(after));
+    const oracleNames = liveOracle && live?.oracleCoverage?.occupiedNames;
     const canCreate = !before && !!after?.columns.length && (
       (engine === "sqlite" && !!live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
         && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name)))
       || (engine === "postgres" && !!pgNames && !pgNames.has(after.name))
       || (liveSqlServer && !!sqlServerNames && !after.name.startsWith("#") && !sqlServerNames.has(after.name.toLowerCase()))
+      || (!!oracleNames && !oracleNames.has(after.name))
       || (liveMysql && !!mysqlScope && !mysqlScope.occupiedNames.has(mysqlScope.caseInsensitive ? after.name.toLowerCase() : after.name)));
     const unknownDatabaseTable = !before && !!live?.limitedCatalog && !canCreate;
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
@@ -357,6 +364,8 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const definitionVisible = !!(before && sqlServerCoverage?.visibleDefinitions.has(before.id));
     const unknownPrimary = !!(before && catalogCoverage?.unknownPrimaryKeys.has(before.id));
     const canChangeSqlServer = !!(before && sqlServerCoverage?.changeableTables?.has(before.id));
+    const canChangeOracle = !!(before && live?.oracleCoverage?.changeableTables?.has(before.id));
+    const hiddenOracleColumns = before && live?.oracleCoverage?.hiddenColumns?.get(before.id);
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
     const ancestorPrimary = primaryPositions(ancestor?.columns ?? []);
@@ -394,7 +403,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         && a.identity === b.identity && (a.identity !== undefined || a.required === b.required)
         && (!compareComment || a.comment === b.comment) && defaultEqual(a, b);
       if (previous && next && columnEqual(previous, next)) continue;
-      const unknownColumn = (liveMysql || liveSqlServer && !definitionVisible) && !previous;
+      const unknownColumn = !previous && (liveMysql || liveSqlServer && !definitionVisible || hiddenOracleColumns?.has(column.name));
       const protectedColumn = !!(previous && (omittedDefaults?.has(previous.name) || unknownColumns?.has(previous.name)));
       const origin = common && changeOrigin(ancestorColumns.get(nameKey(column.name)), previous, next, columnEqual,
         field => describeColumn(field, ancestorPrimary.get(field.id)),
@@ -406,16 +415,18 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
           ...(!compareComment && { keepComment: true }) };
       }
-      if (mayAlter && before && engine && engine !== "oracle" && (engine !== "sql_server" || canChangeSqlServer) && after && next && (!isMysqlModel(engine) || liveMysql)) {
+      if (mayAlter && before && engine && (engine !== "oracle" || canChangeOracle) && (engine !== "sql_server" || canChangeSqlServer)
+        && after && next && (!isMysqlModel(engine) || liveMysql)) {
         if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined && next.comment === undefined
+          && !hiddenOracleColumns?.has(next.name)
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
-        } else if ((engine === "postgres" || liveMysql || canChangeSqlServer) && previous?.name === next.name
+        } else if ((engine === "postgres" || liveMysql || canChangeSqlServer || canChangeOracle) && previous?.name === next.name
           && typeKey(previous.data_type) === typeKey(next.data_type)
           && !previous.identity && !next.identity
           && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
-          && (!(liveMysql || liveSqlServer) || (previous.required === next.required && previous.primary_key === next.primary_key))
+          && (!(liveMysql || liveSqlServer || liveOracle) || (previous.required === next.required && previous.primary_key === next.primary_key))
           && !defaultEqual(previous, next)) {
           member.change = { operation: "change_default", entity: after.id, column: next.id };
         }

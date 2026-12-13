@@ -2245,7 +2245,13 @@ async fn oracle_schema_diagram(manager: State<'_, oracle::Manager>, id: String, 
 
 #[tauri::command]
 async fn oracle_model_baseline(manager: State<'_, oracle::Manager>, id: String, project_id: String, schema: String)
-    -> Result<Vec<oracle::OracleDiagramTable>, String> { manager.model_baseline(&id, &project_id, schema).await }
+    -> Result<oracle::OracleModelBaseline, String> { manager.model_baseline(&id, &project_id, schema).await }
+
+#[tauri::command]
+async fn preview_oracle_model_changes(manager: State<'_, oracle::Manager>, id: String, project_id: String, schema: String,
+    fingerprint: String, document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>) -> Result<String, String> {
+    manager.preview_model_changes(&id, &project_id, schema, &fingerprint, document, changes).await
+}
 
 #[tauri::command]
 async fn oracle_definition(manager: State<'_, oracle::Manager>, id: String, object: i64) -> Result<String, String> {
@@ -4544,6 +4550,7 @@ fn main() {
             oracle_columns,
             oracle_schema_diagram,
             oracle_model_baseline,
+            preview_oracle_model_changes,
             oracle_definition,
             oracle_data,
             oracle_query_review,

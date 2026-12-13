@@ -119,7 +119,12 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.equal(child.reference_states[restricted.id].disabled, true);
     assert.doesNotMatch(JSON.stringify(await diagram(owner)), /Recent View|Daily Summary|HIDDEN_DATA/);
     assert.ok((await diagram(reader, parent.id)).some(item => item.id === childId), 'Incoming cross-schema key must be visible.');
-    assert.deepEqual(await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: owner }), await diagram(owner));
+    const readOnlyBaseline = await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: owner });
+    assert.deepEqual(readOnlyBaseline.tables, await diagram(owner));
+    assert.equal(readOnlyBaseline.scope, null);
+    const ownedBaseline = await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: reader });
+    assert.ok(ownedBaseline.scope.occupied_objects.includes('Diagram Parent'));
+    assert.match(ownedBaseline.fingerprint, /^[a-f0-9]{64}$/);
     await assert.rejects(command('oracle_model_baseline', { id, projectId: randomUUID(), schema: owner }), /같은 프로젝트/);
     await assert.rejects(diagram(owner, hiddenObject), /찾을 수 없습니다/);
     const table = objects[1].id;
@@ -490,8 +495,22 @@ async function verifyMockBindEditor(page) {
           throw new Error('Wrong Oracle comparison scope');
         }
         const tables = commands.oracle_schema_diagram({ id: args.id, schema: 'SP_FIXTURE', object: 42 });
-        tables[1].columns.find(column => column.name === 'LABEL').comment = 'DB에서 수정한 메모';
-        return tables;
+        const label = tables[1].columns.find(column => column.name === 'LABEL');
+        label.comment = 'DB에서 수정한 메모';
+        label.default_sql = "'DB 기본값'";
+        tables[1].ordinary_table = true;
+        return { tables, fingerprint: 'f'.repeat(64), scope: {
+          occupied_objects: ['Order Header'], occupied_indexes: ['IX_LABEL'], occupied_constraints: ['UQ_CODE', 'CK_LABEL'],
+          protected_indexes: {}, hidden_columns: {},
+        } };
+      },
+      preview_oracle_model_changes: ({ id, projectId: project, schema, fingerprint, document, changes }) => {
+        const header = document.entities.find(entity => entity.name === 'Order Header');
+        const label = header.columns.find(column => column.name === 'LABEL');
+        if (id !== 'oracle-fixture' || project !== projectId || schema !== 'SP_ARCHIVE' || fingerprint !== 'f'.repeat(64)
+            || changes.length !== 1 || changes[0].operation !== 'change_default' || changes[0].entity !== header.id
+            || changes[0].column !== label.id || label.default_sql !== "q'[O'Brien]'") throw new Error('Invalid Oracle change request');
+        return 'ALTER TABLE "SP_ARCHIVE"."Order Header" MODIFY ("LABEL" DEFAULT q\'[O\'Brien]\');\n';
       },
       close_oracle: () => null,
       oracle_query_parameters: args => {
@@ -651,6 +670,18 @@ async function verifyMockModelImport(page, workspace) {
   await comparison.getByRole('status').getByText(/차이 1개 · 같은 엔터티 0개 · SP_ARCHIVE/).waitFor();
   const change = comparison.getByRole('row', { name: /열 · LABEL.*DB에서 변경/ });
   await change.getByText(/DB에서 수정한 메모/).waitFor();
+  await change.getByRole('checkbox', { name: /LABEL 변경 SQL에 포함/ }).check();
+  await comparison.getByRole('button', { name: '변경 DDL 미리보기 (1개)', exact: true }).click();
+  const changeSql = await comparison.getByLabel('변경 SQL 원문', { exact: true }).textContent();
+  assert.match(changeSql, /MODIFY \("LABEL" DEFAULT q'\[O'Brien\]'\)/);
+  const changePath = path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), `oracle-model-change-${randomUUID()}.sql`);
+  await comparison.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  const exportDialog = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+  await exportDialog.getByLabel('새 SQL 파일 경로', { exact: true }).fill(changePath);
+  await exportDialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await exportDialog.waitFor({ state: 'hidden' });
+  assert.equal(fs.readFileSync(changePath, 'utf8'), changeSql);
+  await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
   await change.getByRole('checkbox').check();
   await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
   await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
@@ -1142,7 +1173,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(cdp);
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('Oracle relationships, DDL, model comparison and draft merge, and binding editor passed in Windows with mocked Oracle server metadata.');
+    console.log('Oracle relationships, model comparison, change DDL export, draft merge, and binding editor passed in Windows with mocked Oracle server metadata.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);

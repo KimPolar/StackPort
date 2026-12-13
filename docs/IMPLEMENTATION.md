@@ -985,6 +985,8 @@ MySQL·MariaDB 관계도와 모델 비교는 일반 열 기반 B-tree 인덱스�
 
 **모델 비교 → Oracle 연결**에서 같은 프로젝트의 열린 연결과 기준 스키마를 고릅니다. 열 기본값·주석, 기본 키, 확인 가능한 UNIQUE·CHECK·외래 키와 일반 인덱스를 비교합니다. 스키마 이름이 없는 모델 테이블은 선택한 스키마에서 찾습니다. 스키마 밖의 참조 테이블은 관계 대응에 사용합니다. 공통 기준 버전을 선택하면 DB와 모델의 변경이나 충돌을 확인하고, 확인한 DB 값을 모델 초안에 병합할 수 있습니다.
 
+연결 계정이 소유한 Oracle 스키마에서 새 테이블, 제약과 기본값이 없는 NULL 허용 열, 기존 열의 기본값, 일반 인덱스 추가·교체·삭제를 골라 **변경 DDL 미리보기**에서 SQL 파일로 저장합니다. 미리보기 직전에 카탈로그를 다시 읽고, 이미 사용 중인 이름, 제약을 지원하는 인덱스, 외래 키 열을 선두에 둔 인덱스와 함께 선택해야 할 열·테이블을 확인합니다. 기존 기본값 제거는 `DEFAULT NULL`로 출력합니다. Oracle에서 DDL 문장은 개별적으로 확정되므로 오류가 발생하면 그 시점의 스키마를 다시 비교합니다. [Oracle ALTER TABLE](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ALTER-TABLE.html) · [Oracle COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/COMMIT.html)
+
 **모델 비교 → SQL Server 연결**에서 같은 프로젝트의 열린 연결과 기준 스키마를 고릅니다. 선택한 스키마의 변경을 표시하고, 연결된 다른 스키마의 테이블은 외래 키의 상대를 찾는 데 사용합니다. 공통 기준 버전으로 양쪽 변경과 충돌을 구분하고, 열·기본 키·외래 키·일반 인덱스·확인 가능한 UNIQUE와 CHECK 차이를 골라 초안에 병합합니다. 계정의 메타데이터 조회 범위를 벗어난 테이블이나 정의는 확인이 필요한 값으로 표시합니다. [SQL Server 메타데이터 공개 범위](https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration)
 
 SQL Server 비교에서 새 테이블, 제약과 기본값이 없는 NULL 허용 열, 기존 열의 기본값, 일반 인덱스 추가·교체·삭제를 골라 **변경 DDL 미리보기**에서 SQL 파일로 저장할 수 있습니다. 기존 테이블과 외래 키 참조를 비교할 수 있는 범위에서 검토합니다. 기본 키, UNIQUE 제약, 외래 키가 참조하는 인덱스와 부가 옵션이 있는 인덱스는 보호합니다. 미리보기 직전에 구조와 조회 권한을 다시 확인합니다. SQL 파일을 실행하면 DB 이름과 확인한 테이블의 변경 시점을 검사한 뒤 한 트랜잭션에서 반영합니다. [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql) · [SQL Server DROP INDEX](https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql)
