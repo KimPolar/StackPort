@@ -29,6 +29,7 @@ import "./mysqlWorkspace.css";
 
 const SqlServerSchemaDiagramDialog = lazy(async () => ({ default: (await import("./SqlServerSchemaDiagramDialog")).SqlServerSchemaDiagramDialog }));
 const OracleSchemaDiagramDialog = lazy(async () => ({ default: (await import("./OracleSchemaDiagramDialog")).OracleSchemaDiagramDialog }));
+const SnowflakeSchemaDiagramDialog = lazy(async () => ({ default: (await import("./SnowflakeSchemaDiagramDialog")).SnowflakeSchemaDiagramDialog }));
 
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
 type CatalogPage<T> = { items: T[]; has_next: boolean };
@@ -259,14 +260,23 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   useOpenNetworkFavorite<ServerObject>({ target: favoriteRequest, sessionId: session.id, onOpen: (_, hit) => openObject(hit, "data"),
     onError: setFavoriteError, onHandled: onFavoriteHandled });
   const Diagram = prefix === "sql_server" ? SqlServerSchemaDiagramDialog : prefix === "oracle" ? OracleSchemaDiagramDialog : null;
+  const diagramProps = {
+    id: session.id, schema, connection: `${profile.settings.name} · ${session.database}`,
+    onOpen: (table: { id: ServerObject["id"]; schema: string; name: string }) => {
+      setDiagramOpen(false);
+      openObject({ ...table, kind: "table" }, "columns");
+    },
+    onClose: () => setDiagramOpen(false),
+  };
 
   return <div className="mysql-layout">
     {dictionary && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
-    {Diagram && diagramOpen && <Suspense><Diagram id={session.id} schema={schema}
-      connection={`${profile.settings.name} · ${session.database}`}
-      initialObject={object?.kind === "table" && typeof object.id === "number" ? object.id : null}
-      onOpen={table => { setDiagramOpen(false); openObject({ ...table, kind: "table" }, "columns"); }}
-      onClose={() => setDiagramOpen(false)} /></Suspense>}
+    {diagramOpen && <Suspense>
+      {Diagram && <Diagram {...diagramProps}
+        initialObject={object?.kind === "table" && typeof object.id === "number" ? object.id : null} />}
+      {prefix === "snowflake" && <SnowflakeSchemaDiagramDialog {...diagramProps}
+        initialObject={object?.kind === "table" && typeof object.id === "string" ? object.id : null} />}
+    </Suspense>}
     {searchOpen && <RelationalObjectSearchDialog<ServerObject> id={session.id} title={engine + " 객체 검색"} command={prefix + "_search_objects"}
       overallScope={`데이터베이스 전체 · ${session.database}`}
       currentScope={schema ? { name: schema, label: `현재 스키마 · ${schema}` } : undefined} materializedViews={prefix !== "sql_server"}
@@ -285,7 +295,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
         actions={<>
-          {Diagram && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDiagramOpen(true)}>
+          {(Diagram || prefix === "snowflake") && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDiagramOpen(true)}>
             <Network size={14} aria-hidden /> 관계도
           </button>}
           <button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,

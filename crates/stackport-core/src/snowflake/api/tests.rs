@@ -375,6 +375,96 @@ async fn schema_dictionary_reads_scope_keys_rules_and_rejects_a_changed_preview(
 }
 
 #[tokio::test]
+async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
+    const DB: &str = "Diagram Db";
+    const SCHEMA: &str = "Orders \"Live\"";
+    const PARENT_SCHEMA: &str = "Warehouse";
+    const ORDER: &str = "Order's Detail";
+    const PARENT: &str = "Header";
+    const CHILD: &str = "Audit";
+    let (fixture, api) = fixture(Auth::Pat, true).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, _) = test_session(directory.path(), api, "diagram", DB);
+    let order_id = serde_json::to_string(&[SCHEMA, ORDER]).unwrap();
+    let parent_id = serde_json::to_string(&[PARENT_SCHEMA, PARENT]).unwrap();
+    let child_id = serde_json::to_string(&[PARENT_SCHEMA, CHILD]).unwrap();
+    let server = tokio::spawn(async move {
+        let fk = |from, to, position| json!([DB, SCHEMA, ORDER, "FK_HEADER", from,
+            DB, PARENT_SCHEMA, PARENT, to, position, "NO ACTION", "CASCADE"]);
+        let parent_second = fk("REVISION_REF", "REVISION", "2");
+        let parent_first = fk("TENANT_REF", "TENANT", "1");
+        let missing = json!([DB, SCHEMA, ORDER, "FK_PRIVATE", "PRIVATE_REF",
+            DB, "Private", "Hidden", "ID", "1", "NO ACTION", "NO ACTION"]);
+        let incoming = json!([DB, PARENT_SCHEMA, CHILD, "FK_ORDER", "ID",
+            DB, SCHEMA, ORDER, "TENANT_REF", "1", "NO ACTION", "RESTRICT"]);
+        let hidden_source = json!([DB, null, null, null, null,
+            DB, SCHEMA, ORDER, "TENANT_REF", "1", null, null]);
+        let column = |schema, table, name| json!([schema, table, name,
+            "NUMBER", "NO", null, null, null, "18", "0"]);
+        let responses = [
+            ("TABLE_TYPE = 'BASE TABLE'", vec![SCHEMA, ORDER], json!([[SCHEMA, ORDER, "NO"]])),
+            (r#"SHOW IMPORTED KEYS IN TABLE "Diagram Db"."Orders ""Live"""."Order's Detail""#, vec![],
+                json!([parent_second.clone(), missing, parent_first.clone()])),
+            (r#"SHOW EXPORTED KEYS IN TABLE "Diagram Db"."Orders ""Live"""."Order's Detail""#, vec![],
+                json!([incoming, hidden_source, parent_first, parent_second])),
+            ("INFORMATION_SCHEMA.TABLES", vec!["Private", "Hidden", PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
+                json!([[PARENT_SCHEMA, CHILD, "NO"], [PARENT_SCHEMA, PARENT, "NO"]])),
+            ("INFORMATION_SCHEMA.COLUMNS", vec![SCHEMA, ORDER, PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
+                json!([
+                    column(SCHEMA, ORDER, "REVISION_REF"), column(SCHEMA, ORDER, "TENANT_REF"),
+                    column(SCHEMA, ORDER, "PRIVATE_REF"), column(PARENT_SCHEMA, CHILD, "ID"),
+                    column(PARENT_SCHEMA, PARENT, "REVISION"), column(PARENT_SCHEMA, PARENT, "TENANT"),
+                ])),
+            ("WHERE \"table_name\" IN ('Order''s Detail')", vec![], json!([[ORDER, "PK_ORDER", "TENANT_REF", "1"]])),
+            ("WHERE \"table_name\" IN ('Audit', 'Header')", vec![],
+                json!([[CHILD, "PK_AUDIT", "ID", "1"], [PARENT, "PK_HEADER", "TENANT", "1"], [PARENT, "PK_HEADER", "REVISION", "2"]])),
+            ("TABLE_SCHEMA = ?", vec![SCHEMA], json!([])),
+        ];
+        for (query, bindings, data) in responses {
+            let (_, body, stream) = fixture.request("PROGRAMMATIC_ACCESS_TOKEN").await;
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let statement = body["statement"].as_str().unwrap();
+            assert!(statement.contains(query), "{statement}");
+            let actual: Vec<_> = (1..=bindings.len()).map(|index| {
+                body["bindings"][index.to_string()]["value"].as_str().unwrap()
+            }).collect();
+            assert_eq!(actual, bindings, "{statement}");
+            let data: Vec<Vec<Value>> = serde_json::from_value(data).unwrap();
+            reply(stream, "200 OK", "", &part(data.len(), &[data.len()], data)).await;
+        }
+    });
+
+    assert!(manager.schema_diagram("diagram", "Other".into(), Some(order_id.clone())).await.is_err());
+    let result = manager.schema_diagram("diagram", SCHEMA.into(), Some(order_id.clone())).await.unwrap();
+    let serialized = serde_json::to_value(result).unwrap();
+    let tables = serialized.as_array().unwrap();
+    assert_eq!(tables.len(), 3);
+    let orders = &tables[0];
+    let audit = &tables[1];
+    let header = &tables[2];
+    assert_eq!(orders["id"], order_id);
+    assert_eq!(orders["hybrid"], false);
+    assert_eq!(audit["hybrid"], false);
+    assert_eq!(audit["id"], child_id);
+    assert_eq!(audit["foreign_keys"][0]["target_table"], order_id);
+    assert_eq!(header["id"], parent_id);
+    assert_eq!(header["primary_key_name"], "PK_HEADER");
+    assert_eq!(header["columns"][0]["primary_key_position"], 2);
+    assert_eq!(header["columns"][1]["primary_key_position"], 1);
+    assert_eq!(header["columns"][1]["declared_type"], "NUMBER(18,0)");
+    let relations = orders["foreign_keys"].as_array().unwrap();
+    assert_eq!(relations.len(), 3);
+    assert_eq!(relations[0]["target_table"], parent_id);
+    assert_eq!(relations[0]["from_column"], "TENANT_REF");
+    assert_eq!(relations[1]["id"], relations[0]["id"]);
+    assert_eq!(relations[1]["sequence"], 1);
+    assert_eq!(relations[1]["to_column"], "REVISION");
+    assert!(relations[2]["target_table"].as_str().unwrap().starts_with("missing:"));
+    assert!(manager.schema_diagram("diagram", SCHEMA.into(), None).await.unwrap().is_empty());
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_redirects_and_untrusted_certificates() {
     let (service, api) = fixture(Auth::Oauth, true).await;
     let server = tokio::spawn(async move {

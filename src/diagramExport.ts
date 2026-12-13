@@ -23,7 +23,8 @@ export function diagramExportData(title: string, tables: readonly DiagramTable[]
       return `${field.source || "이름 미지정"} → ${field.target ?? "참조 열 확인 필요"}`;
     });
     const state = link.disabled ? "비활성" : link.validated === false ? "미검증" : "";
-    const label = [link.name, ...relationshipLabel(link), state, link.issue && "참조 확인 필요", link.onUpdate && `수정 ${link.onUpdate}`,
+    const label = [link.name, ...relationshipLabel(link), state, link.informational && "선언 전용",
+      link.issue && "참조 확인 필요", link.onUpdate && `수정 ${link.onUpdate}`,
       link.onDelete && `삭제 ${link.onDelete}`].filter(Boolean).join(" · ");
     return [{ source: link.source, target: link.target, label, fields: pairs.join(", "), unresolved: link.issue !== null }];
   });

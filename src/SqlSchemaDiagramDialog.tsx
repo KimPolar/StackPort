@@ -264,9 +264,11 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
               {link.name && <span className="erd-constraint-name">{link.name}</span>}
               {link.issue && <span className="erd-issue">{issueLabel[link.issue]}</span>}
               {link.disabled ? <span className="erd-issue">비활성</span> : link.validated === false && <span className="erd-issue">미검증</span>}
+              {link.informational && <span className="erd-issue">선언 전용</span>}
             </summary>
             <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {
-              field.target === null ? catalogEngine === "sql_server" || catalogEngine === "oracle" ? "대상 열 확인 필요" : "기본 키 확인 필요" : displayName(field.target)
+              field.target === null ? catalogEngine === "sql_server" || catalogEngine === "oracle" || catalogEngine === "snowflake"
+                ? "대상 열 확인 필요" : "기본 키 확인 필요" : displayName(field.target)
             }</li>)}</ul>
             <p className="form-note">삭제 {link.onDelete || "확인 필요"} · 수정 {link.onUpdate || "확인 필요"}</p>
           </details>)}

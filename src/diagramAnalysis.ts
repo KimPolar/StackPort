@@ -6,7 +6,7 @@ export type AnalysisLocation = { id: string; label: string };
 export type DiagramFinding = {
   id: string; category: AnalysisCategory; title: string; detail: string; tables: AnalysisLocation[];
 };
-const catalogNames = { oracle: "Oracle", postgres: "PostgreSQL", sql_server: "SQL Server" } as const;
+const catalogNames = { oracle: "Oracle", postgres: "PostgreSQL", snowflake: "Snowflake", sql_server: "SQL Server" } as const;
 export type DiagramCatalog = keyof typeof catalogNames;
 type AnalysisOptions = { physicalModel?: boolean; catalog?: DiagramCatalog };
 
@@ -55,6 +55,7 @@ export function analyzeDiagram(tables: readonly DiagramTable[], links: readonly 
     }
     if (link.disabled) add("reference", `${catalogNames[catalog]} 비활성 외래 키`, relationship, affected);
     else if (link.validated === false) add("reference", `${catalogNames[catalog]} 미검증 외래 키`, relationship, affected);
+    if (link.informational) continue;
     const sourceColumns = columns.get(source.name)!;
     const actions = [["수정", link.onUpdate], ...(options.catalog !== "postgres" ? [["삭제", link.onDelete]] : [])];
     for (const [operation, action] of actions) {

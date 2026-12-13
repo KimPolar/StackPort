@@ -214,17 +214,17 @@ fn decode_catalog_object(row: Row) -> Result<Object> {
         "MATERIALIZED VIEW" => ObjectKind::MaterializedView,
         _ => ObjectKind::Table,
     };
-    let id = serde_json::to_string(&[&schema, &name]).map_err(|_| INVALID_RESULT)?;
+    let id = object_id(&schema, &name)?;
     Ok(Object { id, schema, name, kind })
 }
 
 fn definition_query(database: &str, schema: &str, name: &str) -> String {
     // GET_DDL requires literal arguments. Quote first as an identifier, then as a string.
     let target = [database, schema, name].map(quote).join(".");
-    let literal = target.replace('\\', "\\\\").replace('\'', "''");
+    let literal = string_literal(&target);
     format!(
         "SELECT IFF(OCTET_LENGTH(body) <= {MAX_BYTES}, body, NULL), OCTET_LENGTH(body)
-        FROM (SELECT GET_DDL('TABLE', '{literal}', TRUE) AS body)"
+        FROM (SELECT GET_DDL('TABLE', {literal}, TRUE) AS body)"
     )
 }
 
@@ -364,8 +364,24 @@ pub(super) fn object_names(object: &str) -> Result<[String; 2]> {
     Err("Snowflake 목록에서 테이블 또는 뷰를 선택하세요.".into())
 }
 
+pub(super) fn object_id(schema: &str, name: &str) -> Result<String> {
+    serde_json::to_string(&[schema, name]).map_err(|_| INVALID_RESULT.into())
+}
+
+pub(super) fn declared_type(data_type: String, precision: Option<String>, scale: Option<String>, length: Option<String>) -> String {
+    match (data_type.as_str(), precision, scale, length) {
+        ("NUMBER", Some(precision), Some(scale), _) => format!("NUMBER({precision},{scale})"),
+        ("TEXT" | "VARCHAR" | "BINARY" | "VARBINARY", _, _, Some(length)) => format!("{data_type}({length})"),
+        _ => data_type,
+    }
+}
+
 pub(super) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+pub(super) fn string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 impl Column {

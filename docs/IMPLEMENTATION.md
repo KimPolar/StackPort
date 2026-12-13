@@ -156,6 +156,8 @@ Oracle의 **결과 내보내기**는 테이블·뷰·구체화 뷰에서 적용�
 
 Snowflake 작업 공간은 현재 역할로 볼 수 있는 데이터베이스의 스키마, 테이블, 뷰, 구체화 뷰를 검색합니다. 열 구조는 이름, 데이터 타입, NULL 허용 여부와 IDENTITY를 표시합니다. 미리보기는 최대 50행과 64열을 읽습니다. NUMBER의 정밀도를 문자열로 보존하고, 긴 문자와 바이너리 값은 앞 256문자 또는 256바이트를 표시합니다. [Snowflake TABLES](https://docs.snowflake.com/en/sql-reference/info-schema/tables) · [Snowflake COLUMNS](https://docs.snowflake.com/en/sql-reference/info-schema/columns)
 
+Snowflake **관계도**에서는 스키마 전체나 선택 테이블과 직접 연결된 범위를 볼 수 있습니다. 현재 역할에 공개된 기본 테이블을 최대 150개 표시하며 같은 데이터베이스의 다른 스키마로 이어지는 참조도 따라갈 수 있습니다. 복합 기본 키와 외래 키는 선언된 열 순서를 유지합니다. 표준 테이블의 외래 키는 **선언 전용**으로 표시하고 조회 권한이 없는 참조는 **스키마 분석**에서 확인할 수 있습니다. 관계도에서 연결된 테이블의 열을 바로 열거나 SVG, PNG, Windows PDF로 저장할 수 있습니다. [Snowflake 기본 키](https://docs.snowflake.com/en/sql-reference/sql/show-primary-keys) · [Snowflake 제약 조건](https://docs.snowflake.com/en/sql-reference/constraints-overview)
+
 Snowflake **SQL 편집기**는 전체 문서, 현재 문장, 선택 영역을 실행합니다. 세미콜론으로 문장을 나누고 인용 문자열·인용 식별자·주석의 구분 문자를 보존합니다. 익명 Snowflake Scripting 블록은 `EXECUTE IMMEDIATE $$…$$`로 감쌉니다. 한 번에 최대 100개 SQL 문장을 하나의 SQL API 요청에 담으므로 명시적 트랜잭션과 세션 문맥을 그 요청 안에서 이어서 사용할 수 있습니다. [Snowflake 다중 문장 요청](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-multiple-statements)
 
 **매개변수 실행**은 현재 문장이나 선택한 문장의 `?`에 값을 등장 순서대로 연결합니다. Snowflake SQL API는 매개변수가 있는 요청을 한 문장으로 제한합니다. 문자열, 64비트 정수, 최대 38자리 `DECFLOAT`, 실수, 불리언, 16진수 바이너리, `NULL` 값을 요청의 `bindings`에 담습니다. 숨긴 값이 있으면 입력란, 서버 오류 상세, 경고를 가립니다. 쿼리에서 직접 반환한 값은 결과 표에 표시됩니다. SQL과 입력값은 감사 기록에 남기지 않습니다. [Snowflake SQL API의 바인딩](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-requests)

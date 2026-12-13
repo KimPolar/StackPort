@@ -31,17 +31,18 @@ export type DiagramRelationship = {
   validated?: boolean;
   disabled?: boolean;
   unmodeled?: boolean;
+  informational?: boolean;
 };
 
-export type CatalogDiagramTable = DiagramTable & {
-  id: number;
+export type CatalogDiagramTable<Id extends string | number = number> = DiagramTable & {
+  id: Id;
   source: { schema: string; name: string };
   reference_states?: Record<number, { disabled: boolean; validated: boolean; unmodeled?: boolean }>;
 };
 
 export const catalogDiagramIdentifierKey = (name: string) => name;
 
-export function catalogDiagramTables<T extends CatalogDiagramTable>(tables: T[]): T[] {
+export function catalogDiagramTables<T extends CatalogDiagramTable<string | number>>(tables: T[]): T[] {
   return tables.map(table => ({ ...table, foreign_keys: table.foreign_keys.map(key => ({
     ...key, ...table.reference_states?.[key.id], target_column_unknown: key.to_column === null,
   })) }));
@@ -86,6 +87,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
         fields, onDelete: first.on_delete, onUpdate: first.on_update,
         ...(first.name && { name: first.name }),
         ...(first.validated !== undefined && { validated: first.validated }),
+        ...(first.informational && { informational: true }),
         ...(first.disabled !== undefined && { disabled: first.disabled }),
         ...(first.unmodeled !== undefined && { unmodeled: first.unmodeled }),
       };

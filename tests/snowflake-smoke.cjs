@@ -18,6 +18,7 @@ const token = process.env.STACKPORT_SNOWFLAKE_TEST_TOKEN;
 const auth = process.env.STACKPORT_SNOWFLAKE_TEST_AUTH || 'pat';
 const testDefinition = process.env.STACKPORT_SNOWFLAKE_TEST_DEFINITION === '1';
 const testExport = process.env.STACKPORT_SNOWFLAKE_TEST_EXPORT === '1';
+const mockDiagram = process.env.STACKPORT_SNOWFLAKE_TEST_MOCK_DIAGRAM === '1';
 
 async function verify(page) {
   page.setDefaultTimeout(55_000);
@@ -113,13 +114,129 @@ async function verifyExport(page, detail) {
   }
 }
 
+async function verifyMockDiagram(page) {
+  page.setDefaultTimeout(15_000);
+  const project = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('create_project', { name: 'Snowflake 관계도 검증' }));
+  await assert.rejects(page.evaluate(() => window.__TAURI_INTERNALS__.invoke('snowflake_schema_diagram', {
+    id: 'closed-snowflake-fixture', schema: 'SALES', object: null,
+  })), /Snowflake 연결이 닫혔습니다/);
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const fetchNative = window.fetch.bind(window);
+    const catalogObject = (schema, name) => ({ id: JSON.stringify([schema, name]), schema, name, kind: 'table' });
+    const orders = catalogObject('SALES', 'Order Detail');
+    const header = catalogObject('ARCHIVE', 'Order Header');
+    const standalone = catalogObject('SALES', 'Standalone');
+    const column = (name, position = 0) => ({ name, declared_type: 'NUMBER(18,0)', primary_key_position: position });
+    const table = ({ id, schema, name }, columns, foreign_keys = [], hybrid = false) => ({
+      id, name: id, source: { schema, name }, label: `"${schema}"."${name}"`, columns, foreign_keys, hybrid,
+    });
+    const link = (id, sequence, from_column, to_column, target_table, name) => ({
+      id, sequence, from_column, to_column, target_table, name, on_delete: 'NO ACTION', on_update: 'NO ACTION',
+    });
+    const commands = {
+      snowflake_credential_status: () => ({ supported: true, stored: false, usable: false }),
+      open_snowflake: () => ({ id: 'snowflake-fixture', database: 'DIAGRAM_DB', version: 'fixture', context: 'READER / WH' }),
+      close_snowflake: () => null,
+      snowflake_schemas: () => ({ items: ['SALES', 'ARCHIVE'], has_next: false }),
+      snowflake_objects: ({ schema }) => ({ items: schema === 'SALES' ? [orders, standalone] : [header], has_next: false }),
+      snowflake_columns: ({ object }) => ({ items: object === header.id
+        ? [{ name: 'TENANT', data_type: 'NUMBER(18,0)', nullable: false, identity: false }] : [], has_next: false }),
+      snowflake_schema_diagram: ({ id, schema, object }) => {
+        if (id !== 'snowflake-fixture' || schema !== 'SALES' || (object !== orders.id && object !== null)) {
+          throw new Error('Wrong Snowflake diagram scope');
+        }
+        return [
+          table(orders, [column('TENANT_REF'), column('REVISION_REF'), column('PRIVATE_REF')], [
+            link(0, 1, 'REVISION_REF', 'REVISION', header.id, 'FK_HEADER'),
+            link(0, 0, 'TENANT_REF', 'TENANT', header.id, 'FK_HEADER'),
+            link(1, 0, 'PRIVATE_REF', null, 'missing:private', 'FK_PRIVATE'),
+          ]),
+          table(header, [column('TENANT', 1), column('REVISION', 2)]),
+          ...(object === null ? [table(standalone, [column('ID', 1)], [], true)] : []),
+        ];
+      },
+    };
+    const routes = new Map(Object.entries(commands).map(([name, handle]) => [bridge.convertFileSrc(name, 'ipc'), handle]));
+    window.fetch = async (resource, options) => {
+      if (!routes.has(resource)) return fetchNative(resource, options);
+      try {
+        return Response.json(routes.get(resource)(JSON.parse(options.body)), { headers: { 'Tauri-Response': 'ok' } });
+      } catch (error) {
+        return Response.json(error.message, { headers: { 'Tauri-Response': 'error' } });
+      }
+    };
+  });
+  await chooseDatabase(page, 'Snowflake');
+  const profile = page.getByRole('dialog', { name: 'Snowflake 연결 추가', exact: true });
+  await profile.getByLabel('연결 이름').fill('Snowflake 관계도 픽스처');
+  await profile.getByLabel('계정 식별자 또는 호스트').fill('test-fixture');
+  await profile.getByLabel('데이터베이스 이름').fill('DIAGRAM_DB');
+  await profile.getByRole('button', { name: '저장', exact: true }).click();
+  await profile.waitFor({ state: 'detached' });
+  const workspace = page.getByRole('region', { name: 'Snowflake 작업 공간', exact: true });
+  await workspace.getByRole('button', { name: 'Snowflake 연결', exact: true }).click();
+  const login = page.getByRole('dialog', { name: 'Snowflake 연결', exact: true });
+  await login.getByLabel('Snowflake 액세스 토큰 (PAT)', { exact: true }).fill('synthetic-local-fixture');
+  await login.getByRole('button', { name: '연결', exact: true }).click();
+  await login.waitFor({ state: 'detached' });
+  await workspace.getByRole('button', { name: 'SALES', exact: true }).click();
+  await workspace.getByRole('button', { name: 'Order Detail 테이블', exact: true }).click();
+  await workspace.getByRole('button', { name: '관계도', exact: true }).click();
+  const diagram = page.getByRole('dialog', { name: 'Snowflake 관계도', exact: true });
+  const tables = diagram.getByRole('complementary', { name: '관계도 테이블 목록' });
+  const scope = diagram.getByLabel('관계도 조회 범위', { exact: true });
+  await tables.getByRole('button', { name: '"SALES"."Order Detail"', exact: true, pressed: true }).waitFor();
+  assert.equal(await scope.inputValue(), 'table');
+  await diagram.getByText('FK_HEADER', { exact: true }).click();
+  assert.deepEqual(await diagram.locator('.erd-relations details[open] li').allTextContents(),
+    ['TENANT_REF → TENANT', 'REVISION_REF → REVISION']);
+  await diagram.getByText('선언 전용', { exact: true }).first().waitFor();
+  await scope.selectOption('schema');
+  await tables.getByRole('button', { name: '"SALES"."Standalone"', exact: true }).waitFor();
+  await diagram.getByRole('button', { name: '스키마 분석', exact: true }).click();
+  const analysis = page.getByRole('dialog', { name: '스키마 분석', exact: true });
+  await analysis.getByText('참조 대상 테이블을 확인할 수 없음', { exact: true }).waitFor();
+  await analysis.getByRole('button', { name: '닫기', exact: true }).click();
+  await diagram.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
+  const exportDialog = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
+  const folder = fs.mkdtempSync(path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), 'snowflake-erd-'));
+  const file = path.join(folder, 'diagram.svg');
+  try {
+    await exportDialog.getByLabel('새 파일 경로', { exact: true }).fill(file);
+    await exportDialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await exportDialog.getByRole('status').getByText('관계도를 저장했습니다.', { exact: true }).waitFor();
+    const svg = fs.readFileSync(file, 'utf8');
+    assert.match(svg, /FK_HEADER.*선언 전용/);
+    assert.match(svg, /조회할 수 없는 참조 테이블/);
+  } finally {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(folder);
+  }
+  await exportDialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await tables.getByRole('button', { name: '"ARCHIVE"."Order Header"', exact: true }).click();
+  await diagram.getByRole('button', { name: '테이블 열기', exact: true }).click();
+  await workspace.getByRole('heading', { name: 'Order Header', exact: true }).waitFor();
+  await workspace.getByRole('table', { name: 'Snowflake 열 구조' }).getByText('TENANT', { exact: true }).waitFor();
+}
+
 async function main() {
-  assert.ok(account && database && schema && object && token, 'Snowflake test account, database, schema, object and token are required.');
-  assert.ok(auth === 'pat' || auth === 'oauth');
+  if (!mockDiagram) {
+    assert.ok(account && database && schema && object && token, 'Snowflake test account, database, schema, object and token are required.');
+    assert.ok(auth === 'pat' || auth === 'oauth');
+  }
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
   try {
-    await verify(browser.contexts()[0].pages()[0]);
-    console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);
+    const page = browser.contexts()[0].pages()[0];
+    if (mockDiagram) {
+      await verifyMockDiagram(page);
+      console.log('Snowflake Windows diagram E2E passed with mock catalog responses.');
+    } else {
+      await verify(page);
+      console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);
+    }
   } finally {
     await browser.close();
   }

@@ -1,5 +1,5 @@
 use super::{
-    catalog::{exact, identifier, object_names, quote},
+    catalog::{declared_type, exact, identifier, object_names, quote},
     profiles::valid_identifier,
     Manager, Session,
 };
@@ -175,14 +175,7 @@ async fn read_dictionary(
         let [table, column, data_type, nullable, default, comment, length, precision, scale, identity, start, step] =
             exact(row)?;
         let object = objects.get_mut(&identifier(table)?).ok_or(CHANGED)?;
-        let data_type = data_type.ok_or(CHANGED)?;
-        let declared_type = match (data_type.as_str(), precision, scale, length) {
-            ("NUMBER", Some(precision), Some(scale), _) => format!("NUMBER({precision},{scale})"),
-            ("TEXT" | "VARCHAR" | "BINARY" | "VARBINARY", _, _, Some(length)) => {
-                format!("{data_type}({length})")
-            }
-            _ => data_type,
-        };
+        let declared_type = declared_type(data_type.ok_or(CHANGED)?, precision, scale, length);
         let attributes = match (identity.as_deref(), start, step) {
             (Some("YES"), Some(start), Some(step)) => format!("IDENTITY({start},{step})"),
             (Some("YES"), _, _) => "IDENTITY".into(),

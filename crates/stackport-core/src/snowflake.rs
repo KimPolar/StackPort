@@ -1,5 +1,6 @@
 mod api;
 mod catalog;
+mod diagram;
 mod dictionary;
 mod export;
 mod profiles;
@@ -10,6 +11,7 @@ pub use crate::result_export::{
 };
 pub use crate::credential_store::CredentialStatus;
 pub use catalog::{CatalogPage, Column, DataPage, Object};
+pub use diagram::SnowflakeDiagramTable;
 pub use profiles::{Auth, Profile, ProfileSettings};
 pub use query::{QueryInput, QueryOutcome, QuerySource};
 
