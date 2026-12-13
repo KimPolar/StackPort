@@ -1,5 +1,5 @@
 import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelColumn, type ModelDocument, type ModelEngine, type ModelEntity, type ModelIndex } from "./schemaModel";
-import { postgresEditorTokens, sqliteEditorTokens, type SqlEditorToken } from "./editorSyntax";
+import { postgresEditorTokens, sqliteEditorTokens, tsqlEditorTokens, type SqlEditorToken } from "./editorSyntax";
 import { sqliteNameKey } from "./sqlCompletion";
 
 export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string }
@@ -19,9 +19,9 @@ export type ModelMergeChange =
 export type ChangeOrigin = { kind: "database" | "model" | "conflict" | "uncertain"; common: string | null };
 type Member = { category: string; name: string; before: string | null; after: string | null; change?: ModelDdlChange; merge?: ModelMergeChange; origin?: ChangeOrigin };
 export type ModelDifference = { id: string; name: string; status: "added" | "removed" | "changed"; members: Member[];
-  create?: ModelDdlChange; merge?: ModelMergeChange };
+  catalogUnknown?: boolean; create?: ModelDdlChange; merge?: ModelMergeChange };
 export type ModelMatch = { baseline: string; current: string; columns: [string, string][] };
-type IndexAccess = { create: boolean; drop: boolean; occupied: ReadonlySet<string>; protectedNames?: ReadonlySet<string> };
+type IndexAccess = { create: boolean; drop: boolean; occupied: ReadonlySet<string>; protectedNames?: ReadonlySet<string>; unknownMissing?: boolean };
 type LiveBaseline = {
   schema?: string;
   blockedAdds: ReadonlySet<string>;
@@ -34,6 +34,12 @@ type LiveBaseline = {
   sqliteOccupiedNames?: ReadonlySet<string>;
   indexes?: ReadonlyMap<string, IndexAccess>;
   knownUniqueConstraints?: ReadonlySet<string>;
+  sqlServerCoverage?: {
+    visibleDefinitions: ReadonlySet<string>;
+    unknownPrimaryKeys: ReadonlySet<string>;
+    unknownColumns: ReadonlyMap<string, ReadonlySet<string>>;
+    knownConstraints: ReadonlySet<string>;
+  };
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
 };
@@ -96,6 +102,16 @@ function uniqueConstraints(entity: ModelEntity, nameKey: (name: string) => strin
   return { identity: JSON.stringify(keys.map(item => item.key).sort()), label: keys.map(item => item.label).sort().join(" · ") || null };
 }
 
+function sqlServerConstraints(entity: ModelEntity, nameKey: (name: string) => string) {
+  const unique = uniqueConstraints(entity, nameKey);
+  const checks = (entity.constraints ?? []).flatMap(rule => rule.kind === "check" ? [{
+    key: JSON.stringify([rule.name, sqlServerExpression(rule.expression)]),
+    label: `${rule.name ? `${rule.name} · ` : ""}CHECK (${rule.expression})`,
+  }] : []);
+  return { identity: JSON.stringify([unique.identity, checks.map(item => item.key).sort()]),
+    label: [unique.label, ...checks.map(item => item.label).sort()].filter(Boolean).join(" · ") || null };
+}
+
 function indexDefinition(entity: ModelEntity, index: ModelIndex) {
   const names = new Map(entity.columns.map(column => [column.id, column.name]));
   const columns = index.columns.map(part => [names.get(part.column) ?? "?", part.descending] as const);
@@ -108,8 +124,7 @@ function describeIndexes(entity: ModelEntity | undefined) {
   return entity?.indexes?.map(index => `${index.name} · ${indexDefinition(entity, index).label}`).sort() ?? [];
 }
 
-function predicateTokens(value: string, postgres: boolean) {
-  const tokens = (postgres ? postgresEditorTokens : sqliteEditorTokens)(value);
+function predicateTokens(tokens: SqlEditorToken[]) {
   let first = 0;
   let last = tokens.length - 1;
   while (tokens[first]?.text === "(" && tokens[last]?.text === ")") {
@@ -126,17 +141,37 @@ function predicateTokens(value: string, postgres: boolean) {
   return tokens.slice(first, last + 1);
 }
 
+function sqlServerExpression(value: string) {
+  return JSON.stringify(predicateTokens(tsqlEditorTokens(value)).map(token => {
+    // Keep identifiers and string contents case-sensitive when the catalog collation is unknown.
+    const text = token.kind === "word" && /^(?:is|not|null|and|or|in|between|like|convert|cast)$/i.test(token.text)
+      ? token.text.toLowerCase() : token.kind === "string" ? token.text.replace(/^n'/i, "N'") : token.text;
+    return [token.kind, text];
+  }));
+}
+
+function sqlServerType(value: string) {
+  const native = /^\s*(?:\[([a-z0-9_]+)\]|([a-z0-9_]+))\s*(\(\s*(?:max|\d+)(?:\s*,\s*\d+)?\s*\))?\s*$/i.exec(value);
+  const kind = (native?.[1] ?? native?.[2])?.toLowerCase();
+  if (!kind || !/^(?:bigint|binary|bit|char|date|datetime|datetime2|datetimeoffset|decimal|float|int|integer|money|nchar|numeric|nvarchar|real|smalldatetime|smallint|smallmoney|time|tinyint|uniqueidentifier|varbinary|varchar)$/.test(kind)) {
+    return value.trim();
+  }
+  return `${kind}${(native?.[3] ?? "").replace(/\s/g, "").toLowerCase()}`;
+}
+
 function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined,
   access: IndexAccess, engine: ModelEngine, checkpoint: boolean): Member[] {
   const postgres = engine === "postgres";
+  const sqlServer = engine === "sql_server";
   const mysql = isMysqlModel(engine);
-  const nameKey = postgres ? (value: string) => value : mysql ? (value: string) => value.toLowerCase() : sqliteNameKey;
+  const nameKey = postgres || sqlServer ? (value: string) => value : mysql ? (value: string) => value.toLowerCase() : sqliteNameKey;
   const textColumns = postgres ? new Set(before.columns.filter(column => column.data_type === "text").map(column => column.name)) : new Set<string>();
   const textColumn = (token: SqlEditorToken) => token.kind === "word" ? textColumns.has(sqliteNameKey(token.text))
     : token.kind === "identifier" && textColumns.has(token.text.slice(1, -1).replaceAll('""', '"'));
   const conditionKey = (condition?: string) => {
     if (!condition) return undefined;
-    const tokens = predicateTokens(condition, postgres);
+    if (sqlServer) return sqlServerExpression(condition);
+    const tokens = predicateTokens((postgres ? postgresEditorTokens : sqliteEditorTokens)(condition));
     // PostgreSQL deparses the implicit cast in a comparison against a text column.
     if (postgres && tokens.length === 5 && textColumn(tokens[0]) && /^(=|<>|<|<=|>|>=)$/.test(tokens[1].text)
       && tokens[2].kind === "string" && tokens[2].text.startsWith("'") && tokens[3].text === "::" && tokens[4].text.toLowerCase() === "text") tokens.splice(3);
@@ -161,26 +196,28 @@ function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: M
     if (previous && next && equal(previous, next)) return [];
     const key = indexKey(index);
     const occupied = !old && access.occupied.has(key);
+    const unknown = !old && access.unknownMissing;
     const protectedIndex = access.protectedNames?.has(key);
     const legalName = engine === "sqlite" ? !key.startsWith("sqlite_") : !mysql || key !== "primary";
-    const allowed = !occupied && !protectedIndex && legalName
+    const allowed = !occupied && !unknown && !protectedIndex && legalName
       && (!desired || access.create) && (!old || access.drop);
-    const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied);
+    const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied || !!unknown);
     const change: ModelDdlChange | undefined = allowed ? desired
       ? { operation: "set_index", entity: after.id, index: desired.id, replace: !!old }
       : { operation: "drop_index", entity: after.id, name: index.name } : undefined;
     return [{ category: "인덱스", name: index.name,
-      before: previous ? `${previous.label}${protectedIndex ? " · 교체·삭제 제한" : ""}` : occupied ? "이름이 이미 사용 중" : null, after: next?.label ?? null,
-      ...(change && { change }), ...(origin && { origin }), ...(!occupied && { merge: { kind: "index" as const,
+      before: previous ? `${previous.label}${protectedIndex ? " · 교체·삭제 제한" : ""}` : occupied ? "이름이 이미 사용 중" : unknown ? "조회 범위에서 확인되지 않음" : null, after: next?.label ?? null,
+      ...(change && { change }), ...(origin && { origin }), ...(!occupied && !unknown && { merge: { kind: "index" as const,
         baselineEntity: before.id, currentEntity: after.id, baseline: old?.id, current: desired?.id } }) }];
   });
 }
 
-function sameDefault(before: ModelColumn, after: ModelColumn, postgresLive: boolean) {
+function sameDefault(before: ModelColumn, after: ModelColumn, liveEngine?: ModelEngine) {
   const previous = before.default_sql?.trim();
   const next = after.default_sql?.trim();
   if (previous === next) return true;
-  if (!postgresLive || before.data_type !== "text" || after.data_type !== "text" || !previous || !next) return false;
+  if (liveEngine === "sql_server" && previous && next) return sqlServerExpression(previous) === sqlServerExpression(next);
+  if (liveEngine !== "postgres" || before.data_type !== "text" || after.data_type !== "text" || !previous || !next) return false;
   // PostgreSQL's catalog renders a plain text literal with an explicit cast.
   const plainText = /^('(?:''|[^'\\])*')(?:\s*::\s*text)?$/i;
   const literal = plainText.exec(previous)?.[1];
@@ -231,31 +268,31 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   }
   const common = live?.common;
   const liveMysql = !!live && isMysqlModel(engine);
+  const liveSqlServer = !!live && engine === "sql_server";
+  const sqlServerCoverage = live?.sqlServerCoverage;
+  const scopedRelationContext = liveMysql || liveSqlServer;
   if (common?.engine && engine && common.engine !== engine) throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
   const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" || engine === "sql_server" ? (name: string) => name : (name: string) => name.toLowerCase();
   const tableNameKey = isMysqlModel(engine) ? (name: string) => name : nameKey;
   const schema = (entity: ModelEntity) => entity.schema ?? (engine === "postgres" ? "public" : engine === "sqlite" ? "main" : engine === "sql_server" ? "dbo" : "");
   const identity = (entity: ModelEntity) => JSON.stringify([tableNameKey(schema(entity)), tableNameKey(entity.name)]);
-  const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, engine === "postgres" && !!live)
+  const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, live ? engine : undefined)
     || (liveMysql && !a.required && !b.required && [a.default_sql, b.default_sql].every(value => value === undefined || /^NULL$/i.test(value.trim())));
-  const columnEqual = (a: ModelColumn, b: ModelColumn) =>
-    a.name === b.name && a.data_type === b.data_type && a.identity === b.identity && (a.identity !== undefined || a.required === b.required)
-    && ((live && !liveMysql) || a.comment === b.comment) && defaultEqual(a, b);
   const scoped = (document: ModelDocument) => live?.schema === undefined ? document
     : { ...document, entities: document.entities.filter(entity => schema(entity) === live.schema) };
   const beforeModel = scoped(baseline);
   const afterModel = scoped(current);
   const keyNamesKnown = !live || !!live.keyNamesKnown;
-  const beforeLinks = relationIndex(liveMysql ? baseline : beforeModel, !!live, keyNamesKnown, identity, nameKey, sameModel, liveMysql);
-  const afterLinks = relationIndex(liveMysql ? current : afterModel, !!live, keyNamesKnown, identity, nameKey, sameModel);
+  const beforeLinks = relationIndex(scopedRelationContext ? baseline : beforeModel, !!live, keyNamesKnown, identity, nameKey, sameModel, liveMysql);
+  const afterLinks = relationIndex(scopedRelationContext ? current : afterModel, !!live, keyNamesKnown, identity, nameKey, sameModel);
   const allAfterLinks = live?.schema === undefined ? afterLinks : relationIndex(current, true, keyNamesKnown, identity, nameKey, sameModel);
   const commonModel = common && scoped(common);
   const commonTables = new Map(commonModel?.entities.map(entity => [identity(entity), entity]));
-  const commonLinks = commonModel && relationIndex(liveMysql && common ? common : commonModel, true, keyNamesKnown, identity, nameKey, false);
-  const observedTables = new Set(live?.limitedCatalog ? (liveMysql ? baseline : beforeModel).entities.map(identity) : []);
+  const commonLinks = commonModel && relationIndex(scopedRelationContext && common ? common : commonModel, true, keyNamesKnown, identity, nameKey, false);
+  const observedTables = new Set(live?.limitedCatalog ? (scopedRelationContext ? baseline : beforeModel).entities.map(identity) : []);
   const differences: ModelDifference[] = [];
   const matches: ModelMatch[] = [];
-  if (liveMysql && live?.schema !== undefined) {
+  if (scopedRelationContext && live?.schema !== undefined) {
     const targets = new Map(current.entities.filter(entity => schema(entity) !== live.schema).map(entity => [identity(entity), entity]));
     for (const neighbor of baseline.entities.filter(entity => schema(entity) !== live.schema)) {
       const model = targets.get(identity(neighbor));
@@ -293,6 +330,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     }
     const mayAlter = before && after && !renamed;
     const omittedDefaults = before && live?.omittedDefaults?.get(before.id);
+    const unknownColumns = before && sqlServerCoverage?.unknownColumns.get(before.id);
+    const definitionVisible = !!(before && sqlServerCoverage?.visibleDefinitions.has(before.id));
+    const unknownPrimary = !!(before && sqlServerCoverage?.unknownPrimaryKeys.has(before.id));
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
     const ancestorPrimary = primaryPositions(ancestor?.columns ?? []);
@@ -313,9 +353,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         const databaseKeys = keyNames(before, beforeKeys);
         const modelKeys = keyNames(after, afterKeys);
         const origin = common && changeOrigin(ancestor ? keyNames(ancestor, [...ancestorPrimary.keys()]) : { name: undefined, columns: [] }, databaseKeys, modelKeys,
-          (a, b) => a.name === b.name && a.columns.length === b.columns.length && a.columns.every((name, index) => nameKey(name) === nameKey(b.columns[index])), describeKeys, false);
-        members.push({ category: "기본 키", name: "구성과 순서", before: describeKeys(databaseKeys), after: describeKeys(modelKeys),
-          merge: { kind: "primary_key", baseline: before.id, current: after.id, ...(!keyNamesKnown && { keepKeyName: true }) }, ...(origin && { origin }) });
+          (a, b) => a.name === b.name && a.columns.length === b.columns.length && a.columns.every((name, index) => nameKey(name) === nameKey(b.columns[index])), describeKeys, unknownPrimary);
+        members.push({ category: "기본 키", name: "구성과 순서", before: unknownPrimary ? "조회 범위에서 확인되지 않음" : describeKeys(databaseKeys), after: describeKeys(modelKeys),
+          ...(!unknownPrimary && { merge: { kind: "primary_key", baseline: before.id, current: after.id, ...(!keyNamesKnown && { keepKeyName: true }) } }), ...(origin && { origin }) });
       }
     }
     const ancestorColumns = new Map(ancestor?.columns.map(column => [nameKey(column.name), column]));
@@ -324,19 +364,25 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       if (!column) continue;
       const beforePk = previous && beforePrimary.get(previous.id);
       const afterPk = next && afterPrimary.get(next.id);
+      const compareComment = !live || liveMysql || liveSqlServer && (definitionVisible || previous?.comment !== undefined);
+      const columnEqual = (a: ModelColumn, b: ModelColumn) =>
+        a.name === b.name && (liveSqlServer ? sqlServerType(a.data_type) === sqlServerType(b.data_type) : a.data_type === b.data_type)
+        && a.identity === b.identity && (a.identity !== undefined || a.required === b.required)
+        && (!compareComment || a.comment === b.comment) && defaultEqual(a, b);
       if (previous && next && columnEqual(previous, next)) continue;
-      const unknownColumn = liveMysql && !previous;
+      const unknownColumn = (liveMysql || liveSqlServer && !definitionVisible) && !previous;
+      const protectedColumn = !!(previous && (omittedDefaults?.has(previous.name) || unknownColumns?.has(previous.name)));
       const origin = common && changeOrigin(ancestorColumns.get(nameKey(column.name)), previous, next, columnEqual,
         field => describeColumn(field, ancestorPrimary.get(field.id)),
-        unknownDatabaseTable || unknownColumn || !!(previous && omittedDefaults?.has(previous.name)));
+        unknownDatabaseTable || unknownColumn || protectedColumn);
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
-        before: previous ? describeColumn(previous, beforePk) : unknownColumn ? "조회 범위에서 확인되지 않음" : null,
+        before: previous ? `${describeColumn(previous, beforePk)}${protectedColumn && liveSqlServer ? " · 일부 정의 확인 필요" : ""}` : unknownColumn ? "조회 범위에서 확인되지 않음" : null,
         after: next ? describeColumn(next, afterPk) : null, ...(origin && { origin }) };
-      if (before && after && (previous || !live) && !(previous && omittedDefaults?.has(previous.name))) {
+      if (before && after && (previous || !live) && !protectedColumn) {
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
-          ...(live && !liveMysql && { keepComment: true }) };
+          ...(!compareComment && { keepComment: true }) };
       }
-      if (mayAlter && before && engine && after && next && (!isMysqlModel(engine) || liveMysql)) {
+      if (mayAlter && before && engine && engine !== "sql_server" && after && next && (!isMysqlModel(engine) || liveMysql)) {
         if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined && next.comment === undefined
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
@@ -406,14 +452,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     if (mayAlter && indexAccess && engine) {
       members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine, !!common));
     }
-    if (mayAlter && live?.knownUniqueConstraints?.has(before.id)) {
-      const previous = uniqueConstraints(before, nameKey);
-      const next = uniqueConstraints(after, nameKey);
+    const knownConstraints = !!(before && sqlServerCoverage?.knownConstraints.has(before.id));
+    if (mayAlter && (knownConstraints || live?.knownUniqueConstraints?.has(before.id))) {
+      const describe = knownConstraints ? sqlServerConstraints : uniqueConstraints;
+      const previous = describe(before, nameKey);
+      const next = describe(after, nameKey);
       const equal = (left: typeof previous, right: typeof next) => left.identity === right.identity;
       if (!equal(previous, next)) {
-        const origin = common && changeOrigin(ancestor && uniqueConstraints(ancestor, nameKey), previous, next, equal, value => value.label, false);
-        members.push({ category: "제약", name: "UNIQUE", before: previous.label, after: next.label,
-          merge: { kind: "constraints", baseline: before.id, current: after.id, uniqueOnly: true }, ...(origin && { origin }) });
+        const origin = common && changeOrigin(ancestor && describe(ancestor, nameKey), previous, next, equal, value => value.label, false);
+        members.push({ category: "제약", name: knownConstraints ? "UNIQUE·CHECK" : "UNIQUE", before: previous.label, after: next.label,
+          merge: { kind: "constraints", baseline: before.id, current: after.id, ...(!knownConstraints && { uniqueOnly: true }) }, ...(origin && { origin }) });
       }
     }
     if (!live || canCreate) {
@@ -434,8 +482,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       ? { operation: "create_table" as const, entity: after.id } : undefined;
     if (before && after && !members.length) unchanged++;
     else differences.push({ id: JSON.stringify([before?.id, after?.id]), name: title, status: !before ? "added" : !after ? "removed" : "changed", members,
+      ...(liveSqlServer && unknownDatabaseTable && { catalogUnknown: true }),
       ...(create && { create }),
-      ...((!after && !omittedDefaults?.size || !before && !live) && { merge: { kind: "entity", baseline: before?.id, current: after?.id } }) });
+      ...((!after && !omittedDefaults?.size && !unknownColumns?.size && !unknownPrimary || !before && !live) && { merge: { kind: "entity", baseline: before?.id, current: after?.id } }) });
   }
   const kindChange = current.kind !== baseline.kind && !live ? [modelKinds[baseline.kind], modelKinds[current.kind]] : null;
   return { differences, matches, unchanged, engine, kindChange };

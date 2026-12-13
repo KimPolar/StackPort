@@ -84,6 +84,14 @@ async function verify(page, hiddenObject, exportFolder) {
       [[String(visibleParent.id), 'account_region', 'tenant', 'CASCADE'], [String(visibleParent.id), 'account_id', 'account', 'CASCADE']]);
     assert.match(order.foreign_keys.find(key => key.name === 'fk_fixture_private').target_table, /^missing:/);
     assert.doesNotMatch(JSON.stringify(graph), /metadata_only|hidden_data|hidden_order_detail/);
+    await assert.rejects(command('sql_server_model_baseline', { id, projectId: randomUUID(), schema: 'catalog' }), /같은 프로젝트/);
+    const scopedModel = await command('sql_server_model_baseline', { id, projectId: project.id, schema: 'catalog' });
+    assert.equal(scopedModel.schema, 'catalog');
+    assert.equal(scopedModel.tables.find(row => row.id === order.id).coverage.unknown_primary_key, false);
+    assert.ok(scopedModel.tables.some(row => row.id === visibleParent.id));
+    const fullModel = await command('sql_server_model_baseline', { id, projectId: project.id, schema: null });
+    assert.equal(fullModel.schema, null);
+    assert.doesNotMatch(JSON.stringify(fullModel), /metadata_only|hidden_data|hidden_order_detail/);
     await verifyGeneratedModelOnServer(command);
     const search = (overrides = {}) => command('sql_server_search_objects', { id, input: {
       schema: null, field: 'name', kind: null, term: 'order]daily', page: 0, ...overrides,
@@ -683,6 +691,7 @@ async function verifyMockBindEditor(page) {
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
   await assert.rejects(command('sql_server_schema_diagram', { id: 'missing-test-session', schema: 'dbo' }), /연결이 닫혔습니다/);
+  await assert.rejects(command('sql_server_model_baseline', { id: 'missing-test-session', projectId: project.id, schema: null }), /연결이 닫혔습니다/);
   const sql = 'SELECT @P3 AS entered, @P7 AS amount;';
   const selected = await command('sql_server_query_parameters', {
     input: { sql, first_line: 2, cursor_line: null }, withScope: true,
@@ -724,6 +733,19 @@ async function verifyMockBindEditor(page) {
             { ...column('note'), declared_type: 'nvarchar(40)', not_null: false, default_sql: "N'검토'", comment: "작업자의 '메모'" },
           ], foreign_keys: [], indexes: [{ name: 'ix_note', unique: false, columns: [{ column: 'note', descending: true }], where_sql: '([note] IS NOT NULL)' }] },
         ];
+      },
+      sql_server_model_baseline: ({ id, projectId, schema }) => {
+        if (id !== 'tds-editor-fixture' || !projectId || schema !== 'dbo') throw new Error('Invalid SQL Server model comparison scope');
+        const tables = responses.sql_server_schema_diagram({ id, schema });
+        for (const table of tables) {
+          table.coverage = { definition_visible: true, unknown_primary_key: false, unknown_checks: 0, unavailable_index_names: [] };
+        }
+        const fixture = tables[0];
+        fixture.columns.push({ name: 'label', declared_type: 'nvarchar(24)', primary_key_position: 0, not_null: false,
+          default_sql: "(N'비교')", comment: 'DB에서 추가한 열' });
+        fixture.constraints = [{ kind: 'check', name: 'ck_fixture_id', expression: '([id] > 0)' }];
+        fixture.foreign_keys[0].on_delete = 'CASCADE';
+        return { schema, tables };
       },
       sql_server_search_objects: ({ id, input }) => {
         if (id !== 'tds-editor-fixture' || input.schema !== 'dbo' || input.field !== 'column' ||
@@ -859,6 +881,33 @@ async function verifyMockBindEditor(page) {
   await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
   await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
   assert.equal(fs.readFileSync(output, 'utf8'), generatedSql);
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+  await model.getByRole('button', { name: '모델 비교', exact: true }).click();
+  const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+  await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sql_server');
+  await comparison.getByLabel('기준 SQL Server 연결', { exact: true }).locator('option').filter({ hasText: 'SQL Server 바인드 픽스처' }).waitFor({ state: 'attached' });
+  await comparison.getByLabel('기준 스키마', { exact: true }).selectOption('dbo');
+  await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
+  await comparison.getByRole('button', { name: '비교', exact: true }).click();
+  await comparison.getByRole('status').getByText(/차이 1개.*dbo/).waitFor();
+  const differences = comparison.getByRole('table', { name: '엔터티 속성 차이', exact: true });
+  const addedColumn = differences.getByRole('row').filter({ hasText: '열 · label' });
+  await addedColumn.getByText('DB에서 변경', { exact: true }).waitFor();
+  await addedColumn.getByRole('checkbox').check();
+  const changedLink = differences.getByRole('row').filter({ hasText: 'archive.account' });
+  await changedLink.getByRole('checkbox').check();
+  const constraint = differences.getByRole('row').filter({ hasText: '제약 · UNIQUE·CHECK' });
+  await constraint.getByRole('checkbox').check();
+  await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+  await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
+  await model.getByRole('status').getByText('선택한 항목을 모델 초안에 병합했습니다.', { exact: true }).waitFor();
+  const merged = await command('open_schema_model', { projectId: project.id, id });
+  assert.deepEqual(merged.document, document);
+  const entry = merged.draft.document.entities.find(entity => entity.name === 'fixture');
+  assert.equal(entry.columns.find(column => column.name === 'label').default_sql, "(N'비교')");
+  assert.equal(entry.columns.find(column => column.name === 'label').comment, 'DB에서 추가한 열');
+  assert.equal(entry.constraints[0].name, 'ck_fixture_id');
+  assert.equal(merged.draft.document.relationships[0].on_delete, 'CASCADE');
 }
 
 async function verifyGeneratedModelOnServer(command) {
@@ -1040,7 +1089,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server object search, binding editor, schema diagram, model import and DDL export passed.');
+    console.log('SQL Server object search, binding editor, schema diagram, model import, DDL export and scoped model comparison passed.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));

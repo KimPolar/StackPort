@@ -26,6 +26,22 @@ pub struct SqlServerDiagramTable {
     reference_states: BTreeMap<i32, ReferenceState>,
     #[serde(skip_serializing_if = "is_zero")]
     unmodeled_options: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage: Option<ComparisonCoverage>,
+}
+
+#[derive(Default, Serialize)]
+struct ComparisonCoverage {
+    definition_visible: bool,
+    unknown_primary_key: bool,
+    unknown_checks: usize,
+    unavailable_index_names: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct SqlServerModelBaseline {
+    schema: Option<String>,
+    tables: Vec<SqlServerDiagramTable>,
 }
 
 #[derive(Serialize)]
@@ -111,17 +127,56 @@ impl Manager {
         if !valid_identifier(schema) {
             return Err("관계도를 열 SQL Server 스키마를 선택하세요.".into());
         }
+        self.read_diagram(id, Some(schema), false).await
+    }
+
+    pub async fn model_baseline(&self, id: &str, project_id: &str, schema: Option<String>) -> Result<SqlServerModelBaseline> {
+        if schema.as_deref().is_some_and(|name| !valid_identifier(name)) {
+            return Err("비교할 SQL Server 스키마를 선택하세요.".into());
+        }
+        let session = self.session(id)?;
+        if session.profile.project_id != project_id {
+            return Err("같은 프로젝트에서 연결된 SQL Server 데이터베이스를 선택하세요.".into());
+        }
+        let store = self.store.clone();
+        let profile = session.profile.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let saved = store.sql_server_profile(&profile.id, profile.revision)?;
+            if crate::workspace_resume::active_project_name(&store.connect()?, &profile.project_id)?.is_none()
+                || saved.project_id != profile.project_id || saved.settings != profile.settings
+            {
+                return Err("현재 프로젝트의 SQL Server 연결을 다시 여세요.".into());
+            }
+            Ok(())
+        }).await.map_err(|_| "SQL Server 연결 설정을 읽을 수 없습니다.")??;
+        let tables = self.read_diagram(id, schema.as_deref(), true).await?;
+        Ok(SqlServerModelBaseline { schema, tables })
+    }
+
+    async fn read_diagram(&self, id: &str, schema: Option<&str>, comparison: bool) -> Result<Vec<SqlServerDiagramTable>> {
         let rows = self.rows(id, SQL, &[
             &schema, &(TABLE_LIMIT + 1), &(COLUMN_LIMIT + 1), &(REFERENCE_LIMIT + 1), &(DEFINITION_LIMIT + 1),
         ]).await?;
         if rows.len() > TABLE_LIMIT as usize {
-            return Err("SQL Server 관계도에 연결된 테이블이 150개를 넘습니다.".into());
+            return Err(if comparison {
+                "SQL Server 비교 범위의 테이블이 150개를 넘습니다. 기준 스키마 범위를 좁히세요."
+            } else {
+                "SQL Server 관계도에 연결된 테이블이 150개를 넘습니다."
+            }.into());
         }
         let mut totals = Totals::default();
         let mut tables = Vec::with_capacity(rows.len());
         for row in &rows {
             let source = DiagramSource { schema: required_text(row, 1)?.to_owned(), name: required_text(row, 2)?.to_owned() };
-            tables.push(decode(get(row, 0)?, source, json(row, 3)?, json(row, 4)?, json(row, 5)?, json(row, 6)?, &mut totals)?);
+            let mut table = decode(get(row, 0)?, source, json(row, 3)?, json(row, 4)?, json(row, 5)?, json(row, 6)?, &mut totals)?;
+            if comparison {
+                if let Some(coverage) = &mut table.coverage {
+                    coverage.definition_visible = get(row, 7)?;
+                }
+            } else {
+                table.coverage = None;
+            }
+            tables.push(table);
         }
         Ok(tables)
     }
@@ -150,6 +205,7 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
         primary_key_name: None, constraints: Vec::new(), unmodeled_unique_keys: 0, indexes: Vec::new(), unmodeled_indexes: 0 };
     let mut reference_states = BTreeMap::new();
     let mut unmodeled_options = 0;
+    let mut coverage = ComparisonCoverage::default();
     for field in fields {
         if table.primary_key_name.is_none() && field.primary_position != 0 {
             table.primary_key_name = field.primary_name;
@@ -178,6 +234,7 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
 
     for index in indexes {
         if index.is_primary_key {
+            coverage.unknown_primary_key |= index.unmodeled;
             unmodeled_options += usize::from(index.unmodeled || index.specialized || index.parts.iter().any(|part| part.descending));
             continue;
         }
@@ -198,6 +255,7 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
                 where_sql: index.filter_sql });
         } else {
             table.unmodeled_indexes += 1;
+            coverage.unavailable_index_names.push(index.name);
         }
     }
     for check in checks {
@@ -205,9 +263,10 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
             table.constraints.push(DdlConstraint::Check { name: Some(check.name), expression });
         } else {
             unmodeled_options += 1;
+            coverage.unknown_checks += 1;
         }
     }
-    Ok(SqlServerDiagramTable { id, source, label, table, reference_states, unmodeled_options })
+    Ok(SqlServerDiagramTable { id, source, label, table, reference_states, unmodeled_options, coverage: Some(coverage) })
 }
 
 fn is_zero(value: &usize) -> bool { *value == 0 }
@@ -267,5 +326,7 @@ mod tests {
         assert_eq!(result["indexes"][0]["where_sql"], "([note] IS NOT NULL)");
         assert_eq!(result["unmodeled_indexes"], 1);
         assert_eq!(result["unmodeled_options"], 2);
+        assert_eq!(result["coverage"]["unknown_checks"], 1);
+        assert_eq!(result["coverage"]["unavailable_index_names"], json!(["ix_disabled"]));
     }
 }

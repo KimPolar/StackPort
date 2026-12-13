@@ -21,7 +21,7 @@ pub use profiles::{Authentication, Encryption, Profile, ProfileSettings};
 pub use query::{FileInput, FileProgress, FileReport, QueryInput, QueryOutcome};
 pub(crate) use query::split_tsql_batches;
 pub use structure::{Structure, StructureSection};
-pub use diagram::SqlServerDiagramTable;
+pub use diagram::{SqlServerDiagramTable, SqlServerModelBaseline};
 
 use crate::{Result, Store};
 use serde::{Deserialize, Deserializer, Serialize};

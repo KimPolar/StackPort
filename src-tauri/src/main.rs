@@ -2019,6 +2019,10 @@ async fn sql_server_schema_diagram(manager: State<'_, sql_server::Manager>, id: 
     -> Result<Vec<sql_server::SqlServerDiagramTable>, String> { manager.schema_diagram(&id, &schema).await }
 
 #[tauri::command]
+async fn sql_server_model_baseline(manager: State<'_, sql_server::Manager>, id: String, project_id: String, schema: Option<String>)
+    -> Result<sql_server::SqlServerModelBaseline, String> { manager.model_baseline(&id, &project_id, schema).await }
+
+#[tauri::command]
 async fn sql_server_definition(manager: State<'_, sql_server::Manager>, id: String, object: i32) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4459,6 +4463,7 @@ fn main() {
             close_sql_server,
             sql_server_schemas,
             sql_server_schema_diagram,
+            sql_server_model_baseline,
             sql_server_objects,
             sql_server_search_objects,
             sql_server_resolve_catalog_object,

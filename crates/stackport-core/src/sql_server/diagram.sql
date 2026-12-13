@@ -1,11 +1,12 @@
 WITH available AS (
-    SELECT t.object_id, s.name AS schema_name, t.name AS table_name
+    SELECT t.object_id, s.name AS schema_name, t.name AS table_name,
+           CAST(COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name), 'OBJECT', 'VIEW DEFINITION'), 0) AS bit) AS definition_visible
     FROM sys.tables AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id
     WHERE t.is_ms_shipped = 0
       AND HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name), 'OBJECT', 'SELECT') = 1
 ), roots AS (
     SELECT TOP (@P2) object_id FROM available
-    WHERE schema_name = @P1 ORDER BY table_name, object_id
+    WHERE @P1 IS NULL OR schema_name = @P1 ORDER BY schema_name, table_name, object_id
 ), adjacent_keys AS (
     SELECT f.object_id, f.name, f.parent_object_id, f.referenced_object_id,
            f.delete_referential_action_desc, f.update_referential_action_desc,
@@ -15,7 +16,7 @@ WITH available AS (
     WHERE f.parent_object_id IN (SELECT object_id FROM roots)
        OR f.referenced_object_id IN (SELECT object_id FROM roots)
 ), selected AS (
-    SELECT TOP (@P2) a.object_id, a.schema_name, a.table_name
+    SELECT TOP (@P2) a.object_id, a.schema_name, a.table_name, a.definition_visible
     FROM available AS a
     WHERE a.object_id IN (
         SELECT object_id FROM roots
@@ -92,5 +93,6 @@ SELECT t.object_id, t.schema_name, t.table_name,
             WHERE i.object_id = k.object_id AND i.index_id = k.index_id AND k.key_ordinal > 0
             ORDER BY k.key_ordinal FOR JSON PATH)) AS parts
         FROM indexes AS i WHERE i.object_id = t.object_id ORDER BY i.index_id FOR JSON PATH),
-       (SELECT c.* FROM checks AS c WHERE c.object_id = t.object_id ORDER BY c.name FOR JSON PATH)
+       (SELECT c.* FROM checks AS c WHERE c.object_id = t.object_id ORDER BY c.name FOR JSON PATH),
+       t.definition_visible
 FROM selected AS t ORDER BY t.schema_name, t.table_name, t.object_id;

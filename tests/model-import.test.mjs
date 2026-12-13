@@ -48,6 +48,64 @@ test("compares MySQL references across the chosen database and preserves model a
   assert.equal(unknown.merge, undefined);
 });
 
+test("compares SQL Server with cross-schema references and merges only visible definitions", () => {
+  const foreign = { ...foreignKey(1, 0, "2", "parent_id", "id"), on_update: "NO ACTION" };
+  const tables = [
+    { name: "1", source: { schema: "dbo", name: "entry" }, columns: [
+      column("id", 1, true), column("parent_id"), { ...column("note", 0, false, "((N'대기'))"), declared_type: "nvarchar(40)" },
+      column("computed", 0, true),
+    ], foreign_keys: [foreign], indexes: [
+      { name: "ix_note", unique: false, columns: [{ column: "note", descending: true }], where_sql: "([note] IS NOT NULL)" },
+    ], constraints: [{ kind: "check", name: "ck_entry", expression: "([note] IS NOT NULL)" }] },
+    { name: "2", source: { schema: "archive", name: "parent" }, columns: [column("id", 1, true)], foreign_keys: [] },
+  ];
+  const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships,
+    new Set(tables.map(table => table.name))), "Live", "sql_server");
+  const baseline = load();
+  const common = load();
+  const current = structuredClone(common);
+  const root = current.entities[0];
+  const [entry] = baseline.entities;
+  root.columns[2].data_type = "[NVARCHAR] (40)";
+  root.columns[2].default_sql = "n'대기'";
+  root.indexes[0].where_sql = "[note] is not null";
+  root.constraints[0].expression = "[note] IS NOT NULL";
+  baseline.entities[1].columns[0].data_type = "bigint";
+  const live = { schema: "dbo", blockedAdds: new Set(), keyNamesKnown: true, limitedCatalog: true, common,
+    indexes: new Map([[entry.id, { create: false, drop: false, occupied: new Set(["ix_special"]) }]]),
+    sqlServerCoverage: { visibleDefinitions: new Set([entry.id]), knownConstraints: new Set([entry.id]),
+      unknownColumns: new Map([[entry.id, new Set(["computed"])]]), unknownPrimaryKeys: new Set() } };
+  const compare = () => compareSchemaModels(baseline, current, { sameModel: false, live });
+  assert.equal(compare().unchanged, 1);
+  assert.equal(compare().matches.length, 2);
+
+  root.columns[2].default_sql = "N'초안'";
+  entry.columns[2].default_sql = "((N'서버'))";
+  entry.columns[2].comment = "DB에서 작성한 메모";
+  entry.columns[3].required = false;
+  baseline.relationships[0].on_delete = "SET NULL";
+  root.indexes.push({ ...root.indexes[0], id: "modeled-hidden-index", name: "ix_special" });
+  current.entities.push({ ...root, id: "not-visible", name: "unknown_table" });
+  const compared = compare();
+  assert.equal(compared.differences.some(item => item.name === "archive.parent"), false);
+  assert.equal(compared.differences.find(item => item.name === "dbo.unknown_table").catalogUnknown, true);
+  const members = compared.differences.find(item => item.name === "dbo.entry").members;
+  const byName = name => members.find(member => member.name === name);
+  assert.equal(byName("note").origin.kind, "conflict");
+  assert.ok(byName("note").merge);
+  assert.equal(byName("computed").origin.kind, "uncertain");
+  assert.equal(byName("computed").merge, undefined);
+  assert.equal(byName("ix_special").origin.kind, "uncertain");
+  assert.equal(byName("ix_special").merge, undefined);
+  const link = members.find(member => member.category === "관계");
+  assert.equal(link.origin.kind, "database");
+  const result = mergeSchemaModel(current, baseline, compared.matches, [byName("note").merge, link.merge]);
+  assert.equal(result.document.entities[0].columns[2].default_sql, "((N'서버'))");
+  assert.equal(result.document.entities[0].columns[2].comment, "DB에서 작성한 메모");
+  assert.equal(result.document.relationships[0].target, current.entities[1].id);
+  assert.equal(result.document.relationships[0].on_delete, "SET NULL");
+});
+
 test("compares independently imported models by SQLite names and preserves stored-version renames", () => {
   const tables = [{ name: "Entry", columns: [column("name", 1)], foreign_keys: [] }];
   const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Entry"])), "Fixture", "sqlite");

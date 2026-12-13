@@ -11,8 +11,9 @@ import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./Postgre
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
 import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
-import type { ModelMysqlConnection, ModelPostgresConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
+import { sqlServerDiagramTables, sqlServerIdentifierKey, type SqlServerDiagramTable } from "./sqlServerDiagram";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
@@ -23,15 +24,19 @@ type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type MysqlDatabasesPage = { items: string[]; has_next: boolean };
 type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string; occupied_names: string[]; case_insensitive_names: boolean };
-type Source = "model" | "sqlite" | "postgres" | "mysql";
+type SqlServerBaseline = { schema: string | null; tables: SqlServerDiagramTable[] };
+type SqlServerSchemasPage = { items: string[]; has_next: boolean };
+type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
-  unmodeledIndexes?: number; unmodeledUniqueKeys?: number;
+  unmodeledIndexes?: number; unmodeledUniqueKeys?: number; sqlServerOmissions?: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
-  mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string> };
+  mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
+  sqlServerSnapshot?: { id: string; scope: string | null } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
+const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
 const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
   database: "DB에서 변경", model: "모델에서 변경", conflict: "충돌", uncertain: "확인 필요",
 };
@@ -40,7 +45,8 @@ const pageSize = 100;
 const mysqlApplyState = { applied: "적용 및 검증 완료", partial: "일부 적용", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
-  const index = indexSchemaDiagram(tables, engine === "postgres" ? postgresIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey);
+  const identifierKey = engine === "postgres" ? postgresIdentifierKey : engine === "sql_server" ? sqlServerIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey;
+  const index = indexSchemaDiagram(tables, identifierKey);
   const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
   const model = toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine);
   const omittedDefaults = new Map<string, Set<string>>();
@@ -49,16 +55,18 @@ function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
     if (omitted.length) omittedDefaults.set(entity.id, new Set(omitted.map(column => column.name)));
   }
   return { model, omittedDefaults, unresolved: prepared.unresolved, longDefaults: prepared.longDefaults,
-    unmodeledIndexes: prepared.unmodeledIndexes, unmodeledUniqueKeys: prepared.unmodeledUniqueKeys };
+    unmodeledIndexes: prepared.unmodeledIndexes, unmodeledUniqueKeys: prepared.unmodeledUniqueKeys,
+    unmodeledColumns: prepared.unmodeledColumns, unmodeledOptions: prepared.unmodeledOptions };
 }
 
 function knownUniqueConstraints(model: ModelDocument, tables: DiagramTable[]) {
   return new Set(model.entities.flatMap((entity, index) => tables[index].unmodeled_unique_keys ? [] : [entity.id]));
 }
 
-export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, sqlServerConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
   document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
+  sqlServerConnections: ModelSqlServerConnection[];
   onMerge: (document: ModelDocument) => Promise<void>; onSchemaBusy: (busy: boolean) => void;
   onSchemaApplied: (profile: string) => void; onClose: () => void;
 }) {
@@ -75,6 +83,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [scope, setScope] = useState<{ connection: string; schema: number | null } | null>(null);
   const [mysqlDatabases, setMysqlDatabases] = useState<{ connection: string; items: string[] } | null>(null);
   const [mysqlScope, setMysqlScope] = useState<{ connection: string; database: string } | null>(null);
+  const [sqlServerSchemas, setSqlServerSchemas] = useState<{ connection: string; items: string[] } | null>(null);
+  const [sqlServerScope, setSqlServerScope] = useState<{ connection: string; schema: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [comparison, setResult] = useState<Result | null>(null);
@@ -105,8 +115,13 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const databases = mysqlDatabases?.connection === mysqlId ? mysqlDatabases?.items ?? null : null;
   const preferredDatabase = mysqlScope?.connection === mysqlId ? mysqlScope?.database : mysql?.database;
   const mysqlDatabase = preferredDatabase && databases?.includes(preferredDatabase) ? preferredDatabase : databases?.[0];
+  const sqlServer = sqlServerConnections.find(item => item.id === connection) ?? sqlServerConnections[0];
+  const sqlServerId = sqlServer?.id;
+  const sqlServerSchemaItems = sqlServerSchemas?.connection === sqlServerId ? sqlServerSchemas?.items ?? null : null;
+  const sqlServerSchema = sqlServerScope?.connection === sqlServerId ? sqlServerScope?.schema ?? null : null;
   const result = comparison?.postgresSession && comparison.postgresSession !== postgresId
     || comparison?.mysqlSnapshot && (comparison.mysqlSnapshot.id !== mysqlId || comparison.mysqlSnapshot.database !== mysqlDatabase)
+    || comparison?.sqlServerSnapshot && (comparison.sqlServerSnapshot.id !== sqlServerId || comparison.sqlServerSnapshot.scope !== sqlServerSchema)
     ? null : comparison;
   const sqliteToken = result?.sqliteToken;
   const reviewToken = review?.plan.token;
@@ -120,7 +135,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const commonVersions = versions?.model === id ? versions.items : null;
   const canCompare = source === "model" ? !!version && versions?.model === model
     : (!commonVersion || !!commonVersions?.some(item => item.revision === commonVersion))
-      && (source === "sqlite" ? !!profile : source === "mysql" ? !!mysqlId && !!mysqlDatabase : !!postgresId && postgresSchemas !== null);
+      && (source === "sqlite" ? !!profile : source === "mysql" ? !!mysqlId && !!mysqlDatabase
+        : source === "sql_server" ? !!sqlServerId && sqlServerSchemaItems !== null : !!postgresId && postgresSchemas !== null);
 
   useEffect(() => () => {
     if (sqliteToken) void invoke("cancel_schema_sync", { token: sqliteToken }).catch(() => {});
@@ -195,6 +211,23 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void readDatabases(mysqlId).catch(cause => { if (live) setError(String(cause)); });
     return () => { live = false; };
   }, [source, mysqlId]);
+
+  useEffect(() => {
+    if (source !== "sql_server" || !sqlServerId) return;
+    let live = true;
+    async function readSchemas(id: string) {
+      const items: string[] = [];
+      for (let page = 0; live; page++) {
+        const result = await invoke<SqlServerSchemasPage>("sql_server_schemas", { id, search: "", page });
+        if (!live) return;
+        items.push(...result.items);
+        if (!result.has_next) break;
+      }
+      if (live) setSqlServerSchemas({ connection: id, items });
+    }
+    void readSchemas(sqlServerId).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [source, sqlServerId]);
 
   function clear() {
     setResult(null);
@@ -302,6 +335,41 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       mysqlSnapshot: { id: connectionId, database, fingerprint: snapshot.fingerprint } };
   }
 
+  async function readSqlServerComparison(connectionId: string, schema: string | null, checkpoint?: Checkpoint) {
+    const snapshot = await invoke<SqlServerBaseline>("sql_server_model_baseline", { projectId, id: connectionId, schema });
+    const tables = sqlServerDiagramTables(snapshot.tables);
+    const { model, omittedDefaults, ...warnings } = diagramModel(tables, "sql_server");
+    const visibleDefinitions = new Set<string>();
+    const unknownPrimaryKeys = new Set<string>();
+    const unknownColumns = new Map<string, Set<string>>();
+    const knownUnique = new Set<string>();
+    const knownConstraints = new Set<string>();
+    const indexes = new Map(model.entities.map((entity, index) => {
+      const table = tables[index];
+      const coverage = table.coverage;
+      if (coverage?.definition_visible) {
+        visibleDefinitions.add(entity.id);
+        if (!table.unmodeled_unique_keys) {
+          knownUnique.add(entity.id);
+          if (!coverage.unknown_checks) knownConstraints.add(entity.id);
+        }
+      }
+      if (coverage?.unknown_primary_key) unknownPrimaryKeys.add(entity.id);
+      unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
+      return [entity.id, { create: false, drop: false, occupied: new Set(coverage?.unavailable_index_names),
+        unknownMissing: !coverage?.definition_visible }];
+    }));
+    const scoped = tables.filter(table => snapshot.schema === null || table.source.schema === snapshot.schema);
+    const unresolvedRelations = warnings.unresolved > 0 || scoped.some(table => table.foreign_keys.some(key => key.disabled));
+    const compared = compareSchemaModels(model, document, { sameModel: false,
+      live: { schema: snapshot.schema ?? undefined, blockedAdds: new Set(), omittedDefaults, indexes,
+        common: checkpoint?.document, limitedCatalog: true, unresolvedRelations, keyNamesKnown: true,
+        knownUniqueConstraints: knownUnique, sqlServerCoverage: { visibleDefinitions, unknownPrimaryKeys, unknownColumns, knownConstraints } } });
+    return { ...compared, baseline: model, ...warnings, checkpoint,
+      sqlServerOmissions: warnings.unmodeledColumns + warnings.unmodeledOptions,
+      sqlServerSnapshot: { id: connectionId, scope: snapshot.schema } };
+  }
+
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
     const checkpoint = result?.checkpoint;
     clear();
@@ -347,6 +415,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       }
       if (source === "sqlite") setResult(await readSqliteComparison(profile, checkpoint));
       else if (source === "mysql" && mysqlId && mysqlDatabase) setResult(await readMysqlComparison(mysqlId, mysqlDatabase, checkpoint));
+      else if (source === "sql_server" && sqlServerId) setResult(await readSqlServerComparison(sqlServerId, sqlServerSchema, checkpoint));
       else if (source === "postgres" && postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
     });
   }
@@ -424,6 +493,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           {(!document.engine || document.engine === "sqlite") && <option value="sqlite">SQLite 연결</option>}
           {(!document.engine || document.engine === "postgres") && <option value="postgres">PostgreSQL 연결</option>}
           {isMysqlModel(document.engine) && <option value="mysql">{modelEngines[document.engine]} 연결</option>}
+          {(!document.engine || document.engine === "sql_server") && <option value="sql_server">SQL Server 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>
@@ -455,6 +525,22 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             }}>
               {!mysqlDatabase && <option value="">{databases ? "조회 가능한 데이터베이스가 없습니다" : "데이터베이스를 불러오는 중…"}</option>}
               {databases?.map(database => <option key={database} value={database}>{database}</option>)}
+            </select>
+          </div>}
+        </> : source === "sql_server" ? <>
+          <div className="field"><label htmlFor={field + "-sql-server"}>기준 SQL Server 연결</label>
+            <select id={field + "-sql-server"} value={sqlServerId ?? ""} disabled={busy || !sqlServerId} onChange={event => {
+              clear(); setConnection(event.target.value); setSqlServerScope(null);
+            }}>
+              {!sqlServerId && <option value="">연결된 SQL Server 데이터베이스가 없습니다</option>}
+              {sqlServerConnections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.database} · {item.environment}</option>)}
+            </select>
+          </div>
+          {sqlServerId && <div className="field"><label htmlFor={field + "-sql-server-scope"}>기준 스키마</label>
+            <select id={field + "-sql-server-scope"} value={sqlServerSchema ?? ""} disabled={busy || !sqlServerSchemaItems}
+              onChange={event => { clear(); setSqlServerScope({ connection: sqlServerId, schema: event.target.value || null }); }}>
+              <option value="">{sqlServerSchemaItems ? "조회 가능한 전체 스키마" : "스키마를 불러오는 중…"}</option>
+              {sqlServerSchemaItems?.map(schema => <option key={schema} value={schema}>{schema}</option>)}
             </select>
           </div>}
         </> : <>
@@ -489,6 +575,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       {source !== "model" && <p className="form-note" id={field + "-common-help"}>DB와 모델이 같았던 저장 버전을 선택하면 양쪽의 변경과 충돌을 구분할 수 있습니다.</p>}
       {source === "postgres" && !postgresId && <p className="form-note">데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.</p>}
       {source === "mysql" && !mysqlId && <p className="form-note">데이터베이스 작업 공간에서 모델과 같은 엔진에 연결한 뒤 데이터베이스를 선택하세요.</p>}
+      {source === "sql_server" && !sqlServerId && <p className="form-note">데이터베이스 작업 공간에서 SQL Server에 연결한 뒤 비교할 수 있습니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {applied && <div className="success-banner" role="status">
         <strong>테이블 {applied.objects}개 변경 적용 및 검증 완료</strong>
@@ -506,7 +593,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         <p className="form-note model-compare-summary" role="status">
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
             {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}
-            {result.mysqlSnapshot && ` · ${result.mysqlSnapshot.database}`}</span>
+            {result.mysqlSnapshot && ` · ${result.mysqlSnapshot.database}`}
+            {result.sqlServerSnapshot && ` · ${result.sqlServerSnapshot.scope ?? "조회 가능한 전체 스키마"}`}</span>
           {result.checkpoint && <strong>충돌 {conflicts}개</strong>}
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
@@ -514,6 +602,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {!!result.unmodeledIndexes && <p className="form-note">모델에서 표현할 수 없는 인덱스 {result.unmodeledIndexes}개를 비교에서 제외했습니다.</p>}
         {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
+        {result.sqlServerSnapshot && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
+        {!!result.sqlServerOmissions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.sqlServerOmissions}개를 발견했습니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
           <button type="button" className="secondary small" aria-pressed={mergeMode} disabled={busy} onClick={() => setMode("merge")}>모델 병합</button>
@@ -525,7 +615,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             {conflicts > 0 && <label className="files-check model-conflict-filter"><input type="checkbox" checked={conflictsOnly}
               onChange={event => setConflictsOnly(event.target.checked)} />충돌만 보기</label>}
             <ul>{items.map(item => <li key={item.id}><button type="button" aria-pressed={item.id === selected?.id} onClick={() => setSelection(item.id)}>
-              <strong>{item.name}</strong><small>{conflictCounts.get(item.id) ? `충돌 ${conflictCounts.get(item.id)}개` : status[item.status]}</small>
+              <strong>{item.name}</strong><small>{conflictCounts.get(item.id) ? `충돌 ${conflictCounts.get(item.id)}개` : differenceStatus(item)}</small>
             </button></li>)}</ul>
             {!items.length && <p className="form-note">검색 결과가 없습니다.</p>}
           </aside>}
@@ -643,7 +733,7 @@ function Difference({ item, busy, selected, onSelect, checkpoint, conflictsOnly,
   const create = item.create;
   return <section className="schema-compare-details" aria-label="선택한 엔터티의 차이">
     <h3>{item.name}</h3>
-    <p className="form-note">{status[item.status]}</p>
+    <p className="form-note">{differenceStatus(item)}</p>
     {!mergeMode && create && <label className="files-check"><input type="checkbox" disabled={busy}
       checked={selected.has(changeKey(create))} aria-label={`${item.name} 테이블 생성에 포함`}
       onChange={event => onSelect(create, event.target.checked)} /> 테이블 생성에 포함</label>}

@@ -67,13 +67,15 @@ const mysqlKeywords = new Set(`SELECT FROM WHERE JOIN INNER LEFT RIGHT OUTER CRO
   SHOW DESC DESCRIBE EXPLAIN ANALYZE ORDER BY GROUP HAVING LIMIT OFFSET ASC NULL TRUE FALSE AND OR NOT IS IN EXISTS BETWEEN LIKE REGEXP
   CASE WHEN THEN ELSE END CAST CONVERT OVER WINDOW PARTITION ROW ROWS RANGE ROLLUP PRIMARY FOREIGN KEY REFERENCES VALUES
 `.trim().split(/\s+/));
-const tsql = syntaxGrammar(
+const tsqlRules = [
   /(?<comment>--[^\r\n]*|\/\*)/,
   /(?<string>[nN]?'(?:''|[^'])*(?:'|$))/,
   /(?<identifier>"(?:""|[^"])*(?:"|$)|\[(?:\]\]|[^\]])*(?:\]|$))/,
   /(?<parameter>@@?[\p{L}_#][\p{L}\p{M}\p{N}_@$#]*)/u,
   sqliteRules[4], sqliteRules[5],
-);
+];
+const tsql = syntaxGrammar(...tsqlRules);
+const tsqlLex = syntaxGrammar(...tsqlRules, /(?<punctuation><=|>=|<>|!=|!<|!>|[^ \t\r\n\f])/);
 const tsqlKeywords = new Set(`SELECT TOP FROM WHERE JOIN INNER LEFT RIGHT FULL OUTER CROSS APPLY ON AS DISTINCT ALL UNION INTERSECT EXCEPT
   WITH INSERT INTO UPDATE DELETE MERGE OUTPUT VALUES CREATE ALTER DROP TABLE VIEW SCHEMA INDEX PROCEDURE FUNCTION TRIGGER
   PRIMARY KEY FOREIGN REFERENCES CONSTRAINT CHECK UNIQUE DEFAULT IDENTITY NULL AND OR NOT IS IN EXISTS BETWEEN LIKE ESCAPE
@@ -120,6 +122,10 @@ export function sqliteEditorTokens(value: string): SqlEditorToken[] {
 
 export function postgresEditorTokens(value: string): SqlEditorToken[] {
   return sqlEditorTokens(value, postgresLex);
+}
+
+export function tsqlEditorTokens(value: string): SqlEditorToken[] {
+  return sqlEditorTokens(value, tsqlLex);
 }
 
 function sqlEditorTokens(value: string, grammar: RegExp): SqlEditorToken[] {
