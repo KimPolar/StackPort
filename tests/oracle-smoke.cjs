@@ -119,6 +119,8 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.equal(child.reference_states[restricted.id].disabled, true);
     assert.doesNotMatch(JSON.stringify(await diagram(owner)), /Recent View|Daily Summary|HIDDEN_DATA/);
     assert.ok((await diagram(reader, parent.id)).some(item => item.id === childId), 'Incoming cross-schema key must be visible.');
+    assert.deepEqual(await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: owner }), await diagram(owner));
+    await assert.rejects(command('oracle_model_baseline', { id, projectId: randomUUID(), schema: owner }), /같은 프로젝트/);
     await assert.rejects(diagram(owner, hiddenObject), /찾을 수 없습니다/);
     const table = objects[1].id;
     const definition = object => command('oracle_definition', { id, object });
@@ -433,9 +435,12 @@ async function verifyMockBindEditor(page) {
   await assert.rejects(page.evaluate(() => window.__TAURI_INTERNALS__.invoke('oracle_schema_diagram', {
     id: 'missing-oracle-fixture', schema: 'SP_FIXTURE', object: null,
   })), /Oracle 연결이 닫혔습니다/);
+  await assert.rejects(page.evaluate(projectId => window.__TAURI_INTERNALS__.invoke('oracle_model_baseline', {
+    id: 'missing-oracle-fixture', projectId, schema: 'SP_FIXTURE',
+  }), project.id), /Oracle 연결이 닫혔습니다/);
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
-  await page.evaluate(() => {
+  await page.evaluate(projectId => {
     const bridge = window.__TAURI_INTERNALS__;
     const fetchNative = window.fetch.bind(window);
     const source = { sql: 'SELECT :input || :INPUT AS marker FROM dual;', first_line: 2, cursor_byte: null };
@@ -480,6 +485,14 @@ async function verifyMockBindEditor(page) {
         return [child, parent,
           ...(object === null ? [table(92, schema, 'Standalone', [column('ID', 1)])] : [])];
       },
+      oracle_model_baseline: args => {
+        if (args.id !== 'oracle-fixture' || args.projectId !== projectId || args.schema !== 'SP_ARCHIVE') {
+          throw new Error('Wrong Oracle comparison scope');
+        }
+        const tables = commands.oracle_schema_diagram({ id: args.id, schema: 'SP_FIXTURE', object: 42 });
+        tables[1].columns.find(column => column.name === 'LABEL').comment = 'DB에서 수정한 메모';
+        return tables;
+      },
       close_oracle: () => null,
       oracle_query_parameters: args => {
         check(args);
@@ -509,7 +522,7 @@ async function verifyMockBindEditor(page) {
         return Response.json(error.message, { headers: { 'Tauri-Response': 'error' } });
       }
     };
-  });
+  }, project.id);
   await chooseDatabase(page, engine);
   const profile = page.getByRole('dialog', { name: engine + ' 연결 추가', exact: true });
   await profile.getByLabel('연결 이름').fill('Oracle 편집기 픽스처');
@@ -628,6 +641,30 @@ async function verifyMockModelImport(page, workspace) {
     if (fs.existsSync(file)) fs.unlinkSync(file);
     fs.rmdirSync(folder);
   }
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+  await model.getByRole('button', { name: '모델 비교', exact: true }).click();
+  const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+  await comparison.getByLabel('비교 기준', { exact: true }).selectOption('oracle');
+  await comparison.getByLabel('기준 스키마', { exact: true }).selectOption('SP_ARCHIVE');
+  await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
+  await comparison.getByRole('button', { name: '비교', exact: true }).click();
+  await comparison.getByRole('status').getByText(/차이 1개 · 같은 엔터티 0개 · SP_ARCHIVE/).waitFor();
+  const change = comparison.getByRole('row', { name: /열 · LABEL.*DB에서 변경/ });
+  await change.getByText(/DB에서 수정한 메모/).waitFor();
+  await change.getByRole('checkbox').check();
+  await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+  await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
+  await comparison.waitFor({ state: 'hidden' });
+  const saved = await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const project = (await invoke('list_projects')).find(item => item.name === 'Oracle 바인드 입력 검증');
+    const model = (await invoke('list_schema_models', { projectId: project.id })).find(item => item.name === 'Oracle 주문 모델');
+    return invoke('open_schema_model', { projectId: project.id, id: model.id });
+  });
+  const comment = document => document.entities.find(entity => entity.name === 'Order Header').columns.find(column => column.name === 'LABEL').comment;
+  assert.equal(saved.revision, 1);
+  assert.equal(comment(saved.document), '계정 메모');
+  assert.equal(comment(saved.draft.document), 'DB에서 수정한 메모');
 }
 
 async function verifyOracleBindings(command, id) {
@@ -1105,7 +1142,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(cdp);
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('Oracle relationship diagram, SVG export, object navigation, native model saving, Oracle DDL, and binding editor passed in Windows with mocked Oracle server metadata.');
+    console.log('Oracle relationships, DDL, model comparison and draft merge, and binding editor passed in Windows with mocked Oracle server metadata.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);

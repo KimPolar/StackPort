@@ -129,6 +129,7 @@ fn constraints(
             "P" => {
                 if !ordinary || !all_columns_found {
                     table.unmodeled_options += 1;
+                    table.unknown_primary_key = true;
                     if !all_columns_found {
                         table.table.primary_key_name = None;
                         for column in &mut table.table.columns {
@@ -175,6 +176,7 @@ fn constraints(
                     });
                 } else {
                     table.unmodeled_options += 1;
+                    table.unknown_checks = true;
                 }
             }
         }

@@ -323,6 +323,11 @@ function App() {
   const sqlServerId = networkProfile?.engine === "sqlServer" ? networkProfile.id : "";
   const sqlServerProfile = sqlServerProfiles.find(item => item.id === sqlServerId && item.project_id === projectId);
   const [oracleProfiles, setOracleProfiles] = useState<OracleProfile[]>([]);
+  const modelOracleConnections = useMemo(() => oracleProfiles.flatMap(profile => {
+    const connection = catalogSources[profile.id];
+    if (profile.project_id !== projectId || connection?.engine !== "oracle" || profile.revision !== connection.revision) return [];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment, service: profile.settings.service }];
+  }), [catalogSources, oracleProfiles, projectId]);
   const [oracleAction, setOracleAction] = useState<OracleProfileAction | null>(null);
   const oracleId = networkProfile?.engine === "oracle" ? networkProfile.id : "";
   const oracleProfile = oracleProfiles.find(item => item.id === oracleId && item.project_id === projectId);
@@ -2676,7 +2681,7 @@ function App() {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
       <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} mysqlConnections={modelMysqlConnections}
-        sqlServerConnections={modelSqlServerConnections} request={modelRequest}
+        sqlServerConnections={modelSqlServerConnections} oracleConnections={modelOracleConnections} request={modelRequest}
         onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard}
         onSchemaBusy={busy => { localFileBusy.current = busy; }} onSchemaApplied={id => { if (id === profileId) void refreshObjects(); }} />
     </React.Suspense>,

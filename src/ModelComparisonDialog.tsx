@@ -11,8 +11,8 @@ import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./Postgre
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
 import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
-import type { ModelMysqlConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
-import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
+import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
+import { catalogDiagramIdentifierKey, catalogDiagramTables, indexSchemaDiagram, type CatalogDiagramTable, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqlServerDiagramTables, sqlServerIdentifierKey, type SqlServerDiagramTable } from "./sqlServerDiagram";
 import { SqlServerModelSyncReview, type SqlServerModelSyncReport } from "./SqlServerModelSyncReview";
 import { sqliteNameKey } from "./sqlCompletion";
@@ -27,15 +27,17 @@ type MysqlDatabasesPage = { items: string[]; has_next: boolean };
 type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string; occupied_names: string[]; case_insensitive_names: boolean };
 type SqlServerBaseline = { schema: string | null; tables: SqlServerDiagramTable[]; database: string; fingerprint: string;
   creation_scopes: Record<string, string[]> };
-type SqlServerSchemasPage = { items: string[]; has_next: boolean };
-type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server";
+type SchemaNamesPage = { items: string[]; has_next: boolean };
+type OracleDiagramTable = CatalogDiagramTable & { unknown_primary_key?: boolean; unknown_checks?: boolean };
+type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server" | "oracle";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
-  unmodeledIndexes?: number; unmodeledUniqueKeys?: number; sqlServerOmissions?: number;
+  unmodeledIndexes?: number; unmodeledUniqueKeys?: number; unmodeledOptions?: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
-  sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string } };
+  sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string };
+  oracleSnapshot?: { id: string; schema: string } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
@@ -47,7 +49,8 @@ const pageSize = 100;
 const mysqlApplyState = { applied: "적용 및 검증 완료", partial: "일부 적용", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
-  const identifierKey = engine === "postgres" ? postgresIdentifierKey : engine === "sql_server" ? sqlServerIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey;
+  const identifierKey = engine === "postgres" ? postgresIdentifierKey : engine === "sql_server" ? sqlServerIdentifierKey
+    : engine === "oracle" ? catalogDiagramIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey;
   const index = indexSchemaDiagram(tables, identifierKey);
   const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
   const model = toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine);
@@ -65,10 +68,11 @@ function knownUniqueConstraints(model: ModelDocument, tables: DiagramTable[]) {
   return new Set(model.entities.flatMap((entity, index) => tables[index].unmodeled_unique_keys ? [] : [entity.id]));
 }
 
-export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, sqlServerConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
   document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
   sqlServerConnections: ModelSqlServerConnection[];
+  oracleConnections: ModelOracleConnection[];
   onMerge: (document: ModelDocument) => Promise<void>; onSchemaBusy: (busy: boolean) => void;
   onSchemaApplied: (profile: string) => void; onClose: () => void;
 }) {
@@ -87,6 +91,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [mysqlScope, setMysqlScope] = useState<{ connection: string; database: string } | null>(null);
   const [sqlServerSchemas, setSqlServerSchemas] = useState<{ connection: string; items: string[] } | null>(null);
   const [sqlServerScope, setSqlServerScope] = useState<{ connection: string; schema: string | null } | null>(null);
+  const [oracleSchemas, setOracleSchemas] = useState<{ connection: string; items: string[] } | null>(null);
+  const [oracleScope, setOracleScope] = useState<{ connection: string; schema: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [comparison, setResult] = useState<Result | null>(null);
@@ -125,9 +131,16 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const sqlServerId = sqlServer?.id;
   const sqlServerSchemaItems = sqlServerSchemas?.connection === sqlServerId ? sqlServerSchemas?.items ?? null : null;
   const sqlServerSchema = sqlServerScope?.connection === sqlServerId ? sqlServerScope?.schema ?? null : null;
+  const oracle = oracleConnections.find(item => item.id === connection) ?? oracleConnections[0];
+  const oracleId = oracle?.id;
+  const oracleSchemaItems = oracleSchemas && oracleSchemas.connection === oracleId ? oracleSchemas.items : null;
+  const preferredOracleSchema = oracleScope && oracleScope.connection === oracleId ? oracleScope.schema
+    : document.entities.find(entity => entity.schema && oracleSchemaItems?.includes(entity.schema))?.schema;
+  const oracleSchema = preferredOracleSchema && oracleSchemaItems?.includes(preferredOracleSchema) ? preferredOracleSchema : oracleSchemaItems?.[0];
   const result = comparison?.postgresSession && comparison.postgresSession !== postgresId
     || comparison?.mysqlSnapshot && (comparison.mysqlSnapshot.id !== mysqlId || comparison.mysqlSnapshot.database !== mysqlDatabase)
     || comparison?.sqlServerSnapshot && (comparison.sqlServerSnapshot.id !== sqlServerId || comparison.sqlServerSnapshot.scope !== sqlServerSchema)
+    || comparison?.oracleSnapshot && (comparison.oracleSnapshot.id !== oracleId || comparison.oracleSnapshot.schema !== oracleSchema)
     ? null : comparison;
   const sqliteToken = result?.sqliteToken;
   const reviewToken = review?.plan.token;
@@ -144,7 +157,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const canCompare = source === "model" ? !!version && versions?.model === model
     : (!commonVersion || !!commonVersions?.some(item => item.revision === commonVersion))
       && (source === "sqlite" ? !!profile : source === "mysql" ? !!mysqlId && !!mysqlDatabase
-        : source === "sql_server" ? !!sqlServerId && sqlServerSchemaItems !== null : !!postgresId && postgresSchemas !== null);
+        : source === "sql_server" ? !!sqlServerId && sqlServerSchemaItems !== null : source === "oracle" ? !!oracleId && !!oracleSchema
+          : !!postgresId && postgresSchemas !== null);
 
   useEffect(() => () => {
     if (sqliteToken) void invoke("cancel_schema_sync", { token: sqliteToken }).catch(() => {});
@@ -229,7 +243,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     async function readSchemas(id: string) {
       const items: string[] = [];
       for (let page = 0; live; page++) {
-        const result = await invoke<SqlServerSchemasPage>("sql_server_schemas", { id, search: "", page });
+        const result = await invoke<SchemaNamesPage>("sql_server_schemas", { id, search: "", page });
         if (!live) return;
         items.push(...result.items);
         if (!result.has_next) break;
@@ -239,6 +253,23 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void readSchemas(sqlServerId).catch(cause => { if (live) setError(String(cause)); });
     return () => { live = false; };
   }, [source, sqlServerId]);
+
+  useEffect(() => {
+    if (source !== "oracle" || !oracleId) return;
+    let live = true;
+    async function readSchemas(id: string) {
+      const items: string[] = [];
+      for (let page = 0; live; page++) {
+        const result = await invoke<SchemaNamesPage>("oracle_schemas", { id, search: "", page });
+        if (!live) return;
+        items.push(...result.items);
+        if (!result.has_next) break;
+      }
+      if (live) setOracleSchemas({ connection: id, items });
+    }
+    void readSchemas(oracleId).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [source, oracleId]);
 
   function clear() {
     setResult(null);
@@ -389,8 +420,33 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           changeableTables, creationScopes: new Map(Object.entries(snapshot.creation_scopes).map(([schema, names]) =>
             [schema, new Set(names.map(name => name.toLowerCase()))])) } } });
     return { ...compared, baseline: model, ...warnings, checkpoint,
-      sqlServerOmissions: warnings.unmodeledColumns + warnings.unmodeledOptions,
+      unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions,
       sqlServerSnapshot: { id: connectionId, scope: snapshot.schema, database: snapshot.database, fingerprint: snapshot.fingerprint } };
+  }
+
+  async function readOracleComparison(connectionId: string, schema: string, checkpoint?: Checkpoint) {
+    const snapshot = await invoke<OracleDiagramTable[]>("oracle_model_baseline", { projectId, id: connectionId, schema });
+    const tables = catalogDiagramTables(snapshot);
+    const { model, omittedDefaults, ...warnings } = diagramModel(tables, "oracle");
+    const knownUnique = knownUniqueConstraints(model, tables);
+    const unknownPrimaryKeys = new Set<string>();
+    const unknownColumns = new Map<string, Set<string>>();
+    const knownConstraints = new Set<string>();
+    const indexes = new Map(model.entities.map((entity, index) => {
+      const table = tables[index];
+      if (table.unknown_primary_key) unknownPrimaryKeys.add(entity.id);
+      if (!table.unknown_checks && knownUnique.has(entity.id)) knownConstraints.add(entity.id);
+      unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
+      return [entity.id, { create: false, drop: false, occupied: new Set<string>(), unknownMissing: !!table.unmodeled_indexes }];
+    }));
+    const unresolvedRelations = warnings.unresolved > 0 || tables.some(table => table.source.schema === schema
+      && Object.values(table.reference_states ?? {}).some(key => key.disabled || key.unmodeled));
+    const compared = compareSchemaModels(model, document, { sameModel: false,
+      live: { schema, blockedAdds: new Set(), omittedDefaults, indexes, knownUniqueConstraints: knownUnique,
+        common: checkpoint?.document, limitedCatalog: true, unresolvedRelations, keyNamesKnown: true,
+        oracleCoverage: { unknownPrimaryKeys, unknownColumns, knownConstraints } } });
+    return { ...compared, baseline: model, ...warnings, checkpoint,
+      unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions, oracleSnapshot: { id: connectionId, schema } };
   }
 
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
@@ -451,6 +507,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       if (source === "sqlite") setResult(await readSqliteComparison(profile, checkpoint));
       else if (source === "mysql" && mysqlId && mysqlDatabase) setResult(await readMysqlComparison(mysqlId, mysqlDatabase, checkpoint));
       else if (source === "sql_server" && sqlServerId) setResult(await readSqlServerComparison(sqlServerId, sqlServerSchema, checkpoint));
+      else if (source === "oracle" && oracleId && oracleSchema) setResult(await readOracleComparison(oracleId, oracleSchema, checkpoint));
       else if (source === "postgres" && postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
     });
   }
@@ -529,6 +586,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           {(!document.engine || document.engine === "postgres") && <option value="postgres">PostgreSQL 연결</option>}
           {isMysqlModel(document.engine) && <option value="mysql">{modelEngines[document.engine]} 연결</option>}
           {(!document.engine || document.engine === "sql_server") && <option value="sql_server">SQL Server 연결</option>}
+          {(!document.engine || document.engine === "oracle") && <option value="oracle">Oracle 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>
@@ -578,6 +636,22 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               {sqlServerSchemaItems?.map(schema => <option key={schema} value={schema}>{schema}</option>)}
             </select>
           </div>}
+        </> : source === "oracle" ? <>
+          <div className="field"><label htmlFor={field + "-oracle"}>기준 Oracle 연결</label>
+            <select id={field + "-oracle"} value={oracleId ?? ""} disabled={busy || !oracleId} onChange={event => {
+              clear(); setConnection(event.target.value); setOracleScope(null);
+            }}>
+              {!oracleId && <option value="">연결된 Oracle 데이터베이스가 없습니다</option>}
+              {oracleConnections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.service} · {item.environment}</option>)}
+            </select>
+          </div>
+          {oracleId && <div className="field"><label htmlFor={field + "-oracle-scope"}>기준 스키마</label>
+            <select id={field + "-oracle-scope"} value={oracleSchema ?? ""} disabled={busy || !oracleSchema}
+              onChange={event => { clear(); setOracleScope({ connection: oracleId, schema: event.target.value }); }}>
+              {!oracleSchema && <option value="">{oracleSchemaItems ? "조회 가능한 스키마가 없습니다" : "스키마를 불러오는 중…"}</option>}
+              {oracleSchemaItems?.map(schema => <option key={schema} value={schema}>{schema}</option>)}
+            </select>
+          </div>}
         </> : <>
           <div className="field"><label htmlFor={field + "-postgres"}>기준 PostgreSQL 연결</label>
             <select id={field + "-postgres"} value={postgresId ?? ""} disabled={busy || !postgresId} onChange={event => {
@@ -611,6 +685,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       {source === "postgres" && !postgresId && <p className="form-note">데이터베이스 작업 공간에서 PostgreSQL에 연결한 뒤 비교할 수 있습니다.</p>}
       {source === "mysql" && !mysqlId && <p className="form-note">데이터베이스 작업 공간에서 모델과 같은 엔진에 연결한 뒤 데이터베이스를 선택하세요.</p>}
       {source === "sql_server" && !sqlServerId && <p className="form-note">데이터베이스 작업 공간에서 SQL Server에 연결한 뒤 비교할 수 있습니다.</p>}
+      {source === "oracle" && !oracleId && <p className="form-note">데이터베이스 작업 공간에서 Oracle에 연결한 뒤 비교할 수 있습니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {applied && <div className="success-banner" role="status">
         <strong>테이블 {applied.objects}개 변경 적용 및 검증 완료</strong>
@@ -633,7 +708,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
             {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}
             {result.mysqlSnapshot && ` · ${result.mysqlSnapshot.database}`}
-            {result.sqlServerSnapshot && ` · ${result.sqlServerSnapshot.scope ?? "조회 가능한 전체 스키마"}`}</span>
+            {result.sqlServerSnapshot && ` · ${result.sqlServerSnapshot.scope ?? "조회 가능한 전체 스키마"}`}
+            {result.oracleSnapshot && ` · ${result.oracleSnapshot.schema}`}</span>
           {result.checkpoint && <strong>충돌 {conflicts}개</strong>}
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
@@ -641,8 +717,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {!!result.unmodeledIndexes && <p className="form-note">모델에서 표현할 수 없는 인덱스 {result.unmodeledIndexes}개를 비교에서 제외했습니다.</p>}
         {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
-        {result.sqlServerSnapshot && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
-        {!!result.sqlServerOmissions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.sqlServerOmissions}개를 발견했습니다.</p>}
+        {(result.sqlServerSnapshot || result.oracleSnapshot) && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
+        {!!result.unmodeledOptions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.unmodeledOptions}개를 발견했습니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
           <button type="button" className="secondary small" aria-pressed={!mergeMode} disabled={busy} onClick={() => setMode("sql")}>변경 SQL</button>
           <button type="button" className="secondary small" aria-pressed={mergeMode} disabled={busy} onClick={() => setMode("merge")}>모델 병합</button>

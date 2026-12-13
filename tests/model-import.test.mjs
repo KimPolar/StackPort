@@ -106,6 +106,62 @@ test("compares SQL Server with cross-schema references and merges only visible d
   assert.equal(result.document.relationships[0].on_delete, "SET NULL");
 });
 
+test("compares Oracle catalog names exactly and merges selected verified definitions", () => {
+  const tables = [
+    { name: "1", source: { schema: "BILLING", name: "Invoice" },
+      columns: [column("ID", 1, true), column("ParentId"), { ...column("Memo"), comment: "원본" }, column("MEMO")],
+      foreign_keys: [{ ...foreignKey(1, 0, "3", "ParentId", "ID"), on_update: "NO ACTION" }],
+      indexes: [{ name: "IxMemo", unique: false, columns: [{ column: "Memo", descending: false }] }],
+      constraints: [{ kind: "check", name: "CK_INVOICE", expression: '"ID" > 0' }] },
+    { name: "2", source: { schema: "BILLING", name: "INVOICE" }, columns: [column("ID", 1, true)], foreign_keys: [] },
+    { name: "3", source: { schema: "ARCHIVE", name: "Parent" }, columns: [column("ID", 1, true)], foreign_keys: [] },
+  ];
+  const index = indexSchemaDiagram(tables, name => name);
+  const load = () => toImportedModel(prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name))), "Oracle", "oracle");
+  const baseline = load();
+  const common = load();
+  const current = structuredClone(common);
+  const [invoice, sibling, parent] = baseline.entities;
+  delete current.entities[1].schema;
+  sibling.columns[0].data_type = "NUMBER(4,0)";
+  current.entities[1].columns[0].data_type = "number (4)";
+  invoice.columns[2].comment = "DB 메모";
+  current.entities[0].columns[2].comment = "모델 메모";
+  invoice.columns[3].required = true;
+  invoice.indexes[0].columns[0].descending = true;
+  invoice.constraints[0].expression = '"ID" > 1';
+  baseline.relationships[0].on_delete = "SET NULL";
+  parent.columns[0].data_type = "NUMBER(12)";
+  current.entities.push({ id: "unseen", schema: "BILLING", name: "Missing",
+    columns: [{ ...current.entities[0].columns[0], id: "unseen-id" }] });
+  const compared = compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "BILLING", blockedAdds: new Set(), limitedCatalog: true, keyNamesKnown: true, common,
+    indexes: new Map([[invoice.id, { create: false, drop: false, occupied: new Set() }]]),
+    oracleCoverage: { unknownPrimaryKeys: new Set(), knownConstraints: new Set([invoice.id]),
+      unknownColumns: new Map([[invoice.id, new Set(["MEMO"])]]), },
+  } });
+  assert.equal(compared.unchanged, 1);
+  assert.ok(compared.matches.some(match => match.baseline === sibling.id && match.current === current.entities[1].id));
+  assert.equal(compared.differences.some(item => item.name.includes("ARCHIVE")), false);
+  assert.equal(compared.differences.find(item => item.name.includes("Missing")).catalogUnknown, true);
+  const item = compared.differences.find(item => item.id.includes(invoice.id));
+  const byName = name => item.members.find(member => member.name === name);
+  assert.equal(byName("Memo").origin.kind, "conflict");
+  assert.equal(byName("MEMO").origin.kind, "uncertain");
+  assert.equal(byName("MEMO").merge, undefined);
+  assert.ok(item.members.every(member => !member.change));
+  const link = item.members.find(member => member.category === "관계");
+  const rules = item.members.find(member => member.category === "제약");
+  assert.equal(link.origin.kind, "database");
+  const { document } = mergeSchemaModel(current, baseline, compared.matches, [byName("Memo").merge, byName("IxMemo").merge, rules.merge, link.merge]);
+  assert.equal(document.entities[0].columns[2].comment, "DB 메모");
+  assert.equal(document.entities[0].columns[3].required, false);
+  assert.equal(document.entities[0].constraints[0].expression, '"ID" > 1');
+  assert.equal(document.entities[0].indexes[0].columns[0].descending, true);
+  assert.equal(document.relationships[0].target, current.entities[2].id);
+  assert.equal(document.relationships[0].on_delete, "SET NULL");
+});
+
 test("selects SQL Server DDL only for confirmed catalog shapes and unused names", () => {
   const tables = [{ name: "41", source: { schema: "dbo", name: "entry" }, columns: [
     { ...column("note", 0, false, "((N'대기'))"), declared_type: "nvarchar(40)" },
