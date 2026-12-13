@@ -3,12 +3,16 @@ use super::{
     query_error, Manager,
 };
 use crate::{
+    model_ddl_export::oracle_generation::COMMENT_BYTES,
     schema_diagram::{DiagramColumn, DiagramTable},
+    schema_model::ModelIdentity,
     ForeignKeyInfo, Result,
 };
 use oracledb::{Connection, Row, ToDbValue};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+
+mod model_metadata;
 
 const SCOPE: &str = include_str!("diagram_scope.sql");
 const TABLE_LIMIT: usize = 150;
@@ -25,6 +29,7 @@ pub struct OracleDiagramTable {
     table: DiagramTable,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reference_states: BTreeMap<i64, ReferenceState>,
+    unmodeled_options: usize,
 }
 
 #[derive(Serialize)]
@@ -37,6 +42,12 @@ struct Source {
 struct ReferenceState {
     disabled: bool,
     validated: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    unmodeled: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Manager {
@@ -69,7 +80,7 @@ fn read_diagram(
     let table_rows = rows(
         connection,
         &format!(
-            "{SCOPE} SELECT object_id, owner, table_name FROM graph_tables
+            "{SCOPE} SELECT object_id, owner, table_name, unmodeled FROM graph_tables
         ORDER BY CASE WHEN owner = (SELECT schema_name FROM requested) THEN 0 ELSE 1 END,
             owner, table_name, object_id FETCH FIRST {} ROWS ONLY",
             TABLE_LIMIT + 1
@@ -108,10 +119,13 @@ fn read_diagram(
         )
         SELECT c.column_name, c.data_type, c.nullable, c.identity_column,
             c.data_precision, c.data_scale, c.char_length, c.char_used, c.data_length,
-            t.object_id, c.data_type_owner, p.constraint_name, p.position
+            t.object_id, c.data_type_owner, p.constraint_name, p.position, cm.comments, c.virtual_column,
+            c.default_on_null, ic.generation_type, ic.identity_options
         FROM graph_tables t
         JOIN all_tab_cols c ON c.owner = t.owner AND c.table_name = t.table_name
         LEFT JOIN primary_fields p ON p.owner = c.owner AND p.table_name = c.table_name AND p.column_name = c.column_name
+        LEFT JOIN all_col_comments cm ON cm.owner = c.owner AND cm.table_name = c.table_name AND cm.column_name = c.column_name
+        LEFT JOIN all_tab_identity_cols ic ON ic.owner = c.owner AND ic.table_name = c.table_name AND ic.column_name = c.column_name
         WHERE c.column_id IS NOT NULL AND c.hidden_column = 'NO'
         ORDER BY t.object_id, c.column_id FETCH FIRST {} ROWS ONLY", COLUMN_LIMIT + 1
     ), parameters)?;
@@ -133,20 +147,39 @@ fn read_diagram(
             Some(owner) => format!("{}.{}", ident(owner), ident(&column.native_type)),
             None => column.data_type,
         };
+        let comment = row.get::<Option<String>>(13).map_err(query_error)?;
+        let supported_comment = comment
+            .as_ref()
+            .is_none_or(|text| text.len() <= COMMENT_BYTES && !text.contains('\0'));
+        let generation = row.get::<Option<&str>>(16).map_err(query_error)?;
+        let identity = match generation {
+            Some("ALWAYS") => Some(ModelIdentity::Always),
+            Some("BY DEFAULT" | "BY DEFAULT ON NULL") => Some(ModelIdentity::ByDefault),
+            _ => None,
+        };
+        let on_null = row.get::<Option<&str>>(15).map_err(query_error)? == Some("YES");
+        let virtual_column = row.get::<&str>(14).map_err(query_error)? == "YES";
+        let identity_options = row.get::<Option<&str>>(17).map_err(query_error)?;
+        let unmodeled_identity = column.identity
+            && (identity.is_none()
+                || generation == Some("BY DEFAULT ON NULL")
+                || !identity_options.is_some_and(model_metadata::standard_identity_options));
+        let unmodeled = !supported_comment || on_null || virtual_column || unmodeled_identity;
         table.columns.push(DiagramColumn {
             name: column.name,
             declared_type,
             not_null: !column.nullable,
             primary_key_position: position,
             default_sql: None,
-            comment: None,
-            has_unmodeled_options: None,
-            identity: None,
+            comment: comment.filter(|_| supported_comment),
+            has_unmodeled_options: unmodeled.then_some(true),
+            identity,
         });
     }
     if tables.iter().any(|table| table.table.columns.is_empty()) {
         return Err(CHANGED.into());
     }
+    model_metadata::read(connection, parameters, &mut tables, &table_index)?;
 
     let link_rows = rows(
         connection,
@@ -154,7 +187,8 @@ fn read_diagram(
             "{SCOPE}
         SELECT t.object_id, DENSE_RANK() OVER (ORDER BY k.owner, k.constraint_name),
             k.constraint_name, dst.object_id, src.column_name, src.position, dst_col.column_name,
-            k.delete_rule, k.status, k.validated
+            k.delete_rule, k.status, k.validated, k.deferrable,
+            k.parent_status, k.parent_validated, k.parent_deferrable
         FROM associated_keys k
         JOIN graph_tables t ON t.owner = k.owner AND t.table_name = k.table_name
         JOIN all_cons_columns src ON src.owner = k.owner AND src.constraint_name = k.constraint_name
@@ -179,9 +213,17 @@ fn read_diagram(
         let key = row.get::<i64>(1).map_err(query_error)?;
         let position = row.get::<i64>(5).map_err(query_error)?;
         let to_column = row.get::<Option<String>>(6).map_err(query_error)?;
+        let disabled = row.get::<&str>(8).map_err(query_error)? == "DISABLED";
+        let validated = row.get::<&str>(9).map_err(query_error)? == "VALIDATED";
+        let unmodeled = !validated
+            || row.get::<&str>(10).map_err(query_error)? != "NOT DEFERRABLE"
+            || row.get::<Option<&str>>(11).map_err(query_error)? != Some("ENABLED")
+            || row.get::<Option<&str>>(12).map_err(query_error)? != Some("VALIDATED")
+            || row.get::<Option<&str>>(13).map_err(query_error)? != Some("NOT DEFERRABLE");
         table.reference_states.entry(key).or_insert(ReferenceState {
-            disabled: row.get::<&str>(8).map_err(query_error)? == "DISABLED",
-            validated: row.get::<&str>(9).map_err(query_error)? == "VALIDATED",
+            disabled,
+            validated,
+            unmodeled,
         });
         table.table.foreign_keys.push(ForeignKeyInfo {
             id: key,
@@ -218,5 +260,6 @@ fn new_table(row: &Row) -> Result<OracleDiagramTable> {
             unmodeled_indexes: 0,
         },
         reference_states: BTreeMap::new(),
+        unmodeled_options: usize::from(row.get::<i64>(3).map_err(query_error)? != 0),
     })
 }

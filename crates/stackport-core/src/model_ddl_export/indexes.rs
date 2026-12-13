@@ -60,6 +60,12 @@ pub(super) fn build<'a>(
                 return Err(format!("{label}의 WHERE 조건은 SQLite와 PostgreSQL에서 사용할 수 있습니다."));
             }
         }
+        if engine == ModelEngine::Oracle {
+            super::oracle_generation::validate_identifier(&index.name, &table.name)?;
+            if index.where_sql.is_some() {
+                return Err(format!("{label}의 부분 인덱스 WHERE 조건은 Oracle에서 사용할 수 없습니다."));
+            }
+        }
         let columns: Vec<_> = index.columns.iter().map(|part| (table.columns[&part.column].name.clone(), part.descending)).collect();
         let keys = columns.iter().map(|(name, descending)| {
             let direction = if *descending { " DESC" } else { " ASC" };
@@ -70,6 +76,8 @@ pub(super) fn build<'a>(
             ModelEngine::SqlServer => format!("CREATE {unique}NONCLUSTERED INDEX {name} ON {} ({keys})", table.name),
             ModelEngine::Sqlite => format!("CREATE {unique}INDEX {}.{name} ON {} ({keys})", quoted_for(table.schema, engine), quoted_for(&entity.name, engine)),
             ModelEngine::Postgres => format!("CREATE {unique}INDEX {name} ON {} USING btree ({keys})", table.name),
+            ModelEngine::Oracle => format!("CREATE {unique}INDEX {} ON {} ({keys})",
+                super::oracle_generation::qualified_name(table.schema, &index.name), table.name),
             ModelEngine::Mysql | ModelEngine::MariaDb => format!("{unique}KEY {name} ({keys})"),
         };
         if let Some(predicate) = &index.where_sql {

@@ -29,7 +29,7 @@ export function prepareModelImport(tables: DiagramTable[], indexed: Map<string, 
       if (link.source !== table.name) continue;
       if (link.issue) unresolved++;
       else if (!selection.has(link.target)) excluded++;
-      else if (link.disabled) unmodeledOptions++;
+      else if (link.disabled || link.unmodeled) unmodeledOptions++;
       else links.push(link);
     }
   }

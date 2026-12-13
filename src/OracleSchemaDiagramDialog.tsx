@@ -18,7 +18,7 @@ export function OracleSchemaDiagramDialog({ id, schema, connection, initialObjec
     return catalogDiagramTables(items);
   }, [id, schema, object]);
 
-  return <SchemaDiagramDialog title="Oracle 관계도" connection={`${connection} · ${schema}`} catalog="oracle"
+  return <SchemaDiagramDialog title="Oracle 관계도" connection={`${connection} · ${schema}`} catalog="oracle" modelEngine="oracle"
     initialTable={initialObject === null ? null : String(initialObject)} identifierKey={catalogDiagramIdentifierKey}
     scopeControl={initialObject !== null && <select className="erd-load-scope" aria-label="관계도 조회 범위" value={scope}
       onChange={event => setScope(event.target.value)}>

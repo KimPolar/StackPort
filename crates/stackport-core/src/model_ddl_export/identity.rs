@@ -23,13 +23,18 @@ pub(super) fn validate(
     }
     for column in identities {
         let label = format!("{}.{}", table.name, quoted_for(&column.name, engine));
-        if column.identity == Some(ModelIdentity::Always) && engine != ModelEngine::Postgres {
+        if column.identity == Some(ModelIdentity::Always) && !matches!(engine, ModelEngine::Postgres | ModelEngine::Oracle) {
             return Err(format!(
-                "{label}의 항상 생성 방식은 PostgreSQL에서 사용할 수 있습니다."
+                "{label}의 항상 생성 방식은 PostgreSQL·Oracle에서 사용할 수 있습니다."
             ));
         }
         let declared = column.data_type.trim();
         match engine {
+            ModelEngine::Oracle => {
+                if !super::oracle_generation::identity_type(declared, dialect) {
+                    return Err(format!("{label}의 Oracle IDENTITY에 숫자 자료형을 사용하세요."));
+                }
+            }
             ModelEngine::SqlServer => {
                 if !matches!(fragment(dialect, declared, Parser::parse_data_type),
                     Some(DataType::TinyInt(None) | DataType::SmallInt(None) | DataType::Int(None) | DataType::Integer(None) | DataType::BigInt(None)

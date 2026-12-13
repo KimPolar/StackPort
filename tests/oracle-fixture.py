@@ -43,7 +43,17 @@ with oracledb.connect(user='sys', password=os.environ['STACKPORT_ORACLE_SYS_PASS
         cur.execute(f'GRANT EXECUTE ON SYS.DBMS_SESSION TO {reader}')
         cur.execute(f'CREATE VIEW {reader}."Order Daily" AS SELECT 1 "X%_Y", 2 "X%XY", 3 "한글 정의" FROM dual')
         cur.execute(f'CREATE VIEW {reader}.wildcard_decoy AS SELECT 1 "X%XY" FROM dual')
-        cur.execute(f'CREATE TABLE {reader}."Diagram Parent" (tenant NUMBER(3,0), revision NUMBER(4,0), PRIMARY KEY (tenant, revision))')
+        cur.execute(f'''
+            CREATE TABLE {reader}."Diagram Parent" (
+                tenant NUMBER(3,0), revision NUMBER(4,0),
+                code NUMBER(6,0) GENERATED ALWAYS AS IDENTITY CONSTRAINT uq_diagram_code UNIQUE,
+                label VARCHAR2(40 CHAR) DEFAULT 'pending',
+                PRIMARY KEY (tenant, revision),
+                CONSTRAINT ck_diagram_label CHECK (LENGTH(label) <= 40)
+            )
+        ''')
+        cur.execute(f'COMMENT ON COLUMN {reader}."Diagram Parent".label IS \'계정 메모\'')
+        cur.execute(f'CREATE INDEX {reader}.ix_diagram_label ON {reader}."Diagram Parent" (label)')
         cur.execute(f'GRANT REFERENCES ON {reader}."Diagram Parent" TO {owner}')
 
 with oracledb.connect(user=owner, password=owner_password, params=dsn) as connection:
@@ -51,9 +61,11 @@ with oracledb.connect(user=owner, password=owner_password, params=dsn) as connec
         cur.execute('CREATE TABLE hidden_data (id NUMBER PRIMARY KEY, "X%_Y" NUMBER)')
         cur.execute(f'''
             CREATE TABLE "Diagram Child" (
-                tenant_ref NUMBER(3,0), revision_ref NUMBER(4,0), secret_ref NUMBER,
+                tenant_ref NUMBER(3,0), revision_ref NUMBER(4,0), secret_ref NUMBER, code_ref NUMBER(6,0),
                 CONSTRAINT fk_diagram_parent FOREIGN KEY (tenant_ref, revision_ref)
                     REFERENCES {reader}."Diagram Parent" (tenant, revision) ON DELETE SET NULL ENABLE NOVALIDATE,
+                CONSTRAINT fk_diagram_code FOREIGN KEY (code_ref)
+                    REFERENCES {reader}."Diagram Parent" (code),
                 CONSTRAINT fk_diagram_private FOREIGN KEY (secret_ref)
                     REFERENCES hidden_data (id) DISABLE NOVALIDATE
             )

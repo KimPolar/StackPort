@@ -988,6 +988,9 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
+    if engine == ModelEngine::Oracle {
+        return Err("Oracle 모델은 연결된 스키마의 관계도에서 가져올 수 있습니다.".into());
+    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
     let mut catalog = Catalog {
@@ -996,6 +999,7 @@ pub fn read_schema_model_ddl(
             ModelEngine::Sqlite => "main",
             ModelEngine::Postgres => "public",
             ModelEngine::SqlServer => "dbo",
+            ModelEngine::Oracle => unreachable!("Oracle file import handled above"),
             ModelEngine::Mysql | ModelEngine::MariaDb => "",
         }.into()],
         by_name: HashMap::new(),

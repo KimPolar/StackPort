@@ -30,12 +30,13 @@ export type DiagramRelationship = {
   name?: string;
   validated?: boolean;
   disabled?: boolean;
+  unmodeled?: boolean;
 };
 
 export type CatalogDiagramTable = DiagramTable & {
   id: number;
   source: { schema: string; name: string };
-  reference_states?: Record<number, { disabled: boolean; validated: boolean }>;
+  reference_states?: Record<number, { disabled: boolean; validated: boolean; unmodeled?: boolean }>;
 };
 
 export const catalogDiagramIdentifierKey = (name: string) => name;
@@ -86,6 +87,7 @@ export function indexSchemaDiagram<T extends DiagramTable>(tables: T[], identifi
         ...(first.name && { name: first.name }),
         ...(first.validated !== undefined && { validated: first.validated }),
         ...(first.disabled !== undefined && { disabled: first.disabled }),
+        ...(first.unmodeled !== undefined && { unmodeled: first.unmodeled }),
       };
       relationships.get(table.name)?.push(relationship);
       if (target && target.name !== table.name) relationships.get(target.name)?.push(relationship);

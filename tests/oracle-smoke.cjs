@@ -97,13 +97,22 @@ async function verify(page, hiddenObject, exportFolder) {
       [owner, 'Diagram Child'], [reader, 'Diagram Parent'],
     ]);
     const [child, parent] = connected;
-    assert.deepEqual(parent.columns.map(column => [column.name, column.primary_key_position, column.declared_type]),
+    assert.deepEqual(parent.columns.slice(0, 2).map(column => [column.name, column.primary_key_position, column.declared_type]),
       [['TENANT', 1, 'NUMBER(3,0)'], ['REVISION', 2, 'NUMBER(4,0)']]);
+    assert.equal(parent.columns.find(column => column.name === 'CODE').identity, 'always');
+    const label = parent.columns.find(column => column.name === 'LABEL');
+    assert.equal(label.default_sql, "'pending'");
+    assert.equal(label.comment, '계정 메모');
+    assert.deepEqual(parent.constraints.find(rule => rule.name === 'UQ_DIAGRAM_CODE').columns, ['CODE']);
+    assert.match(parent.constraints.find(rule => rule.name === 'CK_DIAGRAM_LABEL').expression, /LENGTH/i);
+    assert.deepEqual(parent.indexes.map(index => index.name), ['IX_DIAGRAM_LABEL']);
     const cross = child.foreign_keys.filter(key => key.name === 'FK_DIAGRAM_PARENT');
     assert.deepEqual(cross.map(key => [key.sequence, key.target_table, key.from_column, key.to_column, key.on_delete]), [
       [0, parent.name, 'TENANT_REF', 'TENANT', 'SET NULL'], [1, parent.name, 'REVISION_REF', 'REVISION', 'SET NULL'],
     ]);
-    assert.deepEqual(child.reference_states[cross[0].id], { disabled: false, validated: false });
+    assert.deepEqual(child.reference_states[cross[0].id], { disabled: false, validated: false, unmodeled: true });
+    const ordinary = child.foreign_keys.find(key => key.name === 'FK_DIAGRAM_CODE');
+    assert.deepEqual(child.reference_states[ordinary.id], { disabled: false, validated: true });
     const restricted = child.foreign_keys.find(key => key.name === 'FK_DIAGRAM_PRIVATE');
     assert.match(restricted.target_table, /^missing:/);
     assert.equal(restricted.to_column, null);
@@ -457,11 +466,18 @@ async function verifyMockBindEditor(page) {
           ({ id, name: String(id), source: { schema, name }, label: '"' + schema + '"."' + name + '"', columns, foreign_keys, reference_states });
         const link = (id, sequence, from_column, to_column, target_table, name) =>
           ({ id, sequence, from_column, to_column, target_table, name, on_delete: 'SET NULL', on_update: 'NO ACTION' });
-        const child = table(42, schema, 'Order Detail', [column('REVISION_REF'), column('TENANT_REF'), column('PRIVATE_REF')], [
+        const child = table(42, schema, 'Order Detail', [column('REVISION_REF'), column('TENANT_REF'), column('PRIVATE_REF'), column('CODE_REF')], [
           link(1, 1, 'REVISION_REF', 'REVISION', '56', 'FK_ARCHIVE'), link(1, 0, 'TENANT_REF', 'TENANT', '56', 'FK_ARCHIVE'),
-          link(2, 0, 'PRIVATE_REF', null, 'missing:2', 'FK_PRIVATE'),
-        ], { 1: { disabled: false, validated: false }, 2: { disabled: true, validated: false } });
-        return [child, table(56, 'SP_ARCHIVE', 'Order Header', [column('REVISION', 2), column('TENANT', 1)]),
+          link(2, 0, 'PRIVATE_REF', null, 'missing:2', 'FK_PRIVATE'), link(3, 0, 'CODE_REF', 'CODE', '56', 'FK_CODE'),
+        ], { 1: { disabled: false, validated: false, unmodeled: true }, 2: { disabled: true, validated: false }, 3: { disabled: false, validated: true } });
+        const parent = table(56, 'SP_ARCHIVE', 'Order Header', [
+          column('REVISION', 2), column('TENANT', 1), { ...column('CODE'), not_null: true, identity: 'always' },
+          { ...column('LABEL'), declared_type: 'VARCHAR2(40 CHAR)', default_sql: "q'[O'Brien]'", comment: '계정 메모' },
+        ]);
+        parent.constraints = [{ kind: 'unique', name: 'UQ_CODE', columns: ['CODE'] },
+          { kind: 'check', name: 'CK_LABEL', expression: 'LENGTH("LABEL") <= 40' }];
+        parent.indexes = [{ name: 'IX_LABEL', unique: false, columns: [{ column: 'LABEL', descending: false }] }];
+        return [child, parent,
           ...(object === null ? [table(92, schema, 'Standalone', [column('ID', 1)])] : [])];
       },
       close_oracle: () => null,
@@ -523,6 +539,7 @@ async function verifyMockBindEditor(page) {
   await risk.waitFor({ state: 'detached' });
   await verifyBindForm(pane, editor,
     pane.getByRole('table', { name: 'Oracle SQL 결과 표', exact: true }));
+  await verifyMockModelImport(page, workspace);
 }
 
 async function verifyMockDiagram(page, workspace) {
@@ -551,7 +568,7 @@ async function verifyMockDiagram(page, workspace) {
   await analysis.getByRole('button', { name: '닫기', exact: true }).click();
   await dialog.getByRole('button', { name: '관계도 내보내기', exact: true }).click();
   const exportDialog = page.getByRole('dialog', { name: '관계도 내보내기', exact: true });
-  await exportDialog.getByRole('status').getByText(/테이블 3개 · 관계 2개/).waitFor();
+  await exportDialog.getByRole('status').getByText(/테이블 3개 · 관계 3개/).waitFor();
   const folder = fs.mkdtempSync(path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), 'oracle-erd-'));
   const file = path.join(folder, 'diagram.svg');
   try {
@@ -570,6 +587,47 @@ async function verifyMockDiagram(page, workspace) {
   await dialog.getByRole('button', { name: '테이블 열기', exact: true }).click();
   await workspace.getByRole('heading', { name: 'Order Header', exact: true }).waitFor();
   await workspace.getByText('REVISION', { exact: true }).waitFor();
+}
+
+async function verifyMockModelImport(page, workspace) {
+  await workspace.getByRole('button', { name: '객체 탐색', exact: true }).click();
+  await workspace.getByRole('button', { name: 'SP_FIXTURE', exact: true }).click();
+  await workspace.getByRole('button', { name: 'Order Detail 테이블', exact: true }).click();
+  await workspace.getByRole('button', { name: '관계도', exact: true }).click();
+  const diagram = page.getByRole('dialog', { name: 'Oracle 관계도', exact: true });
+  await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
+  const importDialog = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await importDialog.getByLabel('모델 이름', { exact: true }).fill('Oracle 주문 모델');
+  await importDialog.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+  await importDialog.getByText('모델로 옮기지 않은 세부 옵션 1개', { exact: true }).waitFor();
+  await importDialog.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  const model = page.getByRole('region', { name: '모델 문서 편집', exact: true });
+  await model.getByRole('heading', { name: 'Oracle 주문 모델', exact: true }).waitFor();
+  await model.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await ddl.getByText('테이블 생성 2개 · 외래 키 1개', { exact: true }).waitFor();
+  const sql = await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent();
+  assert.match(sql, /"CODE" NUMBER\(4,0\) GENERATED ALWAYS AS IDENTITY/);
+  assert.match(sql, /"LABEL" VARCHAR2\(40 CHAR\) DEFAULT q'\[O'Brien\]'/);
+  assert.match(sql, /CONSTRAINT "UQ_CODE" UNIQUE \("CODE"\)/);
+  assert.match(sql, /CONSTRAINT "CK_LABEL" CHECK \(LENGTH\("LABEL"\) <= 40\)/);
+  assert.match(sql, /CREATE INDEX "SP_ARCHIVE"\."IX_LABEL"/);
+  assert.match(sql, /CONSTRAINT "FK_CODE" FOREIGN KEY \("CODE_REF"\) REFERENCES "SP_ARCHIVE"\."Order Header" \("CODE"\)/);
+  assert.match(sql, /COMMENT ON COLUMN "SP_ARCHIVE"\."Order Header"\."LABEL" IS '계정 메모'/);
+  assert.doesNotMatch(sql, /CREATE SCHEMA|FK_ARCHIVE|FK_PRIVATE|ON UPDATE/);
+  const folder = fs.mkdtempSync(path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), 'oracle-model-ddl-'));
+  const file = path.join(folder, 'orders.sql');
+  try {
+    await ddl.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+    const save = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+    await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(file);
+    await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+    assert.equal(fs.readFileSync(file, 'utf8'), sql);
+  } finally {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(folder);
+  }
 }
 
 async function verifyOracleBindings(command, id) {
@@ -1047,7 +1105,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(cdp);
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('Oracle relationship diagram, SVG export, object navigation, and binding editor passed in Windows with mocked Oracle IPC.');
+    console.log('Oracle relationship diagram, SVG export, object navigation, native model saving, Oracle DDL, and binding editor passed in Windows with mocked Oracle server metadata.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);

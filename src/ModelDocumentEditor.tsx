@@ -213,8 +213,8 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, mysq
           onClose();
           onOpenCopy(copy);
         })}>복사본으로 저장</button>}
-        <button type="button" className="secondary small" disabled={busy || !document.entities.length}
-          onClick={() => setShowConversion(true)}>모델 변환</button>
+        {document.engine !== "oracle" && <button type="button" className="secondary small" disabled={busy || !document.entities.length}
+          onClick={() => setShowConversion(true)}>모델 변환</button>}
         <button type="button" className="secondary small" disabled={busy || !document.entities.length}
           onClick={() => setShowNameCheck(true)}>이름 검사</button>
         <button type="button" className="secondary small" disabled={busy || !document.entities.some(entity => entity.columns.length)}

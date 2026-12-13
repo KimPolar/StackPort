@@ -3,7 +3,7 @@ import type { ModelDiagramLayout } from "./modelDiagramLayout";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
 export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
-export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB", sql_server: "SQL Server" } as const;
+export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB", sql_server: "SQL Server", oracle: "Oracle" } as const;
 export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export type ModelKind = keyof typeof modelKinds;
@@ -59,7 +59,7 @@ export function modelEntityLabel(entity: ModelEntity | undefined) {
     ? identifier : `"${identifier.replaceAll('"', '""')}"`).join(".") : name;
 }
 
-export function modelCandidateKeys(entity: ModelEntity | undefined) {
+export function modelCandidateKeys(entity: ModelEntity | undefined, includeIndexes = true) {
   if (!entity) return [];
   const primary = entity.columns.filter(column => column.primary_key)
     .sort((a, b) => (a.primary_key_position ?? Infinity) - (b.primary_key_position ?? Infinity)).map(column => column.id);
@@ -68,7 +68,7 @@ export function modelCandidateKeys(entity: ModelEntity | undefined) {
     if (rule.kind === "unique" && rule.columns.length) keys.push({ label: rule.name ? `UNIQUE · ${rule.name}` : "UNIQUE", columns: rule.columns });
   }
   for (const index of entity.indexes ?? []) {
-    if (index.unique && index.where_sql === undefined && index.columns.length) keys.push({ label: `고유 인덱스 · ${index.name}`, columns: index.columns.map(part => part.column) });
+    if (includeIndexes && index.unique && index.where_sql === undefined && index.columns.length) keys.push({ label: `고유 인덱스 · ${index.name}`, columns: index.columns.map(part => part.column) });
   }
   return keys;
 }

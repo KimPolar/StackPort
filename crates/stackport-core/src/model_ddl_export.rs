@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 mod mysql_generation;
+pub(crate) mod oracle_generation;
 mod sql_server_generation;
 pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
@@ -115,6 +116,9 @@ fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Re
     if engine == ModelEngine::SqlServer && !crate::sql_server::valid_identifier(name) {
         return Err(format!("{table}의 SQL Server 제약 조건 이름을 128자 이내로 입력하세요."));
     }
+    if engine == ModelEngine::Oracle {
+        oracle_generation::validate_identifier(name, table)?;
+    }
     Ok(format!("CONSTRAINT {} ", quoted_for(name, engine)))
 }
 
@@ -151,6 +155,9 @@ fn column_sql(
     }
     if engine == ModelEngine::SqlServer {
         return sql_server_generation::column(column, table, dialect);
+    }
+    if engine == ModelEngine::Oracle {
+        return oracle_generation::column(column, table, dialect);
     }
     if engine == ModelEngine::Postgres && column.name.len() > 63 {
         return Err(format!(
@@ -220,6 +227,7 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
         },
         ModelEngine::Mysql | ModelEngine::MariaDb => return mysql_generation::qualified_table(entity, engine),
         ModelEngine::SqlServer => return sql_server_generation::qualified_table(entity),
+        ModelEngine::Oracle => return oracle_generation::qualified_table(entity),
     };
     Ok((
         schema,
@@ -245,7 +253,7 @@ fn table_metadata(entity: &ModelEntity, engine: ModelEngine) -> Result<Table<'_>
         ModelTableConstraint::Unique { columns, .. } => Some(columns.clone()),
         ModelTableConstraint::Check { .. } => None,
     });
-    let unique_indexes = entity.indexes.iter().filter(|index| index.unique && index.where_sql.is_none())
+    let unique_indexes = entity.indexes.iter().filter(|index| engine != ModelEngine::Oracle && index.unique && index.where_sql.is_none())
         .map(|index| index.columns.iter().map(|part| part.column).collect());
     let keys = primary_key.into_iter().chain(unique).chain(unique_indexes).collect();
     Ok(Table { name, schema, columns, primary, keys, definitions: Vec::new(), indexes: Vec::new() })
@@ -316,7 +324,7 @@ pub(crate) fn check_expression(value: &str, engine: ModelEngine, dialect: &dyn D
         return None;
     }
     let expression = fragment(dialect, value, Parser::parse_expr)?;
-    Some(if engine.mysql_family() || engine == ModelEngine::SqlServer { value.to_owned() } else { expression.to_string() })
+    Some(if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle) { value.to_owned() } else { expression.to_string() })
 }
 
 fn default_sql(
@@ -340,6 +348,7 @@ pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
         ModelEngine::Postgres => &PostgreSqlDialect {},
         ModelEngine::Mysql | ModelEngine::MariaDb => &MySqlDialect {},
         ModelEngine::SqlServer => &sqlparser::dialect::MsSqlDialect {},
+        ModelEngine::Oracle => &sqlparser::dialect::OracleDialect {},
     }
 }
 
@@ -356,6 +365,7 @@ fn transaction_sql(
         ModelEngine::Postgres => "BEGIN;",
         ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
         ModelEngine::SqlServer => return sql_server_generation::script(statements),
+        ModelEngine::Oracle => return oracle_generation::script(statements),
     };
     let sql = std::iter::once(begin.to_owned())
         .chain(statements)
@@ -372,6 +382,7 @@ pub fn preview_schema_model_changes(
     changes: &[ModelDdlChange],
 ) -> Result<String> {
     if engine == ModelEngine::SqlServer { return Err(sql_server_change_error()); }
+    if engine == ModelEngine::Oracle { return Err("Oracle 모델에서는 테이블 생성 DDL을 미리볼 수 있습니다.".into()); }
     if engine == ModelEngine::Sqlite {
         let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
         return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
@@ -383,6 +394,7 @@ pub fn preview_schema_model_changes(
         match engine {
             ModelEngine::Sqlite => unreachable!("SQLite handled above"),
             ModelEngine::SqlServer => return Err(sql_server_change_error()),
+            ModelEngine::Oracle => unreachable!("Oracle handled above"),
             ModelEngine::Postgres => {
                 let (tables, columns, indexes) = postgres_model_steps(document, changes)?;
                 return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
@@ -719,7 +731,7 @@ fn foreign_key_columns<'a>(
     let key = candidates.clone().find(|key| **key == target_columns).or_else(|| candidates.next())
         .ok_or_else(|| format!("{label} 관계가 대상 테이블의 전체 기본 키 또는 UNIQUE 키를 참조하도록 열을 연결하세요."))?;
     let mut pairs: Vec<_> = relation.fields.iter().collect();
-    if engine.mysql_family() || engine == ModelEngine::SqlServer {
+    if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle) {
         // These engines require the referenced columns in key order.
         pairs.sort_by_key(|pair| key.iter().position(|column| *column == pair.target));
     }
@@ -744,6 +756,9 @@ fn foreign_key_sql(
     );
     for (operation, action) in [("DELETE", relation.on_delete.as_deref()), ("UPDATE", relation.on_update.as_deref())] {
         if let Some(action) = action {
+            if engine == ModelEngine::Oracle && matches!(action, "NO ACTION" | "RESTRICT") {
+                continue;
+            }
             let action = if engine == ModelEngine::SqlServer && action == "RESTRICT" { "NO ACTION" } else { action };
             sql.push_str(&format!(" ON {operation} {action}"));
         }
@@ -774,12 +789,15 @@ pub fn preview_schema_model_ddl(
         .map(|entity| create_table(entity, engine, dialect))
         .collect::<Result<Vec<_>>>()?;
     let mut seen = HashSet::new();
+    let mut oracle_namespace = oracle_generation::Namespace::default();
     let mut schemas = BTreeSet::new();
     for (entity, table) in document.entities.iter().zip(&tables) {
         if engine == ModelEngine::SqlServer {
             let names = std::iter::once(entity.name.as_str()).chain(entity.primary_key_name.as_deref())
                 .chain(entity.constraints.iter().filter_map(ModelTableConstraint::name));
             for name in names { sql_server_generation::claim_object(&mut seen, table.schema, name)?; }
+        } else if engine == ModelEngine::Oracle {
+            oracle_namespace.table(entity, table)?;
         } else if !engine.mysql_family() {
             indexes::claim_namespace(&mut seen, table.schema, entity, engine)?;
         } else if !seen.insert((table.schema, entity.name.clone())) {
@@ -827,6 +845,12 @@ pub fn preview_schema_model_ddl(
             sql_server_generation::validate_foreign_key(&label, &from, actions)?;
             if let Some(name) = &relation.name { sql_server_generation::claim_object(&mut seen, source.schema, name)?; }
             restrict_actions |= actions.into_iter().flatten().any(|action| action == "RESTRICT");
+        }
+        if engine == ModelEngine::Oracle {
+            oracle_generation::validate_foreign_key(&label, relation, &from)?;
+            if let Some(name) = &relation.name {
+                oracle_namespace.constraint(source.schema, name)?;
+            }
         }
         if engine.mysql_family() {
             mysql_generation::validate_foreign_key(engine, &label, &from, actions)?;
@@ -888,6 +912,9 @@ pub fn preview_schema_model_ddl(
     if engine == ModelEngine::SqlServer && sql_server_generation::cascade_risk(document) {
         warnings.push("SQL Server에서 연쇄 삭제·갱신이 순환하거나 같은 테이블에 여러 경로로 도달할 수 있습니다. 외래 키 동작을 확인하세요.".into());
     }
+    if engine == ModelEngine::Oracle {
+        oracle_generation::warnings(document, dialect, &mut warnings);
+    }
     let mut statements = Vec::new();
     statements.extend(schemas.iter().map(|schema| match engine {
         ModelEngine::Mysql | ModelEngine::MariaDb => format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4;", quoted_for(schema, engine)),
@@ -917,6 +944,7 @@ pub fn preview_schema_model_ddl(
                     statements.push(format!("-- {name}\n{}", lines.join("\n")));
                 }
                 ModelEngine::SqlServer => statements.push(sql_server_generation::column_comment(table.schema, &entity.name, &column.name, comment)?),
+                ModelEngine::Oracle => statements.push(oracle_generation::column_comment(&name, comment)?),
                 ModelEngine::Mysql | ModelEngine::MariaDb => {}
             }
         }

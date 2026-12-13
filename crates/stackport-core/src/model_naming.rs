@@ -242,7 +242,7 @@ fn keyword(name: &str, engine: ModelEngine) -> bool {
         ModelEngine::Postgres => POSTGRES_KEYWORDS
             .binary_search(&name.to_ascii_lowercase().as_str())
             .is_ok(),
-        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => false,
+        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer | ModelEngine::Oracle => false,
     }
 }
 
@@ -294,6 +294,17 @@ fn name_messages(
     }
     if engine == ModelEngine::SqlServer && length > 128 {
         messages.push(format!("SQL Server 이름 한도 128자 · 현재 {length}자"));
+    }
+    if engine == ModelEngine::Oracle {
+        if name.len() > crate::model_ddl_export::oracle_generation::IDENTIFIER_BYTES {
+            messages.push(format!("Oracle 이름 한도 128바이트 · 현재 {}바이트", name.len()));
+        }
+        if name.contains('"') || name.chars().any(char::is_control) {
+            messages.push("Oracle 식별자에서 큰따옴표와 제어 문자를 제거하세요.".into());
+        }
+        if matches!(target, NameTarget::Column) && name == "ROWID" {
+            messages.push("Oracle 열의 대문자 ROWID 이름을 변경하세요.".into());
+        }
     }
     if check_keywords && keyword(name, engine) {
         messages.push(

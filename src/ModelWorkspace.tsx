@@ -7,7 +7,7 @@ import { ModelDocumentEditor, type ModelTarget } from "./ModelDocumentEditor";
 import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
 import { ModelGlossaryDialog } from "./ModelGlossaryDialog";
 import { ModelNamingRulesDialog } from "./ModelNamingDialogs";
-import { modelKinds, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
+import { modelEngines, modelKinds, type ModelEngine, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
 import type { ModelMysqlConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 import "./modelWorkspace.css";
 
@@ -158,6 +158,7 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
 function CreateModelDialog({ project, onClose, onCreated }: { project: Project; onClose: () => void; onCreated: (id: string) => void }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ModelKind>("logical");
+  const [engine, setEngine] = useState<ModelEngine | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -167,8 +168,11 @@ function CreateModelDialog({ project, onClose, onCreated }: { project: Project; 
     setBusy(true);
     setError("");
     try {
+      const target = kind === "physical" || kind === "hybrid" ? engine : "";
       const id = await invoke<string>("create_schema_model", {
-        projectId: project.id, document: { format: 1, name: name.trim(), kind, entities: [], relationships: [] },
+        projectId: project.id, document: {
+          format: target ? 2 : 1, name: name.trim(), kind, ...(target && { engine: target }), entities: [], relationships: [],
+        },
       });
       onCreated(id);
     } catch (cause) {
@@ -183,6 +187,12 @@ function CreateModelDialog({ project, onClose, onCreated }: { project: Project; 
       <label className="field">모델 유형<select value={kind} disabled={busy} onChange={event => setKind(event.target.value as ModelKind)}>
         {Object.entries(modelKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
+      {(kind === "physical" || kind === "hybrid") && <label className="field">대상 DB 엔진
+        <select value={engine} disabled={busy} onChange={event => setEngine(event.target.value as ModelEngine | "")}>
+          <option value="">미지정</option>
+          {Object.entries(modelEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="submit" className="primary" disabled={busy || !name.trim()}>모델 만들기</button></div>
     </form>

@@ -108,7 +108,8 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
       </div>
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
         <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine} engine={document.engine}
-          scopeLabel={isMysqlModel(document.engine) ? "데이터베이스" : document.engine === "postgres" || document.engine === "sql_server" ? "스키마" : undefined}
+          scopeLabel={isMysqlModel(document.engine) ? "데이터베이스"
+            : document.engine === "postgres" || document.engine === "sql_server" || document.engine === "oracle" ? "스키마" : undefined}
           typeLimit={modelTypeLimit(document.engine)} onChange={updateEntity} onDelete={() => onChange({
           ...document,
           entities: document.entities.filter(item => item.id !== entity.id),
@@ -121,7 +122,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
             </button>
           </div>
           {document.relationships.filter(item => item.source === entity.id || item.target === entity.id).map(relation =>
-            <RelationshipEditor key={relation.id} entities={document.entities} relation={relation} physical={document.kind === "physical" || !!document.engine}
+            <RelationshipEditor key={relation.id} entities={document.entities} relation={relation} physical={document.kind === "physical" || !!document.engine} engine={document.engine}
               onChange={next => onChange({ ...document, format: next.name || next.on_delete || next.on_update || next.cardinality === "many_to_one" ? 2 : document.format,
                 relationships: document.relationships.map(item => item.id === next.id ? next : item) })}
               onDelete={() => onChange({ ...document, relationships: document.relationships.filter(item => item.id !== relation.id) })} />)}
@@ -198,7 +199,7 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
           <Trash2 size={14} aria-hidden />
         </button>
       </div>
-      {column.identity && engine === "postgres" && <label className="field">자동 증가 방식
+      {column.identity && (engine === "postgres" || engine === "oracle") && <label className="field">자동 증가 방식
         <select value={column.identity} onChange={event => updateColumn({ ...column, identity: event.target.value === "always" ? "always" : "by_default" })}>
           <option value="by_default">값 생략 시 생성</option>
           <option value="always">항상 생성</option>
@@ -214,7 +215,7 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
     }] })}><Plus size={14} aria-hidden /> 속성 추가</button>
     {(physical || !!entity.constraints?.length) && <TableConstraintsEditor entity={entity}
       onChange={rules => onChange({ ...entity, constraints: rules.length ? rules : undefined })} />}
-    {(physical || !!entity.indexes?.length) && <IndexesEditor entity={entity} supportsPartial={!isMysqlModel(engine)}
+    {(physical || !!entity.indexes?.length) && <IndexesEditor entity={entity} supportsPartial={!isMysqlModel(engine) && engine !== "oracle"}
       onChange={indexes => onChange({ ...entity, indexes: indexes.length ? indexes : undefined })} />}
   </section>;
 }
@@ -336,10 +337,11 @@ function TableConstraintsEditor({ entity, onChange }: { entity: ModelEntity; onC
   </section>;
 }
 
-function RelationshipEditor({ entities, relation, physical, onChange, onDelete }: {
+function RelationshipEditor({ entities, relation, physical, engine, onChange, onDelete }: {
   entities: ModelEntity[];
   relation: ModelRelation;
   physical: boolean;
+  engine?: ModelEngine;
   onChange: (relation: ModelRelation) => void;
   onDelete: () => void;
 }) {
@@ -350,7 +352,7 @@ function RelationshipEditor({ entities, relation, physical, onChange, onDelete }
   const targetColumns = new Map(target?.columns.map(column => [column.id, column.name]));
   const availableKeys = new Map<string, ReturnType<typeof modelCandidateKeys>[number]>();
   const keyId = (columns: string[]) => JSON.stringify(columns);
-  for (const key of physical ? modelCandidateKeys(target) : []) {
+  for (const key of physical ? modelCandidateKeys(target, engine !== "oracle") : []) {
     const id = keyId(key.columns);
     if (!availableKeys.has(id)) availableKeys.set(id, key);
   }
@@ -401,7 +403,9 @@ function RelationshipEditor({ entities, relation, physical, onChange, onDelete }
       {(["on_delete", "on_update"] as const).map(field => <label className="field" key={field}>{field === "on_delete" ? "삭제 동작" : "갱신 동작"}
         <select value={relation[field] ?? ""} onChange={event => onChange({ ...relation, [field]: (event.target.value || undefined) as ModelReferenceAction | undefined })}>
           <option value="">지정 없음</option>
-          {modelReferenceActions.map(action => <option key={action} value={action}>{action}</option>)}
+          {modelReferenceActions.filter(action => engine !== "oracle" || relation[field] === action ||
+            action === "NO ACTION" || field === "on_delete" && (action === "CASCADE" || action === "SET NULL"))
+            .map(action => <option key={action} value={action}>{action}</option>)}
         </select>
       </label>)}
     </div>}

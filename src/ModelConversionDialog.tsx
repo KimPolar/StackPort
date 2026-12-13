@@ -64,7 +64,7 @@ export function ModelConversionDialog({ document, dirty, onSave, onClose }: {
         <label className="field">대상 DB 엔진<select value={engine} disabled={busy} onChange={event => {
           setEngine(event.target.value as ModelEngine); setResult(null); setOverrides({}); setPage(0); setReviewed(false); setError("");
         }}>
-          {Object.entries(modelEngines).filter(([value]) => value !== document.engine)
+          {Object.entries(modelEngines).filter(([value]) => value !== document.engine && value !== "oracle")
             .map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select></label>
         <label className="field">변환 모델 이름<input value={name} maxLength={80} required disabled={busy}
