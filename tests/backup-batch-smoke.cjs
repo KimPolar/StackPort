@@ -449,7 +449,7 @@ async function verifyBackupFavorites(page, command, define) {
   const empty = emptyState.getByRole('heading');
   await empty.waitFor();
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
-  const emptyCopy = emptyState.getByText('배치 편집에서 ‘템플릿으로 저장’을 누르면 다음에 다시 불러올 수 있습니다.', { exact: true });
+  const emptyCopy = emptyState.getByText('배치를 만든 뒤 ‘템플릿으로 저장’을 선택하세요.', { exact: true });
   const createBatch = library.getByRole('button', { name: '새 배치 만들기', exact: true });
   assert.equal(await importTemplate.count(), 1);
   const [frame, title, state, importAction, closeAction, copy, emptyTitle, createAction] = await Promise.all([
@@ -458,6 +458,7 @@ async function verifyBackupFavorites(page, command, define) {
   ]);
   assert.ok(frame && title && state && importAction && closeAction && copy && emptyTitle && createAction && frame.height <= 225 &&
     title.x >= frame.x + 16 && closeAction.y + closeAction.height <= state.y &&
+    state.x >= frame.x + 16 && state.x + state.width <= frame.x + frame.width - 16 &&
     Math.abs(emptyTitle.x - copy.x) <= 1 &&
     importAction.y >= state.y + state.height && createAction.y === importAction.y &&
     importAction.x >= frame.x + 16 && importAction.x + importAction.width < createAction.x &&

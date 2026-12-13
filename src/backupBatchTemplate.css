@@ -1,6 +1,6 @@
 .dialog.backup-template-dialog {
   --template-inset: 20px;
-  width: min(432px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -11,7 +11,7 @@
 }
 
 .dialog.backup-template-dialog:has(.backup-template-browser) {
-  width: min(736px, calc(100vw - 32px));
+  width: min(768px, calc(100vw - 32px));
 }
 
 .backup-template-shell {
@@ -26,12 +26,13 @@
 .backup-template-dialog .dialog-heading {
   flex: none;
   gap: 12px;
-  padding: 10px var(--template-inset);
+  padding: 11px var(--template-inset);
   border-bottom: 1px solid var(--divider);
 }
 
 .backup-template-dialog .dialog-heading h2 {
-  font-size: 15px;
+  color: var(--text-strong);
+  font-size: 16px;
   line-height: 1.4;
 }
 
@@ -74,7 +75,11 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 14px;
-  padding: 20px var(--template-inset) 22px;
+  margin: 16px var(--template-inset);
+  padding: 15px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface-inset);
   overflow: auto;
 }
 
@@ -89,7 +94,8 @@
 }
 
 .backup-template-empty h3 {
-  font-size: 16px;
+  color: var(--text-strong);
+  font-size: 15px;
   line-height: 1.4;
 }
 
@@ -97,14 +103,15 @@
   margin: 5px 0 0;
   color: var(--text-muted);
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.6;
   word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .backup-template-browser {
   display: grid;
   flex: 1;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
@@ -120,13 +127,13 @@
 }
 
 .backup-template-catalog {
-  padding: 14px 10px 14px 14px;
+  padding: 14px 10px 14px 12px;
   background: var(--surface-inset);
   border-inline-end: 1px solid var(--divider);
 }
 
 .backup-template-catalog h3 {
-  margin: 0 10px 10px;
+  margin: 0 10px 8px;
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -151,7 +158,6 @@
   min-width: 0;
   padding: 8px 10px 9px;
   border: 1px solid transparent;
-  border-inline-start-width: 3px;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
@@ -163,7 +169,7 @@
 }
 
 .backup-template-catalog button[aria-pressed="true"] {
-  border-inline-start-color: var(--primary);
+  border-color: var(--border-accent);
   background: var(--surface-selected);
   color: var(--text-accent);
 }
@@ -176,6 +182,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
 }
 
 .backup-template-catalog small {
@@ -214,6 +221,7 @@
 }
 
 .backup-template-preview-heading h3 {
+  color: var(--text-strong);
   overflow-wrap: anywhere;
   font-size: 16px;
   line-height: 1.3;
@@ -276,13 +284,15 @@
 
 .backup-template-items {
   margin: 0;
-  padding: 0;
-  border-block: 1px solid var(--divider);
+  padding: 0 12px 0 16px;
+  border: 1px solid var(--divider);
+  border-radius: 7px;
+  background: var(--surface-inset);
 }
 
 .backup-template-items li {
-  margin-inline-start: 24px;
-  padding: 9px 0;
+  margin-inline-start: 14px;
+  padding: 9px 0 9px 2px;
 }
 
 .backup-template-items li + li {
@@ -306,6 +316,11 @@
   gap: 4px 8px;
 }
 
+.backup-template-item-heading strong {
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
 .backup-template-preview details {
   margin-top: 12px;
 }
@@ -318,7 +333,7 @@
   gap: 8px;
   padding: 10px var(--template-inset);
   border-top: 1px solid var(--divider);
-  background: var(--surface);
+  background: var(--surface-raised);
 }
 
 .backup-template-footer .secondary {
@@ -337,8 +352,13 @@
 
 @media (max-width: 360px) {
   .backup-template-empty {
-    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
+    padding: 12px;
+  }
+
+  .backup-template-empty-icon {
+    inline-size: 32px;
+    block-size: 32px;
   }
 }
 
