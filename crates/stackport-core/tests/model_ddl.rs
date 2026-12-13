@@ -24,6 +24,8 @@ fn snowflake_generates_hybrid_keys_indexes_and_exact_identity_options() {
     label["data_type"] = json!("VARCHAR(40)");
     label["default_sql"] = json!("'O''Brien'");
     label["comment"] = json!("O'Brien \\ account");
+    let mut standard_id = column(uuid::Uuid::new_v4(), "ID", true);
+    standard_id["required"] = json!(false);
     let document: ModelDefinition = serde_json::from_value(json!({
         "format":2, "name":"Snowflake fixture", "kind":"physical", "engine":"snowflake",
         "entities":[
@@ -36,7 +38,7 @@ fn snowflake_generates_hybrid_keys_indexes_and_exact_identity_options() {
                 {"kind":"check", "id":uuid::Uuid::new_v4(), "name":"CK_ID", "expression":"\"ID\" > 0"}
              ],
              "indexes":[{"id":uuid::Uuid::new_v4(), "name":"IX_LABEL", "columns":[{"column":parent_label}], "include":[parent_id]}]},
-            {"id":standard, "name":"Orders", "columns":[column(uuid::Uuid::new_v4(), "ID", false)]}
+            {"id":standard, "name":"Orders", "columns":[standard_id]}
         ],
         "relationships":[{
             "id":uuid::Uuid::new_v4(), "name":"FK_PARENT", "source":child, "target":parent,
@@ -57,6 +59,85 @@ fn snowflake_generates_hybrid_keys_indexes_and_exact_identity_options() {
     assert!(sql.contains("CREATE TABLE \"PUBLIC\".\"Orders\""), "{sql}");
     assert!(!sql.contains("ALTER TABLE") && !sql.contains("BEGIN;"), "{sql}");
     assert!(preview["warnings"].to_string().contains("선언 전용"));
+    let read_back = read(sql, ModelEngine::Snowflake).unwrap();
+    assert_eq!(read_back["ignored_statements"], 0);
+    assert_eq!(read_back["omitted_options"], 0);
+    let parent = &read_back["tables"][0];
+    let child = &read_back["tables"][1];
+    assert_eq!(parent["source"], json!({"schema":"Warehouse", "name":"Parent"}));
+    assert_eq!(parent["snowflake_hybrid"], true);
+    assert_eq!(parent["columns"][0]["snowflake_identity"],
+        json!({"start":"9007199254740993", "increment":"-3", "ordered":true}));
+    assert_eq!(parent["columns"][1]["comment"], "O'Brien \\ account");
+    assert_eq!(parent["columns"][1]["default_sql"], "'O''Brien'");
+    assert_eq!(parent["indexes"][0]["include"], json!(["ID"]));
+    assert_eq!(child["foreign_keys"][0]["target_table"], parent["name"]);
+    assert_eq!(child["foreign_keys"][0]["to_column"], "ID");
+    assert!(read_back["tables"][2].get("snowflake_hybrid").is_none());
+    assert_eq!(read_back["tables"][2]["columns"][0]["not_null"], false);
+}
+
+#[test]
+fn snowflake_imports_scoped_metadata_and_alter_definitions_without_reserializing_literals() {
+    let sql = r#"
+        USE DATABASE demo;
+        CREATE SCHEMA IF NOT EXISTS demo."Sales";
+        CREATE OR REPLACE HYBRID TABLE account (
+            id NUMBER(38,0) IDENTITY(9,-2) NOORDER PRIMARY KEY,
+            name VARCHAR(60) DEFAULT CONCAT('배송; ', ('C:\\new\\' || 'a')),
+            "Name" TEXT,
+            CHECK (length(name) > 0)
+        );
+        CREATE HYBRID TABLE demo."Sales".event (id INT PRIMARY KEY, sender INT);
+        ALTER TABLE event ADD CONSTRAINT fk_sender FOREIGN KEY(sender) REFERENCES demo."Sales".account(id);
+        ALTER TABLE event ADD COLUMN stage VARCHAR(18) DEFAULT 'pending';
+        ALTER TABLE event MODIFY (stage NOT NULL, COLUMN stage TYPE VARCHAR(24), stage COMMENT '배차 상태');
+        COMMENT ON COLUMN account."Name" IS 'Quoted \\ label';
+        CREATE INDEX by_name ON account (name) INCLUDE (id);
+        CREATE INDEX replaced ON account ("Name");
+        DROP INDEX demo."Sales".account.replaced;
+        USE demo."Archive";
+        CREATE TABLE "Entry" (ID INTEGER);
+        INSERT INTO "Entry" VALUES (10);
+    "#;
+    let snapshot = read(sql, ModelEngine::Snowflake).unwrap();
+    let accounts = &snapshot["tables"][0];
+    let events = &snapshot["tables"][1];
+    assert_eq!(snapshot["omitted_options"], 0);
+    assert_eq!(snapshot["ignored_statements"], 1);
+    assert_eq!(accounts["source"], json!({"schema":"Sales", "name":"ACCOUNT"}));
+    assert_eq!(accounts["columns"][0]["snowflake_identity"], json!({"start":"9","increment":"-2","ordered":false}));
+    assert_eq!(accounts["columns"][1]["default_sql"], r#"CONCAT('배송; ', ('C:\\new\\' || 'a'))"#);
+    assert_eq!(accounts["columns"][2]["name"], "Name");
+    assert_eq!(accounts["columns"][2]["comment"], "Quoted \\ label");
+    assert_eq!(accounts["indexes"][0]["name"], "BY_NAME");
+    assert_eq!(accounts["indexes"][0]["include"], json!(["ID"]));
+    assert_eq!(accounts["indexes"].as_array().unwrap().len(), 1);
+    assert_eq!(events["columns"][2]["default_sql"], "'pending'");
+    assert_eq!(events["columns"][2]["not_null"], true);
+    assert_eq!(events["columns"][2]["declared_type"], "VARCHAR(24)");
+    assert_eq!(events["columns"][2]["comment"], "배차 상태");
+    assert_eq!(events["foreign_keys"][0]["name"], "FK_SENDER");
+    assert_eq!(events["foreign_keys"][0]["target_table"], accounts["name"]);
+    assert_eq!(snapshot["tables"][2]["source"], json!({"schema":"Archive", "name":"Entry"}));
+}
+
+#[test]
+fn snowflake_ddl_rejects_unresolved_changes_that_could_leave_a_stale_model() {
+    let source = "CREATE TABLE demo.sales.orders (id NUMBER);";
+    for statement in [
+        "ALTER TABLE demo.sales.orders RENAME COLUMN id TO account_id;",
+        "CREATE OR REPLACE TABLE demo.sales.orders CLONE demo.sales.old_orders;",
+        "DROP TABLE demo.sales.orders;",
+        "CREATE OR REPLACE SCHEMA demo.sales;",
+        "ALTER SCHEMA demo.sales RENAME TO archive;",
+        "DECLARE result NUMBER; BEGIN CREATE TABLE secret (id NUMBER); END;",
+    ] {
+        let failure = read(&format!("{source}\n{statement}"), ModelEngine::Snowflake).unwrap_err();
+        assert!(failure.contains("2행"), "{failure}");
+    }
+    let failure = read(&format!("{source}\nCREATE TABLE other.sales.orders (id NUMBER);"), ModelEngine::Snowflake).unwrap_err();
+    assert!(failure.contains("데이터베이스별"), "{failure}");
 }
 
 fn read(sql: &str, engine: ModelEngine) -> Result<Value, String> {

@@ -170,6 +170,7 @@ fn create_table(
         primary_key_name: None,
         constraints: Vec::new(),
         indexes: Vec::new(),
+        snowflake_hybrid: false,
     };
     catalog.omitted += add_definitions(
         source,

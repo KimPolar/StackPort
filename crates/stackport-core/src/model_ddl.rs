@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 mod mysql;
 mod oracle;
+mod snowflake;
 mod sql_server;
 
 const TABLE_LIMIT: usize = 512;
@@ -39,6 +40,8 @@ struct DdlTable {
     diagram: DiagramTable,
     source: DdlName,
     label: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    snowflake_hybrid: bool,
 }
 
 #[derive(Serialize)]
@@ -57,6 +60,7 @@ struct TableSpec {
     primary_key_name: Option<String>,
     constraints: Vec<DdlConstraint>,
     indexes: Vec<DdlIndex>,
+    snowflake_hybrid: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -159,6 +163,8 @@ fn name_part(ident: &Ident, engine: ModelEngine) -> String {
         ident.value.to_ascii_lowercase()
     } else if engine == ModelEngine::Oracle && ident.quote_style.is_none() {
         ident.value.to_uppercase()
+    } else if engine == ModelEngine::Snowflake && ident.quote_style.is_none() {
+        ident.value.to_ascii_uppercase()
     } else if engine == ModelEngine::SqlServer && ident.quote_style == Some('[') {
         ident.value.replace("]]", "]")
     } else {
@@ -243,7 +249,7 @@ fn assign_primary(table: &mut TableSpec, names: Vec<String>, engine: ModelEngine
             return Err("기본 키에 동일한 열이 여러 번 지정되었습니다.".into());
         }
         column.primary_key_position = (index + 1) as i64;
-        if engine != ModelEngine::Sqlite {
+        if !matches!(engine, ModelEngine::Sqlite | ModelEngine::Snowflake) {
             column.not_null = true;
         }
     }
@@ -716,7 +722,8 @@ impl Catalog {
                 if self.tables.len() >= TABLE_LIMIT {
                     return Err("DDL 파일에서 최대 512개 테이블을 가져올 수 있습니다.".into());
                 }
-                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None, constraints: Vec::new(), indexes: Vec::new() };
+                let mut spec = TableSpec { name, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None,
+                    constraints: Vec::new(), indexes: Vec::new(), snowflake_hybrid: false };
                 self.omitted += usize::from(table.strict || table.without_rowid || table.partition_by.is_some() || table.temporary || table.unlogged);
                 if self.engine.mysql_family() {
                     self.omitted += usize::from(table.table_options != CreateTableOptions::None || table.comment.is_some());
@@ -899,10 +906,14 @@ impl Catalog {
                     }
                 }
                 for key in &mut table.indexes {
-                    remaining = remaining.checked_sub(key.columns.len()).ok_or("DDL 파일의 열과 인덱스 열이 30,000개를 넘습니다.")?;
+                    remaining = remaining.checked_sub(key.columns.len() + key.include.len()).ok_or("DDL 파일의 열과 인덱스 열이 30,000개를 넘습니다.")?;
                     for part in &mut key.columns {
                         part.column = columns[index].get(&field_key(&part.column, self.engine)).cloned()
                             .ok_or("인덱스에 해당하는 열을 찾을 수 없습니다.")?;
+                    }
+                    for column in &mut key.include {
+                        *column = columns[index].get(&field_key(column, self.engine)).cloned()
+                            .ok_or("인덱스 INCLUDE에 해당하는 열을 찾을 수 없습니다.")?;
                     }
                 }
                 let label = table.name.label(self.engine);
@@ -918,6 +929,7 @@ impl Catalog {
                 Ok(DdlTable {
                     label,
                     source,
+                    snowflake_hybrid: table.snowflake_hybrid,
                     diagram: DiagramTable {
                         name: index.to_string(),
                         columns: table.columns,
@@ -1002,9 +1014,6 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
-    if engine == ModelEngine::Snowflake {
-        return Err("Snowflake SQL 파일 대신 연결의 관계도에서 물리 모델을 가져오세요.".into());
-    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
     let mut catalog = Catalog {
@@ -1013,7 +1022,8 @@ pub fn read_schema_model_ddl(
             ModelEngine::Sqlite => "main",
             ModelEngine::Postgres => "public",
             ModelEngine::SqlServer => "dbo",
-            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Oracle | ModelEngine::Snowflake => "",
+            ModelEngine::Snowflake => "PUBLIC",
+            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Oracle => "",
         }.into()],
         by_name: HashMap::new(),
         tables: Vec::new(),
@@ -1027,6 +1037,10 @@ pub fn read_schema_model_ddl(
     }
     if engine == ModelEngine::Oracle {
         oracle::read(&document.text, &mut catalog)?;
+        return catalog.finish();
+    }
+    if engine == ModelEngine::Snowflake {
+        snowflake::read(&document.text, &mut catalog)?;
         return catalog.finish();
     }
     let (tokens, ignored) = if engine.mysql_family() {

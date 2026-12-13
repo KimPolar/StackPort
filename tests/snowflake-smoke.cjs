@@ -270,6 +270,20 @@ async function verifyMockDiagram(page) {
     await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
     await save.waitFor({ state: 'detached' });
     assert.equal(fs.readFileSync(sqlFile, 'utf8'), sql);
+    await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+    await model.getByRole('button', { name: '모델 닫기', exact: true }).click();
+    await page.getByRole('button', { name: 'SQL DDL 가져오기', exact: true }).click();
+    const sqlImport = page.getByRole('dialog', { name: 'SQL DDL 가져오기', exact: true });
+    await sqlImport.getByLabel('SQL DDL 파일 경로', { exact: true }).fill(sqlFile);
+    await sqlImport.getByLabel('SQL 방언').selectOption('snowflake');
+    await sqlImport.getByRole('button', { name: '구조 읽기', exact: true }).click();
+    await importer.getByRole('status').getByText('테이블 3개 · 관계 1개', { exact: true }).waitFor();
+    await importer.getByLabel('모델 이름', { exact: true }).fill('Snowflake SQL 가져오기');
+    await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
+    await model.getByRole('heading', { name: 'Snowflake SQL 가져오기', exact: true }).waitFor();
+    await model.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+    await ddl.getByText(/테이블 생성 3개 · 외래 키 1개/).waitFor();
+    assert.equal(await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent(), sql);
   } finally {
     if (fs.existsSync(sqlFile)) fs.unlinkSync(sqlFile);
     fs.rmdirSync(sqlFolder);
@@ -286,7 +300,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     if (mockDiagram) {
       await verifyMockDiagram(page);
-      console.log('Snowflake Windows diagram and physical model E2E passed with mock catalog responses.');
+      console.log('Snowflake Windows diagram, physical model, and SQL round-trip E2E passed with mock catalog responses.');
     } else {
       await verify(page);
       console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);
