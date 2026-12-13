@@ -120,9 +120,12 @@ async function verifyMockDiagram(page) {
   await assert.rejects(page.evaluate(() => window.__TAURI_INTERNALS__.invoke('snowflake_schema_diagram', {
     id: 'closed-snowflake-fixture', schema: 'SALES', object: null,
   })), /Snowflake 연결이 닫혔습니다/);
+  await assert.rejects(page.evaluate(projectId => window.__TAURI_INTERNALS__.invoke('snowflake_model_baseline', {
+    id: 'closed-snowflake-fixture', schema: 'SALES', projectId,
+  }), project.id), /Snowflake 연결이 닫혔습니다/);
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
-  await page.evaluate(() => {
+  await page.evaluate(projectId => {
     const bridge = window.__TAURI_INTERNALS__;
     const fetchNative = window.fetch.bind(window);
     const catalogObject = (schema, name) => ({ id: JSON.stringify([schema, name]), schema, name, kind: 'table' });
@@ -136,6 +139,7 @@ async function verifyMockDiagram(page) {
     const link = (id, sequence, from_column, to_column, target_table, name) => ({
       id, sequence, from_column, to_column, target_table, name, on_delete: 'NO ACTION', on_update: 'NO ACTION',
     });
+    let comparisonReads = 0;
     const commands = {
       snowflake_credential_status: () => ({ supported: true, stored: false, usable: false }),
       open_snowflake: () => ({ id: 'snowflake-fixture', database: 'DIAGRAM_DB', version: 'fixture', context: 'READER / WH' }),
@@ -169,6 +173,21 @@ async function verifyMockDiagram(page) {
           }] : []),
         ];
       },
+      snowflake_model_baseline: ({ id, schema, projectId: selectedProject }) => {
+        if (selectedProject !== projectId) throw new Error('Wrong Snowflake model project');
+        const tables = commands.snowflake_schema_diagram({ id, schema, object: null });
+        const modelTable = tables.find(table => table.id === standalone.id);
+        modelTable.columns.find(column => column.name === 'LABEL').comment = 'Snowflake에서 변경';
+        modelTable.columns.find(column => column.name === 'ID').snowflake_identity.increment = '9';
+        const coverage = table => ({
+          table_kind_known: true, primary_key_known: true, unique_keys_known: true, checks_known: true,
+          foreign_keys_known: table.id !== orders.id, unconfirmed_foreign_keys: table.id === orders.id ? [1] : [],
+          indexes_known: true, complete_definition: table.id !== orders.id,
+        });
+        return { database: 'DIAGRAM_DB', schema, tables,
+          coverage: { [orders.id]: coverage(orders), [standalone.id]: coverage(standalone) },
+          fingerprint: (++comparisonReads === 1 ? 'a' : 'b').repeat(64) };
+      },
     };
     const routes = new Map(Object.entries(commands).map(([name, handle]) => [bridge.convertFileSrc(name, 'ipc'), handle]));
     window.fetch = async (resource, options) => {
@@ -179,7 +198,7 @@ async function verifyMockDiagram(page) {
         return Response.json(error.message, { headers: { 'Tauri-Response': 'error' } });
       }
     };
-  });
+  }, project.id);
   await chooseDatabase(page, 'Snowflake');
   const profile = page.getByRole('dialog', { name: 'Snowflake 연결 추가', exact: true });
   await profile.getByLabel('연결 이름').fill('Snowflake 관계도 픽스처');
@@ -284,6 +303,35 @@ async function verifyMockDiagram(page) {
     await model.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
     await ddl.getByText(/테이블 생성 3개 · 외래 키 1개/).waitFor();
     assert.equal(await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent(), sql);
+    await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+    await model.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: '"SALES"."Standalone"' });
+    const labelColumn = model.getByRole('group', { name: '속성 2', exact: true });
+    assert.equal(await labelColumn.getByLabel('속성 이름', { exact: true }).inputValue(), 'LABEL');
+    const labelComment = labelColumn.getByLabel(/^열 주석/);
+    await labelComment.fill('모델에서 편집');
+    await model.getByRole('button', { name: '모델 비교', exact: true }).click();
+    const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
+    await comparison.getByLabel('비교 기준', { exact: true }).selectOption('snowflake');
+    await comparison.getByLabel('기준 스키마', { exact: true }).selectOption('SALES');
+    await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
+    const compare = comparison.getByRole('button', { name: '비교', exact: true });
+    const review = async () => {
+      await compare.click();
+      await comparison.getByRole('status').getByText(/DIAGRAM_DB\.SALES/).waitFor();
+      await comparison.getByText(/일부 정의를 확인할 수 없는 테이블 1개/).waitFor();
+      await comparison.getByRole('button', { name: /Standalone/ }).click();
+      const conflict = comparison.getByRole('row', { name: /열 · LABEL.*충돌/ });
+      await conflict.getByText(/Snowflake에서 변경/).waitFor();
+      await conflict.getByRole('checkbox', { name: /LABEL 병합에 포함/ }).check();
+      await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
+      await comparison.getByRole('button', { name: '초안에 반영', exact: true }).click();
+    };
+    await review();
+    await comparison.getByRole('alert').filter({ hasText: 'Snowflake 스키마 정의가 달라졌습니다. 다시 비교하세요.' }).waitFor();
+    await review();
+    await comparison.waitFor({ state: 'detached' });
+    await model.getByRole('status').filter({ hasText: '선택한 항목을 모델 초안에 병합했습니다.' }).waitFor();
+    assert.equal(await labelComment.inputValue(), 'Snowflake에서 변경');
   } finally {
     if (fs.existsSync(sqlFile)) fs.unlinkSync(sqlFile);
     fs.rmdirSync(sqlFolder);
@@ -300,7 +348,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     if (mockDiagram) {
       await verifyMockDiagram(page);
-      console.log('Snowflake Windows diagram, physical model, and SQL round-trip E2E passed with mock catalog responses.');
+      console.log('Snowflake Windows diagram, SQL round-trip, and live model comparison E2E passed with mock catalog responses.');
     } else {
       await verify(page);
       console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);

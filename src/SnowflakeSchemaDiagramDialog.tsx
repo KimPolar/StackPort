@@ -1,9 +1,8 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { SchemaDiagramDialog } from "./SqlSchemaDiagramDialog";
-import { catalogDiagramIdentifierKey, catalogDiagramTables, type CatalogDiagramTable } from "./sqlSchemaDiagram";
-
-type SnowflakeDiagramTable = CatalogDiagramTable<string> & { hybrid: boolean };
+import { catalogDiagramIdentifierKey } from "./sqlSchemaDiagram";
+import { snowflakeDiagramTables, type SnowflakeDiagramTable } from "./snowflakeDiagram";
 
 export function SnowflakeSchemaDiagramDialog({ id, schema, connection, initialObject, onOpen, onClose }: {
   id: string;
@@ -17,9 +16,7 @@ export function SnowflakeSchemaDiagramDialog({ id, schema, connection, initialOb
   const object = scope === "table" ? initialObject : null;
   const load = useCallback(async () => {
     const tables = await invoke<SnowflakeDiagramTable[]>("snowflake_schema_diagram", { id, schema, object });
-    return catalogDiagramTables(tables).map(table => ({ ...table, snowflake_hybrid: table.hybrid,
-      foreign_keys: table.foreign_keys.map(key => ({ ...key, informational: !table.hybrid })),
-    }));
+    return snowflakeDiagramTables(tables);
   }, [id, schema, object]);
 
   return <SchemaDiagramDialog title="Snowflake 관계도" connection={`${connection} · ${schema}`} catalog="snowflake" modelEngine="snowflake"

@@ -12,11 +12,12 @@ import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./Postgre
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
 import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine, type ModelListEntry, type ModelVersion } from "./schemaModel";
-import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSnowflakeConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 import { catalogDiagramIdentifierKey, catalogDiagramTables, indexSchemaDiagram, type CatalogDiagramTable, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqlServerDiagramTables, sqlServerIdentifierKey, type SqlServerDiagramTable } from "./sqlServerDiagram";
 import { SqlServerModelSyncReview, type SqlServerModelSyncReport } from "./SqlServerModelSyncReview";
 import { sqliteNameKey } from "./sqlCompletion";
+import { snowflakeDiagramTables, type SnowflakeDiagramTable } from "./snowflakeDiagram";
 import "./schemaComparison.css";
 
 type SqliteBaseline = { tables: DiagramTable[]; restricted_tables: string[]; indexable_tables: string[]; occupied_names: string[]; review_token: string };
@@ -33,7 +34,13 @@ type OracleDiagramTable = CatalogDiagramTable & { ordinary_table: boolean; unkno
 type OracleBaseline = { tables: OracleDiagramTable[]; fingerprint: string; scope: {
   occupied_objects: string[]; occupied_indexes: string[]; hidden_columns: Record<string, string[]>; protected_indexes: Record<string, string[]>;
 } | null };
-type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server" | "oracle";
+type SnowflakeBaseline = { database: string; schema: string; tables: SnowflakeDiagramTable[]; fingerprint: string;
+  coverage: Record<string, {
+    table_kind_known: boolean; primary_key_known: boolean; unique_keys_known: boolean; checks_known: boolean;
+    foreign_keys_known: boolean; indexes_known: boolean; complete_definition: boolean;
+    unconfirmed_foreign_keys: number[];
+  }> };
+type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server" | "oracle" | "snowflake";
 type Profile = { id: string; name: string; environment: string };
 type Checkpoint = { revision: number; document: ModelDocument };
 type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument; unresolved: number; longDefaults: number;
@@ -41,7 +48,8 @@ type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
   sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string };
-  oracleSnapshot?: { id: string; schema: string; fingerprint: string; canExport: boolean } };
+  oracleSnapshot?: { id: string; schema: string; fingerprint: string; canExport: boolean };
+  snowflakeSnapshot?: { id: string; schema: string; database: string; fingerprint: string; incomplete: number } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
@@ -55,7 +63,7 @@ const oracleApplyState = { applied: "확정 및 확인", rejected: "실행 거�
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   const identifierKey = engine === "postgres" ? postgresIdentifierKey : engine === "sql_server" ? sqlServerIdentifierKey
-    : engine === "oracle" ? catalogDiagramIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey;
+    : engine === "oracle" || engine === "snowflake" ? catalogDiagramIdentifierKey : isMysqlModel(engine) ? mysqlIdentifierKey : sqliteNameKey;
   const index = indexSchemaDiagram(tables, identifierKey);
   const prepared = prepareModelImport(tables, index.relationships, new Set(tables.map(table => table.name)));
   const model = toImportedModel(prepared, `${modelEngines[engine]} 스키마`, engine);
@@ -73,11 +81,13 @@ function knownUniqueConstraints(model: ModelDocument, tables: DiagramTable[]) {
   return new Set(model.entities.flatMap((entity, index) => tables[index].unmodeled_unique_keys ? [] : [entity.id]));
 }
 
-export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
+export function ModelComparisonDialog({ document, projectId, id, revision, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections,
+  snowflakeConnections, onMerge, onSchemaBusy, onSchemaApplied, onClose }: {
   document: ModelDocument; projectId: string; id: string; revision: number; postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
   sqlServerConnections: ModelSqlServerConnection[];
   oracleConnections: ModelOracleConnection[];
+  snowflakeConnections: ModelSnowflakeConnection[];
   onMerge: (document: ModelDocument) => Promise<void>; onSchemaBusy: (busy: boolean) => void;
   onSchemaApplied: (profile: string) => void; onClose: () => void;
 }) {
@@ -98,6 +108,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [sqlServerScope, setSqlServerScope] = useState<{ connection: string; schema: string | null } | null>(null);
   const [oracleSchemas, setOracleSchemas] = useState<{ connection: string; items: string[] } | null>(null);
   const [oracleScope, setOracleScope] = useState<{ connection: string; schema: string } | null>(null);
+  const [snowflakeSchemas, setSnowflakeSchemas] = useState<{ connection: string; items: string[] } | null>(null);
+  const [snowflakeScope, setSnowflakeScope] = useState<{ connection: string; schema: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [comparison, setResult] = useState<Result | null>(null);
@@ -146,10 +158,18 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const preferredOracleSchema = oracleScope && oracleScope.connection === oracleId ? oracleScope.schema
     : document.entities.find(entity => entity.schema && oracleSchemaItems?.includes(entity.schema))?.schema;
   const oracleSchema = preferredOracleSchema && oracleSchemaItems?.includes(preferredOracleSchema) ? preferredOracleSchema : oracleSchemaItems?.[0];
+  const snowflake = snowflakeConnections.find(item => item.id === connection) ?? snowflakeConnections[0];
+  const snowflakeId = snowflake?.id;
+  const snowflakeSchemaItems = snowflakeSchemas?.connection === snowflakeId ? snowflakeSchemas?.items ?? null : null;
+  const preferredSnowflakeSchema = snowflakeScope?.connection === snowflakeId ? snowflakeScope?.schema
+    : document.entities.find(entity => snowflakeSchemaItems?.includes(entity.schema ?? "PUBLIC"))?.schema ?? "PUBLIC";
+  const snowflakeSchema = preferredSnowflakeSchema && snowflakeSchemaItems?.includes(preferredSnowflakeSchema)
+    ? preferredSnowflakeSchema : snowflakeSchemaItems?.[0];
   const result = comparison?.postgresSession && comparison.postgresSession !== postgresId
     || comparison?.mysqlSnapshot && (comparison.mysqlSnapshot.id !== mysqlId || comparison.mysqlSnapshot.database !== mysqlDatabase)
     || comparison?.sqlServerSnapshot && (comparison.sqlServerSnapshot.id !== sqlServerId || comparison.sqlServerSnapshot.scope !== sqlServerSchema)
     || comparison?.oracleSnapshot && (comparison.oracleSnapshot.id !== oracleId || comparison.oracleSnapshot.schema !== oracleSchema)
+    || comparison?.snowflakeSnapshot && (comparison.snowflakeSnapshot.id !== snowflakeId || comparison.snowflakeSnapshot.schema !== snowflakeSchema)
     ? null : comparison;
   const sqliteToken = result?.sqliteToken;
   const reviewToken = review?.plan.token;
@@ -169,6 +189,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     : (!commonVersion || !!commonVersions?.some(item => item.revision === commonVersion))
       && (source === "sqlite" ? !!profile : source === "mysql" ? !!mysqlId && !!mysqlDatabase
         : source === "sql_server" ? !!sqlServerId && sqlServerSchemaItems !== null : source === "oracle" ? !!oracleId && !!oracleSchema
+          : source === "snowflake" ? !!snowflakeId && !!snowflakeSchema
           : !!postgresId && postgresSchemas !== null);
 
   useEffect(() => () => {
@@ -284,6 +305,23 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     void readSchemas(oracleId).catch(cause => { if (live) setError(String(cause)); });
     return () => { live = false; };
   }, [source, oracleId]);
+
+  useEffect(() => {
+    if (source !== "snowflake" || !snowflakeId) return;
+    let live = true;
+    async function readSchemas(id: string) {
+      const items: string[] = [];
+      for (let page = 0; live; page++) {
+        const result = await invoke<SchemaNamesPage>("snowflake_schemas", { id, search: "", page });
+        if (!live) return;
+        items.push(...result.items.filter(schema => schema !== "INFORMATION_SCHEMA"));
+        if (!result.has_next) break;
+      }
+      if (live) setSnowflakeSchemas({ connection: id, items });
+    }
+    void readSchemas(snowflakeId).catch(cause => { if (live) setError(String(cause)); });
+    return () => { live = false; };
+  }, [source, snowflakeId]);
 
   function clear() {
     setResult(null);
@@ -480,6 +518,48 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       oracleSnapshot: { id: connectionId, schema, fingerprint: snapshot.fingerprint, canExport: !!snapshot.scope } };
   }
 
+  async function readSnowflakeComparison(connectionId: string, schema: string, checkpoint?: Checkpoint): Promise<Result> {
+    const snapshot = await invoke<SnowflakeBaseline>("snowflake_model_baseline", { projectId, id: connectionId, schema });
+    const tables = snowflakeDiagramTables(snapshot.tables).map(table => {
+      const unconfirmed = new Set(snapshot.coverage[table.id]?.unconfirmed_foreign_keys);
+      return unconfirmed.size ? { ...table, foreign_keys: table.foreign_keys.map(key =>
+        unconfirmed.has(key.id) ? { ...key, unmodeled: true } : key) } : table;
+    });
+    const { model, omittedDefaults, ...warnings } = diagramModel(tables, "snowflake");
+    const unknownPrimaryKeys = new Set<string>();
+    const unknownColumns = new Map<string, Set<string>>();
+    const knownUnique = new Set<string>();
+    const knownChecks = new Set<string>();
+    const knownConstraints = new Set<string>();
+    const unknownRelations = new Set<string>();
+    const unknownTableKinds = new Set<string>();
+    const completeDefinitions = new Set<string>();
+    const indexes = new Map(model.entities.flatMap((entity, position) => {
+      const table = tables[position];
+      if (table.source.schema !== schema) return [];
+      const coverage = snapshot.coverage[table.id];
+      if (!coverage) throw new Error("Snowflake 테이블의 조회 범위를 확인할 수 없습니다.");
+      if (!coverage.primary_key_known) unknownPrimaryKeys.add(entity.id);
+      if (coverage.unique_keys_known) knownUnique.add(entity.id);
+      if (coverage.checks_known) knownChecks.add(entity.id);
+      if (coverage.unique_keys_known && coverage.checks_known) knownConstraints.add(entity.id);
+      if (!coverage.foreign_keys_known) unknownRelations.add(entity.id);
+      if (!coverage.table_kind_known) unknownTableKinds.add(entity.id);
+      if (coverage.complete_definition) completeDefinitions.add(entity.id);
+      unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
+      return [[entity.id, { create: false, drop: false, occupied: new Set<string>(), unknownMissing: !coverage.indexes_known }] as const];
+    }));
+    const compared = compareSchemaModels(model, document, { sameModel: false,
+      live: { schema, blockedAdds: new Set(), omittedDefaults, indexes, knownUniqueConstraints: knownUnique,
+        common: checkpoint?.document, limitedCatalog: true, keyNamesKnown: true,
+        snowflakeCoverage: { unknownPrimaryKeys, unknownColumns, knownConstraints, knownChecks,
+          unknownRelations, unknownTableKinds, completeDefinitions } } });
+    return { ...compared, baseline: model, ...warnings, checkpoint,
+      unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions,
+      snowflakeSnapshot: { id: connectionId, schema, database: snapshot.database, fingerprint: snapshot.fingerprint,
+        incomplete: Object.keys(snapshot.coverage).length - completeDefinitions.size } };
+  }
+
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
     const checkpoint = result?.checkpoint;
     clear();
@@ -547,6 +627,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       else if (source === "mysql" && mysqlId && mysqlDatabase) setResult(await readMysqlComparison(mysqlId, mysqlDatabase, checkpoint));
       else if (source === "sql_server" && sqlServerId) setResult(await readSqlServerComparison(sqlServerId, sqlServerSchema, checkpoint));
       else if (source === "oracle" && oracleId && oracleSchema) setResult(await readOracleComparison(oracleId, oracleSchema, checkpoint));
+      else if (source === "snowflake" && snowflakeId && snowflakeSchema) setResult(await readSnowflakeComparison(snowflakeId, snowflakeSchema, checkpoint));
       else if (source === "postgres" && postgresId) setResult(await readPostgresComparison(postgresId, postgresSchema, checkpoint));
     });
   }
@@ -626,6 +707,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
           {isMysqlModel(document.engine) && <option value="mysql">{modelEngines[document.engine]} 연결</option>}
           {(!document.engine || document.engine === "sql_server") && <option value="sql_server">SQL Server 연결</option>}
           {(!document.engine || document.engine === "oracle") && <option value="oracle">Oracle 연결</option>}
+          {document.engine === "snowflake" && <option value="snowflake">Snowflake 연결</option>}
         </select></div>
         {source === "model" ? <>
           <div className="field"><label htmlFor={field + "-model"}>기준 모델</label>
@@ -691,6 +773,22 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               {oracleSchemaItems?.map(schema => <option key={schema} value={schema}>{schema}</option>)}
             </select>
           </div>}
+        </> : source === "snowflake" ? <>
+          <div className="field"><label htmlFor={field + "-snowflake"}>기준 Snowflake 연결</label>
+            <select id={field + "-snowflake"} value={snowflakeId ?? ""} disabled={busy || !snowflakeId} onChange={event => {
+              clear(); setConnection(event.target.value); setSnowflakeScope(null);
+            }}>
+              {!snowflakeId && <option value="">연결된 Snowflake 데이터베이스가 없습니다</option>}
+              {snowflakeConnections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.database} · {item.environment}</option>)}
+            </select>
+          </div>
+          {snowflakeId && <div className="field"><label htmlFor={field + "-snowflake-scope"}>기준 스키마</label>
+            <select id={field + "-snowflake-scope"} value={snowflakeSchema ?? ""} disabled={busy || !snowflakeSchema}
+              onChange={event => { clear(); setSnowflakeScope({ connection: snowflakeId, schema: event.target.value }); }}>
+              {!snowflakeSchema && <option value="">{snowflakeSchemaItems ? "조회 가능한 스키마가 없습니다" : "스키마를 불러오는 중…"}</option>}
+              {snowflakeSchemaItems?.map(schema => <option key={schema} value={schema}>{schema}</option>)}
+            </select>
+          </div>}
         </> : <>
           <div className="field"><label htmlFor={field + "-postgres"}>기준 PostgreSQL 연결</label>
             <select id={field + "-postgres"} value={postgresId ?? ""} disabled={busy || !postgresId} onChange={event => {
@@ -725,6 +823,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       {source === "mysql" && !mysqlId && <p className="form-note">데이터베이스 작업 공간에서 모델과 같은 엔진에 연결한 뒤 데이터베이스를 선택하세요.</p>}
       {source === "sql_server" && !sqlServerId && <p className="form-note">데이터베이스 작업 공간에서 SQL Server에 연결한 뒤 비교할 수 있습니다.</p>}
       {source === "oracle" && !oracleId && <p className="form-note">데이터베이스 작업 공간에서 Oracle에 연결한 뒤 비교할 수 있습니다.</p>}
+      {source === "snowflake" && !snowflakeId && <p className="form-note">데이터베이스 작업 공간에서 Snowflake에 연결한 뒤 비교할 수 있습니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {applied && <div className="success-banner" role="status">
         <strong>테이블 {applied.objects}개 변경 적용 및 검증 완료</strong>
@@ -762,7 +861,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
             {result.kindChange && ` · 모델 유형 ${result.kindChange.join(" → ")}`}{result.postgresScope && ` · ${result.postgresScope}`}
             {result.mysqlSnapshot && ` · ${result.mysqlSnapshot.database}`}
             {result.sqlServerSnapshot && ` · ${result.sqlServerSnapshot.scope ?? "조회 가능한 전체 스키마"}`}
-            {result.oracleSnapshot && ` · ${result.oracleSnapshot.schema}`}</span>
+            {result.oracleSnapshot && ` · ${result.oracleSnapshot.schema}`}
+            {result.snowflakeSnapshot && ` · ${result.snowflakeSnapshot.database}.${result.snowflakeSnapshot.schema}`}</span>
           {result.checkpoint && <strong>충돌 {conflicts}개</strong>}
         </p>
         {result.unresolved > 0 && <p className="form-note">기준에서 참조 대상을 확인할 수 없는 외래 키 {result.unresolved}개를 제외했습니다.</p>}
@@ -771,6 +871,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {(result.sqlServerSnapshot || result.oracleSnapshot) && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
+        {result.snowflakeSnapshot && <p className="form-note">현재 역할이 볼 수 있는 정의를 비교했습니다. 선택한 차이는 모델 초안에 반영됩니다.
+          {result.snowflakeSnapshot.incomplete > 0 && ` 일부 정의를 확인할 수 없는 테이블 ${result.snowflakeSnapshot.incomplete}개.`}
+        </p>}
         {result.oracleSnapshot && !result.oracleSnapshot.canExport && <p className="form-note">변경 SQL은 연결 계정이 소유하고 이름 목록을 확인할 수 있는 스키마에서 준비할 수 있습니다.</p>}
         {!!result.unmodeledOptions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.unmodeledOptions}개를 발견했습니다.</p>}
         {!!eligible.length && !!mergeItems.length && <div className="model-actions model-compare-modes" role="group" aria-label="비교 후 작업">
@@ -804,7 +907,19 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                   <strong>{item.label}</strong> · {item.before ?? "제거"}
                 </li>)}</ul>
                 {mergePreview.warnings.length > 0 && <ul className="model-import-warnings">{mergePreview.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
-                <button type="button" className="primary small" disabled={busy} onClick={() => void run(() => onMerge(mergePreview.document))}>초안에 반영</button>
+                <button type="button" className="primary small" disabled={busy} onClick={() => void run(async () => {
+                  const reviewed = result.snowflakeSnapshot;
+                  if (reviewed) {
+                    const current = await invoke<SnowflakeBaseline>("snowflake_model_baseline", {
+                      id: reviewed.id, schema: reviewed.schema, projectId,
+                    });
+                    if (current.fingerprint !== reviewed.fingerprint) {
+                      clear();
+                      throw new Error("Snowflake 스키마 정의가 달라졌습니다. 다시 비교하세요.");
+                    }
+                  }
+                  await onMerge(mergePreview.document);
+                })}>초안에 반영</button>
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">

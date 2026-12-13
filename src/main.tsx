@@ -332,6 +332,11 @@ function App() {
   const oracleId = networkProfile?.engine === "oracle" ? networkProfile.id : "";
   const oracleProfile = oracleProfiles.find(item => item.id === oracleId && item.project_id === projectId);
   const [snowflakeProfiles, setSnowflakeProfiles] = useState<SnowflakeProfile[]>([]);
+  const modelSnowflakeConnections = useMemo(() => snowflakeProfiles.flatMap(profile => {
+    const connection = catalogSources[profile.id];
+    if (profile.project_id !== projectId || connection?.engine !== "snowflake" || profile.revision !== connection.revision) return [];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment, database: profile.settings.database }];
+  }), [catalogSources, snowflakeProfiles, projectId]);
   const [snowflakeAction, setSnowflakeAction] = useState<SnowflakeProfileAction | null>(null);
   const snowflakeId = networkProfile?.engine === "snowflake" ? networkProfile.id : "";
   const snowflakeProfile = snowflakeProfiles.find(item => item.id === snowflakeId && item.project_id === projectId);
@@ -2681,7 +2686,8 @@ function App() {
     workspace: databasePane,
     models: desktop && startupLoaded && loadedPages.has("models") && <React.Suspense fallback={<p className="form-note" role="status">모델 작업 공간을 불러오는 중…</p>}>
       <ModelWorkspace project={project} postgresConnections={modelPostgresConnections} mysqlConnections={modelMysqlConnections}
-        sqlServerConnections={modelSqlServerConnections} oracleConnections={modelOracleConnections} request={modelRequest}
+        sqlServerConnections={modelSqlServerConnections} oracleConnections={modelOracleConnections}
+        snowflakeConnections={modelSnowflakeConnections} request={modelRequest}
         onRequestHandled={consumeModelRequest} onExitGuard={setModelExitGuard}
         onSchemaBusy={busy => { localFileBusy.current = busy; }} onSchemaApplied={id => { if (id === profileId) void refreshObjects(); }} />
     </React.Suspense>,

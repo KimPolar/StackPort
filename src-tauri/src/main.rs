@@ -2450,6 +2450,10 @@ async fn snowflake_schema_diagram(manager: State<'_, snowflake::Manager>, id: St
     -> Result<Vec<snowflake::SnowflakeDiagramTable>, String> { manager.schema_diagram(&id, schema, object).await }
 
 #[tauri::command]
+async fn snowflake_model_baseline(manager: State<'_, snowflake::Manager>, id: String, project_id: String, schema: String)
+    -> Result<snowflake::SnowflakeModelBaseline, String> { manager.model_baseline(&id, &project_id, schema).await }
+
+#[tauri::command]
 async fn snowflake_definition(manager: State<'_, snowflake::Manager>, id: String, object: String) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4609,6 +4613,7 @@ fn main() {
             snowflake_resolve_catalog_object,
             snowflake_columns,
             snowflake_schema_diagram,
+            snowflake_model_baseline,
             snowflake_definition,
             snowflake_data,
             snowflake_query_review,

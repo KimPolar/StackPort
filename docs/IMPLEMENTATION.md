@@ -160,6 +160,8 @@ Snowflake **관계도**에서는 스키마 전체나 선택 테이블과 직접 
 
 Snowflake **관계도 → 모델로 가져오기**에서 테이블을 골라 편집 가능한 물리 모델을 만듭니다. 표준·하이브리드 테이블 구분, 열 기본값·주석과 자동 증가 시작값·간격·순서, 복합 키, UNIQUE·CHECK 제약, 하이브리드 보조 인덱스의 키 열과 INCLUDE 열을 보존합니다. 지원 범위를 벗어난 테이블 옵션, 작성 중인 인덱스와 확인할 수 없는 관계는 가져오기 화면에 표시합니다. **DDL 미리보기**에서 대상 데이터베이스에 실행할 생성 SQL을 파일로 저장할 수 있으며, 스키마를 비워 만든 엔터티에는 `PUBLIC`을 사용합니다. [Snowflake 하이브리드 테이블](https://docs.snowflake.com/en/sql-reference/sql/create-hybrid-table) · [Snowflake 인덱스 열](https://docs.snowflake.com/en/sql-reference/info-schema/index_columns)
 
+Snowflake 물리 모델의 **모델 비교 → Snowflake 연결**에서 같은 프로젝트에 연결된 데이터베이스와 스키마를 고를 수 있습니다. 공통 기준으로 저장 버전을 선택하면 DB에서 바뀐 항목, 모델에서 바뀐 항목, 양쪽이 수정한 충돌을 구분합니다. 현재 역할로 확인할 수 없는 테이블이나 키·제약의 정의는 별도로 표시하고, 확인된 차이를 골라 모델 초안에 반영할 수 있습니다. 반영 직전에 카탈로그를 다시 읽으므로 화면을 연 뒤 구조가 바뀌면 새로 비교해야 합니다. [Snowflake 테이블 제약 카탈로그](https://docs.snowflake.com/en/sql-reference/info-schema/table_constraints)
+
 Snowflake **SQL 편집기**는 전체 문서, 현재 문장, 선택 영역을 실행합니다. 세미콜론으로 문장을 나누고 인용 문자열·인용 식별자·주석의 구분 문자를 보존합니다. 익명 Snowflake Scripting 블록은 `EXECUTE IMMEDIATE $$…$$`로 감쌉니다. 한 번에 최대 100개 SQL 문장을 하나의 SQL API 요청에 담으므로 명시적 트랜잭션과 세션 문맥을 그 요청 안에서 이어서 사용할 수 있습니다. [Snowflake 다중 문장 요청](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-multiple-statements)
 
 **매개변수 실행**은 현재 문장이나 선택한 문장의 `?`에 값을 등장 순서대로 연결합니다. Snowflake SQL API는 매개변수가 있는 요청을 한 문장으로 제한합니다. 문자열, 64비트 정수, 최대 38자리 `DECFLOAT`, 실수, 불리언, 16진수 바이너리, `NULL` 값을 요청의 `bindings`에 담습니다. 숨긴 값이 있으면 입력란, 서버 오류 상세, 경고를 가립니다. 쿼리에서 직접 반환한 값은 결과 표에 표시됩니다. SQL과 입력값은 감사 기록에 남기지 않습니다. [Snowflake SQL API의 바인딩](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-requests)

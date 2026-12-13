@@ -30,7 +30,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const relations = new Map(current.relationships.map(relation => [relation.id, relation]));
   const originalNames = new Map(current.entities.map(entity => [entity.id, modelEntityLabel(entity)]));
   const primaryChanges = new Set(changes.flatMap(change => change.kind === "primary_key" ? [change.current] : []));
-  const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" ? [change.current] : []));
+  const constraintChanges = new Set(changes.flatMap(change => change.kind === "constraints" && !change.checkOnly ? [change.current] : []));
   const indexChanges = new Set(changes.flatMap(change => change.kind === "indexes" ? [change.current] : []));
   const replacedIndexes = new Set(changes.flatMap(change => change.kind === "index" && change.current ? [change.current] : []));
   const originalKeys = candidateKeys(current.entities);
@@ -139,11 +139,12 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
     if (change.kind === "constraints") {
       const donor = sourceEntity(change.baseline);
       const entity = entityAt(change.current);
-      const rules = change.uniqueOnly ? donor.constraints?.filter(rule => rule.kind === "unique") : donor.constraints;
+      const kind = change.uniqueOnly ? "unique" : change.checkOnly ? "check" : undefined;
+      const rules = kind ? donor.constraints?.filter(rule => rule.kind === kind) : donor.constraints;
       const copied = rules?.map(rule => rule.kind === "unique"
         ? { ...rule, id: crypto.randomUUID(), columns: rule.columns.map(column => translatedColumn(donor, column)) }
         : { ...rule, id: crypto.randomUUID() });
-      entity.constraints = change.uniqueOnly ? [...(entity.constraints ?? []).filter(rule => rule.kind !== "unique"), ...(copied ?? [])] : copied;
+      entity.constraints = kind ? [...(entity.constraints ?? []).filter(rule => rule.kind !== kind), ...(copied ?? [])] : copied;
       continue;
     }
     if (change.kind === "primary_key") {

@@ -13,6 +13,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod model_metadata;
+mod model_baseline;
+pub use model_baseline::SnowflakeModelBaseline;
 
 const TABLE_LIMIT: usize = 150;
 const COLUMN_LIMIT: usize = 16_000;
@@ -30,6 +32,10 @@ pub struct SnowflakeDiagramTable {
     label: String,
     hybrid: bool,
     unmodeled_options: usize,
+    #[serde(skip_serializing)]
+    ordinary_table: bool,
+    #[serde(skip_serializing)]
+    unknown_checks: bool,
     #[serde(flatten)]
     table: DiagramTable,
 }
@@ -178,11 +184,15 @@ async fn read_tables(session: &Session, predicate: &str, bindings: &[&str], limi
         let schema = identifier(schema)?;
         let name = identifier(name)?;
         let id = object_id(&schema, &name)?;
+        let ordinary_table = [transient.as_deref(), dynamic.as_deref(), iceberg.as_deref()]
+            .into_iter().all(|value| value != Some("YES"));
         let table = SnowflakeDiagramTable {
             label: format!("{}.{}", quote(&schema), quote(&name)),
             id: id.clone(),
             source: Source { schema: schema.clone(), name: name.clone() },
             hybrid: hybrid.as_deref() == Some("YES"),
+            ordinary_table,
+            unknown_checks: false,
             unmodeled_options: [transient, dynamic, iceberg].iter().filter(|value| value.as_deref() == Some("YES")).count()
                 + usize::from(clustering.is_some_and(|value| !value.is_empty())),
             table: DiagramTable {

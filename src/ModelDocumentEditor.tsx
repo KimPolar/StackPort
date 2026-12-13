@@ -16,18 +16,19 @@ import { ModelDictionaryDialog } from "./ModelDictionaryDialog";
 import { ModelNameCheckDialog } from "./ModelNamingDialogs";
 import { modelEngines } from "./schemaModel";
 import type { ModelDocument, ModelVersion, OpenSchemaModel } from "./schemaModel";
-import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSnowflakeConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 
 export type ModelTarget = { projectId: string; projectName: string; id: string };
 const timestamp = new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
-export function ModelDocumentEditor({ target, initial, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, setExitGuard, onUpdated, onClose, onOpenCopy, onSchemaBusy, onSchemaApplied }: {
+export function ModelDocumentEditor({ target, initial, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, snowflakeConnections, setExitGuard, onUpdated, onClose, onOpenCopy, onSchemaBusy, onSchemaApplied }: {
   target: ModelTarget;
   initial: OpenSchemaModel;
   postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
   sqlServerConnections: ModelSqlServerConnection[];
   oracleConnections: ModelOracleConnection[];
+  snowflakeConnections: ModelSnowflakeConnection[];
   setExitGuard: (guard: GridEditExitGuard | null) => void;
   onUpdated: () => void;
   onClose: () => void;
@@ -259,7 +260,7 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, mysq
       </div>
     </section>
     {showComparison && <ModelComparisonDialog document={document} projectId={projectId} id={id} postgresConnections={postgresConnections} mysqlConnections={mysqlConnections}
-      sqlServerConnections={sqlServerConnections} oracleConnections={oracleConnections}
+      sqlServerConnections={sqlServerConnections} oracleConnections={oracleConnections} snowflakeConnections={snowflakeConnections}
       revision={selectedVersion} onMerge={applyMergedDraft} onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied} onClose={() => setShowComparison(false)} />}
     {showDdl && <ModelDdlPreviewDialog document={document} revision={base.revision} dirty={dirty} onClose={() => setShowDdl(false)} />}
     {showDictionary && <ModelDictionaryDialog document={document} revision={base.revision} dirty={dirty} versions={versions}

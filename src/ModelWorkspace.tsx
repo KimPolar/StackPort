@@ -8,17 +8,18 @@ import { ModelDdlImportDialog } from "./ModelDdlImportDialog";
 import { ModelGlossaryDialog } from "./ModelGlossaryDialog";
 import { ModelNamingRulesDialog } from "./ModelNamingDialogs";
 import { modelEngines, modelKinds, type ModelEngine, type ModelKind, type ModelListEntry, type OpenSchemaModel } from "./schemaModel";
-import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
+import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnection, ModelSnowflakeConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 import "./modelWorkspace.css";
 
 type Project = { id: string; name: string };
 
-export function ModelWorkspace({ project, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
+export function ModelWorkspace({ project, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, snowflakeConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
   project: Project | undefined;
   postgresConnections: ModelPostgresConnection[];
   mysqlConnections: ModelMysqlConnection[];
   sqlServerConnections: ModelSqlServerConnection[];
   oracleConnections: ModelOracleConnection[];
+  snowflakeConnections: ModelSnowflakeConnection[];
   request: ModelTarget | null;
   onRequestHandled: () => void;
   onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
@@ -129,6 +130,7 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
         mysqlConnections={active.target.projectId === projectId ? mysqlConnections : []}
         sqlServerConnections={active.target.projectId === projectId ? sqlServerConnections : []}
         oracleConnections={active.target.projectId === projectId ? oracleConnections : []}
+        snowflakeConnections={active.target.projectId === projectId ? snowflakeConnections : []}
         onSchemaBusy={onSchemaBusy} onSchemaApplied={onSchemaApplied}
         setExitGuard={setGuard} onUpdated={updated} onClose={closeDocument}
         onOpenCopy={id => { updated(); void openModel({ ...active.target, id }); }} />

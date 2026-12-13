@@ -76,6 +76,7 @@ async fn read_checks(session: &Session, tables: &mut Tables) -> Result<()> {
             table.table.constraints.push(DdlConstraint::Check { name: Some(identifier(name)?), expression });
         } else {
             table.unmodeled_options += 1;
+            table.unknown_checks = true;
         }
     }
     Ok(())
@@ -93,7 +94,7 @@ async fn read_indexes(session: &Session, tables: &mut Tables) -> Result<()> {
     let (predicate, bindings) = table_predicate(hybrid.into_iter());
     let query = format!("SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NAME, KEY_SEQUENCE, IS_INCLUDED_COLUMN, IS_UNIQUE, STATUS
         FROM {}.INFORMATION_SCHEMA.INDEX_COLUMNS WHERE {predicate} AND CONSTRAINT_NAME IS NULL
-        ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, KEY_SEQUENCE LIMIT {}",
+        ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, KEY_SEQUENCE, NAME LIMIT {}",
         quote(&session.database), COLUMN_LIMIT + 1);
     let index_rows = rows(session, query, &bindings, COLUMN_LIMIT).await?;
     let mut indexes = BTreeMap::<(ObjectName, String), IndexParts>::new();

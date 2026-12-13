@@ -44,6 +44,66 @@ test("imports Snowflake hybrid metadata and remaps included columns when merging
   assert.notEqual(table.indexes[0].include[0], baseline.entities[0].indexes[0].include[0]);
 });
 
+test("compares exact Snowflake names and merges a changed cross-schema key and index INCLUDE without SQL actions", () => {
+  const columns = [column("ID", 1, true), column("CODE"), column("LABEL")];
+  const tables = [
+    { name: "event", source: { schema: "Sales", name: "Event" }, snowflake_hybrid: true, columns,
+      indexes: [{ name: "IX_CODE", unique: false, columns: [{ column: "CODE", descending: false }], include: ["LABEL"] }],
+      foreign_keys: [{ ...foreignKey(1, 0, "header", "ID", "ID"), name: "FK_HEADER", on_delete: "RESTRICT" }] },
+    { name: "header", source: { schema: "Archive", name: "Header" }, snowflake_hybrid: true, columns, foreign_keys: [] },
+    { name: "lower", source: { schema: "Archive", name: "header" }, snowflake_hybrid: true, columns, foreign_keys: [] },
+  ];
+  const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables, value => value).relationships,
+    new Set(tables.map(table => table.name))), "Snowflake", "snowflake");
+  const baseline = load();
+  const current = load();
+  const event = current.entities[0];
+  current.relationships[0].target = current.entities[2].id;
+  current.relationships[0].fields[0].target = current.entities[2].columns[0].id;
+  event.indexes[0].include = [event.columns[0].id];
+  const eventId = baseline.entities[0].id;
+  const result = compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "Sales", common: load(), limitedCatalog: true, keyNamesKnown: true, blockedAdds: new Set(),
+    indexes: new Map([[eventId, { create: false, drop: false, occupied: new Set() }]]),
+    snowflakeCoverage: { unknownPrimaryKeys: new Set(), unknownColumns: new Map(), knownConstraints: new Set(),
+      knownChecks: new Set(), unknownRelations: new Set(), unknownTableKinds: new Set(), completeDefinitions: new Set([eventId]) },
+  } });
+  assert.equal(result.differences.length, 1);
+  const members = result.differences[0].members;
+  assert.deepEqual(members.map(member => member.category), ["관계", "인덱스"]);
+  assert.ok(members.every(member => member.origin?.kind === "model" && !member.change && member.merge));
+  const merged = mergeSchemaModel(current, baseline, result.matches, members.map(member => member.merge)).document;
+  assert.equal(merged.relationships.length, 1);
+  assert.equal(merged.relationships[0].target, current.entities[1].id);
+  assert.deepEqual(merged.entities[0].indexes[0].include, [event.columns[2].id]);
+});
+
+test("keeps Snowflake definitions outside catalog coverage out of draft merges", () => {
+  const orders = { name: "orders", source: { schema: "PUBLIC", name: "ORDERS" }, foreign_keys: [],
+    columns: [column("ID"), { ...column("COMMENT"), comment: "DB 메모" }] };
+  const load = tables => toImportedModel(prepareModelImport(tables, new Map(), new Set(tables.map(table => table.name))), "Snowflake", "snowflake");
+  const baseline = load([orders]);
+  const current = load([{
+    ...orders, columns: [column("ID", 1), { ...column("COMMENT"), comment: "모델 메모" }],
+    constraints: [{ kind: "check", expression: '"ID" > 0' }],
+    indexes: [{ name: "IX_HIDDEN", columns: [{ column: "ID", descending: false }], unique: false }],
+  }, { ...orders, name: "hidden", source: { schema: "PUBLIC", name: "HIDDEN" } }]);
+  const orderId = baseline.entities[0].id;
+  const result = compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "PUBLIC", common: load([orders]), limitedCatalog: true, keyNamesKnown: true, blockedAdds: new Set(),
+    indexes: new Map([[orderId, { create: false, drop: false, occupied: new Set(), unknownMissing: true }]]),
+    snowflakeCoverage: { unknownPrimaryKeys: new Set([orderId]), unknownColumns: new Map(),
+      knownConstraints: new Set(), knownChecks: new Set(), unknownRelations: new Set([orderId]), unknownTableKinds: new Set(),
+      completeDefinitions: new Set() },
+  } });
+  const orderDiff = result.differences[0];
+  assert.equal(orderDiff.members.find(member => member.category === "기본 키").merge, undefined);
+  assert.equal(orderDiff.members.find(member => member.category === "인덱스").merge, undefined);
+  assert.deepEqual(orderDiff.members.filter(member => member.merge).map(member => member.name), ["COMMENT"]);
+  assert.equal(result.differences[1].catalogUnknown, true);
+  assert.equal(result.differences[1].merge, undefined);
+});
+
 test("compares MySQL references across the chosen database and preserves model actions when catalog rules are hidden", () => {
   const tables = [
     { name: "sale.order", source: { schema: "sale", name: "order" },

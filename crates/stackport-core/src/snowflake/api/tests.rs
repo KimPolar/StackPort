@@ -491,6 +491,84 @@ async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
 }
 
 #[tokio::test]
+async fn live_model_baseline_records_partial_catalogs_and_detects_definition_changes() {
+    const SCHEMA: &str = "Sales Live";
+    let (fixture, api) = fixture(Auth::Pat, true).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, profile) = test_session(directory.path(), api, "model", "DEMO");
+    let server = tokio::spawn(async move {
+        for comment in ["original", "original", "changed"] {
+            let responses = [
+                ("INFORMATION_SCHEMA.SCHEMATA", vec![SCHEMA], json!([[SCHEMA]])),
+                ("INFORMATION_SCHEMA.TABLES", vec![SCHEMA], json!([
+                    [SCHEMA, "EVENTS", "YES", "NO", "NO", "NO", null],
+                    [SCHEMA, "ORDERS", "NO", "NO", "NO", "NO", null],
+                ])),
+                ("SHOW IMPORTED KEYS IN SCHEMA", vec![], json!([
+                    ["DEMO", SCHEMA, "ORDERS", "FK_PRIVATE", "ID", "DEMO", "PRIVATE", "HIDDEN", "ID", "1", "NO ACTION", "NO ACTION"]
+                ])),
+                ("SHOW EXPORTED KEYS IN SCHEMA", vec![], json!([])),
+                ("INFORMATION_SCHEMA.TABLES", vec!["PRIVATE", "HIDDEN"], json!([])),
+                ("INFORMATION_SCHEMA.COLUMNS", vec![SCHEMA, "EVENTS", SCHEMA, "ORDERS"], json!([
+                    [SCHEMA, "EVENTS", "ID", "NUMBER", "NO", null, comment, null, "18", "0", "NO", null, null, null, null],
+                    [SCHEMA, "ORDERS", "ID", "NUMBER", "YES", null, null, null, "18", "0", "NO", null, null, null, null],
+                ])),
+                ("SHOW PRIMARY KEYS IN SCHEMA", vec![], json!([["EVENTS", "PK_EVENT", "ID", "1"]])),
+                ("SHOW UNIQUE KEYS IN SCHEMA", vec![], json!([])),
+                ("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", vec![SCHEMA, "EVENTS", SCHEMA, "ORDERS"],
+                    json!([[SCHEMA, "ORDERS", "CK_MISSING", null]])),
+                ("INFORMATION_SCHEMA.INDEX_COLUMNS", vec![SCHEMA, "EVENTS"],
+                    json!([[SCHEMA, "EVENTS", "IX_EVENT", "ID", "1", "NO", "NO", "ACTIVE"]])),
+                ("INFORMATION_SCHEMA.TABLE_CONSTRAINTS", vec![SCHEMA, "EVENTS", SCHEMA, "ORDERS"], json!([
+                    [SCHEMA, "ORDERS", "FK_PRIVATE", "FOREIGN KEY"],
+                    [SCHEMA, "ORDERS", "PK_ORDER", "PRIMARY KEY"],
+                    [SCHEMA, "EVENTS", "PK_EVENT", "PRIMARY KEY"],
+                    [SCHEMA, "ORDERS", "UQ_ORDER", "UNIQUE"],
+                ])),
+                ("INFORMATION_SCHEMA.INDEXES", vec![SCHEMA, "EVENTS"], json!([[SCHEMA, "EVENTS", "IX_EVENT"]])),
+            ];
+            for (sql, bindings, data) in responses {
+                let (_, body, stream) = fixture.request("PROGRAMMATIC_ACCESS_TOKEN").await;
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let statement = body["statement"].as_str().unwrap();
+                assert!(statement.contains(sql), "{statement}");
+                let actual: Vec<_> = (1..=bindings.len()).map(|index|
+                    body["bindings"][index.to_string()]["value"].as_str().unwrap()).collect();
+                assert_eq!(actual, bindings, "{statement}");
+                let data: Vec<Vec<Value>> = serde_json::from_value(data).unwrap();
+                reply(stream, "200 OK", "", &part(data.len(), &[data.len()], data)).await;
+            }
+        }
+        let (_, body, stream) = fixture.request("PROGRAMMATIC_ACCESS_TOKEN").await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["bindings"]["1"]["value"], "UNSEEN");
+        reply(stream, "200 OK", "", &part(0, &[0], Vec::new())).await;
+    });
+    assert!(manager.model_baseline("model", "wrong-project", SCHEMA.into()).await.is_err());
+    let mut snapshots = Vec::new();
+    for _ in 0..3 {
+        let result = manager.model_baseline("model", &profile.project_id, SCHEMA.into()).await.unwrap();
+        snapshots.push(serde_json::to_value(result).unwrap());
+    }
+    let first = &snapshots[0];
+    assert_eq!((first["database"].as_str(), first["schema"].as_str()), (Some("DEMO"), Some(SCHEMA)));
+    let order_id = first["tables"][1]["id"].as_str().unwrap();
+    let event_id = first["tables"][0]["id"].as_str().unwrap();
+    let order = &first["coverage"][order_id];
+    assert_eq!(order["primary_key_known"], false);
+    assert_eq!(order["unique_keys_known"], false);
+    assert_eq!(order["checks_known"], false);
+    assert_eq!(order["foreign_keys_known"], false);
+    assert_eq!(order["unconfirmed_foreign_keys"], json!([0]));
+    assert_eq!(order["complete_definition"], false);
+    assert_eq!(first["coverage"][event_id]["complete_definition"], true);
+    assert_eq!(first["fingerprint"], snapshots[1]["fingerprint"]);
+    assert_ne!(first["fingerprint"], snapshots[2]["fingerprint"]);
+    assert!(manager.model_baseline("model", &profile.project_id, "UNSEEN".into()).await.is_err());
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_redirects_and_untrusted_certificates() {
     let (service, api) = fixture(Auth::Oauth, true).await;
     let server = tokio::spawn(async move {
