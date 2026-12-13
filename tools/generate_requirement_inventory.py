@@ -167,7 +167,7 @@ PARTIAL = {
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집, 물리 관계의 기본 키·UNIQUE 참조 선택",
     "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL·SQL Server의 부분 인덱스 지정",
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server·Oracle의 일반 UNIQUE 제약과 지원 엔진의 인덱스 WHERE 가져오기",
-    "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB 구조 덤프의 USE 범위와 열 주석 및 SQL Server GO 배치·기본값·열 설명 보존",
+    "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB USE, SQL Server GO 배치, Oracle CURRENT_SCHEMA와 문자 길이 단위 및 엔진별 열 주석 보존",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 모델의 생성 DDL과 키 참조 미리보기 및 저장, 다섯 엔진의 NULL 허용 열 추가와 인덱스 추가·교체·삭제 DDL, PostgreSQL·MySQL·MariaDB·SQL Server 열 기본값 변경 DDL 저장, SQL Server 변경 전 카탈로그 재확인",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 초안 병합 및 변경 SQL 저장, 다섯 엔진의 검토 후 직접 적용과 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
@@ -492,7 +492,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/schema_model/archive.rs; crates/stackport-core/tests/model_archive.rs; src/ModelArchiveDialogs.tsx; src-tauri/src/main.rs"
             elif requirement_id == "SP-MD-007":
                 evidence = "crates/stackport-core/src/model_ddl.rs; crates/stackport-core/src/model_ddl/mysql.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlImportDialog.tsx; src/SchemaModelImportDialog.tsx; tests/schema-model-smoke.cjs; tests/mysql-smoke.cjs"
-                evidence += "; crates/stackport-core/src/model_ddl/sql_server.rs"
+                evidence += "; crates/stackport-core/src/model_ddl/sql_server.rs; crates/stackport-core/src/model_ddl/oracle.rs"
             elif requirement_id in {"SP-MD-008", "SP-MD-017"}:
                 evidence = "crates/stackport-core/src/model_ddl_export.rs; crates/stackport-core/tests/model_ddl.rs; src/ModelDdlPreviewDialog.tsx; src/ModelComparisonDialog.tsx; src/ObjectDefinitionPanel.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs"
                 evidence += "; crates/stackport-core/src/model_ddl_export/mysql_generation.rs; tests/mysql-smoke.cjs"

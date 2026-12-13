@@ -19,6 +19,7 @@ pub use data_pump::{
 pub(crate) use data_pump::{confirm_backup_plan, inspect_backup_source};
 pub use profiles::{Profile, ProfileSettings, Target, Transport};
 pub use query::{QueryInput, QueryOutcome, QuerySource};
+pub(crate) use query::{split_ddl, sql_plus_directive};
 
 use crate::{Result, Store};
 use base64::{engine::general_purpose::STANDARD, Engine as _};

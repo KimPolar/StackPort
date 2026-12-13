@@ -3,7 +3,7 @@ use crate::Result;
 const STATEMENT_LIMIT: usize = 100;
 
 #[derive(Debug)]
-pub(super) struct Statement<'a> {
+pub(crate) struct Statement<'a> {
     pub sql: &'a str,
     pub line: u32,
     end: usize,
@@ -21,27 +21,7 @@ pub(super) fn split(
     first_line: u32,
     cursor: Option<usize>,
 ) -> Result<Vec<Statement<'_>>> {
-    let mut parser = Parser {
-        source: script,
-        statements: Vec::new(),
-        start: None,
-        head: Vec::new(),
-        quote: None,
-        label: false,
-        last_semicolon: None,
-    };
-    let mut offset = 0;
-    let mut line_number = first_line;
-    for line in script.split_inclusive('\n') {
-        if parser.quote.is_none() && line.trim() == "/" {
-            parser.finish(offset, offset + line.len());
-        } else {
-            parser.scan_line(line, offset, line_number);
-        }
-        offset += line.len();
-        line_number += 1;
-    }
-    parser.finish(script.len(), script.len());
+    let parser = scan(script, first_line, None);
     if let Some(cursor) = cursor {
         if cursor > script.len() || !script.is_char_boundary(cursor) {
             return Err("Oracle SQL 커서 위치를 확인하세요.".into());
@@ -67,6 +47,94 @@ pub(super) fn split(
     Ok(parser.statements)
 }
 
+pub(crate) fn split_ddl(script: &str, limit: usize) -> Result<Vec<Statement<'_>>> {
+    let parser = scan(script, 1, Some(limit));
+    if parser.statements.len() > limit {
+        return Err(format!(
+            "Oracle DDL 파일은 최대 {limit}개 문장까지 분석할 수 있습니다."
+        ));
+    }
+    if parser.quote.is_some() {
+        return Err("Oracle DDL 파일에서 닫히지 않은 인용문이나 주석을 발견했습니다.".into());
+    }
+    Ok(parser.statements)
+}
+
+fn scan(script: &str, first_line: u32, ddl_limit: Option<usize>) -> Parser<'_> {
+    let mut parser = Parser {
+        source: script,
+        statements: Vec::new(),
+        start: None,
+        head: Vec::new(),
+        quote: None,
+        label: false,
+        last_semicolon: None,
+        ddl_limit,
+    };
+    let mut offset = 0;
+    let mut line_number = first_line;
+    for line in script.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if ddl_limit.is_some()
+            && parser.quote.is_none()
+            && parser.start.is_none()
+            && sql_plus_directive(trimmed)
+        {
+            parser.statements.push(Statement {
+                sql: trimmed,
+                line: line_number,
+                end: offset + line.len(),
+            });
+        } else if parser.quote.is_none() && trimmed == "/" {
+            parser.finish(offset, offset + line.len());
+        } else {
+            parser.scan_line(line, offset, line_number);
+        }
+        offset += line.len();
+        line_number += 1;
+        if ddl_limit.is_some_and(|limit| parser.statements.len() > limit) {
+            return parser;
+        }
+    }
+    parser.finish(script.len(), script.len());
+    parser
+}
+
+pub(crate) fn sql_plus_directive(line: &str) -> bool {
+    if line.starts_with('@') {
+        return true;
+    }
+    let mut words = line.split_ascii_whitespace();
+    match words
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(';')
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "SET" => words.next().is_some_and(|word| {
+            matches!(
+                word.to_ascii_uppercase().as_str(),
+                "DEFINE"
+                    | "ECHO"
+                    | "FEEDBACK"
+                    | "HEADING"
+                    | "LINESIZE"
+                    | "PAGESIZE"
+                    | "SERVEROUTPUT"
+                    | "SQLBLANKLINES"
+                    | "TERMOUT"
+                    | "TIMING"
+                    | "VERIFY"
+            )
+        }),
+        "REM" | "REMARK" | "PROMPT" | "SPOOL" | "WHENEVER" | "COLUMN" | "VARIABLE" | "PRINT"
+        | "SHOW" | "EXIT" | "QUIT" | "HOST" | "CONNECT" | "CONN" | "START" | "DEFINE"
+        | "UNDEFINE" | "ACCEPT" | "EXEC" | "EXECUTE" => true,
+        _ => false,
+    }
+}
+
 struct Parser<'a> {
     source: &'a str,
     statements: Vec<Statement<'a>>,
@@ -75,6 +143,7 @@ struct Parser<'a> {
     quote: Option<Quoted>,
     label: bool,
     last_semicolon: Option<usize>,
+    ddl_limit: Option<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -121,6 +190,12 @@ impl<'a> Parser<'a> {
             }
             if rest[0] == b';' && self.mode() == Mode::Sql {
                 self.finish(offset + index, offset + index + 1);
+                if self
+                    .ddl_limit
+                    .is_some_and(|limit| self.statements.len() > limit)
+                {
+                    return;
+                }
                 index += 1;
                 continue;
             }

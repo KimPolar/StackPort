@@ -328,6 +328,7 @@ async function verifyDdlImport(projectId) {
     assert.equal(document.relationships[0].on_delete, 'CASCADE');
     assert.equal(fs.readFileSync(source, 'utf8'), sql);
     await verifySqlServerDdlImport(invoke, page, projectId);
+    await verifyOracleDdlImport(invoke, page, projectId);
   });
 }
 
@@ -371,6 +372,50 @@ async function verifySqlServerDdlImport(invoke, page, projectId) {
   const generated = ddl.getByLabel('생성 SQL 원문', { exact: true });
   assert.match(await generated.textContent(), /\[id\] bigint IDENTITY\(1, 1\) NOT NULL/);
   assert.match(await generated.textContent(), /ALTER TABLE \[dbo\]\.\[Child\].*ON DELETE SET NULL/);
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+}
+
+async function verifyOracleDdlImport(invoke, page, projectId) {
+  const source = path.join(root, 'model-source-oracle.sql');
+  const sql = `SET DEFINE OFF
+ALTER SESSION SET CURRENT_SCHEMA = billing;
+CREATE TABLE orders (id NUMBER(12) GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  "설명" VARCHAR2(60 CHAR) DEFAULT q'[배송; 확인]');
+CREATE TABLE order_items (order_id NUMBER(12), line_no NUMBER(4),
+  CONSTRAINT pk_items PRIMARY KEY (order_id, line_no));
+ALTER TABLE order_items ADD CONSTRAINT fk_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE;
+COMMENT ON COLUMN orders."설명" IS '사용자 설명';
+CREATE INDEX ix_caption ON orders ("설명" DESC) TABLESPACE USERS;`;
+  fs.writeFileSync(source, sql);
+  await page.getByRole('button', { name: 'SQL DDL 가져오기', exact: true }).click();
+  const file = page.getByRole('dialog', { name: 'SQL DDL 가져오기', exact: true });
+  await file.getByLabel('SQL DDL 파일 경로').fill(source);
+  await file.getByLabel('SQL 방언').selectOption('oracle');
+  await file.getByRole('button', { name: '구조 읽기', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await preview.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+  await preview.getByText('모델로 옮기지 않은 세부 옵션 1개', { exact: true }).waitFor();
+  const name = 'Oracle 파일 모델';
+  await preview.getByLabel('모델 이름', { exact: true }).fill(name);
+  await preview.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  await editor(page).getByRole('heading', { name, exact: true }).waitFor();
+  const { id } = (await invoke('list_schema_models', { projectId })).find(model => model.name === name);
+  const { document } = await invoke('open_schema_model', { projectId, id });
+  const orders = document.entities.find(entity => entity.name === 'ORDERS');
+  assert.equal(document.engine, 'oracle');
+  assert.equal(orders.schema, 'BILLING');
+  assert.equal(orders.columns[0].identity, 'always');
+  assert.equal(orders.columns[1].data_type, 'VARCHAR2(60 CHAR)');
+  assert.equal(orders.columns[1].default_sql, "Q'[배송; 확인]'");
+  assert.equal(orders.columns[1].comment, '사용자 설명');
+  assert.equal(orders.indexes[0].columns[0].descending, true);
+  assert.equal(document.relationships[0].on_delete, 'CASCADE');
+  assert.equal(fs.readFileSync(source, 'utf8'), sql);
+  await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  const generated = await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent();
+  assert.match(generated, /"ID" NUMBER\(12\) GENERATED ALWAYS AS IDENTITY/);
+  assert.match(generated, /COMMENT ON COLUMN "BILLING"\."ORDERS"\."설명" IS '사용자 설명'/);
   await ddl.getByRole('button', { name: '닫기', exact: true }).click();
 }
 
@@ -1290,7 +1335,7 @@ async function main() {
     const { id: projectId } = await command('create_project', { name: '모델 검증 프로젝트' });
     if (process.env.STACKPORT_MODEL_DDL_IMPORT_ONLY === '1') {
       await verifyDdlImport(projectId);
-      console.log('Windows PostgreSQL and SQL Server DDL files passed preview, model save, and SQL Server generation.');
+      console.log('Windows PostgreSQL, SQL Server, and Oracle DDL files passed preview, model save, and SQL generation.');
       return;
     }
     if (process.env.STACKPORT_MODEL_CONVERSION_ONLY === '1') {

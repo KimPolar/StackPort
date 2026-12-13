@@ -1,5 +1,6 @@
 mod parameters;
 mod script;
+pub(crate) use script::{split_ddl, sql_plus_directive};
 
 use super::{connect, Manager, Session, IO_TIMEOUT};
 use crate::{insert_audit, AuditRecord, Result};

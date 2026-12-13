@@ -16,7 +16,7 @@ pub(crate) const IDENTIFIER_BYTES: usize = 128;
 pub(crate) const COMMENT_BYTES: usize = 4_000;
 const ENGINE: ModelEngine = ModelEngine::Oracle;
 
-pub(super) fn validate_identifier(name: &str, table: &str) -> Result<()> {
+pub(crate) fn validate_identifier(name: &str, table: &str) -> Result<()> {
     if name.trim().is_empty()
         || name.len() > IDENTIFIER_BYTES
         || name.contains('"')

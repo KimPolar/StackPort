@@ -19,6 +19,7 @@ use sqlparser::{
 use std::collections::{HashMap, HashSet};
 
 mod mysql;
+mod oracle;
 mod sql_server;
 
 const TABLE_LIMIT: usize = 512;
@@ -114,6 +115,12 @@ impl DdlName {
                 crate::sql_server::quoted_identifier(self.schema.as_deref().unwrap_or("dbo")),
                 crate::sql_server::quoted_identifier(&self.name));
         }
+        if engine == ModelEngine::Oracle {
+            return self.schema.as_ref().map_or_else(
+                || crate::model_ddl_export::quoted_for(&self.name, engine),
+                |schema| format!("{}.{}", crate::model_ddl_export::quoted_for(schema, engine), crate::model_ddl_export::quoted_for(&self.name, engine)),
+            );
+        }
         if engine == ModelEngine::Sqlite
             && self
                 .schema
@@ -148,6 +155,8 @@ impl DdlName {
 fn name_part(ident: &Ident, engine: ModelEngine) -> String {
     if engine == ModelEngine::Postgres && ident.quote_style.is_none() {
         ident.value.to_ascii_lowercase()
+    } else if engine == ModelEngine::Oracle && ident.quote_style.is_none() {
+        ident.value.to_uppercase()
     } else if engine == ModelEngine::SqlServer && ident.quote_style == Some('[') {
         ident.value.replace("]]", "]")
     } else {
@@ -451,6 +460,8 @@ fn add_column(
             ColumnOption::Default(value) => {
                 if engine == ModelEngine::SqlServer {
                     omitted += sql_server::set_default(table.columns.last_mut().expect("new column"), &value, option.name.is_some());
+                } else if engine == ModelEngine::Oracle {
+                    omitted += oracle::set_default(table.columns.last_mut().expect("new column"), &value);
                 } else {
                     table.columns.last_mut().expect("new column").default_sql = Some(bounded_default(&value));
                 }
@@ -503,7 +514,7 @@ fn add_column(
                 omitted += 1;
             }
             ColumnOption::Generated { generated_as, sequence_options, generation_expr: None, .. }
-                if engine == ModelEngine::Postgres => {
+                if matches!(engine, ModelEngine::Postgres | ModelEngine::Oracle) => {
                 let column = table.columns.last_mut().expect("new column");
                 omitted += apply_postgres_identity(column, Some(generated_as), sequence_options.is_some_and(|options| !options.is_empty()));
             }
@@ -988,9 +999,6 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
-    if engine == ModelEngine::Oracle {
-        return Err("Oracle 모델은 연결된 스키마의 관계도에서 가져올 수 있습니다.".into());
-    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
     let mut catalog = Catalog {
@@ -999,8 +1007,7 @@ pub fn read_schema_model_ddl(
             ModelEngine::Sqlite => "main",
             ModelEngine::Postgres => "public",
             ModelEngine::SqlServer => "dbo",
-            ModelEngine::Oracle => unreachable!("Oracle file import handled above"),
-            ModelEngine::Mysql | ModelEngine::MariaDb => "",
+            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Oracle => "",
         }.into()],
         by_name: HashMap::new(),
         tables: Vec::new(),
@@ -1010,6 +1017,10 @@ pub fn read_schema_model_ddl(
     };
     if engine == ModelEngine::SqlServer {
         sql_server::read(&document.text, &mut catalog)?;
+        return catalog.finish();
+    }
+    if engine == ModelEngine::Oracle {
+        oracle::read(&document.text, &mut catalog)?;
         return catalog.finish();
     }
     let (tokens, ignored) = if engine.mysql_family() {
