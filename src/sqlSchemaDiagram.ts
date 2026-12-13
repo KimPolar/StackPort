@@ -32,6 +32,20 @@ export type DiagramRelationship = {
   disabled?: boolean;
 };
 
+export type CatalogDiagramTable = DiagramTable & {
+  id: number;
+  source: { schema: string; name: string };
+  reference_states?: Record<number, { disabled: boolean; validated: boolean }>;
+};
+
+export const catalogDiagramIdentifierKey = (name: string) => name;
+
+export function catalogDiagramTables<T extends CatalogDiagramTable>(tables: T[]): T[] {
+  return tables.map(table => ({ ...table, foreign_keys: table.foreign_keys.map(key => ({
+    ...key, ...table.reference_states?.[key.id], target_column_unknown: key.to_column === null,
+  })) }));
+}
+
 export function diagramTargetLabel(name: string) {
   return name.startsWith("missing:") ? "조회할 수 없는 참조 테이블" : name;
 }

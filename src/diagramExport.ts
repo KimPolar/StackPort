@@ -1,7 +1,7 @@
 import type { ModelDocument } from "./schemaModel";
 import { cardinalities, modelDiagram } from "./schemaModel";
 import { modelDiagramLayout, type ModelDiagramLayout } from "./modelDiagramLayout";
-import type { DiagramRelationship, DiagramTable } from "./sqlSchemaDiagram";
+import { diagramTargetLabel, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
 
 type Node = { id: string; label: string; missing: boolean;
   columns: { name: string; data_type: string; primary: number; foreign: boolean }[] };
@@ -22,7 +22,8 @@ export function diagramExportData(title: string, tables: readonly DiagramTable[]
       source.add(field.source);
       return `${field.source || "이름 미지정"} → ${field.target ?? "참조 열 확인 필요"}`;
     });
-    const label = [link.name, ...relationshipLabel(link), link.issue && "참조 확인 필요", link.onUpdate && `수정 ${link.onUpdate}`,
+    const state = link.disabled ? "비활성" : link.validated === false ? "미검증" : "";
+    const label = [link.name, ...relationshipLabel(link), state, link.issue && "참조 확인 필요", link.onUpdate && `수정 ${link.onUpdate}`,
       link.onDelete && `삭제 ${link.onDelete}`].filter(Boolean).join(" · ");
     return [{ source: link.source, target: link.target, label, fields: pairs.join(", "), unresolved: link.issue !== null }];
   });
@@ -30,7 +31,7 @@ export function diagramExportData(title: string, tables: readonly DiagramTable[]
     columns: table.columns.map(column => ({ name: column.name || "이름 미지정", data_type: column.declared_type,
       primary: column.primary_key_position, foreign: keys.get(table.name)?.has(column.name) ?? false })),
   }));
-  nodes.push(...Array.from(missing, name => ({ id: name, label: name || "이름 미지정", missing: true, columns: [] })));
+  nodes.push(...Array.from(missing, name => ({ id: name, label: diagramTargetLabel(name) || "이름 미지정", missing: true, columns: [] })));
   return { title, nodes, edges };
 }
 

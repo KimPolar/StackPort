@@ -1,11 +1,11 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, FileDown, RefreshCw, Search, Table2, X } from "lucide-react";
 import { sqliteNameKey } from "./sqlCompletion";
 import { diagramCard, diagramTargetLabel, indexSchemaDiagram, layoutSchemaDiagram, type DiagramRelationship, type DiagramTable } from "./sqlSchemaDiagram";
 import { DiagramExportDialog } from "./DiagramExportDialog";
 import { DiagramAnalysisDialog, type ForeignKeyCheck } from "./DiagramAnalysisDialog";
-import { analyzeDiagram } from "./diagramAnalysis";
+import { analyzeDiagram, type DiagramCatalog } from "./diagramAnalysis";
 import { diagramExportData } from "./diagramExport";
 import { SchemaModelImportDialog } from "./SchemaModelImportDialog";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
@@ -115,7 +115,7 @@ export function SqlSchemaDiagramDialog({ profileId, connection, initialTable, on
 }
 
 export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection, initialTable, load, onOpen, onExport, onCompare, onClose,
-  identifierKey = sqliteNameKey, scopeNote, modelEngine, checkRows }: {
+  identifierKey = sqliteNameKey, scopeNote, scopeControl, modelEngine, catalog, checkRows }: {
   title: string;
   connection: string;
   initialTable: string | null;
@@ -126,7 +126,9 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   onClose: () => void;
   identifierKey?: IdentifierKey;
   scopeNote?: string;
+  scopeControl?: ReactNode;
   modelEngine?: ModelEngine;
+  catalog?: DiagramCatalog;
   checkRows?: (table: string) => Promise<ForeignKeyCheck>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -146,8 +148,9 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   const index = useMemo(() => state.status === "ready" ? indexSchemaDiagram(state.tables, identifierKey) : null, [state, identifierKey]);
   const links = useMemo(() => state.status === "ready" && index ?
     state.tables.flatMap(table => index.relationships.get(table.name)?.filter(link => link.source === table.name) ?? []) : [], [state, index]);
+  const catalogEngine = catalog ?? (modelEngine === "postgres" || modelEngine === "sql_server" ? modelEngine : undefined);
   const findings = useMemo(() => state.status === "ready" ? analyzeDiagram(state.tables, links,
-    { postgresCatalog: modelEngine === "postgres", sqlServerCatalog: modelEngine === "sql_server" }) : [], [state, links, modelEngine]);
+    { catalog: catalogEngine }) : [], [state, links, catalogEngine]);
   const referenceTables = useMemo(() => new Set(findings.filter(item => item.category === "reference").flatMap(item => item.tables.map(table => table.id))), [findings]);
   const exportData = useMemo(() => exportOpen && state.status === "ready" ? diagramExportData(`${connection} · ${title}`, state.tables, links)
     : null, [exportOpen, state, links, connection, title]);
@@ -155,6 +158,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let live = true;
+    setState({ status: "loading" });
+    setRelationshipPage(0);
     void load().then(tables => {
       if (live) setState({ status: "ready", tables });
     }).catch(error => {
@@ -195,9 +200,8 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
     </div>
     <div className="erd-context"><span>{connection}</span>
       <div className="erd-context-actions">
+        {scopeControl}
         <button className="secondary small" type="button" disabled={state.status === "loading"} onClick={() => {
-          setState({ status: "loading" });
-          setRelationshipPage(0);
           setRefresh(value => value + 1);
         }}><RefreshCw size={14} aria-hidden /> 스키마 새로고침</button>
         {modelImport && modelEngine && <button type="button" className="secondary small" aria-haspopup="dialog"
@@ -257,11 +261,12 @@ export function SchemaDiagramDialog<T extends DiagramTable>({ title, connection,
           {!relations.length && <p className="form-note">선택한 테이블에 연결된 외래 키가 없습니다.</p>}
           {pageRelations.map(link => <details key={JSON.stringify([link.source, link.id])}>
             <summary><strong>{labelFor(link.source)} → {labelFor(link.target)}</strong>
+              {link.name && <span className="erd-constraint-name">{link.name}</span>}
               {link.issue && <span className="erd-issue">{issueLabel[link.issue]}</span>}
               {link.disabled ? <span className="erd-issue">비활성</span> : link.validated === false && <span className="erd-issue">미검증</span>}
             </summary>
             <ul>{link.fields.map((field, index) => <li key={index}>{displayName(field.source)} → {
-              field.target === null ? modelEngine === "sql_server" ? "대상 열 확인 필요" : "기본 키 확인 필요" : displayName(field.target)
+              field.target === null ? catalogEngine === "sql_server" || catalogEngine === "oracle" ? "대상 열 확인 필요" : "기본 키 확인 필요" : displayName(field.target)
             }</li>)}</ul>
             <p className="form-note">삭제 {link.onDelete || "확인 필요"} · 수정 {link.onUpdate || "확인 필요"}</p>
           </details>)}

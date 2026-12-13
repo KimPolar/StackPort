@@ -2240,6 +2240,10 @@ async fn oracle_columns(manager: State<'_, oracle::Manager>, id: String, object:
     -> Result<oracle::CatalogPage<oracle::Column>, String> { manager.columns(&id, object).await }
 
 #[tauri::command]
+async fn oracle_schema_diagram(manager: State<'_, oracle::Manager>, id: String, schema: String, object: Option<i64>)
+    -> Result<Vec<oracle::OracleDiagramTable>, String> { manager.schema_diagram(&id, schema, object).await }
+
+#[tauri::command]
 async fn oracle_definition(manager: State<'_, oracle::Manager>, id: String, object: i64) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4534,6 +4538,7 @@ fn main() {
             oracle_search_objects,
             oracle_resolve_catalog_object,
             oracle_columns,
+            oracle_schema_diagram,
             oracle_definition,
             oracle_data,
             oracle_query_review,

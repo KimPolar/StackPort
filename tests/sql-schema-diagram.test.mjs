@@ -6,7 +6,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(["./sqlSchemaDiagram", "./sqlCompletion", "./editorSyntax"].includes(specifier) &&
     /\/src\/(diagramAnalysis|sqlSchemaDiagram|sqlCompletion)\.ts$/.test(context.parentURL ?? "") ? specifier + ".ts" : specifier, context);
 } });
-const { indexSchemaDiagram, layoutSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
+const { catalogDiagramTables, indexSchemaDiagram, layoutSchemaDiagram } = await import("../src/sqlSchemaDiagram.ts");
 const { analyzeDiagram } = await import("../src/diagramAnalysis.ts");
 hooks.deregister();
 
@@ -25,9 +25,23 @@ test("reports unknown explicit SQL Server reference columns and disabled keys", 
   const links = relationships.get("48");
   assert.equal(links[0].issue, "missing_columns");
   assert.equal(links[0].fields[0].target, null);
-  const issues = analyzeDiagram([parent, child], links, { sqlServerCatalog: true });
+  const issues = analyzeDiagram([parent, child], links, { catalog: "sql_server" });
   assert.ok(issues.some(issue => issue.title === "SQL Server 미검증 외래 키"));
   assert.ok(issues.some(issue => issue.title === "SQL Server 비활성 외래 키" && issue.detail.includes("조회할 수 없는 참조 테이블")));
+});
+
+test("does not infer Oracle target columns or mislabel Oracle constraint enforcement", () => {
+  const parent = { id: 30, name: "30", source: { schema: "Archive", name: "Parent" }, columns: [column("ID", 1)], foreign_keys: [] };
+  const child = { id: 48, name: "48", source: { schema: "App", name: "Child" }, columns: [column("parent_id")],
+    foreign_keys: [key(1, 0, "30", "parent_id"), key(2, 0, "missing:2", "parent_id")],
+    reference_states: { 1: { disabled: false, validated: false }, 2: { disabled: true, validated: false } } };
+  const tables = catalogDiagramTables([parent, child]);
+  const links = indexSchemaDiagram(tables).relationships.get("48");
+  assert.deepEqual(links.map(link => link.issue), ["missing_columns", "missing_table"]);
+  assert.equal(links[0].fields[0].target, null);
+  const issues = analyzeDiagram(tables, links, { catalog: "oracle" });
+  assert.ok(issues.some(issue => issue.title === "Oracle 미검증 외래 키"));
+  assert.ok(issues.some(issue => issue.title === "Oracle 비활성 외래 키"));
 });
 
 test("orders implicit composite keys by PK position and identifies unresolved definitions", () => {
@@ -85,5 +99,5 @@ test("finds isolated tables, name candidates and actionable reference issues", (
   assert.ok(findings.some(item => item.title === "PostgreSQL 미검증 외래 키"));
   assert.ok(findings.some(item => item.title === "참조 대상 테이블을 확인할 수 없음"));
   assert.ok(findings.some(item => item.title === "필수 열과 삭제 SET NULL 충돌"));
-  assert.equal(analyzeDiagram(tables, links, { postgresCatalog: true }).some(item => item.title.includes("SET NULL 충돌")), false);
+  assert.equal(analyzeDiagram(tables, links, { catalog: "postgres" }).some(item => item.title.includes("SET NULL 충돌")), false);
 });

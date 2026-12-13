@@ -38,15 +38,27 @@ with oracledb.connect(user='sys', password=os.environ['STACKPORT_ORACLE_SYS_PASS
         cur.execute(f'CREATE USER {owner} IDENTIFIED BY "{owner_password}" DEFAULT TABLESPACE {tablespace} QUOTA UNLIMITED ON {tablespace}')
         cur.execute(f'GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE TO {owner}')
         cur.execute(f'GRANT EXECUTE ON SYS.DBMS_SESSION TO {owner}')
-        cur.execute(f'CREATE USER {reader} IDENTIFIED BY "{reader_password}"')
+        cur.execute(f'CREATE USER {reader} IDENTIFIED BY "{reader_password}" DEFAULT TABLESPACE {tablespace} QUOTA 4M ON {tablespace}')
         cur.execute(f'GRANT CREATE SESSION TO {reader}')
         cur.execute(f'GRANT EXECUTE ON SYS.DBMS_SESSION TO {reader}')
         cur.execute(f'CREATE VIEW {reader}."Order Daily" AS SELECT 1 "X%_Y", 2 "X%XY", 3 "한글 정의" FROM dual')
         cur.execute(f'CREATE VIEW {reader}.wildcard_decoy AS SELECT 1 "X%XY" FROM dual')
+        cur.execute(f'CREATE TABLE {reader}."Diagram Parent" (tenant NUMBER(3,0), revision NUMBER(4,0), PRIMARY KEY (tenant, revision))')
+        cur.execute(f'GRANT REFERENCES ON {reader}."Diagram Parent" TO {owner}')
 
 with oracledb.connect(user=owner, password=owner_password, params=dsn) as connection:
     with connection.cursor() as cur:
-        cur.execute('CREATE TABLE hidden_data (id NUMBER, "X%_Y" NUMBER)')
+        cur.execute('CREATE TABLE hidden_data (id NUMBER PRIMARY KEY, "X%_Y" NUMBER)')
+        cur.execute(f'''
+            CREATE TABLE "Diagram Child" (
+                tenant_ref NUMBER(3,0), revision_ref NUMBER(4,0), secret_ref NUMBER,
+                CONSTRAINT fk_diagram_parent FOREIGN KEY (tenant_ref, revision_ref)
+                    REFERENCES {reader}."Diagram Parent" (tenant, revision) ON DELETE SET NULL ENABLE NOVALIDATE,
+                CONSTRAINT fk_diagram_private FOREIGN KEY (secret_ref)
+                    REFERENCES hidden_data (id) DISABLE NOVALIDATE
+            )
+        ''')
+        cur.execute(f'GRANT SELECT ON "Diagram Child" TO {reader}')
         cur.execute('CREATE TABLE "Execution Fixture" (id NUMBER PRIMARY KEY)')
         cur.execute(f'GRANT SELECT, INSERT ON "Execution Fixture" TO {reader}')
         cur.execute('''

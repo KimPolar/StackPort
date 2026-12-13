@@ -6,7 +6,9 @@ export type AnalysisLocation = { id: string; label: string };
 export type DiagramFinding = {
   id: string; category: AnalysisCategory; title: string; detail: string; tables: AnalysisLocation[];
 };
-type AnalysisOptions = { physicalModel?: boolean; postgresCatalog?: boolean; sqlServerCatalog?: boolean };
+const catalogNames = { oracle: "Oracle", postgres: "PostgreSQL", sql_server: "SQL Server" } as const;
+export type DiagramCatalog = keyof typeof catalogNames;
+type AnalysisOptions = { physicalModel?: boolean; catalog?: DiagramCatalog };
 
 function similarName(name: string) {
   return name.normalize("NFKC").toLowerCase().replace(/[\s_-]+/gu, "");
@@ -29,6 +31,7 @@ function location(table: DiagramTable) { return { id: table.name, label: tableLa
 
 export function analyzeDiagram(tables: readonly DiagramTable[], links: readonly DiagramRelationship[], options: AnalysisOptions = {}) {
   const findings: DiagramFinding[] = [];
+  const catalog = options.catalog ?? "postgres";
   function add(category: AnalysisCategory, title: string, detail: string, tables: DiagramTable[]) {
     const locations = [...new Map(tables.map(table => [table.name, location(table)])).values()];
     findings.push({ id: `${category}-${findings.length}`, category, title, detail, tables: locations });
@@ -50,10 +53,10 @@ export function analyzeDiagram(tables: readonly DiagramTable[], links: readonly 
     } else if (link.issue === "missing_columns" || (options.physicalModel && !link.fields.length)) {
       add("reference", "참조 열 대응을 확인해야 함", relationship, affected);
     }
-    if (link.disabled) add("reference", "SQL Server 비활성 외래 키", relationship, affected);
-    else if (link.validated === false) add("reference", options.sqlServerCatalog ? "SQL Server 미검증 외래 키" : "PostgreSQL 미검증 외래 키", relationship, affected);
+    if (link.disabled) add("reference", `${catalogNames[catalog]} 비활성 외래 키`, relationship, affected);
+    else if (link.validated === false) add("reference", `${catalogNames[catalog]} 미검증 외래 키`, relationship, affected);
     const sourceColumns = columns.get(source.name)!;
-    const actions = [["수정", link.onUpdate], ...(!options.postgresCatalog ? [["삭제", link.onDelete]] : [])];
+    const actions = [["수정", link.onUpdate], ...(options.catalog !== "postgres" ? [["삭제", link.onDelete]] : [])];
     for (const [operation, action] of actions) {
       if (action !== "SET NULL" && action !== "SET DEFAULT") continue;
       const blockers = link.fields.flatMap(field => {

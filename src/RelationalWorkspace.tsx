@@ -28,6 +28,7 @@ import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite,
 import "./mysqlWorkspace.css";
 
 const SqlServerSchemaDiagramDialog = lazy(async () => ({ default: (await import("./SqlServerSchemaDiagramDialog")).SqlServerSchemaDiagramDialog }));
+const OracleSchemaDiagramDialog = lazy(async () => ({ default: (await import("./OracleSchemaDiagramDialog")).OracleSchemaDiagramDialog }));
 
 type Session = { id: string; database: string; version: string; context?: string; credential_warning?: string | null };
 type CatalogPage<T> = { items: T[]; has_next: boolean };
@@ -257,10 +258,11 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   useEffect(() => { if (catalogObject) openCatalogObject(catalogObject); }, [catalogObject]);
   useOpenNetworkFavorite<ServerObject>({ target: favoriteRequest, sessionId: session.id, onOpen: (_, hit) => openObject(hit, "data"),
     onError: setFavoriteError, onHandled: onFavoriteHandled });
+  const Diagram = prefix === "sql_server" ? SqlServerSchemaDiagramDialog : prefix === "oracle" ? OracleSchemaDiagramDialog : null;
 
   return <div className="mysql-layout">
     {dictionary && <LiveSchemaDictionaryDialog target={dictionary} onBusy={onFileBusy} onClose={() => setDictionary(null)} />}
-    {prefix === "sql_server" && diagramOpen && <Suspense><SqlServerSchemaDiagramDialog id={session.id} schema={schema}
+    {Diagram && diagramOpen && <Suspense><Diagram id={session.id} schema={schema}
       connection={`${profile.settings.name} · ${session.database}`}
       initialObject={object?.kind === "table" && typeof object.id === "number" ? object.id : null}
       onOpen={table => { setDiagramOpen(false); openObject({ ...table, kind: "table" }, "columns"); }}
@@ -283,7 +285,7 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
         actions={<>
-          {prefix === "sql_server" && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDiagramOpen(true)}>
+          {Diagram && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setDiagramOpen(true)}>
             <Network size={14} aria-hidden /> 관계도
           </button>}
           <button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
