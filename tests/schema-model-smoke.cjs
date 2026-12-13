@@ -327,7 +327,51 @@ async function verifyDdlImport(projectId) {
     assert.equal(document.relationships.length, 1);
     assert.equal(document.relationships[0].on_delete, 'CASCADE');
     assert.equal(fs.readFileSync(source, 'utf8'), sql);
+    await verifySqlServerDdlImport(invoke, page, projectId);
   });
+}
+
+async function verifySqlServerDdlImport(invoke, page, projectId) {
+  const source = path.join(root, 'model-source-sqlserver.sql');
+  const sql = "USE [Demo]\nGO\nCREATE TABLE [reports].[Parent] ([id] [bigint] IDENTITY(1,1) NOT NULL,\n"
+    + "  [note] [nvarchar](40) NULL, CONSTRAINT [pk_parent] PRIMARY KEY CLUSTERED ([id] ASC)) ON [PRIMARY]\nGO\n"
+    + "CREATE TABLE [dbo].[Child] ([parent_id] [bigint] NULL)\nGO\n"
+    + "ALTER TABLE [dbo].[Child] WITH CHECK ADD CONSTRAINT [fk_parent] FOREIGN KEY ([parent_id])\n"
+    + "  REFERENCES [reports].[Parent] ([id]) ON DELETE SET NULL\nGO\n"
+    + "ALTER TABLE [reports].[Parent] ADD CONSTRAINT [df_note] DEFAULT (N'검토') FOR [note]\nGO\n"
+    + "CREATE NONCLUSTERED INDEX [ix_note] ON [reports].[Parent] ([note] DESC) WHERE ([note] IS NOT NULL)\nGO\n";
+  fs.writeFileSync(source, sql);
+  const before = await invoke('list_schema_models', { projectId });
+  await page.getByRole('button', { name: 'SQL DDL 가져오기', exact: true }).click();
+  const file = page.getByRole('dialog', { name: 'SQL DDL 가져오기', exact: true });
+  await file.getByLabel('SQL DDL 파일 경로').fill(source);
+  await file.getByLabel('SQL 방언').selectOption('sql_server');
+  await file.getByRole('button', { name: '구조 읽기', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await preview.getByRole('status').getByText('테이블 2개 · 관계 1개', { exact: true }).waitFor();
+  await preview.getByText('모델로 옮기지 않은 세부 옵션 3개', { exact: true }).waitFor();
+  assert.deepEqual(await invoke('list_schema_models', { projectId }), before);
+  const name = 'SQL Server 파일 모델';
+  await preview.getByLabel('모델 이름', { exact: true }).fill(name);
+  await preview.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  await editor(page).getByRole('heading', { name, exact: true }).waitFor();
+  const { id } = (await invoke('list_schema_models', { projectId })).find(model => model.name === name);
+  const { document } = await invoke('open_schema_model', { projectId, id });
+  const parent = document.entities.find(entity => entity.name === 'Parent');
+  assert.equal(document.engine, 'sql_server');
+  assert.equal(parent.schema, 'reports');
+  assert.equal(parent.columns[0].identity, 'by_default');
+  assert.equal(parent.columns[1].default_sql, "(N'검토')");
+  assert.equal(parent.indexes[0].columns[0].descending, true);
+  assert.equal(parent.indexes[0].where_sql, '([note] IS NOT NULL)');
+  assert.equal(document.relationships[0].on_delete, 'SET NULL');
+  assert.equal(fs.readFileSync(source, 'utf8'), sql);
+  await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  const generated = ddl.getByLabel('생성 SQL 원문', { exact: true });
+  assert.match(await generated.textContent(), /\[id\] bigint IDENTITY\(1, 1\) NOT NULL/);
+  assert.match(await generated.textContent(), /ALTER TABLE \[dbo\]\.\[Child\].*ON DELETE SET NULL/);
+  await ddl.getByRole('button', { name: '닫기', exact: true }).click();
 }
 
 async function verifyModelConversion(command, projectId) {
@@ -1201,6 +1245,11 @@ async function main() {
   const errors = [];
   try {
     const { id: projectId } = await command('create_project', { name: '모델 검증 프로젝트' });
+    if (process.env.STACKPORT_MODEL_DDL_IMPORT_ONLY === '1') {
+      await verifyDdlImport(projectId);
+      console.log('Windows PostgreSQL and SQL Server DDL files passed preview, model save, and SQL Server generation.');
+      return;
+    }
     if (process.env.STACKPORT_SQLITE_MODEL_CREATE_ONLY === '1') {
       primary.on('pageerror', error => errors.push(String(error)));
       await verifySqliteModelCreate(command, primary, projectId);

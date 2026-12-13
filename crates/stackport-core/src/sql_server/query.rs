@@ -1,4 +1,5 @@
 mod batches;
+pub(crate) use batches::split_tsql_batches;
 mod file;
 mod parameters;
 

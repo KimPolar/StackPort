@@ -19,6 +19,7 @@ pub use backup::{BackupCapabilities, BackupOptions, BackupOutcome, BackupPreview
 pub(crate) use backup::{backup_destination, schedule::{confirm_plan, inspect_plan_source}};
 pub use profiles::{Authentication, Encryption, Profile, ProfileSettings};
 pub use query::{FileInput, FileProgress, FileReport, QueryInput, QueryOutcome};
+pub(crate) use query::split_tsql_batches;
 pub use structure::{Structure, StructureSection};
 pub use diagram::SqlServerDiagramTable;
 

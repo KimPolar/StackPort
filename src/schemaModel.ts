@@ -3,8 +3,8 @@ import type { ModelDiagramLayout } from "./modelDiagramLayout";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
 export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
-export const modelDdlEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB" } as const;
-export const modelEngines = { ...modelDdlEngines, sql_server: "SQL Server" } as const;
+export const modelConversionEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB" } as const;
+export const modelEngines = { ...modelConversionEngines, sql_server: "SQL Server" } as const;
 export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export type ModelKind = keyof typeof modelKinds;

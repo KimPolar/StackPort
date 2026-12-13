@@ -181,8 +181,7 @@ pub(super) fn column_comment(
         literal(comment), literal(schema), literal(table), literal(column)))
 }
 
-pub(super) fn script(statements: impl IntoIterator<Item = String>) -> Result<String> {
-    let begin = "IF @@TRANCOUNT <> 0
+const SCRIPT_BEGIN: &str = "IF @@TRANCOUNT <> 0
     THROW 50000, N'모델을 생성하기 전에 열린 트랜잭션을 끝내세요.', 1;
 
 DECLARE @stackport_implicit_transactions int = @@OPTIONS & 2;
@@ -190,7 +189,7 @@ SET IMPLICIT_TRANSACTIONS OFF;
 
 BEGIN TRY
     BEGIN TRANSACTION;";
-    let end = "    COMMIT TRANSACTION;
+const SCRIPT_END: &str = "    COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH
     IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
@@ -200,9 +199,25 @@ END CATCH;
 
 IF @stackport_implicit_transactions = 2 SET IMPLICIT_TRANSACTIONS ON;
 ";
-    let sql = std::iter::once(begin.to_owned())
+pub(crate) fn exported_body(script: &str) -> Option<(&str, u32)> {
+    let script = script.trim_end();
+    let first_line = SCRIPT_BEGIN.lines().count() as u32;
+    if let Some(body) = script
+        .strip_prefix(SCRIPT_BEGIN)
+        .and_then(|body| body.strip_suffix(SCRIPT_END.trim_end()))
+    {
+        return Some((body, first_line));
+    }
+    script
+        .strip_prefix(&SCRIPT_BEGIN.replace('\n', "\r\n"))
+        .and_then(|body| body.strip_suffix(&SCRIPT_END.trim_end().replace('\n', "\r\n")))
+        .map(|body| (body, first_line))
+}
+
+pub(super) fn script(statements: impl IntoIterator<Item = String>) -> Result<String> {
+    let sql = std::iter::once(SCRIPT_BEGIN.to_owned())
         .chain(statements)
-        .chain(std::iter::once(end.to_owned()))
+        .chain(std::iter::once(SCRIPT_END.to_owned()))
         .collect::<Vec<_>>()
         .join("\n\n");
     validate_definition(&sql)?;

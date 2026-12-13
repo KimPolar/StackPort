@@ -19,6 +19,7 @@ use sqlparser::{
 use std::collections::{HashMap, HashSet};
 
 mod mysql;
+mod sql_server;
 
 const TABLE_LIMIT: usize = 512;
 const FIELD_LIMIT: usize = 30_000;
@@ -108,6 +109,11 @@ struct Catalog {
 
 impl DdlName {
     fn label(&self, engine: ModelEngine) -> String {
+        if engine == ModelEngine::SqlServer {
+            return format!("{}.{}",
+                crate::sql_server::quoted_identifier(self.schema.as_deref().unwrap_or("dbo")),
+                crate::sql_server::quoted_identifier(&self.name));
+        }
         if engine == ModelEngine::Sqlite
             && self
                 .schema
@@ -142,6 +148,8 @@ impl DdlName {
 fn name_part(ident: &Ident, engine: ModelEngine) -> String {
     if engine == ModelEngine::Postgres && ident.quote_style.is_none() {
         ident.value.to_ascii_lowercase()
+    } else if engine == ModelEngine::SqlServer && ident.quote_style == Some('[') {
+        ident.value.replace("]]", "]")
     } else {
         ident.value.clone()
     }
@@ -224,7 +232,7 @@ fn assign_primary(table: &mut TableSpec, names: Vec<String>, engine: ModelEngine
             return Err("기본 키에 동일한 열이 여러 번 지정되었습니다.".into());
         }
         column.primary_key_position = (index + 1) as i64;
-        if engine == ModelEngine::Postgres || engine.mysql_family() {
+        if engine != ModelEngine::Sqlite {
             column.not_null = true;
         }
     }
@@ -302,7 +310,8 @@ fn add_constraint(
                     || key.index_type.is_some()
                     || !key.index_options.is_empty()
                     || !key.include.is_empty()
-                    || engine.mysql_family() && key.columns.iter().any(|column| column.column.options.sort == Some(OrderBySort::Desc)),
+                    || (engine.mysql_family() || engine == ModelEngine::SqlServer)
+                        && key.columns.iter().any(|column| column.column.options.sort == Some(OrderBySort::Desc)),
             );
             assign_primary(table, primary_columns(&key, engine)?, engine)?;
             table.primary_key_name = key.name.as_ref().map(|name| name_part(name, engine));
@@ -331,7 +340,7 @@ fn add_constraint(
 fn add_unique(table: &mut TableSpec, key: UniqueConstraint, column: Option<&str>, engine: ModelEngine) -> usize {
     let Some(rule) = decode_unique(&key, column, engine) else { return 1 };
     table.constraints.push(rule);
-    0
+    usize::from(engine == ModelEngine::SqlServer && key.columns.iter().any(|column| column.column.options.sort == Some(OrderBySort::Desc)))
 }
 
 fn decode_unique(key: &UniqueConstraint, column: Option<&str>, engine: ModelEngine) -> Option<DdlConstraint> {
@@ -344,8 +353,10 @@ fn decode_unique(key: &UniqueConstraint, column: Option<&str>, engine: ModelEngi
         vec![column.to_owned()]
     } else {
         let columns = key.columns.iter().map(|column| match &column.column.expr {
-            Expr::Identifier(ident) if column.operator_class.is_none()
-                && column.column.options == Default::default() && column.column.with_fill.is_none() => Some(name_part(ident, engine)),
+            Expr::Identifier(ident) if column.operator_class.is_none() && column.column.with_fill.is_none()
+                && (column.column.options == Default::default() || engine == ModelEngine::SqlServer
+                    && column.column.options.nulls_first.is_none()
+                    && matches!(column.column.options.sort, Some(OrderBySort::Asc | OrderBySort::Desc))) => Some(name_part(ident, engine)),
             _ => None,
         }).collect::<Option<Vec<_>>>();
         columns.filter(|columns| !columns.is_empty())?
@@ -394,6 +405,9 @@ fn add_check(table: &mut TableSpec, rule: CheckConstraint, engine: ModelEngine) 
     if expression.chars().count() > crate::schema_model::DEFAULT_SQL_LIMIT {
         return 1;
     }
+    if engine == ModelEngine::SqlServer && check_expression(&expression, engine, engine_dialect(engine)).is_none() {
+        return 1;
+    }
     table.constraints.push(DdlConstraint::Check {
         name: rule.name.as_ref().map(|name| name_part(name, engine)),
         expression,
@@ -422,7 +436,7 @@ fn add_column(
         .any(|option| matches!(option.option, ColumnOption::NotNull));
     table.columns.push(DiagramColumn {
         name: name.clone(),
-        declared_type: column.data_type.to_string(),
+        declared_type: if engine == ModelEngine::SqlServer { sql_server::declared_type(&column.data_type) } else { column.data_type.to_string() },
         primary_key_position: 0,
         not_null,
         default_sql: None,
@@ -435,8 +449,11 @@ fn add_column(
         match option.option {
             ColumnOption::NotNull | ColumnOption::Null => {}
             ColumnOption::Default(value) => {
-                table.columns.last_mut().expect("new column").default_sql =
-                    Some(bounded_default(&value));
+                if engine == ModelEngine::SqlServer {
+                    omitted += sql_server::set_default(table.columns.last_mut().expect("new column"), &value, option.name.is_some());
+                } else {
+                    table.columns.last_mut().expect("new column").default_sql = Some(bounded_default(&value));
+                }
             }
             ColumnOption::PrimaryKey(key) => {
                 omitted +=
@@ -474,6 +491,9 @@ fn add_column(
                 let column = table.columns.last_mut().expect("new column");
                 column.identity = Some(ModelIdentity::ByDefault);
                 column.not_null = true;
+            }
+            ColumnOption::Identity(identity) if engine == ModelEngine::SqlServer => {
+                omitted += sql_server::apply_identity(table.columns.last_mut().expect("new column"), identity);
             }
             ColumnOption::Comment(comment) if engine.mysql_family() => {
                 table.columns.last_mut().expect("new column").comment = Some(comment);
@@ -518,7 +538,7 @@ pub(crate) fn sqlite_identity_column(sql: &str) -> Option<String> {
 }
 
 fn decode_index(index: &CreateIndex, name: String, engine: ModelEngine) -> Option<DdlIndex> {
-    if !matches!(index.using, None | Some(IndexType::BTree)) || !index.include.is_empty()
+    if !matches!(index.using, None | Some(IndexType::BTree)) || (engine != ModelEngine::SqlServer && !index.include.is_empty())
         || index.nulls_distinct == Some(false) || !index.with.is_empty() || !index.index_options.is_empty()
         || !index.alter_options.is_empty() || (engine.mysql_family() && index.predicate.is_some())
     {
@@ -617,6 +637,9 @@ impl Catalog {
         if table.indexes.iter().any(|index| field_key(&index.name, self.engine) == field_key(&decoded.name, self.engine)) {
             return if index.if_not_exists { Ok(()) } else { Err("같은 인덱스가 여러 번 선언되었습니다.".into()) };
         }
+        if self.engine == ModelEngine::SqlServer && !index.include.is_empty() {
+            self.omitted += 1;
+        }
         table.indexes.push(decoded);
         Ok(())
     }
@@ -661,6 +684,13 @@ impl Catalog {
                 }
                 if name.schema.is_none() && self.engine.mysql_family() {
                     name.schema = self.search_path.first().filter(|name| !name.is_empty()).cloned();
+                }
+                if self.engine == ModelEngine::SqlServer {
+                    if name.name.starts_with('#') {
+                        self.ignored += 1;
+                        return Ok(());
+                    }
+                    name.schema.get_or_insert_with(|| "dbo".into());
                 }
                 if name.schema.is_none() && table.temporary && self.engine == ModelEngine::Sqlite {
                     name.schema = Some("temp".into());
@@ -742,7 +772,7 @@ impl Catalog {
                 for key in key_candidates(&name, &self.search_path, self.engine) { self.pending_creates.remove(&key); }
                 self.ignored += 1;
             }
-            Statement::Drop { object_type: ObjectType::Index, names, .. } if !self.engine.mysql_family() => {
+            Statement::Drop { object_type: ObjectType::Index, names, .. } if matches!(self.engine, ModelEngine::Sqlite | ModelEngine::Postgres) => {
                 for name in names {
                     let name = object_name(&name, self.engine)?;
                     let keys = key_candidates(&name, &self.search_path, self.engine);
@@ -958,11 +988,26 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
-    if engine == ModelEngine::SqlServer {
-        return Err("SQL Server 모델은 연결한 데이터베이스의 관계도에서 가져오세요.".into());
-    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
+    let mut catalog = Catalog {
+        engine,
+        search_path: vec![match engine {
+            ModelEngine::Sqlite => "main",
+            ModelEngine::Postgres => "public",
+            ModelEngine::SqlServer => "dbo",
+            ModelEngine::Mysql | ModelEngine::MariaDb => "",
+        }.into()],
+        by_name: HashMap::new(),
+        tables: Vec::new(),
+        pending_creates: HashSet::new(),
+        ignored: 0,
+        omitted: 0,
+    };
+    if engine == ModelEngine::SqlServer {
+        sql_server::read(&document.text, &mut catalog)?;
+        return catalog.finish();
+    }
     let (tokens, ignored) = if engine.mysql_family() {
         mysql::dump_tokens(&document.text)?
     } else {
@@ -974,40 +1019,26 @@ pub fn read_schema_model_ddl(
         .with_recursion_limit(48)
         .with_tokens_with_locations(tokens)
         .parse_statements()
-        .map_err(|error| {
-            let message = error.to_string();
-            let line = message.rsplit_once("Line: ").map(|(_, tail)| {
-                tail.chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-            });
-            match line.filter(|line| !line.is_empty()) {
-                Some(line) => format!(
-                    "SQL DDL 파일의 {line}행을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요."
-                ),
-                None => "SQL DDL 파일을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요.".into(),
-            }
-        })?;
+        .map_err(|error| parser_error(error, None))?;
     if statements.len() + ignored > STATEMENT_LIMIT {
         return Err("DDL 파일은 최대 4,096개 SQL 문장까지 분석할 수 있습니다.".into());
     }
-    let mut catalog = Catalog {
-        engine,
-        search_path: vec![match engine {
-            ModelEngine::Sqlite => "main",
-            ModelEngine::Postgres => "public",
-            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => "",
-        }.into()],
-        by_name: HashMap::new(),
-        tables: Vec::new(),
-        pending_creates: HashSet::new(),
-        ignored,
-        omitted: 0,
-    };
+    catalog.ignored = ignored;
     for statement in statements {
         catalog.read(statement)?;
     }
     catalog.finish()
+}
+
+fn parser_error(error: sqlparser::parser::ParserError, fallback_line: Option<u64>) -> String {
+    let message = error.to_string();
+    let line = message.rsplit_once("Line: ").map(|(_, tail)| {
+        tail.chars().take_while(char::is_ascii_digit).collect::<String>()
+    }).and_then(|line| line.parse::<u64>().ok());
+    match line.or(fallback_line) {
+        Some(line) => format!("SQL DDL 파일의 {line}행을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요."),
+        None => "SQL DDL 파일을 분석할 수 없습니다. SQL 방언과 문장을 확인하세요.".into(),
+    }
 }
 
 fn tokenizer_error(error: TokenizerError) -> String {

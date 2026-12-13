@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 mod mysql_generation;
 mod sql_server_generation;
+pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
 pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
 mod created_constraints;
 pub(crate) use created_constraints::{constraints_match, CreatedConstraint, ConstraintKind};

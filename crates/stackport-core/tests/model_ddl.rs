@@ -285,6 +285,14 @@ fn sql_server_generates_schemas_columns_indexes_and_ordered_dependencies() {
     assert!(sql.contains("SET IMPLICIT_TRANSACTIONS OFF;\n\nBEGIN TRY"));
     assert!(sql.contains("IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;\n    IF @stackport_implicit_transactions = 2 SET IMPLICIT_TRANSACTIONS ON;\n    THROW;"));
     assert!(sql.ends_with("END CATCH;\n\nIF @stackport_implicit_transactions = 2 SET IMPLICIT_TRANSACTIONS ON;\n"));
+    let reopened = read(sql, ModelEngine::SqlServer).unwrap();
+    assert_eq!(reopened["tables"][0]["source"], json!({"schema": "dbo", "name": "order]line"}));
+    assert_eq!(reopened["tables"][0]["foreign_keys"][0]["target_table"], reopened["tables"][1]["name"]);
+    assert_eq!(reopened["tables"][0]["foreign_keys"][0]["on_delete"], "SET NULL");
+    assert_eq!(reopened["tables"][1]["source"]["schema"], "archive's");
+    assert_eq!(reopened["tables"][1]["columns"][0]["identity"], "by_default");
+    assert_eq!(reopened["tables"][1]["columns"][3]["comment"], "초안 '보관'\n두 번째 줄");
+    assert_eq!(reopened["tables"][1]["indexes"][1]["where_sql"], "([note] IS NOT NULL)");
 
     document["entities"][0]["columns"][1]["required"] = json!(true);
     assert!(preview(document.clone()).unwrap_err().contains("SET NULL"));
@@ -294,6 +302,90 @@ fn sql_server_generates_schemas_columns_indexes_and_ordered_dependencies() {
     document["entities"][1]["columns"][0]["data_type"] = json!("bigint");
     document["entities"][1]["columns"][3]["default_sql"] = json!("0; SELECT 1");
     assert!(preview(document).unwrap_err().contains("기본값 표현식"));
+}
+
+#[test]
+fn sql_server_imports_ssms_batches_keys_defaults_and_filtered_indexes() {
+    let ddl = r#"
+USE [ModelFixture]
+GO
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+CREATE TABLE [dbo].[Customer](
+ [Tenant] [int] NOT NULL,
+ [ID] [bigint] IDENTITY(1,1) NOT NULL,
+ [label]]text] [nvarchar](40) NULL,
+ CONSTRAINT [PK_Customer] PRIMARY KEY CLUSTERED ([Tenant] ASC, [ID] DESC)
+ WITH (PAD_INDEX = OFF, FILLFACTOR = 80) ON [PRIMARY],
+ CONSTRAINT [UQ_Label] UNIQUE NONCLUSTERED ([label]]text] ASC),
+ CONSTRAINT [CK_Customer] CHECK ([label]]text] <> N'없음')
+) ON [PRIMARY]
+Go -- table separator
+CREATE TABLE [Orders] ([Tenant] [int] NULL, [CustomerID] [bigint] NULL, [Other] [int] IDENTITY(7,2) NOT FOR REPLICATION NOT NULL)
+GO
+ALTER TABLE [dbo].[Orders] WITH CHECK ADD CONSTRAINT [FK_Customer]
+ FOREIGN KEY ([Tenant], [CustomerID]) REFERENCES [dbo].[Customer] ([Tenant], [ID]) ON DELETE SET NULL
+GO
+ALTER TABLE [dbo].[Orders] CHECK CONSTRAINT [FK_Customer]
+GO
+ALTER TABLE [dbo].[Customer] ADD CONSTRAINT [DF_Label] DEFAULT (N'경로:\backup''draft
+GO
+둘째 줄') FOR [label]]text]
+GO
+CREATE NONCLUSTERED INDEX [IX_Label] ON [dbo].[Customer] ([label]]text] DESC)
+ INCLUDE ([Tenant]) WHERE ([label]]text] IS NOT NULL) WITH (FILLFACTOR = 90) ON [PRIMARY]
+GO
+EXEC [sys].[sp_addextendedproperty] @name=N'MS_Description', @value=N'라벨 ''설명''',
+ @level0type=N'SCHEMA', @level0name=N'dbo', @level1type=N'TABLE', @level1name=N'Customer',
+ @level2type=N'COLUMN', @level2name=N'label]text'
+GO
+CREATE PROCEDURE [dbo].[example] AS BEGIN
+ SELECT 1;
+ CREATE TABLE [dbo].[Unexecuted] ([id] [int]);
+END
+GO
+"#;
+    let snapshot = read(ddl, ModelEngine::SqlServer).unwrap();
+    assert_eq!(snapshot["tables"].as_array().unwrap().len(), 2);
+    let customer = &snapshot["tables"][0];
+    assert_eq!(customer["label"], "[dbo].[Customer]");
+    assert_eq!(customer["primary_key_name"], "PK_Customer");
+    assert_eq!(customer["columns"][1]["identity"], "by_default");
+    assert_eq!(customer["columns"][1]["declared_type"], "bigint");
+    assert_eq!(customer["columns"][1]["primary_key_position"], 2);
+    assert_eq!(customer["columns"][2]["name"], "label]text");
+    assert_eq!(customer["columns"][2]["declared_type"], "nvarchar(40)");
+    assert_eq!(customer["columns"][2]["default_sql"], r"(N'경로:\backup''draft
+GO
+둘째 줄')");
+    assert_eq!(customer["columns"][2]["comment"], "라벨 '설명'");
+    assert_eq!(snapshot["tables"][1]["columns"][2]["has_unmodeled_options"], true);
+    assert!(snapshot["tables"][1]["columns"][2]["identity"].is_null());
+    assert_eq!(customer["constraints"][0]["columns"], json!(["label]text"]));
+    assert_eq!(customer["constraints"][1]["expression"], "[label]]text] <> N'없음'");
+    assert_eq!(customer["indexes"][0]["columns"], json!([{"column": "label]text", "descending": true}]));
+    assert_eq!(customer["indexes"][0]["where_sql"], "([label]]text] IS NOT NULL)");
+    assert_eq!(snapshot["tables"][1]["foreign_keys"][0]["target_table"], customer["name"]);
+    assert_eq!(snapshot["tables"][1]["foreign_keys"][0]["on_delete"], "SET NULL");
+    assert_eq!(snapshot["tables"][1]["foreign_keys"][1]["to_column"], "ID");
+    assert!(snapshot["omitted_options"].as_u64().unwrap() >= 7);
+}
+
+#[test]
+fn sql_server_import_rejects_ambiguous_batch_and_schema_changes() {
+    for (script, error) in [
+        ("CREATE TABLE dbo.orders(id int)\nGO 2", "반복 횟수"),
+        ("USE [first]\nGO\nCREATE TABLE dbo.orders(id int)\nGO\nUSE [second]", "같은 데이터베이스"),
+        ("CREATE TABLE dbo.orders(id int)\nGO\nIF 1=1 CREATE TABLE dbo.other(id int)", "최종 CREATE TABLE"),
+        ("CREATE TABLE dbo.orders(id int)\nGO\nDROP TABLE dbo.orders", "최종 테이블 정의"),
+        ("CREATE TABLE dbo.orders(id int)\nGO\nCREATE TABLE dbo.broken(PRIVATE_VALUE int", "3행"),
+    ] {
+        let message = read(script, ModelEngine::SqlServer).unwrap_err();
+        assert!(message.contains(error), "{message}");
+        assert!(!message.contains("PRIVATE_VALUE"));
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@ use crate::Result;
 
 const MAX_BATCH_RUNS: usize = 100;
 
-pub(super) struct Batch<'a> {
+pub(crate) struct Batch<'a> {
     pub sql: &'a str,
     pub first_line: u32,
     last_line: u32,
@@ -10,6 +10,23 @@ pub(super) struct Batch<'a> {
 }
 
 pub(super) fn split(script: &str, first_line: u32, cursor: Option<u32>) -> Result<Vec<Batch<'_>>> {
+    let mut batches = split_tsql_batches(script, first_line)?;
+    if let Some(cursor) = cursor {
+        batches.retain(|batch| (batch.first_line..=batch.last_line).contains(&cursor));
+        for batch in &mut batches {
+            batch.repeat = 1;
+        }
+    }
+    if batches.is_empty() {
+        return Err("실행할 SQL Server 배치가 없습니다.".into());
+    }
+    if batches.iter().map(|batch| batch.repeat).sum::<usize>() > MAX_BATCH_RUNS {
+        return Err("한 번에 SQL Server 배치를 최대 100회 실행할 수 있습니다.".into());
+    }
+    Ok(batches)
+}
+
+pub(crate) fn split_tsql_batches(script: &str, first_line: u32) -> Result<Vec<Batch<'_>>> {
     let mut batches = Vec::new();
     let mut lex = Lex::default();
     let (mut offset, mut start, mut start_line) = (0, 0, first_line);
@@ -42,18 +59,6 @@ pub(super) fn split(script: &str, first_line: u32, cursor: Option<u32>) -> Resul
             last_line: line_number,
             repeat: 1,
         });
-    }
-    if let Some(cursor) = cursor {
-        batches.retain(|batch| (batch.first_line..=batch.last_line).contains(&cursor));
-        for batch in &mut batches {
-            batch.repeat = 1;
-        }
-    }
-    if batches.is_empty() {
-        return Err("실행할 SQL Server 배치가 없습니다.".into());
-    }
-    if batches.iter().map(|batch| batch.repeat).sum::<usize>() > MAX_BATCH_RUNS {
-        return Err("한 번에 SQL Server 배치를 최대 100회 실행할 수 있습니다.".into());
     }
     Ok(batches)
 }
