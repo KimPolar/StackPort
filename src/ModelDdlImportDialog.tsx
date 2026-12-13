@@ -67,7 +67,8 @@ export function ModelDdlImportDialog({ project, onClose, onCreated }: {
       <div className="field">
         <label htmlFor={field + "-engine"}>SQL 방언</label>
         <select id={field + "-engine"} value={engine} disabled={busy} onChange={event => setEngine(event.target.value as ModelEngine)}>
-          {Object.entries(modelEngines).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          {Object.entries(modelEngines).filter(([value]) => value !== "snowflake")
+            .map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select>
       </div>
       <div className="field">

@@ -50,6 +50,7 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       ...(!column.identity && column.default_sql != null && Array.from(column.default_sql).length <= defaultLimit ? { default_sql: column.default_sql } : {}),
       ...(column.comment ? { comment: column.comment } : {}),
       ...(column.identity && { identity: column.identity }),
+      ...(engine === "snowflake" && column.snowflake_identity && { snowflake_identity: column.snowflake_identity }),
     }));
     const byName = new Map(columns.map(column => [column.name, column]));
     function columnId(name: string) {
@@ -61,9 +62,11 @@ export function toImportedModel(preview: ReturnType<typeof prepareModelImport>, 
       ...rule, id: crypto.randomUUID(), columns: rule.columns.map(columnId),
     });
     const indexes = table.indexes?.map(index => ({ ...index, id: crypto.randomUUID(),
+      ...(index.include && { include: index.include.map(columnId) }),
       columns: index.columns.map(part => ({ ...part, column: columnId(part.column) })) }));
     const entity: ModelEntity = { id, name: table.source?.name ?? table.name, schema: table.source?.schema, columns,
       ...(table.primary_key_name && { primary_key_name: table.primary_key_name }),
+      ...(engine === "snowflake" && table.snowflake_hybrid && { snowflake_hybrid: true }),
       ...(constraints?.length && { constraints }), ...(indexes?.length && { indexes }) };
     stores.set(table.name, { entity, columns: byName });
     return entity;

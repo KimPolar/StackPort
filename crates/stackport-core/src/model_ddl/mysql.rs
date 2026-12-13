@@ -130,6 +130,7 @@ fn add_index(
         unique,
         columns,
         where_sql: None,
+        include: Vec::new(),
     });
     Ok(0)
 }

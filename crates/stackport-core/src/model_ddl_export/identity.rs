@@ -15,7 +15,7 @@ pub(super) fn validate(
         .columns
         .iter()
         .filter(|column| column.identity.is_some());
-    if engine != ModelEngine::Postgres && identities.clone().nth(1).is_some() {
+    if !matches!(engine, ModelEngine::Postgres | ModelEngine::Snowflake) && identities.clone().nth(1).is_some() {
         return Err(format!(
             "{}의 자동 증가 열을 하나만 지정하세요.",
             table.name
@@ -30,6 +30,11 @@ pub(super) fn validate(
         }
         let declared = column.data_type.trim();
         match engine {
+            ModelEngine::Snowflake => {
+                if !super::snowflake_generation::identity_type(declared) {
+                    return Err(format!("{label}의 Snowflake 자동 증가 열에 숫자 자료형을 사용하세요."));
+                }
+            }
             ModelEngine::Oracle => {
                 if !super::oracle_generation::identity_type(declared, dialect) {
                     return Err(format!("{label}의 Oracle IDENTITY에 숫자 자료형을 사용하세요."));

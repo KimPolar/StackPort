@@ -66,6 +66,8 @@ pub(crate) struct DdlIndex {
     pub(crate) columns: Vec<DdlIndexColumn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) where_sql: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) include: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -452,6 +454,7 @@ fn add_column(
         comment: None,
         has_unmodeled_options: None,
         identity: None,
+        snowflake_identity: None,
     });
     let mut omitted = 0;
     for option in column.options {
@@ -563,7 +566,7 @@ fn decode_index(index: &CreateIndex, name: String, engine: ModelEngine) -> Optio
         }
         Some(check_expression(&source, engine, engine_dialect(engine))?)
     } else { None };
-    Some(DdlIndex { name, unique: index.unique, columns, where_sql })
+    Some(DdlIndex { name, unique: index.unique, columns, where_sql, include: Vec::new() })
 }
 
 fn index_columns(parts: &[IndexColumn], engine: ModelEngine) -> Option<Vec<DdlIndexColumn>> {
@@ -999,6 +1002,9 @@ pub fn read_schema_model_ddl(
     engine: ModelEngine,
     encoding: Option<SqlFileEncoding>,
 ) -> Result<DdlModelSnapshot> {
+    if engine == ModelEngine::Snowflake {
+        return Err("Snowflake SQL 파일 대신 연결의 관계도에서 물리 모델을 가져오세요.".into());
+    }
     let dialect = engine_dialect(engine);
     let document = open_sql_file_with_encoding(source, encoding)?;
     let mut catalog = Catalog {
@@ -1007,7 +1013,7 @@ pub fn read_schema_model_ddl(
             ModelEngine::Sqlite => "main",
             ModelEngine::Postgres => "public",
             ModelEngine::SqlServer => "dbo",
-            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Oracle => "",
+            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Oracle | ModelEngine::Snowflake => "",
         }.into()],
         by_name: HashMap::new(),
         tables: Vec::new(),

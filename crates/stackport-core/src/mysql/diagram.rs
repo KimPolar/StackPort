@@ -342,6 +342,7 @@ async fn read_columns(
             .any(|option| options.contains(option))
             .then_some(true),
             identity: options.split_ascii_whitespace().any(|option| option == "AUTO_INCREMENT").then_some(ModelIdentity::ByDefault),
+            snowflake_identity: None,
         });
         if primary_key_position > 0 {
             entry

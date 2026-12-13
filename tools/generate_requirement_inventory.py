@@ -165,10 +165,10 @@ PARTIAL = {
     "SP-MD-002": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 스키마 ERD와 모델 문서의 편집 가능한 관계형 ERD",
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
     "SP-MD-004": "1:1·1:N·N:1·N:M, 식별 여부·선택 여부와 복합 속성 대응 편집, 물리 관계의 기본 키·UNIQUE 참조 선택",
-    "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. 인덱스의 UNIQUE·ASC·DESC 및 SQLite·PostgreSQL·SQL Server의 부분 인덱스 지정",
-    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server·Oracle의 일반 UNIQUE 제약과 지원 엔진의 인덱스 WHERE 가져오기",
+    "SP-MD-005": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 물리 모델의 자료형, 기본값, 자동 증가, 키와 열 기반 인덱스 구성. Snowflake 표준·하이브리드 테이블 및 보조 인덱스 INCLUDE, 지원 엔진의 인덱스 UNIQUE·ASC·DESC·WHERE 지정",
+    "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server·Oracle·Snowflake의 일반 UNIQUE 제약과 지원 엔진의 인덱스 WHERE 또는 INCLUDE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB USE, SQL Server GO 배치, Oracle CURRENT_SCHEMA와 문자 길이 단위 및 엔진별 열 주석 보존",
-    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 모델의 생성 DDL과 키 참조 미리보기 및 저장, NULL 허용 열 추가와 지원 인덱스 추가·교체·삭제 DDL, PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 기본값 변경 DDL 저장 및 지원 엔진의 대상 카탈로그 재확인",
+    "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 모델의 생성 DDL과 키 참조 미리보기 및 저장, NULL 허용 열 추가와 지원 인덱스 추가·교체·삭제 DDL, PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 기본값 변경 DDL 저장 및 지원 엔진의 대상 카탈로그 재확인",
     "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 초안 병합, 변경 SQL 저장, 검토 후 적용과 재비교. Oracle 문장별 적용·중단 결과와 작업 기록",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 물리 모델과 지원 엔진 간 변환, 정밀도·문자 길이·시간대 매핑, 자동 증가·기본값·제약·필터 인덱스 손실 검토와 원본 초안을 보존하는 별도 모델 저장",
@@ -488,6 +488,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/model_ddl_export/oracle_generation.rs; crates/stackport-core/src/oracle/diagram/model_metadata.rs; tests/oracle-smoke.cjs"
                     evidence += "; crates/stackport-core/src/model_ddl_export/identity.rs; crates/stackport-core/tests/model_ddl.rs; tests/mysql-smoke.cjs"
                     evidence += "; crates/stackport-core/src/model_ddl_export/indexes.rs"
+                    evidence += "; crates/stackport-core/src/model_ddl_export/snowflake_generation.rs; tests/snowflake-smoke.cjs"
                 if requirement_id == "SP-MD-018":
                     evidence += "; crates/stackport-core/src/schema_model/archive.rs; crates/stackport-core/tests/model_archive.rs; src/ModelArchiveDialogs.tsx; src-tauri/src/main.rs"
             elif requirement_id == "SP-MD-007":
@@ -502,6 +503,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/oracle/diagram/model_changes.rs; crates/stackport-core/src/model_ddl_export/oracle_changes.rs"
                     evidence += "; crates/stackport-core/src/model_ddl_export/sql_server_changes.rs"
                     evidence += "; crates/stackport-core/src/mysql/model_sync.rs"
+                    evidence += "; crates/stackport-core/src/model_ddl_export/snowflake_generation.rs; tests/snowflake-smoke.cjs"
                 if requirement_id == "SP-MD-017":
                     evidence += "; crates/stackport-core/src/diagram_export.rs; crates/stackport-core/src/diagram_export/saved_layout.rs; crates/stackport-core/tests/diagram_export.rs; src/DiagramExportDialog.tsx; src/diagramExport.ts; src/SqlSchemaDiagramDialog.tsx; src-tauri/src/pdf_export.rs"
                     evidence += "; src/MysqlSchemaDiagramDialog.tsx; src/SqlServerSchemaDiagramDialog.tsx; src/OracleSchemaDiagramDialog.tsx; tests/oracle-smoke.cjs"
@@ -541,6 +543,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/ModelLayoutDialog.tsx; src/ModelLayoutCanvas.tsx; src/modelDiagramLayout.ts; crates/stackport-core/src/schema_model/diagram_layout.rs; crates/stackport-core/tests/schema_model.rs"
                 if requirement_id == "SP-MD-006":
                     evidence += "; crates/stackport-core/src/oracle/diagram/model_metadata.rs"
+                    evidence += "; crates/stackport-core/src/snowflake/diagram/model_metadata.rs; src/SnowflakeSchemaDiagramDialog.tsx; tests/snowflake-smoke.cjs"
                     evidence += "; src/SchemaModelImportDialog.tsx; src/modelImport.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/model-import.test.mjs; tests/schema-model-smoke.cjs"
             elif requirement_id in {"SP-SQ-010", "SP-SQ-014", "SP-SQ-015", "SP-AT-011"}:
                 evidence = "crates/stackport-core/tests/query_parameters.rs; crates/stackport-core/tests/query_cancel.rs; tests/desktop-smoke.cjs; src/SqlParameterFields.tsx; src/SqliteQueryPlan.tsx; src-tauri/"

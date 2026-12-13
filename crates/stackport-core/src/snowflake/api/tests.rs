@@ -390,7 +390,7 @@ async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
     let child_id = serde_json::to_string(&[PARENT_SCHEMA, CHILD]).unwrap();
     let server = tokio::spawn(async move {
         let fk = |from, to, position| json!([DB, SCHEMA, ORDER, "FK_HEADER", from,
-            DB, PARENT_SCHEMA, PARENT, to, position, "NO ACTION", "CASCADE"]);
+            DB, PARENT_SCHEMA, PARENT, to, position, "NO ACTION", "RESTRICT"]);
         let parent_second = fk("REVISION_REF", "REVISION", "2");
         let parent_first = fk("TENANT_REF", "TENANT", "1");
         let missing = json!([DB, SCHEMA, ORDER, "FK_PRIVATE", "PRIVATE_REF",
@@ -400,24 +400,37 @@ async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
         let hidden_source = json!([DB, null, null, null, null,
             DB, SCHEMA, ORDER, "TENANT_REF", "1", null, null]);
         let column = |schema, table, name| json!([schema, table, name,
-            "NUMBER", "NO", null, null, null, "18", "0"]);
+            "NUMBER", "NO", null, null, null, "18", "0", "NO", null, null, null, null]);
+        let table = |schema, name| json!([schema, name, "YES", "NO", "NO", "NO", null]);
+        let identity = json!([PARENT_SCHEMA, PARENT, "TENANT",
+            "NUMBER", "NO", "99", "식별자", null, "18", "0", "YES", "9007199254740993", "-3", "YES", null]);
         let responses = [
-            ("TABLE_TYPE = 'BASE TABLE'", vec![SCHEMA, ORDER], json!([[SCHEMA, ORDER, "NO"]])),
+            ("TABLE_TYPE = 'BASE TABLE'", vec![SCHEMA, ORDER], json!([table(SCHEMA, ORDER)])),
             (r#"SHOW IMPORTED KEYS IN TABLE "Diagram Db"."Orders ""Live"""."Order's Detail""#, vec![],
                 json!([parent_second.clone(), missing, parent_first.clone()])),
             (r#"SHOW EXPORTED KEYS IN TABLE "Diagram Db"."Orders ""Live"""."Order's Detail""#, vec![],
                 json!([incoming, hidden_source, parent_first, parent_second])),
             ("INFORMATION_SCHEMA.TABLES", vec!["Private", "Hidden", PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
-                json!([[PARENT_SCHEMA, CHILD, "NO"], [PARENT_SCHEMA, PARENT, "NO"]])),
+                json!([table(PARENT_SCHEMA, CHILD), table(PARENT_SCHEMA, PARENT)])),
             ("INFORMATION_SCHEMA.COLUMNS", vec![SCHEMA, ORDER, PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
                 json!([
                     column(SCHEMA, ORDER, "REVISION_REF"), column(SCHEMA, ORDER, "TENANT_REF"),
                     column(SCHEMA, ORDER, "PRIVATE_REF"), column(PARENT_SCHEMA, CHILD, "ID"),
-                    column(PARENT_SCHEMA, PARENT, "REVISION"), column(PARENT_SCHEMA, PARENT, "TENANT"),
+                    column(PARENT_SCHEMA, PARENT, "REVISION"), identity,
                 ])),
             ("WHERE \"table_name\" IN ('Order''s Detail')", vec![], json!([[ORDER, "PK_ORDER", "TENANT_REF", "1"]])),
             ("WHERE \"table_name\" IN ('Audit', 'Header')", vec![],
                 json!([[CHILD, "PK_AUDIT", "ID", "1"], [PARENT, "PK_HEADER", "TENANT", "1"], [PARENT, "PK_HEADER", "REVISION", "2"]])),
+            ("SHOW UNIQUE KEYS IN TABLE", vec![], json!([])),
+            ("SHOW UNIQUE KEYS IN SCHEMA", vec![], json!([[PARENT, "UQ_REVISION", "REVISION", "1"]])),
+            ("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", vec![SCHEMA, ORDER, PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
+                json!([[PARENT_SCHEMA, PARENT, "CK_REVISION", "REVISION > 0"]])),
+            ("INFORMATION_SCHEMA.INDEX_COLUMNS", vec![SCHEMA, ORDER, PARENT_SCHEMA, CHILD, PARENT_SCHEMA, PARENT],
+                json!([
+                    [PARENT_SCHEMA, PARENT, "IX_LOOKUP", "REVISION", "1", "NO", "NO", "ACTIVE"],
+                    [PARENT_SCHEMA, PARENT, "IX_LOOKUP", "TENANT", "2", "YES", "NO", "ACTIVE"],
+                    [PARENT_SCHEMA, PARENT, "IX_BUILDING", "TENANT", "1", "NO", "NO", "BUILD IN PROGRESS"],
+                ])),
             ("TABLE_SCHEMA = ?", vec![SCHEMA], json!([])),
         ];
         for (query, bindings, data) in responses {
@@ -443,8 +456,8 @@ async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
     let audit = &tables[1];
     let header = &tables[2];
     assert_eq!(orders["id"], order_id);
-    assert_eq!(orders["hybrid"], false);
-    assert_eq!(audit["hybrid"], false);
+    assert_eq!(orders["hybrid"], true);
+    assert_eq!(audit["hybrid"], true);
     assert_eq!(audit["id"], child_id);
     assert_eq!(audit["foreign_keys"][0]["target_table"], order_id);
     assert_eq!(header["id"], parent_id);
@@ -452,6 +465,19 @@ async fn schema_diagram_preserves_composite_keys_and_direct_neighbors() {
     assert_eq!(header["columns"][0]["primary_key_position"], 2);
     assert_eq!(header["columns"][1]["primary_key_position"], 1);
     assert_eq!(header["columns"][1]["declared_type"], "NUMBER(18,0)");
+    assert_eq!(header["columns"][1]["identity"], "by_default");
+    assert!(header["columns"][1]["default_sql"].is_null());
+    assert_eq!(header["columns"][1]["snowflake_identity"], json!({
+        "start": "9007199254740993", "increment": "-3", "ordered": true,
+    }));
+    assert_eq!(header["constraints"], json!([
+        {"kind":"unique", "name":"UQ_REVISION", "columns":["REVISION"]},
+        {"kind":"check", "name":"CK_REVISION", "expression":"REVISION > 0"}
+    ]));
+    assert_eq!(header["indexes"], json!([
+        {"name":"IX_LOOKUP", "unique":false, "columns":[{"column":"REVISION", "descending":false}], "include":["TENANT"]}
+    ]));
+    assert_eq!(header["unmodeled_indexes"], 1);
     let relations = orders["foreign_keys"].as_array().unwrap();
     assert_eq!(relations.len(), 3);
     assert_eq!(relations[0]["target_table"], parent_id);

@@ -31,9 +31,13 @@ pub(super) fn build<'a>(
             _ => None,
         })
         .collect();
+    let mut snowflake_columns = HashSet::new();
     selected.map(|index| {
         let name = quoted_for(&index.name, engine);
         let label = format!("{}의 {name} 인덱스", table.name);
+        if engine == ModelEngine::Snowflake && !snowflake_columns.insert(index.columns.iter().map(|part| part.column).collect::<Vec<_>>()) {
+            return Err(format!("{label}의 키 열과 순서가 다른 인덱스와 같습니다."));
+        }
         if engine == ModelEngine::Postgres && index.name.len() > super::POSTGRES_IDENTIFIER_BYTES {
             return Err(format!("{label} 이름을 PostgreSQL의 63바이트 제한에 맞추세요."));
         }
@@ -79,12 +83,13 @@ pub(super) fn build<'a>(
             ModelEngine::Oracle => format!("CREATE {unique}INDEX {} ON {} ({keys})",
                 super::oracle_generation::qualified_name(table.schema, &index.name), table.name),
             ModelEngine::Mysql | ModelEngine::MariaDb => format!("{unique}KEY {name} ({keys})"),
+            ModelEngine::Snowflake => super::snowflake_generation::index(entity, table, index, &label)?,
         };
         if let Some(predicate) = &index.where_sql {
             let expression = check_expression(predicate, engine, dialect).ok_or_else(|| format!("{label}에 대상 엔진의 WHERE 표현식 하나를 입력하세요."))?;
             sql.push_str(&format!(" WHERE {expression}"));
         }
-        if !engine.mysql_family() {
+        if !engine.mysql_family() && engine != ModelEngine::Snowflake {
             sql.push(';');
         }
         if engine == ModelEngine::SqlServer {

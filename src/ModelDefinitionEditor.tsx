@@ -109,7 +109,7 @@ export function ModelDefinitionEditor({ document, onChange, busy, selection, onS
       {entity && <aside className="model-inspector" aria-label="엔터티 편집">
         <EntityEditor key={entity.id} entity={entity} physical={document.kind === "physical" || !!document.engine} engine={document.engine}
           scopeLabel={isMysqlModel(document.engine) ? "데이터베이스"
-            : document.engine === "postgres" || document.engine === "sql_server" || document.engine === "oracle" ? "스키마" : undefined}
+            : document.engine === "postgres" || document.engine === "sql_server" || document.engine === "oracle" || document.engine === "snowflake" ? "스키마" : undefined}
           typeLimit={modelTypeLimit(document.engine)} onChange={updateEntity} onDelete={() => onChange({
           ...document,
           entities: document.entities.filter(item => item.id !== entity.id),
@@ -147,7 +147,8 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
   const updateColumn = (column: ModelColumn) => onChange({ ...entity, columns: entity.columns.map(item => item.id === column.id ? column : item) });
   const lastPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
   const uniqueColumns = new Set(entity.constraints?.flatMap(rule => rule.kind === "unique" ? rule.columns : []));
-  const indexedColumns = new Set(entity.indexes?.flatMap(index => index.columns.map(part => part.column)));
+  const indexedColumns = new Set(entity.indexes?.flatMap(index => [...index.columns.map(part => part.column), ...(index.include ?? [])]));
+  const snowflake = engine === "snowflake";
   return <section aria-label="엔터티 속성">
     <div className="model-section-heading">
       <h3>엔터티</h3>
@@ -157,8 +158,15 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
       <input value={entity.name} maxLength={256} onChange={event => onChange({ ...entity, name: event.target.value })} />
     </label>
     {(scopeLabel || entity.schema !== undefined) && <label className="field">{scopeLabel ?? "스키마"}
-      <input value={entity.schema ?? ""} maxLength={256}
+      <input value={entity.schema ?? ""} maxLength={256} placeholder={snowflake ? "PUBLIC" : undefined}
         onChange={event => onChange({ ...entity, schema: event.target.value || undefined })} />
+    </label>}
+    {snowflake && <label className="field">Snowflake 테이블 종류
+      <select value={entity.snowflake_hybrid ? "hybrid" : "standard"}
+        onChange={event => onChange({ ...entity, snowflake_hybrid: event.target.value === "hybrid" || undefined })}>
+        <option value="standard" disabled={!!entity.indexes?.length}>표준 테이블</option>
+        <option value="hybrid">하이브리드 테이블</option>
+      </select>
     </label>}
     {entity.columns.some(column => column.primary_key) && <label className="field">기본 키 이름
       <input value={entity.primary_key_name ?? ""} maxLength={256} placeholder="선택 사항"
@@ -187,11 +195,13 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
           const primary_key = event.target.checked;
           updateColumn({ ...column, primary_key, primary_key_position: primary_key && lastPosition ? lastPosition + 1 : undefined });
         }} /> 기본 키</label>
-        <label className="files-check"><input type="checkbox" checked={column.required || !!column.identity} disabled={!!column.identity}
+        <label className="files-check"><input type="checkbox" checked={column.required || !snowflake && !!column.identity} disabled={!snowflake && !!column.identity}
           onChange={event => updateColumn({ ...column, required: event.target.checked })} /> 필수</label>
         {(physical || column.identity) && <label className="files-check" title={column.default_sql !== undefined ? "기본값 표현식을 비운 뒤 자동 증가를 설정하세요." : undefined}>
           <input type="checkbox" checked={!!column.identity} disabled={column.default_sql !== undefined}
-            onChange={event => updateColumn({ ...column, identity: event.target.checked ? "by_default" : undefined })} /> 자동 증가
+            onChange={event => updateColumn(event.target.checked
+              ? { ...column, identity: "by_default" }
+              : { ...column, identity: undefined, snowflake_identity: undefined })} /> 자동 증가
         </label>}
         {column.primary_key_position && <span className="form-note">키 순서 {column.primary_key_position}</span>}
         <button type="button" className="icon-button" aria-label={`속성 ${index + 1} 삭제`} disabled={uniqueColumns.has(column.id) || indexedColumns.has(column.id)}
@@ -207,6 +217,7 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
       </label>}
       {column.identity && engine === "sqlite" && <p className="form-note">단일 INTEGER 기본 키에서 삭제한 행의 번호를 재사용하지 않습니다.</p>}
       {column.identity && isMysqlModel(engine) && <p className="form-note">정수 자료형과 키 또는 인덱스의 첫 번째 오름차순 열을 사용합니다.</p>}
+      {column.identity && snowflake && <SnowflakeIdentityEditor column={column} onChange={updateColumn} />}
       {uniqueColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 먼저 UNIQUE 제약에서 제외하세요.</p>}
       {indexedColumns.has(column.id) && <p className="form-note">이 속성을 삭제하려면 인덱스에서 제외하세요.</p>}
     </fieldset>)}
@@ -215,12 +226,38 @@ function EntityEditor({ entity, physical, engine, scopeLabel, typeLimit, onChang
     }] })}><Plus size={14} aria-hidden /> 속성 추가</button>
     {(physical || !!entity.constraints?.length) && <TableConstraintsEditor entity={entity}
       onChange={rules => onChange({ ...entity, constraints: rules.length ? rules : undefined })} />}
-    {(physical || !!entity.indexes?.length) && <IndexesEditor entity={entity} supportsPartial={!isMysqlModel(engine) && engine !== "oracle"}
+    {((physical && (!snowflake || entity.snowflake_hybrid)) || !!entity.indexes?.length) && <IndexesEditor entity={entity}
+      snowflake={snowflake} supportsPartial={!isMysqlModel(engine) && engine !== "oracle" && !snowflake}
       onChange={indexes => onChange({ ...entity, indexes: indexes.length ? indexes : undefined })} />}
   </section>;
 }
 
-function IndexesEditor({ entity, supportsPartial, onChange }: { entity: ModelEntity; supportsPartial: boolean; onChange: (indexes: ModelIndex[]) => void }) {
+function SnowflakeIdentityEditor({ column, onChange }: { column: ModelColumn; onChange: (column: ModelColumn) => void }) {
+  const options = column.snowflake_identity ?? { start: "1", increment: "1" };
+  return <div className="model-fields">
+    <label className="field">자동 증가 시작값
+      <input value={options.start} maxLength={20}
+        onChange={event => onChange({ ...column, snowflake_identity: { ...options, start: event.target.value } })} />
+    </label>
+    <label className="field">자동 증가 간격
+      <input value={options.increment} maxLength={20}
+        onChange={event => onChange({ ...column, snowflake_identity: { ...options, increment: event.target.value } })} />
+    </label>
+    <label className="field">자동 증가 순서
+      <select value={options.ordered === undefined ? "" : options.ordered ? "order" : "noorder"}
+        onChange={event => onChange({ ...column, snowflake_identity: { ...options,
+          ordered: event.target.value ? event.target.value === "order" : undefined } })}>
+        <option value="">서버 기본값</option>
+        <option value="order">ORDER</option>
+        <option value="noorder">NOORDER</option>
+      </select>
+    </label>
+  </div>;
+}
+
+function IndexesEditor({ entity, supportsPartial, snowflake, onChange }: {
+  entity: ModelEntity; supportsPartial: boolean; snowflake: boolean; onChange: (indexes: ModelIndex[]) => void;
+}) {
   const indexes = entity.indexes ?? [];
   const prefix = `ix_${Array.from(entity.name.toLowerCase().replace(/\s+/g, "_")).slice(0, 12).join("")}`;
   const replace = (index: ModelIndex) => onChange(indexes.map(item => item.id === index.id ? index : item));
@@ -233,7 +270,8 @@ function IndexesEditor({ entity, supportsPartial, onChange }: { entity: ModelEnt
     </div>
     {indexes.map(index => {
       const columns = new Set(index.columns.map(part => part.column));
-      const nextColumn = entity.columns.find(column => !columns.has(column.id));
+      const included = new Set(index.include);
+      const nextColumn = entity.columns.find(column => !columns.has(column.id) && !included.has(column.id));
       return <fieldset className="model-field-row" key={index.id}>
         <legend>{index.name || "이름 없는 인덱스"}</legend>
         <div className="model-constraint-column">
@@ -241,26 +279,26 @@ function IndexesEditor({ entity, supportsPartial, onChange }: { entity: ModelEnt
           <button type="button" className="icon-button" aria-label={`${index.name || "이름 없는 인덱스"} 삭제`}
             onClick={() => onChange(indexes.filter(item => item.id !== index.id))}><Trash2 size={14} aria-hidden /></button>
         </div>
-        <div className="model-column-flags">
+        {!snowflake && <div className="model-column-flags">
           <label className="files-check"><input type="checkbox" checked={index.unique}
             onChange={event => replace({ ...index, unique: event.target.checked })} /> UNIQUE</label>
           {(supportsPartial || index.where_sql !== undefined) && <label className="files-check">
             <input type="checkbox" checked={index.where_sql !== undefined}
               onChange={event => replace({ ...index, where_sql: event.target.checked ? "" : undefined })} /> 부분 인덱스
           </label>}
-        </div>
+        </div>}
         {index.columns.map((part, position) => {
           const updatePart = (next: typeof part) => replace({ ...index, columns: index.columns.map((item, slot) => slot === position ? next : item) });
           return <div className="model-mapping" key={part.column}>
             <label className="field">인덱스 열 {position + 1}<select value={part.column}
               onChange={event => updatePart({ ...part, column: event.target.value })}>
               {entity.columns.map(column => <option key={column.id} value={column.id}
-                disabled={column.id !== part.column && columns.has(column.id)}>{column.name}</option>)}
+                disabled={column.id !== part.column && (columns.has(column.id) || included.has(column.id))}>{column.name}</option>)}
             </select></label>
-            <label className="field">정렬 방향 {position + 1}<select value={part.descending ? "desc" : "asc"}
+            {!snowflake && <label className="field">정렬 방향 {position + 1}<select value={part.descending ? "desc" : "asc"}
               onChange={event => updatePart({ ...part, descending: event.target.value === "desc" })}>
               <option value="asc">오름차순</option><option value="desc">내림차순</option>
-            </select></label>
+            </select></label>}
             <div className="model-index-actions">
               <button type="button" className="icon-button" aria-label={`인덱스 열 ${position + 1} 위로 이동`} disabled={position === 0} onClick={() => {
                 const reordered = [...index.columns];
@@ -279,6 +317,16 @@ function IndexesEditor({ entity, supportsPartial, onChange }: { entity: ModelEnt
         <button type="button" className="secondary small" disabled={!nextColumn} onClick={() => {
           if (nextColumn) replace({ ...index, columns: [...index.columns, { column: nextColumn.id, descending: false }] });
         }}><Plus size={14} aria-hidden /> 인덱스 열 추가</button>
+        {snowflake && entity.columns.some(column => !columns.has(column.id)) && <fieldset className="model-column-flags">
+          <legend>포함 열 · INCLUDE</legend>
+          {entity.columns.filter(column => !columns.has(column.id)).map(column => <label className="files-check" key={column.id}>
+            <input type="checkbox" checked={included.has(column.id)} onChange={event => {
+              if (event.target.checked) included.add(column.id);
+              else included.delete(column.id);
+              replace({ ...index, include: included.size ? [...included] : undefined });
+            }} /> {column.name}
+          </label>)}
+        </fieldset>}
       </fieldset>;
     })}
   </section>;
@@ -352,7 +400,7 @@ function RelationshipEditor({ entities, relation, physical, engine, onChange, on
   const targetColumns = new Map(target?.columns.map(column => [column.id, column.name]));
   const availableKeys = new Map<string, ReturnType<typeof modelCandidateKeys>[number]>();
   const keyId = (columns: string[]) => JSON.stringify(columns);
-  for (const key of physical ? modelCandidateKeys(target, engine !== "oracle") : []) {
+  for (const key of physical ? modelCandidateKeys(target, engine !== "oracle" && engine !== "snowflake") : []) {
     const id = keyId(key.columns);
     if (!availableKeys.has(id)) availableKeys.set(id, key);
   }
@@ -403,8 +451,9 @@ function RelationshipEditor({ entities, relation, physical, engine, onChange, on
       {(["on_delete", "on_update"] as const).map(field => <label className="field" key={field}>{field === "on_delete" ? "삭제 동작" : "갱신 동작"}
         <select value={relation[field] ?? ""} onChange={event => onChange({ ...relation, [field]: (event.target.value || undefined) as ModelReferenceAction | undefined })}>
           <option value="">지정 없음</option>
-          {modelReferenceActions.filter(action => engine !== "oracle" || relation[field] === action ||
-            action === "NO ACTION" || field === "on_delete" && (action === "CASCADE" || action === "SET NULL"))
+          {modelReferenceActions.filter(action => relation[field] === action
+            || (engine === "oracle" ? action === "NO ACTION" || field === "on_delete" && (action === "CASCADE" || action === "SET NULL")
+              : engine === "snowflake" && source?.snowflake_hybrid ? action === "NO ACTION" || action === "RESTRICT" : true))
             .map(action => <option key={action} value={action}>{action}</option>)}
         </select>
       </label>)}

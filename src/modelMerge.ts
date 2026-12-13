@@ -15,6 +15,7 @@ function usesCandidateKey(relation: ModelRelation, keys: ReadonlyMap<string, str
 
 function copyIndexes(indexes: ModelIndex[] | undefined, remapColumn: (id: string) => string) {
   return indexes?.map(index => ({ ...index, id: crypto.randomUUID(),
+    ...(index.include && { include: index.include.map(remapColumn) }),
     columns: index.columns.map(part => ({ ...part, column: remapColumn(part.column) })) }));
 }
 
@@ -71,6 +72,9 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       entity.name = donor.name;
       entity.schema = donor.schema;
     }
+    if (change.kind === "snowflake_table_kind") {
+      entityAt(change.current).snowflake_hybrid = sourceEntity(change.baseline).snowflake_hybrid;
+    }
     if (change.kind !== "column") continue;
     const entity = entityAt(change.currentEntity);
     const fields = references.get(change.baselineEntity)?.columns;
@@ -85,7 +89,8 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       if (prior && !constraintChanges.has(entity.id) && entity.constraints?.some(rule => rule.kind === "unique" && rule.columns.includes(prior.id))) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 UNIQUE·CHECK 제약 변경도 선택하세요.`);
       }
-      if (prior && !indexChanges.has(entity.id) && entity.indexes?.some(index => !replacedIndexes.has(index.id) && index.columns.some(part => part.column === prior.id))) {
+      if (prior && !indexChanges.has(entity.id) && entity.indexes?.some(index => !replacedIndexes.has(index.id)
+        && (index.columns.some(part => part.column === prior.id) || index.include?.includes(prior.id)))) {
         throw new Error(`${modelEntityLabel(entity)} · ${prior.name} 열을 삭제하려면 인덱스 변경도 선택하세요.`);
       }
       if (prior) entity.columns.splice(index, 1);
@@ -122,6 +127,7 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
       }
       const retained = previous.filter(index => index.id !== change.current);
       entity.indexes = source ? [...retained, { ...source, id: change.current ?? crypto.randomUUID(),
+        ...(source.include && { include: source.include.map(column => translatedColumn(donor, column)) }),
         columns: source.columns.map(part => ({ ...part, column: translatedColumn(donor, part.column) })) }] : retained;
       continue;
     }
@@ -178,6 +184,13 @@ export function mergeSchemaModel(current: ModelDocument, baseline: ModelDocument
   const keys = candidateKeys(entities.values());
   const physical = current.engine || current.kind === "physical";
   const warnings = new Set<string>();
+  if (current.engine === "snowflake") {
+    for (const entity of entities.values()) {
+      if (!entity.snowflake_hybrid && entity.indexes?.length) {
+        throw new Error(`${modelEntityLabel(entity)}을 표준 테이블로 바꾸려면 인덱스 변경도 선택하세요.`);
+      }
+    }
+  }
   for (const relation of relations.values()) {
     const source = columns.get(relation.source);
     const target = columns.get(relation.target);

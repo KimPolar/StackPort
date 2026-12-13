@@ -94,7 +94,7 @@ fn account_host(value: &str) -> Result<String> {
     Ok(format!("{account}{ACCOUNT_SUFFIX}"))
 }
 
-pub(super) fn valid_identifier(value: &str) -> bool {
+pub(crate) fn valid_identifier(value: &str) -> bool {
     !value.is_empty() && value.chars().count() <= 255 && !value.chars().any(char::is_control)
 }
 

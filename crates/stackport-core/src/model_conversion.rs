@@ -230,7 +230,8 @@ fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> Opt
         ModelEngine::Mysql
         | ModelEngine::MariaDb
         | ModelEngine::SqlServer
-        | ModelEngine::Oracle => return None,
+        | ModelEngine::Oracle
+        | ModelEngine::Snowflake => return None,
     })
 }
 
@@ -721,12 +722,16 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
+    if engine == ModelEngine::Snowflake || source == Some(ModelEngine::Snowflake) {
+        return Err("Snowflake 모델의 엔진 간 변환을 아직 지원하지 않습니다.".into());
+    }
     let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
         ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
         ModelEngine::SqlServer => sql_server::TYPES,
         ModelEngine::Oracle => oracle::TYPES,
+        ModelEngine::Snowflake => unreachable!("Snowflake handled above"),
     }
     .to_vec();
     if engine == ModelEngine::MariaDb {
@@ -848,7 +853,7 @@ pub fn preview_schema_model_conversion(
                 entity.schema.as_deref().unwrap_or("dbo").to_lowercase(),
                 entity.name.to_lowercase(),
             ),
-            ModelEngine::Oracle => (
+            ModelEngine::Oracle | ModelEngine::Snowflake => (
                 entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
             ),
@@ -1042,6 +1047,7 @@ pub fn preview_schema_model_conversion(
                     let serial = matches!(family, Some(Family::Serial));
                     if column.identity.is_some() || serial {
                         let supports_identity = match engine {
+                            ModelEngine::Snowflake => unreachable!("Snowflake handled above"),
                             ModelEngine::Oracle => {
                                 let declared = mysql::Declaration::parse(&proposed);
                                 declared.base == "NUMBER"

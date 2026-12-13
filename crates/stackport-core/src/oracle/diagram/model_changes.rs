@@ -545,6 +545,7 @@ mod tests {
             primary_key_position: key,
             not_null: key != 0,
             identity: None,
+            snowflake_identity: None,
             comment: None,
             has_unmodeled_options: None,
             default_sql: default.map(str::to_owned),
@@ -589,6 +590,7 @@ mod tests {
                             descending: false,
                         }],
                         where_sql: None,
+                        include: Vec::new(),
                     })
                     .collect(),
                 unmodeled_unique_keys: 0,

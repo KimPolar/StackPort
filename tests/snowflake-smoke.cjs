@@ -155,7 +155,18 @@ async function verifyMockDiagram(page) {
             link(1, 0, 'PRIVATE_REF', null, 'missing:private', 'FK_PRIVATE'),
           ]),
           table(header, [column('TENANT', 1), column('REVISION', 2)]),
-          ...(object === null ? [table(standalone, [column('ID', 1)], [], true)] : []),
+          ...(object === null ? [{
+            ...table(standalone, [
+              { ...column('ID', 1), identity: 'by_default', not_null: true,
+                snowflake_identity: { start: '9007199254740993', increment: '3', ordered: true } },
+              { ...column('LABEL'), declared_type: 'VARCHAR(40)', default_sql: "'O''Brien'", comment: '표시 이름' },
+              { ...column('STATUS'), declared_type: 'VARCHAR(16)' },
+            ], [], true),
+            primary_key_name: 'PK_STANDALONE',
+            constraints: [{ kind: 'unique', name: 'UQ_LABEL', columns: ['LABEL'] }],
+            indexes: [{ name: 'IX_STATUS', unique: false,
+              columns: [{ column: 'STATUS', descending: false }], include: ['LABEL'] }],
+          }] : []),
         ];
       },
     };
@@ -220,6 +231,49 @@ async function verifyMockDiagram(page) {
   await diagram.getByRole('button', { name: '테이블 열기', exact: true }).click();
   await workspace.getByRole('heading', { name: 'Order Header', exact: true }).waitFor();
   await workspace.getByRole('table', { name: 'Snowflake 열 구조' }).getByText('TENANT', { exact: true }).waitFor();
+
+  await workspace.getByRole('button', { name: 'SALES', exact: true }).click();
+  await workspace.getByRole('button', { name: 'Order Detail 테이블', exact: true }).click();
+  await workspace.getByRole('button', { name: '관계도', exact: true }).click();
+  await diagram.getByLabel('관계도 조회 범위', { exact: true }).selectOption('schema');
+  await tables.getByRole('button', { name: '"SALES"."Standalone"', exact: true }).waitFor();
+  await diagram.getByRole('button', { name: '모델로 가져오기', exact: true }).click();
+  const importer = page.getByRole('dialog', { name: '스키마를 모델로 가져오기', exact: true });
+  await importer.getByLabel('모델 이름', { exact: true }).fill('Snowflake 주문 모델');
+  await importer.getByRole('status').getByText('테이블 3개 · 관계 1개', { exact: true }).waitFor();
+  await importer.getByText('하이브리드 테이블', { exact: true }).waitFor();
+  await importer.getByRole('button', { name: '모델 만들기', exact: true }).click();
+  const model = page.getByRole('region', { name: '모델 문서 편집', exact: true });
+  await model.getByRole('heading', { name: 'Snowflake 주문 모델', exact: true }).waitFor();
+  await model.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: '"SALES"."Standalone"' });
+  assert.equal(await model.getByRole('combobox', { name: /Snowflake 테이블 종류/ }).inputValue(), 'hybrid');
+  assert.equal(await model.getByLabel('자동 증가 시작값', { exact: true }).inputValue(), '9007199254740993');
+  await model.getByLabel('자동 증가 간격', { exact: true }).fill('9');
+  await model.getByRole('button', { name: '새 버전 저장', exact: true }).click();
+  await model.getByText(/버전 2/).first().waitFor();
+  await model.getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+  const ddl = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+  await ddl.getByText(/테이블 생성 3개 · 외래 키 1개/).waitFor();
+  const sql = await ddl.getByLabel('생성 SQL 원문', { exact: true }).textContent();
+  assert.match(sql, /CREATE HYBRID TABLE "SALES"\."Standalone"/);
+  assert.match(sql, /AUTOINCREMENT START 9007199254740993 INCREMENT 9 ORDER/);
+  assert.match(sql, /DEFAULT 'O''Brien' COMMENT '표시 이름'/);
+  assert.match(sql, /INDEX "IX_STATUS" \("STATUS"\) INCLUDE \("LABEL"\)/);
+  assert.match(sql, /FOREIGN KEY \("TENANT_REF", "REVISION_REF"\) REFERENCES "ARCHIVE"\."Order Header" \("TENANT", "REVISION"\)/);
+  assert.doesNotMatch(sql, /FK_PRIVATE|BEGIN;/);
+  const sqlFolder = fs.mkdtempSync(path.join(process.env.STACKPORT_TEST_ROOT || os.tmpdir(), 'snowflake-ddl-'));
+  const sqlFile = path.join(sqlFolder, 'orders.sql');
+  try {
+    await ddl.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+    const save = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+    await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(sqlFile);
+    await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await save.waitFor({ state: 'detached' });
+    assert.equal(fs.readFileSync(sqlFile, 'utf8'), sql);
+  } finally {
+    if (fs.existsSync(sqlFile)) fs.unlinkSync(sqlFile);
+    fs.rmdirSync(sqlFolder);
+  }
 }
 
 async function main() {
@@ -232,7 +286,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     if (mockDiagram) {
       await verifyMockDiagram(page);
-      console.log('Snowflake Windows diagram E2E passed with mock catalog responses.');
+      console.log('Snowflake Windows diagram and physical model E2E passed with mock catalog responses.');
     } else {
       await verify(page);
       console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);

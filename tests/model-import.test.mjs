@@ -20,6 +20,30 @@ const foreignKey = (id, sequence, target_table, from_column, to_column = null) =
   id, sequence, target_table, from_column, to_column, on_update: "RESTRICT", on_delete: "CASCADE",
 });
 
+test("imports Snowflake hybrid metadata and remaps included columns when merging saved models", () => {
+  const base = {
+    name: "Orders", source: { schema: "Sales", name: "Orders" }, snowflake_hybrid: true, foreign_keys: [],
+    columns: [
+      { ...column("ID", 1), declared_type: "NUMBER(38,0)", identity: "by_default",
+        snowflake_identity: { start: "9007199254740993", increment: "-2", ordered: true } },
+      column("STATUS"), column("LABEL"),
+    ],
+    indexes: [{ name: "IX_STATUS", unique: false, columns: [{ column: "STATUS", descending: false }], include: ["LABEL"] }],
+  };
+  const model = table => toImportedModel(prepareModelImport([table], new Map(), new Set([table.name])), "Example", "snowflake");
+  const baseline = model(base);
+  const current = model({ ...base, snowflake_hybrid: false, indexes: [], columns: [column("ID", 1), ...base.columns.slice(1)] });
+  const differences = compareSchemaModels(baseline, current, { sameModel: false });
+  const members = differences.differences[0].members;
+  assert.ok(members.some(member => member.before?.includes("INCLUDE (LABEL)")));
+  const merged = mergeSchemaModel(current, baseline, differences.matches, members.map(member => member.merge).filter(Boolean)).document;
+  const table = merged.entities[0];
+  assert.equal(table.snowflake_hybrid, true);
+  assert.deepEqual(table.columns[0].snowflake_identity, base.columns[0].snowflake_identity);
+  assert.equal(table.indexes[0].include[0], table.columns.find(field => field.name === "LABEL").id);
+  assert.notEqual(table.indexes[0].include[0], baseline.entities[0].indexes[0].include[0]);
+});
+
 test("compares MySQL references across the chosen database and preserves model actions when catalog rules are hidden", () => {
   const tables = [
     { name: "sale.order", source: { schema: "sale", name: "order" },

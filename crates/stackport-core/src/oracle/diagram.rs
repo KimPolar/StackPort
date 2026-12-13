@@ -183,6 +183,7 @@ fn read_diagram(
             comment: comment.filter(|_| supported_comment),
             has_unmodeled_options: unmodeled.then_some(true),
             identity,
+            snowflake_identity: None,
         });
     }
     if tables.iter().any(|table| table.table.columns.is_empty()) {

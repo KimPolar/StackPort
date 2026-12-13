@@ -92,6 +92,7 @@ impl CatalogIndex {
                     unique: index.unique,
                     columns,
                     where_sql: None,
+                    include: Vec::new(),
                 })
         } else {
             None

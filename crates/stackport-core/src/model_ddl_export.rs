@@ -18,6 +18,7 @@ pub(crate) mod oracle_generation;
 mod oracle_changes;
 pub(crate) use oracle_changes::{oracle_change_plan, OracleChangePlan, OracleColumnShape, OracleDdlEffect, OracleDdlStep};
 mod sql_server_generation;
+mod snowflake_generation;
 pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
 pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
@@ -121,6 +122,9 @@ fn constraint_prefix(name: Option<&str>, engine: ModelEngine, table: &str) -> Re
     if engine == ModelEngine::Oracle {
         oracle_generation::validate_identifier(name, table)?;
     }
+    if engine == ModelEngine::Snowflake {
+        snowflake_generation::identifier(name, table)?;
+    }
     Ok(format!("CONSTRAINT {} ", quoted_for(name, engine)))
 }
 
@@ -160,6 +164,9 @@ fn column_sql(
     }
     if engine == ModelEngine::Oracle {
         return oracle_generation::column(column, table, dialect);
+    }
+    if engine == ModelEngine::Snowflake {
+        return snowflake_generation::column(column, table, dialect);
     }
     if engine == ModelEngine::Postgres && column.name.len() > 63 {
         return Err(format!(
@@ -230,6 +237,7 @@ fn qualified_table(entity: &ModelEntity, engine: ModelEngine) -> Result<(&str, S
         ModelEngine::Mysql | ModelEngine::MariaDb => return mysql_generation::qualified_table(entity, engine),
         ModelEngine::SqlServer => return sql_server_generation::qualified_table(entity),
         ModelEngine::Oracle => return oracle_generation::qualified_table(entity),
+        ModelEngine::Snowflake => return snowflake_generation::qualified_table(entity),
     };
     Ok((
         schema,
@@ -255,7 +263,8 @@ fn table_metadata(entity: &ModelEntity, engine: ModelEngine) -> Result<Table<'_>
         ModelTableConstraint::Unique { columns, .. } => Some(columns.clone()),
         ModelTableConstraint::Check { .. } => None,
     });
-    let unique_indexes = entity.indexes.iter().filter(|index| engine != ModelEngine::Oracle && index.unique && index.where_sql.is_none())
+    let unique_indexes = entity.indexes.iter().filter(|index| !matches!(engine, ModelEngine::Oracle | ModelEngine::Snowflake)
+        && index.unique && index.where_sql.is_none())
         .map(|index| index.columns.iter().map(|part| part.column).collect());
     let keys = primary_key.into_iter().chain(unique).chain(unique_indexes).collect();
     Ok(Table { name, schema, columns, primary, keys, definitions: Vec::new(), indexes: Vec::new() })
@@ -265,6 +274,9 @@ fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn 
     let mut table = table_metadata(entity, engine)?;
     if entity.columns.is_empty() {
         return Err(format!("{}에 열을 추가하세요.", table.name));
+    }
+    if engine == ModelEngine::Snowflake && entity.snowflake_hybrid && table.primary.is_empty() {
+        return Err(format!("{}의 Snowflake 하이브리드 테이블에 기본 키를 지정하세요.", table.name));
     }
     identity::validate(entity, &table, engine, dialect)?;
     let inline_primary = engine == ModelEngine::Sqlite && table.primary.first().is_some_and(|column| column.identity.is_some());
@@ -308,7 +320,7 @@ fn create_table<'a>(entity: &'a ModelEntity, engine: ModelEngine, dialect: &dyn 
         table.definitions.push(definition);
     }
     table.indexes = indexes::build(entity, &table, engine, dialect, entity.indexes.iter())?;
-    if engine.mysql_family() {
+    if engine.mysql_family() || engine == ModelEngine::Snowflake {
         table.definitions.extend(table.indexes.iter().map(|index| index.sql.clone()));
     }
     Ok(table)
@@ -326,7 +338,9 @@ pub(crate) fn check_expression(value: &str, engine: ModelEngine, dialect: &dyn D
         return None;
     }
     let expression = fragment(dialect, value, Parser::parse_expr)?;
-    Some(if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle) { value.to_owned() } else { expression.to_string() })
+    Some(if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle | ModelEngine::Snowflake) {
+        value.to_owned()
+    } else { expression.to_string() })
 }
 
 fn default_sql(
@@ -351,6 +365,7 @@ pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
         ModelEngine::Mysql | ModelEngine::MariaDb => &MySqlDialect {},
         ModelEngine::SqlServer => &sqlparser::dialect::MsSqlDialect {},
         ModelEngine::Oracle => &sqlparser::dialect::OracleDialect {},
+        ModelEngine::Snowflake => &sqlparser::dialect::SnowflakeDialect {},
     }
 }
 
@@ -368,6 +383,11 @@ fn transaction_sql(
         ModelEngine::Mysql | ModelEngine::MariaDb => return Err("모델 DDL 출력은 SQLite와 PostgreSQL에서 지원합니다.".into()),
         ModelEngine::SqlServer => return sql_server_generation::script(statements),
         ModelEngine::Oracle => return oracle_generation::script(statements),
+        ModelEngine::Snowflake => {
+            let sql = statements.into_iter().collect::<Vec<_>>().join("\n\n");
+            validate_definition(&sql)?;
+            return Ok(format!("{sql}\n"));
+        }
     };
     let sql = std::iter::once(begin.to_owned())
         .chain(statements)
@@ -385,6 +405,7 @@ pub fn preview_schema_model_changes(
 ) -> Result<String> {
     if engine == ModelEngine::SqlServer { return Err(sql_server_change_error()); }
     if engine == ModelEngine::Oracle { return Err("Oracle 연결과 모델을 비교한 뒤 변경 DDL을 미리보세요.".into()); }
+    if engine == ModelEngine::Snowflake { return Err("Snowflake 모델의 변경 DDL 미리보기를 아직 지원하지 않습니다.".into()); }
     if engine == ModelEngine::Sqlite {
         let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
         return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
@@ -397,6 +418,7 @@ pub fn preview_schema_model_changes(
             ModelEngine::Sqlite => unreachable!("SQLite handled above"),
             ModelEngine::SqlServer => return Err(sql_server_change_error()),
             ModelEngine::Oracle => unreachable!("Oracle handled above"),
+            ModelEngine::Snowflake => unreachable!("Snowflake handled above"),
             ModelEngine::Postgres => {
                 let (tables, columns, indexes) = postgres_model_steps(document, changes)?;
                 return transaction_sql(engine, tables.iter().map(|table| table.sql.clone())
@@ -648,7 +670,7 @@ fn compile_index_changes<'a>(
 ) -> Result<Vec<ModelIndexChange>> {
     let key = |name: &str| match engine {
         ModelEngine::Sqlite => name.to_ascii_lowercase(),
-        ModelEngine::Postgres | ModelEngine::Oracle => name.to_owned(),
+        ModelEngine::Postgres | ModelEngine::Oracle | ModelEngine::Snowflake => name.to_owned(),
         _ => name.to_lowercase(),
     };
     let mut mysql_names = HashSet::new();
@@ -751,7 +773,7 @@ fn foreign_key_columns<'a>(
     let key = candidates.clone().find(|key| **key == target_columns).or_else(|| candidates.next())
         .ok_or_else(|| format!("{label} 관계가 대상 테이블의 전체 기본 키 또는 UNIQUE 키를 참조하도록 열을 연결하세요."))?;
     let mut pairs: Vec<_> = relation.fields.iter().collect();
-    if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle) {
+    if engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle | ModelEngine::Snowflake) {
         // These engines require the referenced columns in key order.
         pairs.sort_by_key(|pair| key.iter().position(|column| *column == pair.target));
     }
@@ -818,6 +840,10 @@ pub fn preview_schema_model_ddl(
             for name in names { sql_server_generation::claim_object(&mut seen, table.schema, name)?; }
         } else if engine == ModelEngine::Oracle {
             oracle_namespace.table(entity, table)?;
+        } else if engine == ModelEngine::Snowflake {
+            if !seen.insert((table.schema, entity.name.clone())) {
+                return Err(format!("출력 스키마에서 {} 이름이 중복됩니다.", table.name));
+            }
         } else if !engine.mysql_family() {
             indexes::claim_namespace(&mut seen, table.schema, entity, engine)?;
         } else if !seen.insert((table.schema, entity.name.clone())) {
@@ -832,6 +858,9 @@ pub fn preview_schema_model_ddl(
         if engine == ModelEngine::SqlServer && table.schema != "dbo" {
             schemas.insert(table.schema);
         }
+        if engine == ModelEngine::Snowflake && !table.schema.is_empty() {
+            schemas.insert(table.schema);
+        }
     }
     let indexes: HashMap<_, _> = document
         .entities
@@ -839,6 +868,11 @@ pub fn preview_schema_model_ddl(
         .enumerate()
         .map(|(index, entity)| (entity.id, index))
         .collect();
+    let snowflake_order = (engine == ModelEngine::Snowflake).then(|| {
+        let dependencies: Vec<_> = document.relationships.iter()
+            .map(|relation| (indexes[&relation.source], indexes[&relation.target])).collect();
+        snowflake_generation::creation_order(&dependencies, tables.len())
+    });
     let mut alter = Vec::new();
     let mut foreign_keys = Vec::new();
     let mut unmapped_cardinality = 0;
@@ -848,9 +882,13 @@ pub fn preview_schema_model_ddl(
     let mut restrict_actions = false;
     for relation in &document.relationships {
         let source_index = indexes[&relation.source];
+        let target_index = indexes[&relation.target];
         let source = &tables[source_index];
-        let target = &tables[indexes[&relation.target]];
+        let target = &tables[target_index];
         let label = format!("{} → {}", source.name, target.name);
+        if engine == ModelEngine::Snowflake {
+            snowflake_generation::validate_foreign_key(&label, &document.entities[source_index], &document.entities[target_index], relation)?;
+        }
         let (from, to) = foreign_key_columns(source, target, relation, engine)?;
         let source_columns: Vec<_> = from.iter().map(|column| column.id).collect();
         let unique_source = source.keys.iter().any(|key| same_key_columns(key, &source_columns));
@@ -905,7 +943,9 @@ pub fn preview_schema_model_ddl(
             source_columns: from.iter().map(|column| column.name.clone()).collect(),
             target_columns: to.iter().map(|column| column.name.clone()).collect(),
         });
-        if engine != ModelEngine::Sqlite {
+        let inline = engine == ModelEngine::Sqlite || snowflake_order.as_ref().is_some_and(|(_, ranks)|
+            ranks[target_index] <= ranks[source_index]);
+        if !inline {
             let statement = format!("ALTER TABLE {} ADD {definition};", source.name);
             alter.push(if engine == ModelEngine::SqlServer { sql_server_generation::execute(&statement) } else { statement });
         } else {
@@ -935,6 +975,14 @@ pub fn preview_schema_model_ddl(
     if engine == ModelEngine::Oracle {
         oracle_generation::warnings(document, dialect, &mut warnings);
     }
+    if engine == ModelEngine::Snowflake {
+        if document.entities.iter().any(|entity| !entity.snowflake_hybrid) {
+            warnings.push("Snowflake 표준 테이블의 기본 키, UNIQUE 및 외래 키는 선언 전용입니다.".into());
+        }
+        if !alter.is_empty() {
+            warnings.push("순환 참조의 외래 키는 테이블 생성 후 추가합니다. 같은 하이브리드 테이블에 외래 키를 여러 개 추가할 때는 앞선 인덱스 빌드가 끝난 뒤 실행하세요.".into());
+        }
+    }
     let mut statements = Vec::new();
     statements.extend(schemas.iter().map(|schema| match engine {
         ModelEngine::Mysql | ModelEngine::MariaDb => format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4;", quoted_for(schema, engine)),
@@ -942,11 +990,16 @@ pub fn preview_schema_model_ddl(
         _ => format!("CREATE SCHEMA IF NOT EXISTS {};", quoted(schema)),
     }));
     let table_options = if engine.mysql_family() { " ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4" } else { "" };
-    statements.extend(tables.iter().map(|table| {
+    let order = snowflake_order.map_or_else(|| (0..tables.len()).collect(), |(order, _)| order);
+    statements.extend(order.into_iter().map(|index| {
+        let table = &tables[index];
+        if engine == ModelEngine::Snowflake && document.entities[index].snowflake_hybrid {
+            return format!("CREATE HYBRID TABLE {} (\n  {}\n);", table.name, table.definitions.join(",\n  "));
+        }
         let statement = create_table_sql(table, table_options);
         if engine == ModelEngine::SqlServer { sql_server_generation::execute(&statement) } else { statement }
     }));
-    if !engine.mysql_family() {
+    if !engine.mysql_family() && engine != ModelEngine::Snowflake {
         statements.extend(tables.iter().flat_map(|table| &table.indexes).map(|index| index.sql.clone()));
     }
     statements.extend(alter);
@@ -965,7 +1018,7 @@ pub fn preview_schema_model_ddl(
                 }
                 ModelEngine::SqlServer => statements.push(sql_server_generation::column_comment(table.schema, &entity.name, &column.name, comment)?),
                 ModelEngine::Oracle => statements.push(oracle_generation::column_comment(&name, comment)?),
-                ModelEngine::Mysql | ModelEngine::MariaDb => {}
+                ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::Snowflake => {}
             }
         }
     }

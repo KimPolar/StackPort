@@ -1,22 +1,23 @@
 import { sqliteNameKey } from "./sqlCompletion";
 import type { ForeignKeyInfo } from "./SqlSchemaDetails";
-import type { ModelIdentity } from "./schemaModel";
+import type { ModelIdentity, SnowflakeIdentity } from "./schemaModel";
 
 export type DiagramTable = {
   name: string;
   label?: string;
   source?: { schema?: string; name: string };
   columns: { name: string; declared_type: string; primary_key_position: number; not_null?: boolean; default_sql?: string | null;
-    comment?: string; has_unmodeled_options?: boolean; identity?: ModelIdentity }[];
+    comment?: string; has_unmodeled_options?: boolean; identity?: ModelIdentity; snowflake_identity?: SnowflakeIdentity }[];
   foreign_keys: ForeignKeyInfo[];
   primary_key_name?: string;
   constraints?: ({ name?: string } & (
     { kind: "unique"; columns: string[] } | { kind: "check"; expression: string }
   ))[];
-  indexes?: { name: string; unique: boolean; columns: { column: string; descending: boolean }[]; where_sql?: string }[];
+  indexes?: { name: string; unique: boolean; columns: { column: string; descending: boolean }[]; where_sql?: string; include?: string[] }[];
   unmodeled_indexes?: number;
   unmodeled_unique_keys?: number;
   unmodeled_options?: number;
+  snowflake_hybrid?: boolean;
 };
 
 export type DiagramRelationship = {

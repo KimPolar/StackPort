@@ -3,7 +3,7 @@ import type { ModelDiagramLayout } from "./modelDiagramLayout";
 
 export const modelKinds = { conceptual: "개념", logical: "논리", physical: "물리", hybrid: "하이브리드" } as const;
 export const cardinalities = { one_to_one: "1:1", one_to_many: "1:N", many_to_one: "N:1", many_to_many: "N:M" } as const;
-export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB", sql_server: "SQL Server", oracle: "Oracle" } as const;
+export const modelEngines = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL", maria_db: "MariaDB", sql_server: "SQL Server", oracle: "Oracle", snowflake: "Snowflake" } as const;
 export const modelReferenceActions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export type ModelKind = keyof typeof modelKinds;
@@ -12,18 +12,19 @@ export const isMysqlModel = (engine?: ModelEngine): engine is "mysql" | "maria_d
 export const modelTypeLimit = (engine?: ModelEngine) => isMysqlModel(engine) ? 65_536 : 256;
 export type ModelReferenceAction = typeof modelReferenceActions[number];
 export type ModelIdentity = "by_default" | "always";
+export type SnowflakeIdentity = { start: string; increment: string; ordered?: boolean };
 export type ModelColumn = {
   id: string; name: string; data_type: string; required: boolean; primary_key: boolean;
-  primary_key_position?: number; default_sql?: string; comment?: string; identity?: ModelIdentity;
+  primary_key_position?: number; default_sql?: string; comment?: string; identity?: ModelIdentity; snowflake_identity?: SnowflakeIdentity;
 };
 export type ModelTableConstraint = { id: string; name?: string } & (
   | { kind: "unique"; columns: string[] }
   | { kind: "check"; expression: string }
 );
 export type ModelIndex = { id: string; name: string; unique: boolean;
-  columns: { column: string; descending: boolean }[]; where_sql?: string };
+  columns: { column: string; descending: boolean }[]; where_sql?: string; include?: string[] };
 export type ModelEntity = { id: string; name: string; columns: ModelColumn[]; schema?: string; primary_key_name?: string;
-  constraints?: ModelTableConstraint[]; indexes?: ModelIndex[] };
+  constraints?: ModelTableConstraint[]; indexes?: ModelIndex[]; snowflake_hybrid?: boolean };
 export type ModelRelation = {
   id: string;
   source: string;
@@ -80,6 +81,8 @@ export function sameModelKey(key: readonly string[], columns: readonly string[])
 export function modelDiagram(document: ModelDocument) {
   const tables = new Map<string, DiagramTable>();
   const fields = new Map<string, Map<string, ModelColumn>>();
+  const informational = new Set(document.engine === "snowflake"
+    ? document.entities.filter(entity => !entity.snowflake_hybrid).map(entity => entity.id) : []);
   for (const entity of document.entities) {
     let primaryKeyPosition = Math.max(0, ...entity.columns.map(column => column.primary_key_position ?? 0));
     tables.set(entity.id, {
@@ -89,7 +92,7 @@ export function modelDiagram(document: ModelDocument) {
       columns: entity.columns.map(column => ({
         name: column.name, declared_type: column.data_type,
         primary_key_position: column.primary_key ? column.primary_key_position ?? ++primaryKeyPosition : 0,
-        not_null: column.required || !!column.identity,
+        not_null: column.required || document.engine !== "snowflake" && !!column.identity,
         identity: column.identity,
         default_sql: column.default_sql ?? null,
       })),
@@ -109,10 +112,12 @@ export function modelDiagram(document: ModelDocument) {
     table.foreign_keys.push(...pairs.map((pair, sequence) => ({
       id, sequence, target_table: relation.target, from_column: pair.source, to_column: pair.target,
       on_delete: relation.on_delete ?? "", on_update: relation.on_update ?? "",
+      ...(informational.has(relation.source) && { informational: true }),
     })));
     relationships.push({ id, source: relation.source, target: relation.target,
       issue: pairs.length !== relation.fields.length ? "missing_columns" : null, fields: pairs,
-      onDelete: relation.on_delete ?? "", onUpdate: relation.on_update ?? "", name: relation.name });
+      onDelete: relation.on_delete ?? "", onUpdate: relation.on_update ?? "", name: relation.name,
+      ...(informational.has(relation.source) && { informational: true }) });
   }
   return { tables, relationships };
 }

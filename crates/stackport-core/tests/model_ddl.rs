@@ -5,6 +5,60 @@ use stackport_core::{
 };
 use std::fs;
 
+#[test]
+fn snowflake_generates_hybrid_keys_indexes_and_exact_identity_options() {
+    let parent = uuid::Uuid::new_v4();
+    let child = uuid::Uuid::new_v4();
+    let standard = uuid::Uuid::new_v4();
+    let parent_id = uuid::Uuid::new_v4();
+    let parent_label = uuid::Uuid::new_v4();
+    let child_parent = uuid::Uuid::new_v4();
+    let child_id = uuid::Uuid::new_v4();
+    let column = |id, name, primary| json!({
+        "id": id, "name": name, "data_type": "NUMBER(18,0)", "required": primary, "primary_key": primary
+    });
+    let mut identity = column(parent_id, "ID", true);
+    identity["identity"] = json!("by_default");
+    identity["snowflake_identity"] = json!({"start":"9007199254740993", "increment":"-3", "ordered":true});
+    let mut label = column(parent_label, "LABEL", false);
+    label["data_type"] = json!("VARCHAR(40)");
+    label["default_sql"] = json!("'O''Brien'");
+    label["comment"] = json!("O'Brien \\ account");
+    let document: ModelDefinition = serde_json::from_value(json!({
+        "format":2, "name":"Snowflake fixture", "kind":"physical", "engine":"snowflake",
+        "entities":[
+            {"id":child, "name":"Child", "schema":"Sales", "snowflake_hybrid":true,
+             "columns":[column(child_id, "ID", true), column(child_parent, "PARENT_ID", false)]},
+            {"id":parent, "name":"Parent", "schema":"Warehouse", "snowflake_hybrid":true,
+             "columns":[identity, label],
+             "constraints":[
+                {"kind":"unique", "id":uuid::Uuid::new_v4(), "name":"UQ_LABEL", "columns":[parent_label]},
+                {"kind":"check", "id":uuid::Uuid::new_v4(), "name":"CK_ID", "expression":"\"ID\" > 0"}
+             ],
+             "indexes":[{"id":uuid::Uuid::new_v4(), "name":"IX_LABEL", "columns":[{"column":parent_label}], "include":[parent_id]}]},
+            {"id":standard, "name":"Orders", "columns":[column(uuid::Uuid::new_v4(), "ID", false)]}
+        ],
+        "relationships":[{
+            "id":uuid::Uuid::new_v4(), "name":"FK_PARENT", "source":child, "target":parent,
+            "cardinality":"many_to_one", "identifying":false, "optional":true, "on_delete":"RESTRICT",
+            "fields":[{"source":child_parent, "target":parent_id}]
+        }]
+    })).unwrap();
+    let preview = serde_json::to_value(preview_schema_model_ddl(&document, ModelEngine::Snowflake).unwrap()).unwrap();
+    let sql = preview["sql"].as_str().unwrap();
+    let parent_statement = "CREATE HYBRID TABLE \"Warehouse\".\"Parent\"";
+    let child_statement = "CREATE HYBRID TABLE \"Sales\".\"Child\"";
+    assert!(sql.find(parent_statement).unwrap() < sql.find(child_statement).unwrap(), "{sql}");
+    assert!(sql.contains("AUTOINCREMENT START 9007199254740993 INCREMENT -3 ORDER"), "{sql}");
+    assert!(sql.contains("DEFAULT 'O''Brien' COMMENT 'O''Brien \\\\ account'"), "{sql}");
+    assert!(sql.contains("CONSTRAINT \"CK_ID\" CHECK (\"ID\" > 0)"), "{sql}");
+    assert!(sql.contains("INDEX \"IX_LABEL\" (\"LABEL\") INCLUDE (\"ID\")"), "{sql}");
+    assert!(sql.contains("CONSTRAINT \"FK_PARENT\" FOREIGN KEY (\"PARENT_ID\") REFERENCES \"Warehouse\".\"Parent\" (\"ID\") ON DELETE RESTRICT"), "{sql}");
+    assert!(sql.contains("CREATE TABLE \"PUBLIC\".\"Orders\""), "{sql}");
+    assert!(!sql.contains("ALTER TABLE") && !sql.contains("BEGIN;"), "{sql}");
+    assert!(preview["warnings"].to_string().contains("선언 전용"));
+}
+
 fn read(sql: &str, engine: ModelEngine) -> Result<Value, String> {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("schema.sql");

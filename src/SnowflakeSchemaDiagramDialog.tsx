@@ -17,12 +17,12 @@ export function SnowflakeSchemaDiagramDialog({ id, schema, connection, initialOb
   const object = scope === "table" ? initialObject : null;
   const load = useCallback(async () => {
     const tables = await invoke<SnowflakeDiagramTable[]>("snowflake_schema_diagram", { id, schema, object });
-    return catalogDiagramTables(tables).map(table => ({ ...table,
+    return catalogDiagramTables(tables).map(table => ({ ...table, snowflake_hybrid: table.hybrid,
       foreign_keys: table.foreign_keys.map(key => ({ ...key, informational: !table.hybrid })),
     }));
   }, [id, schema, object]);
 
-  return <SchemaDiagramDialog title="Snowflake 관계도" connection={`${connection} · ${schema}`} catalog="snowflake"
+  return <SchemaDiagramDialog title="Snowflake 관계도" connection={`${connection} · ${schema}`} catalog="snowflake" modelEngine="snowflake"
     initialTable={initialObject} identifierKey={catalogDiagramIdentifierKey}
     scopeControl={initialObject !== null && <select className="erd-load-scope" aria-label="관계도 조회 범위" value={scope}
       onChange={event => setScope(event.target.value)}>

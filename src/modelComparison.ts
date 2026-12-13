@@ -9,6 +9,7 @@ export type ModelDdlChange = { operation: "add_column" | "change_default"; entit
 export type ModelMergeChange =
   | { kind: "entity"; baseline?: string; current?: string }
   | { kind: "identity"; baseline: string; current: string }
+  | { kind: "snowflake_table_kind"; baseline: string; current: string }
   | { kind: "primary_key"; baseline: string; current: string; keepKeyName?: boolean }
   | { kind: "constraints"; baseline: string; current: string; uniqueOnly?: boolean }
   | { kind: "indexes"; baseline: string; current: string }
@@ -86,9 +87,12 @@ export function primaryPositions(columns: ModelColumn[]) {
   return new Map(primary.map((column, index) => [column.id, index + 1]));
 }
 
-function describeColumn(column: ModelColumn, key: number | undefined) {
-  return [column.data_type || "자료형 미지정", column.required || column.identity ? "필수" : "NULL 허용",
-    column.identity === "always" ? "자동 증가 · 항상 생성" : column.identity && "자동 증가",
+function describeColumn(column: ModelColumn, key: number | undefined, engine: ModelEngine | undefined) {
+  const sequence = column.snowflake_identity;
+  const identity = sequence ? `자동 증가 ${sequence.start}부터 ${sequence.increment}씩${sequence.ordered === undefined ? "" : sequence.ordered ? " · ORDER" : " · NOORDER"}`
+    : column.identity === "always" ? "자동 증가 · 항상 생성" : column.identity && "자동 증가";
+  return [column.data_type || "자료형 미지정", column.required || engine !== "snowflake" && column.identity ? "필수" : "NULL 허용",
+    identity,
     key && `기본 키 ${key}`, column.default_sql && `기본값 ${column.default_sql}`, column.comment && `주석 ${column.comment}`].filter(Boolean).join(" · ");
 }
 
@@ -127,7 +131,8 @@ function indexDefinition(entity: ModelEntity, index: ModelIndex) {
   const columns = index.columns.map(part => [names.get(part.column) ?? "?", part.descending] as const);
   const keys = columns.map(([name, descending]) => `${name} ${descending ? "DESC" : "ASC"}`).join(", ");
   const condition = index.where_sql?.trim();
-  return { columns, unique: index.unique, condition, label: `${index.unique ? "UNIQUE " : ""}(${keys})${condition ? ` WHERE ${condition}` : ""}` };
+  const included = index.include?.map(id => names.get(id) ?? "?").join(", ");
+  return { columns, unique: index.unique, condition, label: `${index.unique ? "UNIQUE " : ""}(${keys})${included ? ` INCLUDE (${included})` : ""}${condition ? ` WHERE ${condition}` : ""}` };
 }
 
 function describeIndexes(entity: ModelEntity | undefined) {
@@ -282,6 +287,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   if (current.engine && baseline.engine && current.engine !== baseline.engine) {
     throw new Error("같은 DB 엔진의 모델을 선택하세요.");
   }
+  if (engine === "snowflake" && current.engine !== baseline.engine) throw new Error("Snowflake 물리 모델을 함께 선택하세요.");
   const common = live?.common;
   const liveMysql = !!live && isMysqlModel(engine);
   const liveSqlServer = !!live && engine === "sql_server";
@@ -290,12 +296,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
   const catalogCoverage = sqlServerCoverage ?? live?.oracleCoverage;
   const scopedRelationContext = liveMysql || liveSqlServer || liveOracle;
   if (common?.engine && engine && common.engine !== engine) throw new Error("비교할 연결과 같은 DB 엔진의 공통 기준 버전을 선택하세요.");
-  const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" || engine === "sql_server" || engine === "oracle"
+  const nameKey = engine === "sqlite" ? sqliteNameKey : engine === "postgres" || engine === "sql_server" || engine === "oracle" || engine === "snowflake"
     ? (name: string) => name : (name: string) => name.toLowerCase();
   const tableNameKey = isMysqlModel(engine) ? (name: string) => name : nameKey;
   const typeKey = liveSqlServer ? sqlServerType : liveOracle ? oracleType : (name: string) => name;
   const defaultSchema = engine === "postgres" ? "public" : engine === "sqlite" ? "main" : engine === "sql_server" ? "dbo"
-    : liveOracle ? live.schema ?? "" : "";
+    : engine === "snowflake" ? "PUBLIC" : liveOracle ? live.schema ?? "" : "";
   const schema = (entity: ModelEntity) => entity.schema ?? defaultSchema;
   const identity = (entity: ModelEntity) => JSON.stringify([tableNameKey(schema(entity)), tableNameKey(entity.name)]);
   const defaultEqual = (a: ModelColumn, b: ModelColumn) => sameDefault(a, b, live ? engine : undefined)
@@ -359,6 +365,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         merge: { kind: "identity", baseline: before.id, current: after.id }, ...(origin && { origin }) });
     }
     const mayAlter = before && after && !renamed;
+    if (engine === "snowflake" && before && after && !!before.snowflake_hybrid !== !!after.snowflake_hybrid) {
+      members.push({ category: "테이블", name: "Snowflake 테이블 종류",
+        before: before.snowflake_hybrid ? "하이브리드 테이블" : "표준 테이블",
+        after: after.snowflake_hybrid ? "하이브리드 테이블" : "표준 테이블",
+        merge: { kind: "snowflake_table_kind", baseline: before.id, current: after.id } });
+    }
     const omittedDefaults = before && live?.omittedDefaults?.get(before.id);
     const unknownColumns = before && catalogCoverage?.unknownColumns.get(before.id);
     const definitionVisible = !!(before && sqlServerCoverage?.visibleDefinitions.has(before.id));
@@ -400,17 +412,20 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       const compareComment = !live || liveMysql || liveOracle || liveSqlServer && (definitionVisible || previous?.comment !== undefined);
       const columnEqual = (a: ModelColumn, b: ModelColumn) =>
         a.name === b.name && typeKey(a.data_type) === typeKey(b.data_type)
-        && a.identity === b.identity && (a.identity !== undefined || a.required === b.required)
+        && a.identity === b.identity && (engine !== "snowflake" && a.identity !== undefined || a.required === b.required)
+        && a.snowflake_identity?.start === b.snowflake_identity?.start
+        && a.snowflake_identity?.increment === b.snowflake_identity?.increment
+        && a.snowflake_identity?.ordered === b.snowflake_identity?.ordered
         && (!compareComment || a.comment === b.comment) && defaultEqual(a, b);
       if (previous && next && columnEqual(previous, next)) continue;
       const unknownColumn = !previous && (liveMysql || liveSqlServer && !definitionVisible || hiddenOracleColumns?.has(column.name));
       const protectedColumn = !!(previous && (omittedDefaults?.has(previous.name) || unknownColumns?.has(previous.name)));
       const origin = common && changeOrigin(ancestorColumns.get(nameKey(column.name)), previous, next, columnEqual,
-        field => describeColumn(field, ancestorPrimary.get(field.id)),
+        field => describeColumn(field, ancestorPrimary.get(field.id), engine),
         unknownDatabaseTable || unknownColumn || protectedColumn);
       const member: Member = { category: "열", name: previous && next && previous.name !== next.name ? `${previous.name} → ${next.name}` : column.name,
-        before: previous ? `${describeColumn(previous, beforePk)}${protectedColumn && (liveSqlServer || liveOracle) ? " · 일부 정의 확인 필요" : ""}` : unknownColumn ? "조회 범위에서 확인되지 않음" : null,
-        after: next ? describeColumn(next, afterPk) : null, ...(origin && { origin }) };
+        before: previous ? `${describeColumn(previous, beforePk, engine)}${protectedColumn && (liveSqlServer || liveOracle) ? " · 일부 정의 확인 필요" : ""}` : unknownColumn ? "조회 범위에서 확인되지 않음" : null,
+        after: next ? describeColumn(next, afterPk, engine) : null, ...(origin && { origin }) };
       if (before && after && (previous || !live) && !protectedColumn) {
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
           ...(!compareComment && { keepComment: true }) };

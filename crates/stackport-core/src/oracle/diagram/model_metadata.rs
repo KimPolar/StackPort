@@ -239,6 +239,7 @@ fn indexes(
             unique: row.get::<&str>(3).map_err(query_error)? == "UNIQUE",
             columns,
             where_sql: None,
+            include: Vec::new(),
         });
     }
     Ok(())

@@ -21,6 +21,8 @@ pub struct DiagramColumn {
     pub has_unmodeled_options: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<ModelIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snowflake_identity: Option<crate::schema_model::SnowflakeIdentity>,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +180,7 @@ impl Store {
                             comment: None,
                             has_unmodeled_options: None,
                             identity: None,
+                            snowflake_identity: None,
                         })
                     },
                 )

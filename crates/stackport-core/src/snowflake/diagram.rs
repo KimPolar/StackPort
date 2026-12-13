@@ -6,10 +6,13 @@ use super::{
 };
 use crate::{
     schema_diagram::{DiagramColumn, DiagramTable},
+    schema_model::{ModelIdentity, SnowflakeIdentity, COLUMN_COMMENT_LIMIT},
     ForeignKeyInfo, Result,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod model_metadata;
 
 const TABLE_LIMIT: usize = 150;
 const COLUMN_LIMIT: usize = 16_000;
@@ -26,6 +29,7 @@ pub struct SnowflakeDiagramTable {
     source: Source,
     label: String,
     hybrid: bool,
+    unmodeled_options: usize,
     #[serde(flatten)]
     table: DiagramTable,
 }
@@ -150,6 +154,7 @@ async fn read_diagram(session: &Session, schema: &str, name: Option<&str>) -> Re
     }
     read_columns(session, &mut tables).await?;
     read_primary_keys(session, &mut tables).await?;
+    model_metadata::read(session, &mut tables).await?;
     attach_foreign_keys(&session.database, &mut tables, keys)?;
     Ok(tables.into_values().collect())
 }
@@ -162,13 +167,14 @@ fn table_predicate<'a>(names: impl ExactSizeIterator<Item = &'a ObjectName>) -> 
 
 async fn read_tables(session: &Session, predicate: &str, bindings: &[&str], limit: usize) -> Result<Tables> {
     let query = format!(
-        "SELECT TABLE_SCHEMA, TABLE_NAME, IS_HYBRID FROM {}.INFORMATION_SCHEMA.TABLES
+        "SELECT TABLE_SCHEMA, TABLE_NAME, IS_HYBRID, IS_TRANSIENT, IS_DYNAMIC, IS_ICEBERG, CLUSTERING_KEY
+        FROM {}.INFORMATION_SCHEMA.TABLES
         WHERE TABLE_TYPE = 'BASE TABLE' AND {predicate} LIMIT {}",
         quote(&session.database), limit + 1,
     );
     let mut tables = BTreeMap::new();
     for row in rows(session, query, bindings, limit).await? {
-        let [schema, name, hybrid] = exact(row)?;
+        let [schema, name, hybrid, transient, dynamic, iceberg, clustering] = exact(row)?;
         let schema = identifier(schema)?;
         let name = identifier(name)?;
         let id = object_id(&schema, &name)?;
@@ -177,6 +183,8 @@ async fn read_tables(session: &Session, predicate: &str, bindings: &[&str], limi
             id: id.clone(),
             source: Source { schema: schema.clone(), name: name.clone() },
             hybrid: hybrid.as_deref() == Some("YES"),
+            unmodeled_options: [transient, dynamic, iceberg].iter().filter(|value| value.as_deref() == Some("YES")).count()
+                + usize::from(clustering.is_some_and(|value| !value.is_empty())),
             table: DiagramTable {
                 name: id, columns: Vec::new(), foreign_keys: Vec::new(), primary_key_name: None,
                 constraints: Vec::new(), unmodeled_unique_keys: 0, indexes: Vec::new(), unmodeled_indexes: 0,
@@ -193,21 +201,39 @@ async fn read_columns(session: &Session, tables: &mut Tables) -> Result<()> {
     let (predicate, bindings) = table_predicate(tables.keys());
     let query = format!(
         "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
-            COMMENT, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE
+            COMMENT, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE,
+            IS_IDENTITY, IDENTITY_START, IDENTITY_INCREMENT, IDENTITY_ORDERED, COLLATION_NAME
         FROM {}.INFORMATION_SCHEMA.COLUMNS WHERE {predicate}
         ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION LIMIT {}",
         quote(&session.database), COLUMN_LIMIT + 1,
     );
     let columns = rows(session, query, &bindings, COLUMN_LIMIT).await?;
     for row in columns {
-        let [schema, name, column, data_type, nullable, default_sql, comment, length, precision, scale] = exact(row)?;
+        let [schema, name, column, data_type, nullable, default_sql, comment, length, precision, scale,
+            identity, start, increment, ordered, collation] = exact(row)?;
         let table = tables.get_mut(&[identifier(schema)?, identifier(name)?]).ok_or(CHANGED)?;
+        let identity = (identity.as_deref() == Some("YES")).then_some(ModelIdentity::ByDefault);
+        let snowflake_identity = match (identity, start, increment, ordered.as_deref()) {
+            (Some(_), Some(start), Some(increment), Some(order @ ("YES" | "NO"))) => {
+                let options = SnowflakeIdentity { start, increment, ordered: Some(order == "YES") };
+                options.numbers().is_some().then_some(options)
+            }
+            _ => None,
+        };
+        let supported_comment = comment.as_ref().is_none_or(|value|
+            !value.contains('\0') && value.chars().count() <= COLUMN_COMMENT_LIMIT);
+        let unmodeled = identity.is_some() && snowflake_identity.is_none() || !supported_comment
+            || collation.is_some_and(|value| !value.is_empty());
         table.table.columns.push(DiagramColumn {
             name: identifier(column)?,
             declared_type: declared_type(data_type.ok_or(CHANGED)?, precision, scale, length),
             primary_key_position: 0,
             not_null: nullable.as_deref() == Some("NO"),
-            default_sql, comment, has_unmodeled_options: None, identity: None,
+            default_sql: default_sql.filter(|_| identity.is_none()),
+            comment: comment.filter(|_| supported_comment),
+            has_unmodeled_options: unmodeled.then_some(true),
+            identity,
+            snowflake_identity,
         });
     }
     if tables.values().any(|table| table.table.columns.is_empty()) {

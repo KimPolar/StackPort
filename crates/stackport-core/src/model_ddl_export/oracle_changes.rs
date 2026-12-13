@@ -273,6 +273,7 @@ fn index_step(table: &str, index: &super::CreatedIndex) -> OracleDdlStep {
             name: index.name.clone(),
             unique: index.unique,
             where_sql: None,
+            include: Vec::new(),
             columns: index
                 .columns
                 .iter()

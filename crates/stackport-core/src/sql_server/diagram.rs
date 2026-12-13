@@ -321,7 +321,7 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
         table.columns.push(DiagramColumn { name: field.name, declared_type,
             primary_key_position: field.primary_position, not_null: !field.is_nullable,
             default_sql: field.default_sql, comment, has_unmodeled_options: unmodeled.then_some(true),
-            identity: default_identity.then_some(ModelIdentity::ByDefault) });
+            identity: default_identity.then_some(ModelIdentity::ByDefault), snowflake_identity: None });
     }
 
     for reference in references {
@@ -357,7 +357,7 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
             unmodeled_options += usize::from(index.specialized);
             table.indexes.push(DdlIndex { name: index.name, unique: index.is_unique,
                 columns: index.parts.into_iter().map(|part| DdlIndexColumn { column: part.column, descending: part.descending }).collect(),
-                where_sql: index.filter_sql });
+                where_sql: index.filter_sql, include: Vec::new() });
         } else {
             table.unmodeled_indexes += 1;
             if !coverage.protected_index_names.contains(&index.name) {
@@ -535,7 +535,7 @@ mod tests {
         table.table.columns[1].default_sql = Some("(N'작업자''검토')".into());
         table.table.columns.push(DiagramColumn {
             name: "note".into(), declared_type: "nvarchar(20)".into(), primary_key_position: 0, not_null: false,
-            default_sql: None, comment: None, has_unmodeled_options: None, identity: None,
+            default_sql: None, comment: None, has_unmodeled_options: None, identity: None, snowflake_identity: None,
         });
         table.table.indexes.retain(|index| index.name != "ix_cleanup");
         let index = table.table.indexes.iter_mut().find(|index| index.name == "ix_status").unwrap();

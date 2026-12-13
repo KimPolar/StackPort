@@ -258,7 +258,7 @@ fn from_oracle(
             target,
             single_primary,
         )?),
-        ModelEngine::Oracle => return None,
+        ModelEngine::Oracle | ModelEngine::Snowflake => return None,
     };
     Some(match warning {
         Some(warning) => mapping.warn(warning),

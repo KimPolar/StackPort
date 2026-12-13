@@ -51,6 +51,7 @@ pub enum ModelEngine {
     MariaDb,
     SqlServer,
     Oracle,
+    Snowflake,
 }
 
 impl ModelEngine {
@@ -66,6 +67,7 @@ impl ModelEngine {
             Self::MariaDb => "MariaDB",
             Self::SqlServer => "SQL Server",
             Self::Oracle => "Oracle",
+            Self::Snowflake => "Snowflake",
         }
     }
 }
@@ -86,6 +88,25 @@ pub struct ModelColumn {
     pub comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ModelIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snowflake_identity: Option<SnowflakeIdentity>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SnowflakeIdentity {
+    pub start: String,
+    pub increment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered: Option<bool>,
+}
+
+impl SnowflakeIdentity {
+    pub(crate) fn numbers(&self) -> Option<(i64, i64)> {
+        let start = self.start.parse().ok()?;
+        let increment = self.increment.parse::<i64>().ok()?;
+        (increment != 0).then_some((start, increment))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -119,7 +140,11 @@ pub struct ModelEntity {
     pub constraints: Vec<ModelTableConstraint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<ModelIndex>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub snowflake_hybrid: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -131,6 +156,8 @@ pub struct ModelIndex {
     pub columns: Vec<ModelIndexColumn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub where_sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -257,7 +284,7 @@ impl ModelDefinition {
 
     fn identifier_key(&self, value: &str) -> String {
         match self.engine {
-            Some(ModelEngine::Postgres | ModelEngine::SqlServer | ModelEngine::Oracle) => value.to_owned(),
+            Some(ModelEngine::Postgres | ModelEngine::SqlServer | ModelEngine::Oracle | ModelEngine::Snowflake) => value.to_owned(),
             Some(ModelEngine::Sqlite) => value.to_ascii_lowercase(),
             Some(ModelEngine::Mysql | ModelEngine::MariaDb) | None => value.to_lowercase(),
         }
@@ -320,6 +347,9 @@ impl ModelDefinition {
             let mut columns = HashSet::new();
             let mut column_names = HashSet::new();
             let mut primary_positions = HashSet::new();
+            if entity.snowflake_hybrid && self.engine != Some(ModelEngine::Snowflake) {
+                return Err("Snowflake 모델에서 하이브리드 테이블을 지정하세요.".into());
+            }
             if let Some(name) = &entity.primary_key_name {
                 identifier(name)?;
                 if !entity.columns.iter().any(|column| column.primary_key) {
@@ -372,6 +402,13 @@ impl ModelDefinition {
                 }
                 if column.identity.is_some() && column.default_sql.is_some() {
                     return Err(format!("{}.{}에는 자동 증가와 기본값을 함께 지정할 수 없습니다.", entity.name, column.name));
+                }
+                if let Some(numbering) = &column.snowflake_identity {
+                    if self.engine != Some(ModelEngine::Snowflake) || column.identity != Some(ModelIdentity::ByDefault)
+                        || numbering.numbers().is_none()
+                    {
+                        return Err(format!("{}.{}의 Snowflake 자동 증가 시작값과 0이 아닌 증가값을 확인하세요.", entity.name, column.name));
+                    }
                 }
             }
             for constraint in &entity.constraints {
@@ -432,6 +469,11 @@ impl ModelDefinition {
                     columns.contains(&part.column) && used.insert(part.column)
                 }) {
                     return Err(format!("{} 인덱스에 사용할 서로 다른 열을 선택하세요.", index.name));
+                }
+                if !index.include.is_empty() && (!entity.snowflake_hybrid
+                    || !index.include.iter().all(|id| columns.contains(id) && used.insert(*id)))
+                {
+                    return Err(format!("{} 인덱스에 포함할 열을 키 열과 겹치지 않게 선택하세요.", index.name));
                 }
                 if index.where_sql.as_ref().is_some_and(|sql| sql.trim().is_empty() || sql.chars().count() > DEFAULT_SQL_LIMIT || sql.contains('\0')) {
                     return Err(format!("{} 인덱스의 WHERE 조건을 1~4,096자로 입력하세요.", index.name));

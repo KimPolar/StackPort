@@ -242,7 +242,7 @@ fn keyword(name: &str, engine: ModelEngine) -> bool {
         ModelEngine::Postgres => POSTGRES_KEYWORDS
             .binary_search(&name.to_ascii_lowercase().as_str())
             .is_ok(),
-        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer | ModelEngine::Oracle => false,
+        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer | ModelEngine::Oracle | ModelEngine::Snowflake => false,
     }
 }
 
@@ -305,6 +305,9 @@ fn name_messages(
         if matches!(target, NameTarget::Column) && name == "ROWID" {
             messages.push("Oracle 열의 대문자 ROWID 이름을 변경하세요.".into());
         }
+    }
+    if engine == ModelEngine::Snowflake && !crate::snowflake::valid_identifier(name) {
+        messages.push("Snowflake 식별자는 제어 문자 없이 255자까지 사용할 수 있습니다.".into());
     }
     if check_keywords && keyword(name, engine) {
         messages.push(

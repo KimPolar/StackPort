@@ -80,6 +80,7 @@ export function SchemaModelImportDialog({ project, engine, connection, sourceLab
               <input type="checkbox" checked={selected.has(table.name)} disabled={busy}
                 onChange={event => choose([table.name], event.target.checked)} />
               <span>{table.label ?? table.name}</span>
+              {table.snowflake_hybrid && <small>하이브리드 테이블</small>}
             </label>
           </li>)}
         </ul> : <p className="form-note">검색에 맞는 테이블이 없습니다.</p>}
@@ -90,7 +91,7 @@ export function SchemaModelImportDialog({ project, engine, connection, sourceLab
           {preview.excluded > 0 && <li>선택 범위 밖의 관계 {preview.excluded}개 제외</li>}
           {preview.unresolved > 0 && <li>참조 대상을 확인할 수 없는 관계 {preview.unresolved}개 제외</li>}
           {preview.longDefaults > 0 && <li>4,096자를 넘는 기본값 표현식 {preview.longDefaults}개 제외</li>}
-          {preview.unmodeledColumns > 0 && <li>{engine === "oracle"
+          {preview.unmodeledColumns > 0 && <li>{engine === "oracle" || engine === "snowflake"
             ? `모델에서 표현할 수 없는 열 옵션 ${preview.unmodeledColumns}개 제외`
             : `열 ${preview.unmodeledColumns}개의 생성식, 자동 갱신 또는 숨김 옵션 제외`}</li>}
           {preview.unmodeledIndexes > 0 && <li>모델에서 표현할 수 없는 인덱스 {preview.unmodeledIndexes}개 제외</li>}
