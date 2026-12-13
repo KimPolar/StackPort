@@ -9,19 +9,45 @@ use crate::sql_server::{
 };
 use crate::{
     model_ddl::DdlConstraint,
-    schema_model::{ModelColumn, ModelEntity, ModelTableConstraint},
+    schema_diagram::{DiagramColumn, DiagramTable},
+    schema_model::{ModelColumn, ModelEntity, ModelIndex, ModelTableConstraint},
     ModelDefinition, ModelEngine, Result,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 const ENGINE: ModelEngine = ModelEngine::SqlServer;
+
+struct Guard {
+    table: String,
+    sql: String,
+}
+
+pub(crate) struct Plan {
+    pub(crate) objects: Vec<String>,
+    pub(crate) lock_tables: Vec<String>,
+    pub(crate) statements: Vec<String>,
+}
+
+impl Plan {
+    pub(crate) fn script(&self) -> Result<String> {
+        tsql::script(self.statements.iter().cloned())
+    }
+}
 
 pub(crate) fn preview(
     document: &ModelDefinition,
     changes: &[ModelDdlChange],
     baseline: &SqlServerModelBaseline,
 ) -> Result<String> {
+    compile(document, changes, baseline)?.script()
+}
+
+pub(crate) fn compile(
+    document: &ModelDefinition,
+    changes: &[ModelDdlChange],
+    baseline: &SqlServerModelBaseline,
+) -> Result<Plan> {
     document.encode(false)?;
     if document.engine.is_some_and(|engine| engine != ENGINE)
         || changes.is_empty()
@@ -57,6 +83,7 @@ pub(crate) fn preview(
     let mut index_changes = Vec::new();
     let mut finish = Vec::new();
     let mut guards = BTreeMap::new();
+    let mut objects = BTreeSet::new();
     let mut claims = HashSet::new();
     let mut selected_entities = HashSet::new();
     let mut selected_columns = HashSet::new();
@@ -84,15 +111,10 @@ pub(crate) fn preview(
         }
     }
     for change in changes {
-        let entity_id = match *change {
-            ModelDdlChange::CreateTable { entity }
-            | ModelDdlChange::AddColumn { entity, .. }
-            | ModelDdlChange::ChangeDefault { entity, .. }
-            | ModelDdlChange::SetIndex { entity, .. }
-            | ModelDdlChange::DropIndex { entity, .. } => entity,
-        };
+        let entity_id = change_entity(change);
         let entity = entity_for(&entities, entity_id)?;
         let (schema, name) = tsql::qualified_table(entity)?;
+        objects.insert(name.clone());
         if baseline
             .schema
             .as_deref()
@@ -274,19 +296,27 @@ pub(crate) fn preview(
     };
     let database = tsql::literal(&baseline.database);
     let guard = format!("IF CONVERT(varbinary(256), DB_NAME()) <> CONVERT(varbinary(256), {database})\n    THROW 50001, N'비교한 SQL Server 데이터베이스에서 실행하세요.', 1;");
-    tsql::script(
-        std::iter::once(guard)
-            .chain(guards.into_values())
-            .chain(create)
-            .chain(
-                columns
-                    .into_iter()
-                    .map(|step| tsql::execute(&step.sql(ENGINE))),
-            )
-            .chain(defaults)
-            .chain(index_changes)
-            .chain(finish),
-    )
+    let (lock_tables, guards): (Vec<_>, Vec<_>) = guards
+        .into_values()
+        .map(|guard| (guard.table, guard.sql))
+        .unzip();
+    let statements = std::iter::once(guard)
+        .chain(guards)
+        .chain(create)
+        .chain(
+            columns
+                .into_iter()
+                .map(|step| tsql::execute(&step.sql(ENGINE))),
+        )
+        .chain(defaults)
+        .chain(index_changes)
+        .chain(finish)
+        .collect();
+    Ok(Plan {
+        objects: objects.into_iter().collect(),
+        lock_tables,
+        statements,
+    })
 }
 
 fn entity_for<'a>(entities: &HashMap<Uuid, &'a ModelEntity>, id: Uuid) -> Result<&'a ModelEntity> {
@@ -312,17 +342,19 @@ fn model_index(entity: &ModelEntity, id: Uuid) -> Result<&crate::schema_model::M
         .ok_or_else(|| "변경할 모델의 인덱스를 찾을 수 없습니다.".into())
 }
 
-fn add_guard(guards: &mut BTreeMap<i32, String>, table: &SqlServerDiagramTable) -> Result<()> {
+fn add_guard(guards: &mut BTreeMap<i32, Guard>, table: &SqlServerDiagramTable) -> Result<()> {
     let coverage = table
         .coverage
         .as_ref()
         .filter(|coverage| !coverage.modified.is_empty())
         .ok_or("SQL Server 테이블의 변경 시점을 확인할 수 없습니다.")?;
     guards.entry(table.id).or_insert_with(|| {
-        let name = tsql::literal(&format!("{}.{}", ident(&table.source.schema), ident(&table.source.name)));
+        let qualified = format!("{}.{}", ident(&table.source.schema), ident(&table.source.name));
+        let name = tsql::literal(&qualified);
         let modified = tsql::literal(&coverage.modified);
-        let changed = tsql::literal(&format!("{}.{} 구조가 달라졌습니다. 다시 비교하세요.", ident(&table.source.schema), ident(&table.source.name)));
-        format!("IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE object_id = OBJECT_ID({name}, N'U')\n    AND object_id = {} AND CONVERT(nvarchar(30), modify_date, 126) = {modified})\n    THROW 50002, {changed}, 1;", table.id)
+        let changed = tsql::literal(&format!("{qualified} 구조가 달라졌습니다. 다시 비교하세요."));
+        let sql = format!("IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE object_id = OBJECT_ID({name}, N'U')\n    AND object_id = {} AND CONVERT(nvarchar(30), modify_date, 126) = {modified})\n    THROW 50002, {changed}, 1;", table.id);
+        Guard { table: qualified, sql }
     });
     Ok(())
 }
@@ -342,17 +374,38 @@ fn compare_type(value: &str) -> String {
     let base = match base.as_str() {
         "integer" => "int",
         "numeric" | "dec" => "decimal",
+        "timestamp" => "rowversion",
+        "double precision" => "float",
         kind => kind,
     };
-    if args.is_empty() {
-        return base.into();
+    let args = args
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match (base, args.as_str()) {
+        ("float", "" | "53") => "float".into(),
+        ("float", value)
+            if value
+                .parse::<u8>()
+                .is_ok_and(|bits| (1..=53).contains(&bits)) =>
+        {
+            if value.parse::<u8>().is_ok_and(|bits| bits <= 24) {
+                "real"
+            } else {
+                "float"
+            }
+            .into()
+        }
+        ("decimal", "") => "decimal(18,0)".into(),
+        ("decimal", value) if !value.contains(',') => format!("decimal({value},0)"),
+        ("char" | "varchar" | "nchar" | "nvarchar" | "binary" | "varbinary", "") => {
+            format!("{base}(1)")
+        }
+        ("time" | "datetime2" | "datetimeoffset", "") => format!("{base}(7)"),
+        (_, "") => base.into(),
+        _ => format!("{base}({args})"),
     }
-    format!(
-        "{base}({}",
-        args.split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-    )
 }
 
 fn validate_existing_key(
@@ -468,4 +521,255 @@ fn drop_index(
         "DROP INDEX {} ON {table};",
         ident(name)
     )))
+}
+
+pub(crate) fn verify(
+    document: &ModelDefinition,
+    changes: &[ModelDdlChange],
+    after: &SqlServerModelBaseline,
+) -> Result<()> {
+    let entities: HashMap<_, _> = document
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity))
+        .collect();
+    let tables: HashMap<_, _> = after
+        .tables
+        .iter()
+        .map(|table| {
+            (
+                (table.source.schema.as_str(), table.source.name.as_str()),
+                table,
+            )
+        })
+        .collect();
+    for change in changes {
+        let entity = entity_for(&entities, change_entity(change))?;
+        let (schema, name) = tsql::qualified_table(entity)?;
+        let mismatch = || format!("{name}의 적용 결과를 카탈로그에서 확인하지 못했습니다.");
+        let table = tables
+            .get(&(schema, entity.name.as_str()))
+            .ok_or_else(mismatch)?;
+        let coverage = table
+            .coverage
+            .as_ref()
+            .filter(|coverage| coverage.definition_visible)
+            .ok_or_else(mismatch)?;
+        let verified = match *change {
+            ModelDdlChange::CreateTable { .. } => {
+                verify_created_table(document, &entities, &tables, entity, table)?
+            }
+            ModelDdlChange::AddColumn { column, .. }
+            | ModelDdlChange::ChangeDefault { column, .. } => {
+                let expected = model_column(entity, column)?;
+                table
+                    .table
+                    .columns
+                    .iter()
+                    .find(|actual| actual.name == expected.name)
+                    .is_some_and(|actual| {
+                        column_matches(actual, expected)
+                            && coverage.default_constraints.contains_key(&actual.name)
+                                == expected.default_sql.is_some()
+                    })
+            }
+            ModelDdlChange::SetIndex { index, .. } => {
+                index_matches(&table.table, entity, model_index(entity, index)?)
+            }
+            ModelDdlChange::DropIndex { ref name, .. } => {
+                !coverage.occupied_index_names.contains(name)
+            }
+        };
+        if !verified {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
+fn change_entity(change: &ModelDdlChange) -> Uuid {
+    match *change {
+        ModelDdlChange::CreateTable { entity }
+        | ModelDdlChange::AddColumn { entity, .. }
+        | ModelDdlChange::ChangeDefault { entity, .. }
+        | ModelDdlChange::SetIndex { entity, .. }
+        | ModelDdlChange::DropIndex { entity, .. } => entity,
+    }
+}
+
+fn column_matches(actual: &DiagramColumn, expected: &ModelColumn) -> bool {
+    // SQL Server qualifies user-defined types and supplies built-in type arguments.
+    let actual_type = unquote_type(&actual.declared_type);
+    let expected_type = unquote_type(&expected.data_type);
+    let unqualified_type = !expected_type.contains('.')
+        && actual_type
+            .rsplit_once('.')
+            .is_some_and(|(_, name)| name == expected_type);
+    (actual_type == expected_type || unqualified_type)
+        && actual.not_null
+            == (expected.required || expected.primary_key || expected.identity.is_some())
+        && actual.identity == expected.identity
+        && (actual.primary_key_position > 0) == expected.primary_key
+        && actual.default_sql.is_some() == expected.default_sql.is_some()
+}
+
+fn unquote_type(value: &str) -> String {
+    use sqlparser::ast::DataType;
+    use sqlparser::parser::Parser;
+
+    let dialect = engine_dialect(ENGINE);
+    if !value.contains('(') && (value.contains('.') || value.starts_with('[')) {
+        if let Some(DataType::Custom(name, _)) =
+            super::fragment(dialect, value, Parser::parse_data_type)
+        {
+            return name
+                .0
+                .iter()
+                .map(|part| {
+                    part.as_ident()
+                        .map(|value| value.value.as_str())
+                        .unwrap_or("")
+                })
+                .collect::<Vec<_>>()
+                .join(".");
+        }
+    }
+    compare_type(value)
+}
+
+fn index_matches(actual: &DiagramTable, entity: &ModelEntity, expected: &ModelIndex) -> bool {
+    actual.indexes.iter().any(|index| {
+        index.name == expected.name
+            && index.unique == expected.unique
+            && index.where_sql.is_some() == expected.where_sql.is_some()
+            && index
+                .columns
+                .iter()
+                .map(|column| (column.column.as_str(), column.descending))
+                .eq(expected.columns.iter().filter_map(|part| {
+                    model_column(entity, part.column)
+                        .ok()
+                        .map(|column| (column.name.as_str(), part.descending))
+                }))
+    })
+}
+
+fn verify_created_table(
+    document: &ModelDefinition,
+    entities: &HashMap<Uuid, &ModelEntity>,
+    tables: &HashMap<(&str, &str), &SqlServerDiagramTable>,
+    entity: &ModelEntity,
+    actual: &SqlServerDiagramTable,
+) -> Result<bool> {
+    let desired = table_metadata(entity, ENGINE)?;
+    let table = &actual.table;
+    if table.columns.len() != entity.columns.len()
+        || !table
+            .columns
+            .iter()
+            .zip(&entity.columns)
+            .all(|(actual, expected)| {
+                actual.name == expected.name
+                    && column_matches(actual, expected)
+                    && actual.comment == expected.comment
+                    && actual.primary_key_position
+                        == desired
+                            .primary
+                            .iter()
+                            .position(|column| column.id == expected.id)
+                            .map_or(0, |position| position as i64 + 1)
+            })
+        || entity
+            .primary_key_name
+            .as_ref()
+            .is_some_and(|name| Some(name) != table.primary_key_name.as_ref())
+        || table.constraints.len() != entity.constraints.len()
+        || !entity.constraints.iter().all(|expected| {
+            table
+                .constraints
+                .iter()
+                .any(|actual| match (actual, expected) {
+                    (
+                        DdlConstraint::Unique { name, columns },
+                        ModelTableConstraint::Unique {
+                            name: expected_name,
+                            columns: expected,
+                            ..
+                        },
+                    ) => {
+                        expected_name
+                            .as_ref()
+                            .is_none_or(|expected| Some(expected) == name.as_ref())
+                            && columns
+                                .iter()
+                                .map(String::as_str)
+                                .eq(expected.iter().map(|id| desired.columns[id].name.as_str()))
+                    }
+                    (
+                        DdlConstraint::Check { name, .. },
+                        ModelTableConstraint::Check {
+                            name: expected_name,
+                            ..
+                        },
+                    ) => expected_name
+                        .as_ref()
+                        .is_none_or(|expected| Some(expected) == name.as_ref()),
+                    _ => false,
+                })
+        })
+        || table.indexes.len() != entity.indexes.len()
+        || !entity
+            .indexes
+            .iter()
+            .all(|index| index_matches(table, entity, index))
+    {
+        return Ok(false);
+    }
+    let mut remaining = table.foreign_keys.len();
+    for relation in document
+        .relationships
+        .iter()
+        .filter(|relation| relation.source == entity.id)
+    {
+        let target_entity = entity_for(entities, relation.target)?;
+        let target = table_metadata(target_entity, ENGINE)?;
+        let Some(target_live) = tables.get(&(target.schema, target_entity.name.as_str())) else {
+            return Ok(false);
+        };
+        let (from, to) = foreign_key_columns(&desired, &target, relation, ENGINE)?;
+        let matches = table
+            .foreign_keys
+            .iter()
+            .filter(|row| row.sequence == 0)
+            .any(|first| {
+                first.target_table == target_live.table.name
+                    && relation
+                        .name
+                        .as_ref()
+                        .is_none_or(|name| Some(name) == first.name.as_ref())
+                    && first.on_delete == referential_action(relation.on_delete.as_deref())
+                    && first.on_update == referential_action(relation.on_update.as_deref())
+                    && table
+                        .foreign_keys
+                        .iter()
+                        .filter(|row| row.id == first.id)
+                        .map(|row| (row.from_column.as_str(), row.to_column.as_deref()))
+                        .eq(from
+                            .iter()
+                            .zip(&to)
+                            .map(|(from, to)| (from.name.as_str(), Some(to.name.as_str()))))
+            });
+        if !matches || remaining < from.len() {
+            return Ok(false);
+        }
+        remaining -= from.len();
+    }
+    Ok(remaining == 0)
+}
+
+fn referential_action(action: Option<&str>) -> &str {
+    match action {
+        None | Some("RESTRICT") => "NO ACTION",
+        Some(value) => value,
+    }
 }

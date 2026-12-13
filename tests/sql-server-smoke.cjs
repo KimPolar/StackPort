@@ -104,6 +104,7 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.match(reviewed, /ALTER TABLE \[catalog\]\.\[order\]\]daily\] ADD \[model_preview_note\] nvarchar\(24\) NULL/);
     await assert.rejects(command('preview_sql_server_model_changes', { ...changeRequest, fingerprint: 'stale' }), /비교를 다시/);
     await verifyGeneratedModelOnServer(command);
+    await verifyModelSyncOnServer(command, profile.settings);
     const search = (overrides = {}) => command('sql_server_search_objects', { id, input: {
       schema: null, field: 'name', kind: null, term: 'order]daily', page: 0, ...overrides,
     } });
@@ -720,6 +721,9 @@ async function verifyMockBindEditor(page) {
     const bridge = window.__TAURI_INTERNALS__;
     const fetchNative = window.fetch.bind(window);
     let compared = 0;
+    let modelSyncStatus = 'unconfirmed';
+    let pendingNoteApplied = false;
+    let currentReview = null;
     const responses = {
       sql_server_credential_status: () => ({ supported: true, stored: true, usable: true }),
       open_sql_server: ({ password, useSavedPassword, rememberPassword }) => {
@@ -756,6 +760,7 @@ async function verifyMockBindEditor(page) {
         const fixture = tables[0];
         fixture.columns.push({ name: 'label', declared_type: 'nvarchar(24)', primary_key_position: 0, not_null: false,
           default_sql: "(N'비교')", comment: 'DB에서 추가한 열' });
+        if (pendingNoteApplied) fixture.columns.push({ name: 'pending_note', declared_type: 'nvarchar(24)', primary_key_position: 0, not_null: false });
         fixture.constraints = [{ kind: 'check', name: 'ck_fixture_id', expression: '([id] > 0)' }];
         fixture.foreign_keys[0].on_delete = 'CASCADE';
         return { schema, tables, database: 'sample', creation_scopes: { dbo: ['fixture'] }, fingerprint: 'fixture-v' + ++compared };
@@ -769,8 +774,26 @@ async function verifyMockBindEditor(page) {
           throw new Error('Invalid SQL Server change selection');
         }
         if (fingerprint === 'fixture-v1') throw new Error('비교 이후 SQL Server 구조나 조회 권한이 달라졌습니다. 모델 비교를 다시 실행하세요.');
-        if (fingerprint !== 'fixture-v2') throw new Error('Invalid refreshed SQL Server fingerprint');
+        if (fingerprint !== 'fixture-v' + compared) throw new Error('Invalid refreshed SQL Server fingerprint');
         return "BEGIN TRANSACTION;\nALTER TABLE [dbo].[fixture] ADD [pending_note] nvarchar(24) NULL;\nCOMMIT TRANSACTION;\n";
+      },
+      review_sql_server_model_changes: args => {
+        const sql = responses.preview_sql_server_model_changes(args);
+        currentReview = crypto.randomUUID();
+        return { sql, token: currentReview, objects: ['[dbo].[fixture]'], requires_production_confirmation: true };
+      },
+      apply_sql_server_model_sync: ({ id, token, confirmed, production }) => {
+        if (id !== 'tds-editor-fixture' || token !== currentReview || !confirmed || production !== 'PROD') {
+          throw new Error('Expected a one-time confirmed SQL Server change');
+        }
+        currentReview = null;
+        const status = modelSyncStatus;
+        modelSyncStatus = 'succeeded';
+        pendingNoteApplied = status === 'succeeded';
+        return { status, objects: 1, audit_warning: false };
+      },
+      cancel_sql_server_model_sync: ({ token }) => {
+        if (token === currentReview) currentReview = null;
       },
       sql_server_search_objects: ({ id, input }) => {
         if (id !== 'tds-editor-fixture' || input.schema !== 'dbo' || input.field !== 'column' ||
@@ -938,9 +961,28 @@ async function verifyMockBindEditor(page) {
   await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
   await comparison.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
   assert.equal(fs.readFileSync(changeFile, 'utf8'), exportSql);
-  await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
+  const directReview = comparison.getByRole('button', { name: 'SQL Server 적용 검토', exact: true });
+  const sqlServerReview = page.getByRole('dialog', { name: 'SQL Server 모델 변경 적용', exact: true });
+  const apply = sqlServerReview.getByRole('button', { name: '선택한 변경 적용', exact: true });
+  async function applySelected() {
+    await directReview.click();
+    await sqlServerReview.getByText(/SQL Server 바인드 픽스처.*sample/).waitFor();
+    assert.equal(await sqlServerReview.getByLabel('적용할 SQL', { exact: true }).textContent(), exportSql);
+    assert.equal(await apply.isDisabled(), true);
+    await sqlServerReview.getByRole('checkbox', { name: '대상 연결과 적용할 SQL을 검토했습니다.' }).check();
+    assert.equal(await apply.isDisabled(), true);
+    await sqlServerReview.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+    await apply.click();
+    await sqlServerReview.waitFor({ state: 'hidden' });
+  }
+  await applySelected();
+  await comparison.getByRole('alert').getByText(/변경 확정 응답을 받지 못했습니다/).waitFor();
+  await change.check();
+  await applySelected();
+  await comparison.getByRole('status').getByText('테이블 1개 변경 적용 및 검증 완료').waitFor();
   const addedColumn = differences.getByRole('row').filter({ hasText: '열 · label' });
   await addedColumn.getByText('DB에서 변경', { exact: true }).waitFor();
+  assert.equal(await differences.getByRole('row').filter({ hasText: 'pending_note' }).count(), 0);
   await addedColumn.getByRole('checkbox').check();
   const changedLink = differences.getByRole('row').filter({ hasText: 'archive.account' });
   await changedLink.getByRole('checkbox').check();
@@ -995,6 +1037,80 @@ async function verifyGeneratedModelOnServer(command) {
     assert.deepEqual(rows.at(-1).map(column => column.value), ['2', '대기', null, null, "열 '주석'"]);
     await assert.rejects(execute('INSERT model_fixture.child VALUES (2, 1, 2);'), /fk_model_parent/);
   });
+}
+
+async function verifyModelSyncOnServer(command, settings) {
+  const { withAdmin } = require('./sql-server-fixture.cjs');
+  const schema = 'model_sync_fixture';
+  const admin = sql => withAdmin({ port, ca }, async execute => {
+    await execute(`USE [${database}]`);
+    return (await execute(sql)).map(row => row.map(column => column.value));
+  });
+  await admin(`CREATE SCHEMA [${schema}];`);
+  await admin(`
+    CREATE TABLE [${schema}].parent (id int PRIMARY KEY, code int NULL CONSTRAINT df_sync_code DEFAULT(1));
+    CREATE INDEX ix_sync_code ON [${schema}].parent (code);
+    CREATE INDEX ix_sync_remove ON [${schema}].parent (id);
+    INSERT [${schema}].parent (id) VALUES (1), (2);`);
+  const { id: projectId } = await command('create_project', { name: 'SQL Server 모델 적용 검증' });
+  const profile = await command('create_sql_server_profile', { projectId, input: { ...settings, username: 'sa', name: '모델 적용 검증' } });
+  const { id } = await command('open_sql_server', { profileId: profile.id, revision: profile.revision,
+    password: process.env.STACKPORT_SQL_SERVER_SA_PASSWORD, confirmation: 'PROD' });
+  try {
+    const parentId = randomUUID(), childId = randomUUID();
+    const field = (name, data_type, options = {}) => ({ id: randomUUID(), name, data_type, required: false, primary_key: false, ...options });
+    const parentKey = field('id', 'int', { primary_key: true, required: true });
+    const code = field('code', 'int', { default_sql: '2' });
+    const note = field('note', 'nvarchar(24)');
+    const childKey = field('parent_id', 'int');
+    const replacement = { id: randomUUID(), name: 'ix_sync_code', columns: [{ column: note.id, descending: true }], where_sql: '[note] IS NOT NULL' };
+    const parent = { id: parentId, name: 'parent', schema, columns: [parentKey, code, note], indexes: [replacement] };
+    const child = { id: childId, name: 'child', schema, columns: [childKey] };
+    const document = { format: 2, kind: 'physical', engine: 'sql_server', name: '테이블 변경 적용 검증', entities: [parent, child],
+      relationships: [{ id: randomUUID(), source: childId, target: parentId, name: 'fk_sync_parent', cardinality: 'many_to_one',
+        identifying: false, optional: true, fields: [{ source: childKey.id, target: parentKey.id }] }] };
+    const changes = [
+      { operation: 'add_column', entity: parentId, column: note.id },
+      { operation: 'change_default', entity: parentId, column: code.id },
+      { operation: 'set_index', entity: parentId, index: replacement.id, replace: true },
+      { operation: 'drop_index', entity: parentId, name: 'ix_sync_remove' },
+      { operation: 'create_table', entity: childId },
+    ];
+    const baseline = () => command('sql_server_model_baseline', { id, projectId, schema });
+    const makeReview = async (selection = changes) => command('review_sql_server_model_changes', {
+      id, projectId, schema, fingerprint: (await baseline()).fingerprint, document, changes: selection,
+    });
+    const apply = (review, confirmation = { confirmed: true, production: 'PROD' }) =>
+      command('apply_sql_server_model_sync', { id, token: review.token, ...confirmation });
+    const stale = await makeReview();
+    await admin(`ALTER TABLE [${schema}].parent ADD concurrent_edit int;`);
+    await assert.rejects(apply(stale), /비교를 다시/);
+
+    const failingIndex = { id: randomUUID(), name: 'ix_rollback', unique: true, columns: [{ column: code.id }] };
+    parent.indexes.push(failingIndex);
+    const failing = await makeReview([...changes, { operation: 'set_index', entity: parentId, index: failingIndex.id, replace: false }]);
+    await assert.rejects(apply(failing), /오류 코드 1505/);
+    parent.indexes.pop();
+    assert.deepEqual(await admin(`SELECT OBJECT_ID(N'[${schema}].child'), COL_LENGTH(N'[${schema}].parent', N'note');`), [[null, null]]);
+    assert.deepEqual(await admin(`SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'[${schema}].parent') AND name LIKE N'ix_sync_%' ORDER BY name;`),
+      [['ix_sync_code'], ['ix_sync_remove']]);
+
+    const reviewed = await makeReview();
+    assert.equal(reviewed.requires_production_confirmation, true);
+    await assert.rejects(apply(reviewed, { confirmed: true, production: '' }), /PROD/);
+    await assert.rejects(apply(reviewed, { confirmed: false, production: 'PROD' }), /검토/);
+    assert.deepEqual(await apply(reviewed), { objects: 2, status: 'succeeded', audit_warning: false });
+    await assert.rejects(apply(reviewed), /만료되었거나 사용되었습니다/);
+    const after = await baseline();
+    const saved = after.tables.find(table => table.source.name === 'parent');
+    assert.equal(saved.columns.find(column => column.name === 'note').declared_type, 'nvarchar(24)');
+    assert.ok(saved.indexes.find(index => index.name === 'ix_sync_code').columns[0].descending);
+    assert.ok(!saved.indexes.some(index => index.name === 'ix_sync_remove'));
+    assert.equal(after.tables.find(table => table.source.name === 'child').foreign_keys[0].name, 'fk_sync_parent');
+    assert.deepEqual(await admin(`INSERT [${schema}].parent (id) VALUES (3); SELECT code FROM [${schema}].parent ORDER BY id;`), [[1], [1], [2]]);
+  } finally {
+    await command('close_sql_server', { id });
+  }
 }
 
 async function verifySqlFile(page, folder) {
@@ -1138,7 +1254,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server model comparison, stale review rejection, change DDL export, and draft merge passed.');
+    console.log('SQL Server model comparison, stale review rejection, change DDL export, confirmed apply, unconfirmed results, and draft merge passed.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));

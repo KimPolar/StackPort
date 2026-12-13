@@ -1,4 +1,4 @@
-use super::{catalog::{get, ident, type_display}, profiles::valid_identifier, required_text, Manager};
+use super::{catalog::{get, ident, type_display}, profiles::valid_identifier, query_error, required_text, Manager, Session, SqlClient};
 use crate::{
     model_ddl::{DdlConstraint, DdlIndex, DdlIndexColumn},
     schema_diagram::{DiagramColumn, DiagramTable},
@@ -8,7 +8,8 @@ use crate::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tiberius::Row;
+use std::sync::Arc;
+use tiberius::{Row, ToSql};
 
 const SQL: &str = include_str!("diagram.sql");
 const TABLE_LIMIT: i32 = 150;
@@ -159,6 +160,13 @@ impl Manager {
         if schema.as_deref().is_some_and(|name| !valid_identifier(name)) {
             return Err("비교할 SQL Server 스키마를 선택하세요.".into());
         }
+        self.validate_model_session(id, project_id).await?;
+        let tables = self.read_diagram(id, schema.as_deref(), true).await?;
+        let rows = self.rows(id, MODEL_SCOPES, &[&schema.as_deref(), &(OBJECT_LIMIT + 1)]).await?;
+        baseline(id, schema, tables, rows)
+    }
+
+    pub(super) async fn validate_model_session(&self, id: &str, project_id: &str) -> Result<Arc<Session>> {
         let session = self.session(id)?;
         if session.profile.project_id != project_id {
             return Err("같은 프로젝트에서 연결된 SQL Server 데이터베이스를 선택하세요.".into());
@@ -174,8 +182,54 @@ impl Manager {
             }
             Ok(())
         }).await.map_err(|_| "SQL Server 연결 설정을 읽을 수 없습니다.")??;
-        let tables = self.read_diagram(id, schema.as_deref(), true).await?;
-        let rows = self.rows(id, MODEL_SCOPES, &[&schema.as_deref(), &(OBJECT_LIMIT + 1)]).await?;
+        Ok(session)
+    }
+
+    pub async fn preview_model_changes(
+        &self,
+        id: &str,
+        project_id: &str,
+        schema: Option<String>,
+        fingerprint: &str,
+        document: crate::ModelDefinition,
+        changes: Vec<crate::ModelDdlChange>,
+    ) -> Result<String> {
+        let baseline = self.model_baseline(id, project_id, schema).await?;
+        require_fingerprint(&baseline, fingerprint)?;
+        tokio::task::spawn_blocking(move || {
+            crate::model_ddl_export::sql_server_changes::preview(&document, &changes, &baseline)
+        }).await.map_err(|_| "SQL Server 변경 DDL을 준비할 수 없습니다.")?
+    }
+
+    async fn read_diagram(&self, id: &str, schema: Option<&str>, comparison: bool) -> Result<Vec<SqlServerDiagramTable>> {
+        let rows = self.rows(id, SQL, &diagram_params(&schema)).await?;
+        decode_diagram(rows, comparison)
+    }
+}
+
+fn diagram_params<'a>(schema: &'a Option<&str>) -> [&'a dyn ToSql; 5] {
+    [schema, &(TABLE_LIMIT + 1), &(COLUMN_LIMIT + 1), &(REFERENCE_LIMIT + 1), &(DEFINITION_LIMIT + 1)]
+}
+
+pub(super) fn require_fingerprint(baseline: &SqlServerModelBaseline, fingerprint: &str) -> Result<()> {
+    if baseline.fingerprint == fingerprint {
+        Ok(())
+    } else {
+        Err("비교 이후 SQL Server 구조나 조회 권한이 달라졌습니다. 모델 비교를 다시 실행하세요.".into())
+    }
+}
+
+pub(super) async fn model_baseline_on(client: &mut SqlClient, id: &str, schema: Option<String>) -> Result<SqlServerModelBaseline> {
+    let scope = schema.as_deref();
+    let rows = client.query(SQL, &diagram_params(&scope)).await.map_err(query_error)?
+        .into_first_result().await.map_err(query_error)?;
+    let tables = decode_diagram(rows, true)?;
+    let rows = client.query(MODEL_SCOPES, &[&scope, &(OBJECT_LIMIT + 1)]).await.map_err(query_error)?
+        .into_first_result().await.map_err(query_error)?;
+    baseline(id, schema, tables, rows)
+}
+
+fn baseline(id: &str, schema: Option<String>, tables: Vec<SqlServerDiagramTable>, rows: Vec<Row>) -> Result<SqlServerModelBaseline> {
         if rows.len() > OBJECT_LIMIT as usize {
             return Err("SQL Server 비교 범위의 객체가 16,000개를 넘습니다. 기준 스키마 범위를 좁히세요.".into());
         }
@@ -194,30 +248,9 @@ impl Manager {
             .map_err(|_| "SQL Server 비교 기준을 확인할 수 없습니다.")?;
         let fingerprint = format!("{:x}", Sha256::digest(serialized));
         Ok(SqlServerModelBaseline { schema, tables, database, creation_scopes, fingerprint })
-    }
+}
 
-    pub async fn preview_model_changes(
-        &self,
-        id: &str,
-        project_id: &str,
-        schema: Option<String>,
-        fingerprint: &str,
-        document: crate::ModelDefinition,
-        changes: Vec<crate::ModelDdlChange>,
-    ) -> Result<String> {
-        let baseline = self.model_baseline(id, project_id, schema).await?;
-        if baseline.fingerprint != fingerprint {
-            return Err("비교 이후 SQL Server 구조나 조회 권한이 달라졌습니다. 모델 비교를 다시 실행하세요.".into());
-        }
-        tokio::task::spawn_blocking(move || {
-            crate::model_ddl_export::sql_server_changes::preview(&document, &changes, &baseline)
-        }).await.map_err(|_| "SQL Server 변경 DDL을 준비할 수 없습니다.")?
-    }
-
-    async fn read_diagram(&self, id: &str, schema: Option<&str>, comparison: bool) -> Result<Vec<SqlServerDiagramTable>> {
-        let rows = self.rows(id, SQL, &[
-            &schema, &(TABLE_LIMIT + 1), &(COLUMN_LIMIT + 1), &(REFERENCE_LIMIT + 1), &(DEFINITION_LIMIT + 1),
-        ]).await?;
+fn decode_diagram(rows: Vec<Row>, comparison: bool) -> Result<Vec<SqlServerDiagramTable>> {
         if rows.len() > TABLE_LIMIT as usize {
             return Err(if comparison {
                 "SQL Server 비교 범위의 테이블이 150개를 넘습니다. 기준 스키마 범위를 좁히세요."
@@ -242,7 +275,6 @@ impl Manager {
             tables.push(table);
         }
         Ok(tables)
-    }
 }
 
 fn json<T: DeserializeOwned>(row: &Row, index: usize) -> Result<Vec<T>> {
@@ -408,7 +440,7 @@ mod tests {
 
     #[test]
     fn model_changes_check_catalog_dependencies_and_generate_transactional_sql() {
-        use crate::{model_ddl_export::sql_server_changes::preview, ModelDdlChange, ModelDefinition};
+        use crate::{model_ddl_export::sql_server_changes::{compile, preview, verify}, ModelDdlChange, ModelDefinition};
         use uuid::Uuid;
 
         let fields = serde_json::from_value(json!([
@@ -472,7 +504,14 @@ mod tests {
         let new_default = ModelDdlChange::ChangeDefault { entity: invoice, column: status };
         let replace = ModelDdlChange::SetIndex { entity: invoice, index: indexed, replace: true };
         let drop = ModelDdlChange::DropIndex { entity: invoice, name: "ix_cleanup".into() };
-        let sql = preview(&document, &[replace.clone(), new_default.clone(), new_table.clone(), drop, existing_add.clone()], &baseline).unwrap();
+        let changes = [replace.clone(), new_default.clone(), new_table.clone(), drop, existing_add.clone()];
+        let plan = compile(&document, &changes, &baseline).unwrap();
+        assert_eq!(plan.objects, ["[dbo].[invoice]]data]", "[dbo].[invoice_line]"]);
+        assert_eq!(plan.lock_tables, ["[dbo].[invoice]]data]"]);
+        assert!(plan.statements.iter().all(|statement| !statement.contains("COMMIT TRANSACTION")));
+        let sql = plan.script().unwrap();
+        assert_eq!(sql, preview(&document, &changes, &baseline).unwrap());
+        assert!(verify(&document, &changes, &baseline).is_err());
         assert!(sql.contains("CONVERT(varbinary(256), N'review''s db')"));
         assert_eq!(sql.matches("object_id = 91").count(), 1);
         assert!(sql.contains("CONVERT(nvarchar(30), modify_date, 126) = N'2026-12-13T11:00:00.123'"));
@@ -492,5 +531,34 @@ mod tests {
         assert!(preview(&document, &[new_table], &baseline).unwrap_err().contains("이름이 같은 스키마"));
         baseline.tables[0].coverage.as_mut().unwrap().ordinary_table = false;
         assert!(preview(&document, &[existing_add, new_default], &baseline).unwrap_err().contains("일반 테이블"));
+        let table = &mut baseline.tables[0];
+        table.table.columns[1].default_sql = Some("(N'작업자''검토')".into());
+        table.table.columns.push(DiagramColumn {
+            name: "note".into(), declared_type: "nvarchar(20)".into(), primary_key_position: 0, not_null: false,
+            default_sql: None, comment: None, has_unmodeled_options: None, identity: None,
+        });
+        table.table.indexes.retain(|index| index.name != "ix_cleanup");
+        let index = table.table.indexes.iter_mut().find(|index| index.name == "ix_status").unwrap();
+        index.columns = vec![DdlIndexColumn { column: "note".into(), descending: true }];
+        index.where_sql = Some("([note] IS NOT NULL)".into());
+        table.coverage.as_mut().unwrap().occupied_index_names.retain(|name| name != "ix_cleanup");
+        let fields = serde_json::from_value(json!([
+            { "name": "id", "type_name": "bigint", "max_length": 8, "precision": 19, "scale": 0,
+              "is_nullable": false, "is_identity": false, "default_identity": false,
+              "primary_name": "pk_line", "primary_position": 1, "unmodeled": false },
+            { "name": "parent_id", "type_name": "bigint", "max_length": 8, "precision": 19, "scale": 0,
+              "is_nullable": true, "is_identity": false, "default_identity": false, "primary_position": 0, "unmodeled": false },
+        ])).unwrap();
+        let references = serde_json::from_value(json!([{
+            "id": 110, "name": "fk_line", "target_id": 91, "ordinal": 1, "source_column": "parent_id",
+            "target_column": "id", "on_delete": "SET_NULL", "on_update": "NO_ACTION", "disabled": false, "untrusted": false,
+        }])).unwrap();
+        let mut line = decode(105, DiagramSource { schema: "dbo".into(), name: "invoice_line".into() },
+            fields, references, vec![], vec![], &mut Totals::default()).unwrap();
+        line.coverage.as_mut().unwrap().definition_visible = true;
+        baseline.tables.push(line);
+        verify(&document, &changes, &baseline).unwrap();
+        baseline.tables[1].table.foreign_keys[0].on_delete = "NO ACTION".into();
+        assert!(verify(&document, &changes, &baseline).unwrap_err().contains("invoice_line"));
     }
 }

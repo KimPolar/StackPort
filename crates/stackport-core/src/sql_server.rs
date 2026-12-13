@@ -3,6 +3,7 @@ mod catalog;
 mod dictionary;
 mod definition;
 mod export;
+mod model_sync;
 mod profiles;
 mod query;
 mod structure;
@@ -22,6 +23,7 @@ pub use query::{FileInput, FileProgress, FileReport, QueryInput, QueryOutcome};
 pub(crate) use query::split_tsql_batches;
 pub use structure::{Structure, StructureSection};
 pub use diagram::{SqlServerDiagramTable, SqlServerModelBaseline};
+pub use model_sync::{ModelSyncPreview, ModelSyncReport};
 
 use crate::{Result, Store};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -76,6 +78,7 @@ struct Session {
     export: Mutex<export::State>,
     backup: Mutex<backup::State>,
     query: Mutex<Option<query::ActiveQuery>>,
+    model_sync: Mutex<model_sync::State>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -177,6 +180,7 @@ impl Manager {
                     export: Mutex::new(export::State::default()),
                     backup: Mutex::default(),
                     query: Mutex::new(None),
+                    model_sync: Mutex::default(),
                     _permit: permit,
                 }),
             );

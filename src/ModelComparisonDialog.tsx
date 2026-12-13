@@ -14,6 +14,7 @@ import { isMysqlModel, modelEngines, type ModelDocument, type ModelEngine, type 
 import type { ModelMysqlConnection, ModelPostgresConnection, ModelSqlServerConnection } from "./schemaModelNavigation";
 import { indexSchemaDiagram, type DiagramTable } from "./sqlSchemaDiagram";
 import { sqlServerDiagramTables, sqlServerIdentifierKey, type SqlServerDiagramTable } from "./sqlServerDiagram";
+import { SqlServerModelSyncReview, type SqlServerModelSyncReport } from "./SqlServerModelSyncReview";
 import { sqliteNameKey } from "./sqlCompletion";
 import "./schemaComparison.css";
 
@@ -100,10 +101,14 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; impact: string } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string; indexImpact: string } | null>(null);
   const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; indexImpact: string } | null>(null);
+  const [sqlServerReview, setSqlServerReview] = useState<{
+    plan: SchemaSyncPreview; connection: ModelSqlServerConnection; target: NonNullable<Result["sqlServerSnapshot"]>; indexImpact: string;
+  } | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [backup, setBackup] = useState("");
   const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
   const [mysqlApplied, setMysqlApplied] = useState<MysqlModelSyncReport | null>(null);
+  const [sqlServerUnconfirmed, setSqlServerUnconfirmed] = useState<SqlServerModelSyncReport | null>(null);
   const pending = useRef(false);
   const field = useId();
   const postgres = postgresConnections.find(item => item.id === connection) ?? postgresConnections[0];
@@ -132,6 +137,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const postgresReviewToken = postgresReview?.plan.token;
   const mysqlReviewId = mysqlReview?.connection.id;
   const mysqlReviewToken = mysqlReview?.plan.token;
+  const sqlServerReviewId = sqlServerReview?.connection.id;
+  const sqlServerReviewToken = sqlServerReview?.plan.token;
   const versionModel = source === "model" ? model : id;
   const commonVersions = versions?.model === id ? versions.items : null;
   const canCompare = source === "model" ? !!version && versions?.model === model
@@ -154,6 +161,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   useEffect(() => () => {
     if (mysqlReviewId && mysqlReviewToken) void invoke("cancel_mysql_model_sync", { id: mysqlReviewId, token: mysqlReviewToken }).catch(() => {});
   }, [mysqlReviewId, mysqlReviewToken]);
+  useEffect(() => () => {
+    if (sqlServerReviewId && sqlServerReviewToken) void invoke("cancel_sql_server_model_sync", { id: sqlServerReviewId, token: sqlServerReviewToken }).catch(() => {});
+  }, [sqlServerReviewId, sqlServerReviewToken]);
 
   useEffect(() => {
     let live = true;
@@ -242,6 +252,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setMergePreview(null);
     setApplied(null);
     setMysqlApplied(null);
+    setSqlServerUnconfirmed(null);
     setError("");
   }
 
@@ -407,6 +418,18 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setMysqlReview(null);
     setMysqlApplied(report);
     await run(async () => setResult(await readMysqlComparison(connectionId, database, checkpoint)));
+  }
+
+  async function reportSqlServerApplied(report: SqlServerModelSyncReport, target: NonNullable<Result["sqlServerSnapshot"]>, backupPath: string) {
+    const checkpoint = result?.checkpoint;
+    clear();
+    setSqlServerReview(null);
+    if (report.status === "succeeded") {
+      setApplied({ objects: report.objects, backup_path: backupPath, audit_warning: report.audit_warning ? "완료 작업 기록을 저장하지 못했습니다." : null });
+    } else {
+      setSqlServerUnconfirmed(report);
+    }
+    await run(async () => setResult(await readSqlServerComparison(target.id, target.scope, checkpoint)));
   }
 
   function submit(event: FormEvent) {
@@ -601,6 +624,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         </li>)}</ul>
         {mysqlApplied.audit_warning && <p className="form-note" role="status">완료 작업 기록을 저장하지 못했습니다.</p>}
       </section>}
+      {sqlServerUnconfirmed && <p className="form-error" role="alert">
+        SQL Server의 변경 확정 응답을 받지 못했습니다. 최신 구조와 비교해 적용 여부를 확인하세요.
+        {sqlServerUnconfirmed.audit_warning && " 완료 작업 기록을 저장하지 못했습니다."}
+      </p>}
       {result && <>
         <p className="form-note model-compare-summary" role="status">
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
@@ -694,8 +721,18 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     const plan = await invoke<MysqlModelSyncPreview>("preview_mysql_model_sync", { projectId, ...target, document, changes: selectedSqlChanges });
                     setMysqlReview({ plan, connection: mysql, database: target.database, indexImpact: indexImpact(selectedSqlChanges) });
                   })}>{modelEngines[mysql.engine]} 적용 검토</button>}
+                {sqlServer && result.sqlServerSnapshot && <button type="button" className="secondary small"
+                  disabled={busy || !selectedChanges.size || selectedChanges.size > 32}
+                  onClick={() => void run(async () => {
+                    const target = result.sqlServerSnapshot;
+                    if (!target) return;
+                    const plan = await invoke<SchemaSyncPreview>("review_sql_server_model_changes", {
+                      id: target.id, projectId, schema: target.scope, fingerprint: target.fingerprint, document, changes: selectedSqlChanges,
+                    });
+                    setSqlServerReview({ plan, connection: sqlServer, target, indexImpact: indexImpact(selectedSqlChanges) });
+                  })}>SQL Server 적용 검토</button>}
               </div>
-              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
+              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot || result.sqlServerSnapshot) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
               {result.mysqlSnapshot && unsupportedMysqlSelection && <p className="form-note">직접 적용할 변경은 InnoDB 일반 테이블에서 선택하세요.</p>}
               {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">기존 열을 변경하려면 일반 테이블의 소유 권한이 필요합니다.</p>}
               {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
@@ -721,6 +758,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       unavailable={!mysqlConnections.some(item => item.id === mysqlReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setMysqlReview(null)}
       onApplied={report => reportMysqlApplied(report, mysqlReview.connection.id, mysqlReview.database)} />}
+    {sqlServerReview && <SqlServerModelSyncReview review={sqlServerReview.plan} connection={sqlServerReview.connection} database={sqlServerReview.target.database}
+      indexImpact={sqlServerReview.indexImpact} unavailable={!sqlServerConnections.some(item => item.id === sqlServerReview.connection.id)}
+      onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setSqlServerReview(null)}
+      onApplied={(report, backupPath) => reportSqlServerApplied(report, sqlServerReview.target, backupPath)} />}
   </Dialog>;
 }
 

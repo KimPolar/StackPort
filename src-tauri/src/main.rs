@@ -2031,6 +2031,26 @@ async fn preview_sql_server_model_changes(
 }
 
 #[tauri::command]
+async fn review_sql_server_model_changes(
+    manager: State<'_, sql_server::Manager>, id: String, project_id: String, schema: Option<String>,
+    fingerprint: String, document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>,
+) -> Result<sql_server::ModelSyncPreview, String> {
+    manager.review_model_changes(&id, &project_id, schema, fingerprint, document, changes).await
+}
+
+#[tauri::command]
+async fn apply_sql_server_model_sync(
+    manager: State<'_, sql_server::Manager>, id: String, token: String, confirmed: bool, production: String,
+) -> Result<sql_server::ModelSyncReport, String> {
+    manager.apply_model_sync(&id, &token, confirmed, &production).await
+}
+
+#[tauri::command]
+fn cancel_sql_server_model_sync(manager: State<'_, sql_server::Manager>, id: String, token: String) -> Result<(), String> {
+    manager.cancel_model_sync(&id, &token)
+}
+
+#[tauri::command]
 async fn sql_server_definition(manager: State<'_, sql_server::Manager>, id: String, object: i32) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4473,6 +4493,9 @@ fn main() {
             sql_server_schema_diagram,
             sql_server_model_baseline,
             preview_sql_server_model_changes,
+            review_sql_server_model_changes,
+            apply_sql_server_model_sync,
+            cancel_sql_server_model_sync,
             sql_server_objects,
             sql_server_search_objects,
             sql_server_resolve_catalog_object,

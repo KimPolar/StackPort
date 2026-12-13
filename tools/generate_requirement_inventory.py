@@ -169,7 +169,7 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server의 일반 UNIQUE 제약과 지원하는 인덱스 WHERE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB 구조 덤프의 USE 범위와 열 주석 및 SQL Server GO 배치·기본값·열 설명 보존",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 모델의 생성 DDL과 키 참조 미리보기 및 저장, NULL 허용 열 추가와 인덱스 추가·교체·삭제 DDL, PostgreSQL·MySQL·MariaDB·SQL Server 열 기본값 변경 DDL 저장, SQL Server 변경 전 카탈로그 재확인",
-    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 초안 병합 및 변경 SQL 저장, SQLite·PostgreSQL·MySQL·MariaDB의 직접 적용과 재비교",
+    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 선택 초안 병합 및 변경 SQL 저장, 다섯 엔진의 검토 후 직접 적용과 재비교",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 물리 모델 및 다섯 엔진 간 변환, 부호 없는 정수·유니코드·길이와 정밀도 매핑, 이름 충돌·자동 증가·기본값·제약 변경 검토와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
@@ -507,6 +507,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 if requirement_id == "SP-MD-009":
                     evidence += "; crates/stackport-core/src/model_ddl_export/sql_server_changes.rs"
                     evidence += "; crates/stackport-core/src/sql_server/diagram.rs; crates/stackport-core/src/sql_server/diagram.sql; src/sqlServerDiagram.ts; tests/sql-server-smoke.cjs"
+                    evidence += "; crates/stackport-core/src/sql_server/model_sync.rs; src/SqlServerModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/src/postgres/session.rs; src/postgresDiagram.ts; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/SchemaSyncReviewForm.tsx; crates/stackport-core/src/postgres/model_sync.rs; src/PostgresModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/mysql/model_sync.rs; crates/stackport-core/src/mysql/model_sync/apply.rs; src/mysqlDiagram.ts; src/MysqlModelSyncReview.tsx; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-MD-011":

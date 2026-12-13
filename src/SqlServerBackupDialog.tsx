@@ -27,8 +27,9 @@ const failures: Record<Exclude<Outcome["status"], "succeeded">, string> = {
 };
 const backupTypes: Record<number, string> = { 1: "전체 DB", 2: "트랜잭션 로그", 4: "파일", 5: "차등 DB", 6: "차등 파일", 7: "부분", 8: "차등 부분" };
 
-export function SqlServerBackupDialog({ id, server, database, environment, onClose }: {
+export function SqlServerBackupDialog({ id, server, database, environment, onBusy, onBackup, onClose }: {
   id: string; server: string; database: string; environment: string; onClose: () => void;
+  onBusy?: (busy: boolean) => void; onBackup?: (path: string) => void;
 }) {
   const [mode, setMode] = useState<"backup" | "verify">("backup");
   const [capabilities, setCapabilities] = useState<Capabilities>();
@@ -94,7 +95,7 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (working.current || !ready) return;
-    working.current = true; setBusy(true); setError(""); setReport(undefined); setProgress(undefined);
+    working.current = true; setBusy(true); onBusy?.(true); setError(""); setReport(undefined); setProgress(undefined);
     try {
       if (mode === "backup" && !preview) {
         setPreview(await invoke<Preview>("preview_sql_server_backup", {
@@ -107,12 +108,13 @@ export function SqlServerBackupDialog({ id, server, database, environment, onClo
           ? await invoke<Outcome>("verify_sql_server_backup", { id, requestId, input: { path: archive, position: positionNumber, expected_name: expectedName } })
           : await invoke<Outcome>("run_sql_server_backup", { id, requestId, token: preview!.token, approved, confirmation });
         discard(); setReport(outcome);
+        if (mode === "backup" && outcome.status === "succeeded") onBackup?.(outcome.path);
       }
     } catch (reason) {
       if (preview) discard();
       setError(String(reason));
     } finally {
-      working.current = false; setJob(undefined); setBusy(false); setCancelling(false);
+      working.current = false; setJob(undefined); setBusy(false); onBusy?.(false); setCancelling(false);
     }
   }
 

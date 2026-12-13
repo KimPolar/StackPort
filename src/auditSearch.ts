@@ -41,6 +41,8 @@ export const auditOperationNames: Record<string, string> = {
   "sql_server.backup": "SQL Server 디스크 백업",
   "sql_server.backup.unconfirmed": "SQL Server 백업 결과 미확인",
   "sql_server.backup.verify": "SQL Server 백업 파일 검증",
+  "sql_server.model_sync.apply": "SQL Server 모델 변경 적용",
+  "sql_server.model_sync.apply.unconfirmed": "SQL Server 모델 변경 확정 미확인",
   "sql_server.backup.schedule": "SQL Server 계획 백업",
   "sql_server.backup.schedule.unconfirmed": "SQL Server 계획 백업 결과 미확인",
   "sql_server.backup.schedule.cancel": "SQL Server 계획 백업 중단",
