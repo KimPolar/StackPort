@@ -6,7 +6,7 @@ mod export;
 mod profiles;
 mod query;
 mod structure;
-mod diagram;
+pub(crate) mod diagram;
 
 pub use crate::result_export::{
     ResultFileOptions as ExportOptions, ResultFileOutcome as ExportOutcome,

@@ -6,6 +6,7 @@ use crate::{
     ForeignKeyInfo, Result,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use tiberius::Row;
 
@@ -14,40 +15,61 @@ const TABLE_LIMIT: i32 = 150;
 const COLUMN_LIMIT: i32 = 16_000;
 const REFERENCE_LIMIT: i32 = 4_000;
 const DEFINITION_LIMIT: i32 = 4_096;
+const OBJECT_LIMIT: i32 = 16_000;
+const MODEL_SCOPES: &str = "
+SELECT DB_NAME(), scope.schema_name, scope.object_name
+FROM (SELECT 1 AS row_id) AS context
+OUTER APPLY (
+    SELECT TOP (@P2) s.name AS schema_name, o.name AS object_name
+    FROM sys.schemas AS s
+    LEFT JOIN sys.objects AS o ON o.schema_id = s.schema_id
+    WHERE (@P1 IS NULL OR s.name = @P1) AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA')
+      AND HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'VIEW DEFINITION') = 1
+    ORDER BY s.name, o.name, o.object_id
+) AS scope;";
 
 #[derive(Serialize)]
 pub struct SqlServerDiagramTable {
-    id: i32,
-    source: DiagramSource,
+    pub(crate) id: i32,
+    pub(crate) source: DiagramSource,
     label: String,
     #[serde(flatten)]
-    table: DiagramTable,
+    pub(crate) table: DiagramTable,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reference_states: BTreeMap<i32, ReferenceState>,
     #[serde(skip_serializing_if = "is_zero")]
     unmodeled_options: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    coverage: Option<ComparisonCoverage>,
+    pub(crate) coverage: Option<ComparisonCoverage>,
 }
 
 #[derive(Default, Serialize)]
-struct ComparisonCoverage {
-    definition_visible: bool,
+pub(crate) struct ComparisonCoverage {
+    pub(crate) definition_visible: bool,
     unknown_primary_key: bool,
     unknown_checks: usize,
     unavailable_index_names: Vec<String>,
+    pub(crate) ordinary_table: bool,
+    pub(crate) modified: String,
+    pub(crate) default_constraints: BTreeMap<String, String>,
+    pub(crate) occupied_index_names: Vec<String>,
+    pub(crate) protected_index_names: Vec<String>,
+    pub(crate) ordinary_column_names: Vec<String>,
 }
 
 #[derive(Serialize)]
 pub struct SqlServerModelBaseline {
-    schema: Option<String>,
-    tables: Vec<SqlServerDiagramTable>,
+    pub(crate) schema: Option<String>,
+    pub(crate) tables: Vec<SqlServerDiagramTable>,
+    pub(crate) database: String,
+    pub(crate) creation_scopes: BTreeMap<String, Vec<String>>,
+    pub(crate) fingerprint: String,
 }
 
 #[derive(Serialize)]
-struct DiagramSource {
-    schema: String,
-    name: String,
+pub(crate) struct DiagramSource {
+    pub(crate) schema: String,
+    pub(crate) name: String,
 }
 
 #[derive(Serialize)]
@@ -70,6 +92,7 @@ struct Field {
     primary_name: Option<String>,
     primary_position: i64,
     default_sql: Option<String>,
+    default_constraint: Option<String>,
     comment: Option<String>,
     unmodeled: bool,
 }
@@ -96,6 +119,8 @@ struct Index {
     is_primary_key: bool,
     unmodeled: bool,
     specialized: bool,
+    #[serde(default)]
+    protected_change: bool,
     filter_sql: Option<String>,
     #[serde(default)]
     parts: Vec<IndexPart>,
@@ -150,7 +175,43 @@ impl Manager {
             Ok(())
         }).await.map_err(|_| "SQL Server 연결 설정을 읽을 수 없습니다.")??;
         let tables = self.read_diagram(id, schema.as_deref(), true).await?;
-        Ok(SqlServerModelBaseline { schema, tables })
+        let rows = self.rows(id, MODEL_SCOPES, &[&schema.as_deref(), &(OBJECT_LIMIT + 1)]).await?;
+        if rows.len() > OBJECT_LIMIT as usize {
+            return Err("SQL Server 비교 범위의 객체가 16,000개를 넘습니다. 기준 스키마 범위를 좁히세요.".into());
+        }
+        let first = rows.first().ok_or("SQL Server 데이터베이스 정보를 읽을 수 없습니다.")?;
+        let database = required_text(first, 0)?.to_owned();
+        let mut creation_scopes = BTreeMap::<String, Vec<String>>::new();
+        for row in rows {
+            if let Some(schema) = row.try_get::<&str, _>(1).map_err(|_| "SQL Server 스키마 이름을 읽을 수 없습니다.")? {
+                let names = creation_scopes.entry(schema.into()).or_default();
+                if let Some(name) = row.try_get::<&str, _>(2).map_err(|_| "SQL Server 객체 이름을 읽을 수 없습니다.")? {
+                    names.push(name.into());
+                }
+            }
+        }
+        let serialized = serde_json::to_vec(&(id, &database, &schema, &tables, &creation_scopes))
+            .map_err(|_| "SQL Server 비교 기준을 확인할 수 없습니다.")?;
+        let fingerprint = format!("{:x}", Sha256::digest(serialized));
+        Ok(SqlServerModelBaseline { schema, tables, database, creation_scopes, fingerprint })
+    }
+
+    pub async fn preview_model_changes(
+        &self,
+        id: &str,
+        project_id: &str,
+        schema: Option<String>,
+        fingerprint: &str,
+        document: crate::ModelDefinition,
+        changes: Vec<crate::ModelDdlChange>,
+    ) -> Result<String> {
+        let baseline = self.model_baseline(id, project_id, schema).await?;
+        if baseline.fingerprint != fingerprint {
+            return Err("비교 이후 SQL Server 구조나 조회 권한이 달라졌습니다. 모델 비교를 다시 실행하세요.".into());
+        }
+        tokio::task::spawn_blocking(move || {
+            crate::model_ddl_export::sql_server_changes::preview(&document, &changes, &baseline)
+        }).await.map_err(|_| "SQL Server 변경 DDL을 준비할 수 없습니다.")?
     }
 
     async fn read_diagram(&self, id: &str, schema: Option<&str>, comparison: bool) -> Result<Vec<SqlServerDiagramTable>> {
@@ -172,6 +233,8 @@ impl Manager {
             if comparison {
                 if let Some(coverage) = &mut table.coverage {
                     coverage.definition_visible = get(row, 7)?;
+                    coverage.ordinary_table = get(row, 8)?;
+                    coverage.modified = required_text(row, 9)?.to_owned();
                 }
             } else {
                 table.coverage = None;
@@ -217,6 +280,12 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
         let default_identity = field.is_identity && field.default_identity;
         let comment = field.comment.filter(|comment| comment.chars().count() <= DEFAULT_SQL_LIMIT && !comment.contains('\0'));
         let unmodeled = field.unmodeled || (field.is_identity && !default_identity);
+        if !unmodeled && !field.is_identity {
+            coverage.ordinary_column_names.push(field.name.clone());
+        }
+        if let Some(name) = field.default_constraint {
+            coverage.default_constraints.insert(field.name.clone(), name);
+        }
         table.columns.push(DiagramColumn { name: field.name, declared_type,
             primary_key_position: field.primary_position, not_null: !field.is_nullable,
             default_sql: field.default_sql, comment, has_unmodeled_options: unmodeled.then_some(true),
@@ -233,6 +302,10 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
     }
 
     for index in indexes {
+        coverage.occupied_index_names.push(index.name.clone());
+        if index.protected_change || index.specialized || index.unmodeled || index.is_unique_constraint || index.is_primary_key {
+            coverage.protected_index_names.push(index.name.clone());
+        }
         if index.is_primary_key {
             coverage.unknown_primary_key |= index.unmodeled;
             unmodeled_options += usize::from(index.unmodeled || index.specialized || index.parts.iter().any(|part| part.descending));
@@ -255,6 +328,9 @@ fn decode(id: i32, source: DiagramSource, fields: Vec<Field>, references: Vec<Re
                 where_sql: index.filter_sql });
         } else {
             table.unmodeled_indexes += 1;
+            if !coverage.protected_index_names.contains(&index.name) {
+                coverage.protected_index_names.push(index.name.clone());
+            }
             coverage.unavailable_index_names.push(index.name);
         }
     }
@@ -328,5 +404,93 @@ mod tests {
         assert_eq!(result["unmodeled_options"], 2);
         assert_eq!(result["coverage"]["unknown_checks"], 1);
         assert_eq!(result["coverage"]["unavailable_index_names"], json!(["ix_disabled"]));
+    }
+
+    #[test]
+    fn model_changes_check_catalog_dependencies_and_generate_transactional_sql() {
+        use crate::{model_ddl_export::sql_server_changes::preview, ModelDdlChange, ModelDefinition};
+        use uuid::Uuid;
+
+        let fields = serde_json::from_value(json!([
+            { "name": "id", "type_name": "bigint", "max_length": 8, "precision": 19, "scale": 0,
+              "is_nullable": false, "is_identity": false, "default_identity": false,
+              "primary_name": "pk_invoice", "primary_position": 1, "unmodeled": false },
+            { "name": "status", "type_name": "nvarchar", "max_length": 80, "precision": 0, "scale": 0,
+              "is_nullable": true, "is_identity": false, "default_identity": false, "primary_position": 0,
+              "default_sql": "(N'보류')", "default_constraint": "df_status]", "unmodeled": false },
+        ])).unwrap();
+        let index = |name: &str, protected| json!({ "name": name, "is_unique": false, "is_unique_constraint": false,
+            "is_primary_key": false, "unmodeled": false, "specialized": false, "protected_change": protected,
+            "parts": [{"column": "status", "descending": false}] });
+        let indexes = serde_json::from_value(json!([
+            index("ix_status", false), index("ix_cleanup", false), index("ix_protected", true),
+        ])).unwrap();
+        let source = DiagramSource { schema: "dbo".into(), name: "invoice]data".into() };
+        let mut table = decode(91, source, fields, vec![], indexes, vec![], &mut Totals::default()).unwrap();
+        let coverage = table.coverage.as_mut().unwrap();
+        coverage.ordinary_table = true;
+        coverage.definition_visible = true;
+        coverage.modified = "2026-12-13T11:00:00.123".into();
+        let mut baseline = SqlServerModelBaseline {
+            schema: Some("dbo".into()), tables: vec![table], database: "review's db".into(),
+            creation_scopes: BTreeMap::from([("dbo".into(), vec!["invoice]data".into(), "pk_invoice".into()])]),
+            fingerprint: String::new(),
+        };
+        let invoice = Uuid::new_v4();
+        let detail = Uuid::new_v4();
+        let invoice_id = Uuid::new_v4();
+        let status = Uuid::new_v4();
+        let note = Uuid::new_v4();
+        let indexed = Uuid::new_v4();
+        let parent = Uuid::new_v4();
+        let column = |id, name: &str, data_type: &str, required, primary_key| {
+            json!({ "id": id, "name": name, "data_type": data_type, "required": required, "primary_key": primary_key })
+        };
+        let mut state = column(status, "status", "NVARCHAR(40)", false, false);
+        state["default_sql"] = json!("N'작업자''검토'");
+        let document: ModelDefinition = serde_json::from_value(json!({
+            "format": 2, "name": "SQL Server change", "kind": "physical", "engine": "sql_server",
+            "entities": [
+                { "id": invoice, "name": "invoice]data", "schema": "dbo", "columns": [
+                    column(invoice_id, "id", "BIGINT", true, true),
+                    state, column(note, "note", "nvarchar(20)", false, false)
+                ], "primary_key_name": "pk_invoice", "indexes": [
+                    { "id": indexed, "name": "ix_status", "unique": false,
+                      "columns": [{ "column": note, "descending": true }], "where_sql": "([note] IS NOT NULL)" }
+                ] },
+                { "id": detail, "name": "invoice_line", "schema": "dbo", "columns": [
+                    column(Uuid::new_v4(), "id", "BIGINT", true, true),
+                    column(parent, "parent_id", "BIGINT", false, false)
+                ] }
+            ],
+            "relationships": [{ "id": Uuid::new_v4(), "name": "fk_line", "source": detail, "target": invoice,
+                "cardinality": "many_to_one", "identifying": false, "optional": true, "on_delete": "SET NULL",
+                "fields": [{ "source": parent, "target": invoice_id }] }]
+        })).unwrap();
+        let existing_add = ModelDdlChange::AddColumn { entity: invoice, column: note };
+        let new_table = ModelDdlChange::CreateTable { entity: detail };
+        let new_default = ModelDdlChange::ChangeDefault { entity: invoice, column: status };
+        let replace = ModelDdlChange::SetIndex { entity: invoice, index: indexed, replace: true };
+        let drop = ModelDdlChange::DropIndex { entity: invoice, name: "ix_cleanup".into() };
+        let sql = preview(&document, &[replace.clone(), new_default.clone(), new_table.clone(), drop, existing_add.clone()], &baseline).unwrap();
+        assert!(sql.contains("CONVERT(varbinary(256), N'review''s db')"));
+        assert_eq!(sql.matches("object_id = 91").count(), 1);
+        assert!(sql.contains("CONVERT(nvarchar(30), modify_date, 126) = N'2026-12-13T11:00:00.123'"));
+        let add = sql.find("ALTER TABLE [dbo].[invoice]]data] ADD [note] nvarchar(20) NULL").unwrap();
+        let drop_default = sql.find("DROP CONSTRAINT [df_status]]]").unwrap();
+        let set_default = sql.find("ADD CONSTRAINT [df_status]]] DEFAULT (N''작업자''''검토'') FOR [status]").unwrap();
+        let drop_index = sql.find("DROP INDEX [ix_status] ON [dbo].[invoice]]data]").unwrap();
+        let create_index = sql.find("CREATE NONCLUSTERED INDEX [ix_status]").unwrap();
+        let fk = sql.find("ADD CONSTRAINT [fk_line]").unwrap();
+        assert!(add < drop_default && drop_default < set_default && set_default < drop_index && drop_index < create_index && create_index < fk);
+        assert!(sql.contains("REFERENCES [dbo].[invoice]]data] ([id]) ON DELETE SET NULL"));
+        assert!(sql.contains("DROP INDEX [ix_cleanup]"));
+        assert!(preview(&document, &[replace], &baseline).unwrap_err().contains("새 열도 함께"));
+        let protected = ModelDdlChange::DropIndex { entity: invoice, name: "ix_protected".into() };
+        assert!(preview(&document, &[protected], &baseline).unwrap_err().contains("교체하거나 삭제"));
+        baseline.creation_scopes.get_mut("dbo").unwrap().push("INVOICE_LINE".into());
+        assert!(preview(&document, &[new_table], &baseline).unwrap_err().contains("이름이 같은 스키마"));
+        baseline.tables[0].coverage.as_mut().unwrap().ordinary_table = false;
+        assert!(preview(&document, &[existing_add, new_default], &baseline).unwrap_err().contains("일반 테이블"));
     }
 }

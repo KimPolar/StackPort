@@ -106,6 +106,39 @@ test("compares SQL Server with cross-schema references and merges only visible d
   assert.equal(result.document.relationships[0].on_delete, "SET NULL");
 });
 
+test("selects SQL Server DDL only for confirmed catalog shapes and unused names", () => {
+  const tables = [{ name: "41", source: { schema: "dbo", name: "entry" }, columns: [
+    { ...column("note", 0, false, "((N'대기'))"), declared_type: "nvarchar(40)" },
+  ], foreign_keys: [], indexes: [
+    { name: "ix_keep", unique: false, columns: [{ column: "note", descending: false }] },
+  ] }];
+  const baseline = toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["41"])), "Live", "sql_server");
+  const current = structuredClone(baseline);
+  const [entry] = current.entities;
+  entry.columns[0].default_sql = "N'검토'";
+  entry.columns.push({ id: "status", name: "status", data_type: "nvarchar(20)", primary_key: false, required: false });
+  entry.indexes[0].columns[0].descending = true;
+  entry.indexes.push({ id: "candidate", name: "ix_status", unique: false, columns: [{ column: "status", descending: false }] });
+  current.entities.push({ id: "new", name: "new_table", columns: [{ ...entry.columns[0], id: "new-field" }] },
+    { id: "collision", name: "Saved_View", columns: [{ ...entry.columns[0], id: "view-field" }] });
+  const live = { schema: "dbo", blockedAdds: new Set(), limitedCatalog: true, blockedDefaults: new Map(),
+    indexes: new Map([[entry.id, { create: true, drop: true, occupied: new Set(["ix_keep"]), protectedNames: new Set(["ix_keep"]) }]]),
+    sqlServerCoverage: { visibleDefinitions: new Set([entry.id]), knownConstraints: new Set([entry.id]),
+      unknownColumns: new Map(), unknownPrimaryKeys: new Set(), changeableTables: new Set([entry.id]),
+      creationScopes: new Map([["dbo", new Set(["entry", "saved_view"])]]) } };
+  const result = compareSchemaModels(baseline, current, { sameModel: false, live });
+  const changed = result.differences.find(item => item.name === "dbo.entry");
+  const byName = name => changed.members.find(member => member.name === name);
+  assert.equal(byName("note").change.operation, "change_default");
+  assert.equal(byName("status").change.operation, "add_column");
+  assert.equal(byName("ix_status").change.operation, "set_index");
+  assert.equal(byName("ix_keep").change, undefined);
+  assert.equal(result.differences.find(item => item.id === JSON.stringify([null, "new"])).create.operation, "create_table");
+  const blocked = result.differences.find(item => item.id === JSON.stringify([null, "collision"]));
+  assert.equal(blocked.create, undefined);
+  assert.equal(blocked.catalogUnknown, true);
+});
+
 test("compares independently imported models by SQLite names and preserves stored-version renames", () => {
   const tables = [{ name: "Entry", columns: [column("name", 1)], foreign_keys: [] }];
   const load = () => toImportedModel(prepareModelImport(tables, indexSchemaDiagram(tables).relationships, new Set(["Entry"])), "Fixture", "sqlite");

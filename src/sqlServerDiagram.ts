@@ -4,7 +4,11 @@ export type SqlServerDiagramTable = DiagramTable & {
   id: number;
   source: { schema: string; name: string };
   reference_states?: Record<number, { disabled: boolean; validated: boolean }>;
-  coverage?: { definition_visible: boolean; unknown_primary_key: boolean; unknown_checks: number; unavailable_index_names: string[] };
+  coverage?: {
+    definition_visible: boolean; unknown_primary_key: boolean; unknown_checks: number;
+    unavailable_index_names: string[]; ordinary_table: boolean; ordinary_column_names: string[];
+    occupied_index_names: string[]; protected_index_names: string[];
+  };
 };
 
 export const sqlServerIdentifierKey = (value: string) => value;

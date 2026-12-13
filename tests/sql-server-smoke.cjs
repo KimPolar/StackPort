@@ -92,6 +92,17 @@ async function verify(page, hiddenObject, exportFolder) {
     const fullModel = await command('sql_server_model_baseline', { id, projectId: project.id, schema: null });
     assert.equal(fullModel.schema, null);
     assert.doesNotMatch(JSON.stringify(fullModel), /metadata_only|hidden_data|hidden_order_detail/);
+    const editedTable = randomUUID();
+    const addedField = randomUUID();
+    const changeRequest = { id, projectId: project.id, schema: 'catalog', fingerprint: scopedModel.fingerprint,
+      document: { format: 2, kind: 'physical', engine: 'sql_server', name: '검토한 변경',
+        entities: [{ id: editedTable, name: 'order]daily', schema: 'catalog', columns: [
+          { id: addedField, name: 'model_preview_note', data_type: 'nvarchar(24)', required: false, primary_key: false },
+        ] }], relationships: [] },
+      changes: [{ operation: 'add_column', entity: editedTable, column: addedField }] };
+    const reviewed = await command('preview_sql_server_model_changes', changeRequest);
+    assert.match(reviewed, /ALTER TABLE \[catalog\]\.\[order\]\]daily\] ADD \[model_preview_note\] nvarchar\(24\) NULL/);
+    await assert.rejects(command('preview_sql_server_model_changes', { ...changeRequest, fingerprint: 'stale' }), /비교를 다시/);
     await verifyGeneratedModelOnServer(command);
     const search = (overrides = {}) => command('sql_server_search_objects', { id, input: {
       schema: null, field: 'name', kind: null, term: 'order]daily', page: 0, ...overrides,
@@ -708,6 +719,7 @@ async function verifyMockBindEditor(page) {
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__;
     const fetchNative = window.fetch.bind(window);
+    let compared = 0;
     const responses = {
       sql_server_credential_status: () => ({ supported: true, stored: true, usable: true }),
       open_sql_server: ({ password, useSavedPassword, rememberPassword }) => {
@@ -738,14 +750,27 @@ async function verifyMockBindEditor(page) {
         if (id !== 'tds-editor-fixture' || !projectId || schema !== 'dbo') throw new Error('Invalid SQL Server model comparison scope');
         const tables = responses.sql_server_schema_diagram({ id, schema });
         for (const table of tables) {
-          table.coverage = { definition_visible: true, unknown_primary_key: false, unknown_checks: 0, unavailable_index_names: [] };
+          table.coverage = { definition_visible: true, unknown_primary_key: false, unknown_checks: 0, unavailable_index_names: [],
+            ordinary_table: true, ordinary_column_names: [], occupied_index_names: [], protected_index_names: [] };
         }
         const fixture = tables[0];
         fixture.columns.push({ name: 'label', declared_type: 'nvarchar(24)', primary_key_position: 0, not_null: false,
           default_sql: "(N'비교')", comment: 'DB에서 추가한 열' });
         fixture.constraints = [{ kind: 'check', name: 'ck_fixture_id', expression: '([id] > 0)' }];
         fixture.foreign_keys[0].on_delete = 'CASCADE';
-        return { schema, tables };
+        return { schema, tables, database: 'sample', creation_scopes: { dbo: ['fixture'] }, fingerprint: 'fixture-v' + ++compared };
+      },
+      preview_sql_server_model_changes: ({ id, schema, fingerprint, document, changes }) => {
+        const [change] = changes;
+        const table = document.entities.find(item => item.id === change?.entity);
+        const column = table?.columns.find(item => item.id === change.column);
+        if (id !== 'tds-editor-fixture' || schema !== 'dbo' || changes.length !== 1 ||
+            change.operation !== 'add_column' || table?.name !== 'fixture' || column?.name !== 'pending_note') {
+          throw new Error('Invalid SQL Server change selection');
+        }
+        if (fingerprint === 'fixture-v1') throw new Error('비교 이후 SQL Server 구조나 조회 권한이 달라졌습니다. 모델 비교를 다시 실행하세요.');
+        if (fingerprint !== 'fixture-v2') throw new Error('Invalid refreshed SQL Server fingerprint');
+        return "BEGIN TRANSACTION;\nALTER TABLE [dbo].[fixture] ADD [pending_note] nvarchar(24) NULL;\nCOMMIT TRANSACTION;\n";
       },
       sql_server_search_objects: ({ id, input }) => {
         if (id !== 'tds-editor-fixture' || input.schema !== 'dbo' || input.field !== 'column' ||
@@ -882,6 +907,12 @@ async function verifyMockBindEditor(page) {
   await ddl.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
   assert.equal(fs.readFileSync(output, 'utf8'), generatedSql);
   await ddl.getByRole('button', { name: '닫기', exact: true }).click();
+  await model.getByLabel('편집할 엔터티', { exact: true }).selectOption({ label: 'dbo.fixture' });
+  const inspector = model.getByRole('region', { name: '엔터티 속성', exact: true });
+  await inspector.getByRole('button', { name: '속성 추가', exact: true }).click();
+  const pending = inspector.getByRole('group', { name: '속성 2', exact: true });
+  await pending.getByLabel('속성 이름', { exact: true }).fill('pending_note');
+  await pending.getByLabel('자료형', { exact: true }).fill('nvarchar(24)');
   await model.getByRole('button', { name: '모델 비교', exact: true }).click();
   const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
   await comparison.getByLabel('비교 기준', { exact: true }).selectOption('sql_server');
@@ -891,6 +922,23 @@ async function verifyMockBindEditor(page) {
   await comparison.getByRole('button', { name: '비교', exact: true }).click();
   await comparison.getByRole('status').getByText(/차이 1개.*dbo/).waitFor();
   const differences = comparison.getByRole('table', { name: '엔터티 속성 차이', exact: true });
+  const change = comparison.getByRole('checkbox', { name: 'dbo.fixture pending_note 변경 SQL에 포함', exact: true });
+  const inspectSql = comparison.getByRole('button', { name: /^변경 DDL 미리보기/ });
+  await change.check();
+  await inspectSql.click();
+  await comparison.getByRole('alert').getByText(/비교를 다시 실행하세요/).waitFor();
+  await comparison.getByRole('button', { name: '비교', exact: true }).click();
+  await change.check();
+  await inspectSql.click();
+  const exportSql = await comparison.getByLabel('변경 SQL 원문', { exact: true }).textContent();
+  assert.match(exportSql, /ADD \[pending_note\] nvarchar\(24\) NULL/);
+  const changeFile = path.join(folder, 'sqlserver-model-changes.sql');
+  await comparison.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+  await save.getByLabel('새 SQL 파일 경로', { exact: true }).fill(changeFile);
+  await save.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+  await comparison.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+  assert.equal(fs.readFileSync(changeFile, 'utf8'), exportSql);
+  await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
   const addedColumn = differences.getByRole('row').filter({ hasText: '열 · label' });
   await addedColumn.getByText('DB에서 변경', { exact: true }).waitFor();
   await addedColumn.getByRole('checkbox').check();
@@ -906,6 +954,7 @@ async function verifyMockBindEditor(page) {
   const entry = merged.draft.document.entities.find(entity => entity.name === 'fixture');
   assert.equal(entry.columns.find(column => column.name === 'label').default_sql, "(N'비교')");
   assert.equal(entry.columns.find(column => column.name === 'label').comment, 'DB에서 추가한 열');
+  assert.equal(entry.columns.find(column => column.name === 'pending_note').data_type, 'nvarchar(24)');
   assert.equal(entry.constraints[0].name, 'ck_fixture_id');
   assert.equal(merged.draft.document.relationships[0].on_delete, 'CASCADE');
 }
@@ -1089,7 +1138,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('SQL Server object search, binding editor, schema diagram, model import, DDL export and scoped model comparison passed.');
+    console.log('SQL Server model comparison, stale review rejection, change DDL export, and draft merge passed.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && path.isAbsolute(ca));

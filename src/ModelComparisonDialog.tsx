@@ -24,7 +24,8 @@ type PostgresSchema = { id: number; name: string; accessible: boolean };
 type PostgresSchemaPage = { schemas: PostgresSchema[]; has_next: boolean };
 type MysqlDatabasesPage = { items: string[]; has_next: boolean };
 type MysqlBaseline = { engine: ModelEngine; tables: MysqlDiagramTable[]; fingerprint: string; occupied_names: string[]; case_insensitive_names: boolean };
-type SqlServerBaseline = { schema: string | null; tables: SqlServerDiagramTable[] };
+type SqlServerBaseline = { schema: string | null; tables: SqlServerDiagramTable[]; database: string; fingerprint: string;
+  creation_scopes: Record<string, string[]> };
 type SqlServerSchemasPage = { items: string[]; has_next: boolean };
 type Source = "model" | "sqlite" | "postgres" | "mysql" | "sql_server";
 type Profile = { id: string; name: string; environment: string };
@@ -33,7 +34,7 @@ type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument
   unmodeledIndexes?: number; unmodeledUniqueKeys?: number; sqlServerOmissions?: number;
   checkpoint?: Checkpoint; sqliteToken?: string; postgresSession?: string; postgresScope?: string; postgresToken?: string; postgresApplyEntities?: Set<string>;
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
-  sqlServerSnapshot?: { id: string; scope: string | null } };
+  sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
@@ -344,6 +345,8 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     const unknownColumns = new Map<string, Set<string>>();
     const knownUnique = new Set<string>();
     const knownConstraints = new Set<string>();
+    const changeableTables = new Set<string>();
+    const blockedDefaults = new Map<string, Set<string>>();
     const indexes = new Map(model.entities.map((entity, index) => {
       const table = tables[index];
       const coverage = table.coverage;
@@ -356,18 +359,27 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       }
       if (coverage?.unknown_primary_key) unknownPrimaryKeys.add(entity.id);
       unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
-      return [entity.id, { create: false, drop: false, occupied: new Set(coverage?.unavailable_index_names),
+      const changeable = !!(coverage?.definition_visible && coverage.ordinary_table);
+      if (changeable) changeableTables.add(entity.id);
+      const ordinaryColumns = new Set(coverage?.ordinary_column_names);
+      blockedDefaults.set(entity.id, new Set(table.columns.filter(column => !ordinaryColumns.has(column.name)
+        || omittedDefaults.get(entity.id)?.has(column.name)).map(column => column.name)));
+      return [entity.id, { create: changeable, drop: changeable,
+        occupied: new Set(coverage?.occupied_index_names.map(name => name.toLowerCase())),
+        protectedNames: new Set(coverage?.protected_index_names),
         unknownMissing: !coverage?.definition_visible }];
     }));
     const scoped = tables.filter(table => snapshot.schema === null || table.source.schema === snapshot.schema);
     const unresolvedRelations = warnings.unresolved > 0 || scoped.some(table => table.foreign_keys.some(key => key.disabled));
     const compared = compareSchemaModels(model, document, { sameModel: false,
-      live: { schema: snapshot.schema ?? undefined, blockedAdds: new Set(), omittedDefaults, indexes,
+      live: { schema: snapshot.schema ?? undefined, blockedAdds: new Set(), blockedDefaults, omittedDefaults, indexes,
         common: checkpoint?.document, limitedCatalog: true, unresolvedRelations, keyNamesKnown: true,
-        knownUniqueConstraints: knownUnique, sqlServerCoverage: { visibleDefinitions, unknownPrimaryKeys, unknownColumns, knownConstraints } } });
+        knownUniqueConstraints: knownUnique, sqlServerCoverage: { visibleDefinitions, unknownPrimaryKeys, unknownColumns, knownConstraints,
+          changeableTables, creationScopes: new Map(Object.entries(snapshot.creation_scopes).map(([schema, names]) =>
+            [schema, new Set(names.map(name => name.toLowerCase()))])) } } });
     return { ...compared, baseline: model, ...warnings, checkpoint,
       sqlServerOmissions: warnings.unmodeledColumns + warnings.unmodeledOptions,
-      sqlServerSnapshot: { id: connectionId, scope: snapshot.schema } };
+      sqlServerSnapshot: { id: connectionId, scope: snapshot.schema, database: snapshot.database, fingerprint: snapshot.fingerprint } };
   }
 
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
@@ -639,15 +651,24 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
+              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
-                {(sqliteToken || result.postgresToken || result.mysqlSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
-                {(engine === "postgres" || result.mysqlSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
+                {(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
+                {(engine === "postgres" || result.mysqlSnapshot || result.sqlServerSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
+                {result.sqlServerSnapshot && ` 저장한 SQL을 실행하면 대상 DB가 ${result.sqlServerSnapshot.database}인지, 테이블이 비교 시점과 같은지 확인합니다.`}
                 {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}</p>
               <div className="model-actions">
                 <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
                   setSql("");
                   const target = result.mysqlSnapshot;
+                  const sqlServerTarget = result.sqlServerSnapshot;
+                  if (sqlServerTarget) {
+                    const { id, scope, fingerprint } = sqlServerTarget;
+                    setSql(await invoke<string>("preview_sql_server_model_changes", {
+                      id, projectId, schema: scope, fingerprint, document, changes: selectedSqlChanges,
+                    }));
+                    return;
+                  }
                   setSql(target ? await invoke<string>("preview_mysql_model_changes", { projectId, ...target, document, changes: selectedSqlChanges })
                     : await invoke<string>("preview_schema_model_changes", { document, engine, changes: selectedSqlChanges }));
                 })}>변경 DDL 미리보기{selectedChanges.size > 0 && ` (${selectedChanges.size}개)`}</button>

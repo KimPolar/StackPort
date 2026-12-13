@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 mod mysql_generation;
 mod sql_server_generation;
+pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
 pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
 mod created_constraints;
@@ -343,7 +344,7 @@ pub(crate) fn engine_dialect(engine: ModelEngine) -> &'static dyn Dialect {
 }
 
 fn sql_server_change_error() -> String {
-    "SQL Server 모델은 새 테이블의 생성 SQL을 미리 볼 수 있습니다.".into()
+    "SQL Server 변경 DDL은 현재 연결의 스키마와 비교한 뒤 준비하세요.".into()
 }
 
 fn transaction_sql(
@@ -485,10 +486,8 @@ pub(crate) fn model_ddl_steps(
                 return Err("기본값과 키 제약이 없고 NULL을 허용하는 열을 선택하세요.".into());
             }
             let definition = column_sql(column, name, engine, dialect, true)?;
-            (
-                format!("ADD COLUMN {definition}"),
-                ModelDdlOperation::AddColumn,
-            )
+            let keyword = if engine == ModelEngine::SqlServer { "ADD" } else { "ADD COLUMN" };
+            (format!("{keyword} {definition}"), ModelDdlOperation::AddColumn)
         } else {
             if column.identity.is_some() {
                 return Err("자동 증가 열의 기본값은 별도로 변경할 수 없습니다.".into());

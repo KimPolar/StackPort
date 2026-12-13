@@ -39,6 +39,8 @@ type LiveBaseline = {
     unknownPrimaryKeys: ReadonlySet<string>;
     unknownColumns: ReadonlyMap<string, ReadonlySet<string>>;
     knownConstraints: ReadonlySet<string>;
+    changeableTables?: ReadonlySet<string>;
+    creationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   };
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
@@ -195,7 +197,7 @@ function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: M
     if (old && previous && !desired && representedByConstraint(old, previous)) return [];
     if (previous && next && equal(previous, next)) return [];
     const key = indexKey(index);
-    const occupied = !old && access.occupied.has(key);
+    const occupied = !old && access.occupied.has(sqlServer ? key.toLowerCase() : key);
     const unknown = !old && access.unknownMissing;
     const protectedIndex = access.protectedNames?.has(key);
     const legalName = engine === "sqlite" ? !key.startsWith("sqlite_") : !mysql || key !== "primary";
@@ -315,10 +317,12 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const ancestor = commonTables.get(identity(entity));
     const pgNames = after && live?.postgresCreationScopes?.get(schema(after));
     const mysqlScope = live?.mysqlCreationScope;
+    const sqlServerNames = after && sqlServerCoverage?.creationScopes?.get(schema(after));
     const canCreate = !before && !!after?.columns.length && (
       (engine === "sqlite" && !!live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
         && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name)))
       || (engine === "postgres" && !!pgNames && !pgNames.has(after.name))
+      || (liveSqlServer && !!sqlServerNames && !after.name.startsWith("#") && !sqlServerNames.has(after.name.toLowerCase()))
       || (liveMysql && !!mysqlScope && !mysqlScope.occupiedNames.has(mysqlScope.caseInsensitive ? after.name.toLowerCase() : after.name)));
     const unknownDatabaseTable = !before && !!live?.limitedCatalog && !canCreate;
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
@@ -333,6 +337,7 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const unknownColumns = before && sqlServerCoverage?.unknownColumns.get(before.id);
     const definitionVisible = !!(before && sqlServerCoverage?.visibleDefinitions.has(before.id));
     const unknownPrimary = !!(before && sqlServerCoverage?.unknownPrimaryKeys.has(before.id));
+    const canChangeSqlServer = !!(before && sqlServerCoverage?.changeableTables?.has(before.id));
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
     const ancestorPrimary = primaryPositions(ancestor?.columns ?? []);
@@ -382,15 +387,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
           ...(!compareComment && { keepComment: true }) };
       }
-      if (mayAlter && before && engine && engine !== "sql_server" && after && next && (!isMysqlModel(engine) || liveMysql)) {
+      if (mayAlter && before && engine && (engine !== "sql_server" || canChangeSqlServer) && after && next && (!isMysqlModel(engine) || liveMysql)) {
         if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined && next.comment === undefined
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
-        } else if ((engine === "postgres" || liveMysql) && previous?.name === next.name && previous.data_type === next.data_type
+        } else if ((engine === "postgres" || liveMysql || canChangeSqlServer) && previous?.name === next.name
+          && (liveSqlServer ? sqlServerType(previous.data_type) === sqlServerType(next.data_type) : previous.data_type === next.data_type)
           && !previous.identity && !next.identity
           && !live?.blockedDefaults?.get(before.id)?.has(previous.name)
-          && (!liveMysql || (previous.required === next.required && previous.primary_key === next.primary_key))
+          && (!(liveMysql || liveSqlServer) || (previous.required === next.required && previous.primary_key === next.primary_key))
           && !defaultEqual(previous, next)) {
           member.change = { operation: "change_default", entity: after.id, column: next.id };
         }

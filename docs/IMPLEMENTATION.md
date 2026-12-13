@@ -977,6 +977,8 @@ MySQL·MariaDB 관계도와 모델 비교는 일반 열 기반 B-tree 인덱스�
 
 **모델 비교 → SQL Server 연결**에서 같은 프로젝트의 열린 연결과 기준 스키마를 고릅니다. 선택한 스키마의 변경을 표시하고, 연결된 다른 스키마의 테이블은 외래 키의 상대를 찾는 데 사용합니다. 공통 기준 버전으로 양쪽 변경과 충돌을 구분하고, 열·기본 키·외래 키·일반 인덱스·확인 가능한 UNIQUE와 CHECK 차이를 골라 초안에 병합합니다. 계정의 메타데이터 조회 범위를 벗어난 테이블이나 정의는 확인이 필요한 값으로 표시합니다. [SQL Server 메타데이터 공개 범위](https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration)
 
+SQL Server 비교에서 새 테이블, 제약과 기본값이 없는 NULL 허용 열, 기존 열의 기본값, 일반 인덱스 추가·교체·삭제를 골라 **변경 DDL 미리보기**에서 SQL 파일로 저장할 수 있습니다. 기존 테이블과 외래 키 참조를 비교할 수 있는 범위에서 검토합니다. 기본 키, UNIQUE 제약, 외래 키가 참조하는 인덱스와 부가 옵션이 있는 인덱스는 보호합니다. 미리보기 직전에 구조와 조회 권한을 다시 확인합니다. SQL 파일을 실행하면 DB 이름과 확인한 테이블의 변경 시점을 검사한 뒤 한 트랜잭션에서 반영합니다. [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql) · [SQL Server DROP INDEX](https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql)
+
 SQLite·PostgreSQL의 라이브 비교에서 일반 UNIQUE 제약의 이름과 열 순서를 대조합니다. **모델 병합**에서 UNIQUE를 선택하면 해당 테이블의 DB 제약을 초안에 반영합니다. 초안의 CHECK 조건도 함께 보존됩니다. 지원 범위 밖의 UNIQUE 제약이 있는 테이블은 가져오기 안내에 포함하고 해당 테이블의 UNIQUE 병합 선택은 숨깁니다.
 
 SQLite 연결과 비교할 때 새 엔터티의 **테이블 생성에 포함**을 선택하면 현재 SQLite 파일의 `main` 스키마에 테이블을 만들 수 있습니다. 모델의 열 타입, NULL 허용 여부, 기본값, 복합 기본 키와 외래 키를 적용하며 열 주석은 생성 SQL에 보존합니다. 대상 DB에 없는 참조 테이블은 같은 변경에 포함합니다. 새 테이블 생성과 기존 테이블의 일반 열 추가를 함께 검토할 수 있습니다. 적용 전에 대상 파일을 백업하고, 트랜잭션 안에서 생성 정의와 외래 키를 검증합니다. [SQLite CREATE TABLE](https://www.sqlite.org/lang_createtable.html) · [SQLite 외래 키](https://www.sqlite.org/foreignkeys.html)

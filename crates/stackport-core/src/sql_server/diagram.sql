@@ -1,6 +1,10 @@
 WITH available AS (
     SELECT t.object_id, s.name AS schema_name, t.name AS table_name,
-           CAST(COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name), 'OBJECT', 'VIEW DEFINITION'), 0) AS bit) AS definition_visible
+           CAST(COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name), 'OBJECT', 'VIEW DEFINITION'), 0) AS bit) AS definition_visible,
+           CAST(CASE WHEN t.temporal_type = 0 AND t.is_memory_optimized = 0 AND t.is_filetable = 0
+                     AND NOT EXISTS (SELECT 1 FROM sys.columns AS c WHERE c.object_id = t.object_id AND c.is_hidden = 1)
+                THEN 1 ELSE 0 END AS bit) AS ordinary_table,
+           CONVERT(nvarchar(30), t.modify_date, 126) AS modified
     FROM sys.tables AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id
     WHERE t.is_ms_shipped = 0
       AND HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name), 'OBJECT', 'SELECT') = 1
@@ -16,7 +20,7 @@ WITH available AS (
     WHERE f.parent_object_id IN (SELECT object_id FROM roots)
        OR f.referenced_object_id IN (SELECT object_id FROM roots)
 ), selected AS (
-    SELECT TOP (@P2) a.object_id, a.schema_name, a.table_name, a.definition_visible
+    SELECT TOP (@P2) a.*
     FROM available AS a
     WHERE a.object_id IN (
         SELECT object_id FROM roots
@@ -33,12 +37,13 @@ WITH available AS (
                       AND seed.is_not_for_replication = 0 THEN 1 ELSE 0 END AS bit) AS default_identity,
            pk.name AS primary_name, CONVERT(int, COALESCE(part.key_ordinal, 0)) AS primary_position,
            SUBSTRING(COALESCE(df.definition, OBJECT_DEFINITION(c.default_object_id)), 1, 4097) AS default_sql,
+           df.name AS default_constraint,
            SUBSTRING(TRY_CONVERT(nvarchar(4097), description.value), 1, 4097) AS comment,
            CAST(CASE WHEN c.is_computed = 1 OR c.generated_always_type <> 0
                       OR c.is_sparse = 1 OR c.is_column_set = 1 OR c.is_rowguidcol = 1
                       OR c.is_masked = 1 OR c.encryption_type IS NOT NULL OR c.xml_collection_id <> 0
                       OR c.collation_name <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation'))
-                      OR (c.default_object_id <> 0 AND df.definition IS NULL AND OBJECT_DEFINITION(c.default_object_id) IS NULL)
+                      OR (c.default_object_id <> 0 AND df.definition IS NULL)
                      THEN 1 ELSE 0 END AS bit) AS unmodeled
     FROM selected AS t
     JOIN sys.columns AS c ON c.object_id = t.object_id AND c.is_hidden = 0
@@ -74,6 +79,10 @@ WITH available AS (
                      THEN 1 ELSE 0 END AS bit) AS unmodeled,
            CAST(CASE WHEN i.fill_factor <> 0 OR i.is_padded = 1 OR i.ignore_dup_key = 1
                        OR i.allow_row_locks = 0 OR i.allow_page_locks = 0 THEN 1 ELSE 0 END AS bit) AS specialized,
+           CAST(CASE WHEN i.type <> 2 OR i.is_primary_key = 1 OR i.is_unique_constraint = 1
+                       OR EXISTS (SELECT 1 FROM sys.foreign_keys AS f WHERE f.referenced_object_id = i.object_id
+                                  AND f.key_index_id = i.index_id)
+                     THEN 1 ELSE 0 END AS bit) AS protected_change,
            SUBSTRING(i.filter_definition, 1, 4097) AS filter_sql
     FROM selected AS t JOIN sys.indexes AS i ON i.object_id = t.object_id
     WHERE i.index_id > 0 AND i.name IS NOT NULL
@@ -94,5 +103,5 @@ SELECT t.object_id, t.schema_name, t.table_name,
             ORDER BY k.key_ordinal FOR JSON PATH)) AS parts
         FROM indexes AS i WHERE i.object_id = t.object_id ORDER BY i.index_id FOR JSON PATH),
        (SELECT c.* FROM checks AS c WHERE c.object_id = t.object_id ORDER BY c.name FOR JSON PATH),
-       t.definition_visible
+       t.definition_visible, t.ordinary_table, t.modified
 FROM selected AS t ORDER BY t.schema_name, t.table_name, t.object_id;
