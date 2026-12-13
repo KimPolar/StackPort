@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod mysql;
+mod oracle;
 mod sql_server;
 
 struct Mapping {
@@ -226,7 +227,10 @@ fn mapped_type(family: Family, engine: ModelEngine, single_primary: bool) -> Opt
             Uuid => "UUID",
             Json => "JSONB",
         },
-        ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer | ModelEngine::Oracle => return None,
+        ModelEngine::Mysql
+        | ModelEngine::MariaDb
+        | ModelEngine::SqlServer
+        | ModelEngine::Oracle => return None,
     })
 }
 
@@ -272,8 +276,10 @@ fn fits_text(value: &str, target: &mysql::Declaration<'_>) -> bool {
 }
 
 fn fits_exact_numeric(sql: &str, target: &mysql::Declaration<'_>, mysql: bool) -> bool {
-    if !matches!(target.base.as_str(), "NUMERIC" | "DECIMAL" | "DEC")
-        || target.unsigned() && sql.starts_with('-')
+    if !matches!(
+        target.base.as_str(),
+        "NUMERIC" | "DECIMAL" | "DEC" | "NUMBER"
+    ) || target.unsigned() && sql.starts_with('-')
     {
         return false;
     }
@@ -305,6 +311,7 @@ fn portable_default(
     let declared = mysql::Declaration::parse(target);
     let mysql = engine.mysql_family();
     let sql_server = engine == ModelEngine::SqlServer;
+    let oracle = engine == ModelEngine::Oracle;
     let mut value = fragment(engine_dialect(source), sql, Parser::parse_expr)?;
     loop {
         value = match value {
@@ -318,6 +325,11 @@ fn portable_default(
                 let source_type = data_type.to_string().to_ascii_uppercase();
                 (target == "TEXT"
                     || mysql && fits_text("", &declared)
+                    || oracle
+                        && matches!(
+                            declared.base.as_str(),
+                            "VARCHAR2" | "CHAR" | "NCHAR" | "NVARCHAR2"
+                        )
                     || sql_server && sql_server::fits_text("", &declared))
                     && source_type == "TEXT"
                     || mysql && target == "JSON" && matches!(source_type.as_str(), "JSON" | "JSONB")
@@ -347,14 +359,21 @@ fn portable_default(
         }
         _ => return None,
     };
+    let value = match value {
+        Value::QuoteDelimitedStringLiteral(text)
+        | Value::NationalQuoteDelimitedStringLiteral(text) => Value::SingleQuotedString(text.value),
+        value => value,
+    };
     match value {
-        Value::Null if target != "BIGSERIAL" && !((mysql || sql_server) && required) => {
+        Value::Null if target != "BIGSERIAL" && !((mysql || sql_server || oracle) && required) => {
             Some("NULL".into())
         }
         Value::SingleQuotedString(value) | Value::NationalStringLiteral(value)
             if !value.contains('\0')
                 && (if sql_server {
                     sql_server::fits_text(&value, &declared)
+                } else if oracle {
+                    oracle::fits_text(&value, &declared)
                 } else {
                     fits_text(&value, &declared)
                 } || mysql
@@ -368,7 +387,8 @@ fn portable_default(
             } else {
                 value
             };
-            let prefix = if sql_server { "N" } else { "" };
+            let national = oracle && matches!(declared.base.as_str(), "NCHAR" | "NVARCHAR2");
+            let prefix = if sql_server || national { "N" } else { "" };
             Some(format!("{prefix}'{value}'"))
         }
         Value::Boolean(value) if target == "BOOLEAN" => {
@@ -377,6 +397,7 @@ fn portable_default(
         Value::Boolean(value)
             if matches!(target, "INTEGER" | "BIGINT")
                 || sql_server && target == "BIT"
+                || oracle && declared.base == "NUMBER"
                 || mysql && declared.integer().is_some() =>
         {
             Some(if value { "1" } else { "0" }.into())
@@ -396,6 +417,19 @@ fn portable_default(
                 {
                     Some(sql)
                 }
+                "BINARY_DOUBLE" if oracle && sql.parse::<f64>().is_ok_and(f64::is_finite) => {
+                    Some(sql)
+                }
+                "NUMBER"
+                    if oracle
+                        && !sql.contains(['e', 'E'])
+                        && sql.bytes().filter(u8::is_ascii_digit).count() <= 38
+                        && sql.parse::<f64>().is_ok_and(|value| {
+                            value == 0.0 || (1e-130..1e126).contains(&value.abs())
+                        }) =>
+                {
+                    Some(sql)
+                }
                 "BOOLEAN" if sql == "0" || sql == "1" => Some(if mysql {
                     sql
                 } else if sql == "1" {
@@ -410,6 +444,9 @@ fn portable_default(
                     .parse::<u64>()
                     .ok()
                     .map(|integer| format!("'{integer}'")),
+                "TEXT" if source == ModelEngine::Oracle && declared.base == "TEXT" => {
+                    Some(format!("'{sql}'"))
+                }
                 _ => None,
             }
         }
@@ -435,8 +472,8 @@ fn relation_problem(
     let fields: Vec<_> = relation.fields.iter().map(|pair| pair.target).collect();
     if !same_key_columns(&primary, &fields)
         && !target.constraints.iter().any(|constraint| matches!(constraint, ModelTableConstraint::Unique { columns, .. } if same_key_columns(columns, &fields)))
-        && !target.indexes.iter().any(|index| index.unique && index.where_sql.is_none()
-            && same_key_columns(&index.columns.iter().map(|part| part.column).collect::<Vec<_>>(), &fields))
+        && !(engine != ModelEngine::Oracle && target.indexes.iter().any(|index| index.unique && index.where_sql.is_none()
+            && same_key_columns(&index.columns.iter().map(|part| part.column).collect::<Vec<_>>(), &fields)))
     {
         return Some("대상의 전체 기본 키 또는 UNIQUE 키를 참조하지 않는 관계를 제외합니다.");
     }
@@ -448,6 +485,13 @@ fn relation_problem(
             return value
                 .split_whitespace()
                 .collect::<String>()
+                .to_ascii_uppercase();
+        }
+        if engine == ModelEngine::Oracle {
+            return value
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
                 .to_ascii_uppercase();
         }
         let upper = value.to_ascii_uppercase();
@@ -468,12 +512,12 @@ fn relation_problem(
         .iter()
         .map(|column| (column.id, type_key(&column.data_type)))
         .collect();
-    let indexable = if engine == ModelEngine::SqlServer {
-        sql_server::indexable
-    } else {
-        mysql::can_index
+    let indexable = match engine {
+        ModelEngine::SqlServer => sql_server::indexable,
+        ModelEngine::Oracle => oracle::indexable,
+        _ => mysql::can_index,
     };
-    if (engine.mysql_family() || engine == ModelEngine::SqlServer)
+    if (engine.mysql_family() || matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle))
         && relation.fields.iter().any(|pair| {
             source
                 .columns
@@ -535,7 +579,7 @@ fn mysql_identity_keys(entity: &ModelEntity) -> HashSet<Uuid> {
         .collect()
 }
 
-fn review_sql_server_constraints(
+fn review_cross_engine_constraints(
     entity: &mut ModelEntity,
     table: &str,
     source: Option<ModelEngine>,
@@ -571,10 +615,10 @@ fn review_sql_server_constraints(
         let Expr::Identifier(ident) = *value else {
             return None;
         };
-        let name = if source == Some(ModelEngine::Postgres) && ident.quote_style.is_none() {
-            ident.value.to_ascii_lowercase()
-        } else {
-            ident.value
+        let name = match (source, ident.quote_style) {
+            (Some(ModelEngine::Postgres), None) => ident.value.to_ascii_lowercase(),
+            (Some(ModelEngine::Oracle), None) => ident.value.to_ascii_uppercase(),
+            _ => ident.value,
         };
         let column = columns.iter().find(|column| column.name == name)?;
         Some(format!("{} {operator}", quoted_for(&column.name, engine)))
@@ -597,11 +641,11 @@ fn review_sql_server_constraints(
                 false
             }
             ModelTableConstraint::Unique { columns, .. } => {
-                if engine.mysql_family()
-                    && columns
-                        .iter()
-                        .any(|column| !mysql::can_index(types[column]))
-                {
+                if columns.iter().any(|column| match engine {
+                    ModelEngine::Mysql | ModelEngine::MariaDb => !mysql::can_index(types[column]),
+                    ModelEngine::Oracle => !oracle::indexable(types[column]),
+                    _ => false,
+                }) {
                     issues.push(issue(
                         &object,
                         "대상에서 인덱싱할 수 없는 자료형이 있어 UNIQUE 제약을 제외합니다.",
@@ -623,7 +667,7 @@ fn review_sql_server_constraints(
     entity.indexes.retain_mut(|index| {
         let object = format!("{table}.{}", index.name);
         if let Some(predicate) = &mut index.where_sql {
-            if let Some(sql) = (!engine.mysql_family())
+            if let Some(sql) = (!engine.mysql_family() && engine != ModelEngine::Oracle)
                 .then(|| null_check(predicate))
                 .flatten()
             {
@@ -639,6 +683,7 @@ fn review_sql_server_constraints(
         }
         let invalid = index.columns.iter().any(|column| match engine {
             ModelEngine::SqlServer => !sql_server::indexable(types[&column.column]),
+            ModelEngine::Oracle => !oracle::indexable(types[&column.column]),
             ModelEngine::Mysql | ModelEngine::MariaDb => !mysql::can_index(types[&column.column]),
             _ => false,
         });
@@ -676,15 +721,12 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
-    if engine == ModelEngine::Oracle || source == Some(ModelEngine::Oracle) {
-        return Err("Oracle 물리 모델의 엔진 변환은 아직 지원하지 않습니다.".into());
-    }
     let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
         ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
         ModelEngine::SqlServer => sql_server::TYPES,
-        ModelEngine::Oracle => unreachable!("Oracle conversion handled above"),
+        ModelEngine::Oracle => oracle::TYPES,
     }
     .to_vec();
     if engine == ModelEngine::MariaDb {
@@ -692,6 +734,7 @@ pub fn preview_schema_model_conversion(
     }
     let sql_server_route =
         engine == ModelEngine::SqlServer || source == Some(ModelEngine::SqlServer);
+    let oracle_route = engine == ModelEngine::Oracle || source == Some(ModelEngine::Oracle);
     let mysql_route = engine.mysql_family() || source.is_some_and(ModelEngine::mysql_family);
     let mut choices = HashMap::new();
     for entry in overrides {
@@ -763,6 +806,8 @@ pub fn preview_schema_model_conversion(
                             "임시 스키마의 테이블을 대상의 기본 데이터베이스로 옮깁니다."
                         } else if engine == ModelEngine::SqlServer {
                             "임시 스키마를 대상의 dbo 스키마로 옮깁니다."
+                        } else if engine == ModelEngine::Oracle {
+                            "임시 스키마의 테이블을 대상의 현재 Oracle 스키마로 옮깁니다."
                         } else {
                             "임시 스키마를 대상의 public 스키마로 옮깁니다."
                         },
@@ -803,7 +848,10 @@ pub fn preview_schema_model_conversion(
                 entity.schema.as_deref().unwrap_or("dbo").to_lowercase(),
                 entity.name.to_lowercase(),
             ),
-            ModelEngine::Oracle => unreachable!("Oracle conversion handled above"),
+            ModelEngine::Oracle => (
+                entity.schema.clone().unwrap_or_default(),
+                entity.name.clone(),
+            ),
             ModelEngine::Mysql | ModelEngine::MariaDb => (
                 entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
@@ -840,7 +888,7 @@ pub fn preview_schema_model_conversion(
             .filter(|index| index.where_sql.is_none())
             .flat_map(|index| index.columns.iter().map(|part| part.column))
             .collect();
-        let identity_keys = if sql_server_route && engine.mysql_family() {
+        let identity_keys = if (sql_server_route || oracle_route) && engine.mysql_family() {
             mysql_identity_keys(entity)
         } else {
             HashSet::new()
@@ -853,12 +901,17 @@ pub fn preview_schema_model_conversion(
             let single_primary = primary == 1 && column.primary_key;
             let family = family(&original, source);
             let relationship_key = foreign_key_fields.contains(&(entity.id, column.id));
-            let mapping = if sql_server_route && source != Some(engine) {
+            let mapping = if (sql_server_route || oracle_route) && source != Some(engine) {
                 let key = column.primary_key
                     || relationship_key
                     || unique_fields.contains(&column.id)
                     || index_fields.contains(&column.id);
-                sql_server::convert(
+                let convert = if oracle_route {
+                    oracle::convert
+                } else {
+                    sql_server::convert
+                };
+                convert(
                     &original,
                     source,
                     engine,
@@ -882,7 +935,7 @@ pub fn preview_schema_model_conversion(
                     }
                 })
                 .or_else(|| {
-                    if mysql_route || sql_server_route {
+                    if mysql_route || sql_server_route || oracle_route {
                         mapping.as_ref().map(|mapping| mapping.data_type.clone())
                     } else {
                         family
@@ -936,6 +989,10 @@ pub fn preview_schema_model_conversion(
             {
                 issues.push(issue(&object, "SQL Server의 기본 키 또는 UNIQUE 키에 이 자료형을 사용할 수 없습니다. 키에 맞는 자료형을 지정하세요.", true));
             }
+            if engine == ModelEngine::Oracle && column.primary_key && !oracle::indexable(&proposed)
+            {
+                issues.push(issue(&object, "Oracle 기본 키에 이 자료형을 사용할 수 없습니다. 키에 맞는 자료형을 지정하세요.", true));
+            }
             if source != Some(engine) || proposed != original {
                 if automatic.as_deref() != Some(proposed.as_str()) {
                     issues.push(issue(&object, "직접 지정한 자료형을 사용합니다. 원본 자료형의 값 제한과 연산을 검토하세요.", false));
@@ -981,11 +1038,15 @@ pub fn preview_schema_model_conversion(
                         ));
                     }
                 }
-                if sql_server_route && source != Some(engine) {
+                if (sql_server_route || oracle_route) && source != Some(engine) {
                     let serial = matches!(family, Some(Family::Serial));
                     if column.identity.is_some() || serial {
                         let supports_identity = match engine {
-                            ModelEngine::Oracle => unreachable!("Oracle conversion handled above"),
+                            ModelEngine::Oracle => {
+                                let declared = mysql::Declaration::parse(&proposed);
+                                declared.base == "NUMBER"
+                                    && declared.decimal().is_none_or(|(_, scale)| scale == 0)
+                            }
                             ModelEngine::SqlServer => sql_server::identity_type(&proposed),
                             ModelEngine::Postgres => {
                                 matches!(proposed.as_str(), "SMALLINT" | "INTEGER" | "BIGINT")
@@ -1000,7 +1061,13 @@ pub fn preview_schema_model_conversion(
                         let serial_type =
                             engine == ModelEngine::Postgres && proposed == "BIGSERIAL";
                         if (supports_identity || serial_type) && !identity_assigned {
-                            column.identity = (!serial_type).then_some(ModelIdentity::ByDefault);
+                            let mode =
+                                if matches!(engine, ModelEngine::Oracle | ModelEngine::Postgres) {
+                                    column.identity.unwrap_or(ModelIdentity::ByDefault)
+                                } else {
+                                    ModelIdentity::ByDefault
+                                };
+                            column.identity = (!serial_type).then_some(mode);
                             column.required = true;
                             if column.default_sql.take().is_some() {
                                 issues.push(issue(
@@ -1019,12 +1086,12 @@ pub fn preview_schema_model_conversion(
                                 false,
                             ));
                         }
-                    } else if engine == ModelEngine::SqlServer
+                    } else if matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle)
                         && source == Some(ModelEngine::Sqlite)
                         && single_primary
                         && original.eq_ignore_ascii_case("INTEGER")
                     {
-                        issues.push(issue(&object, "SQLite의 행 ID 자동 생성이 필요한 경우 SQL Server IDENTITY 열을 지정하세요.", false));
+                        issues.push(issue(&object, "SQLite의 행 ID 자동 생성이 필요한 경우 대상의 IDENTITY 열을 지정하세요.", false));
                     }
                 }
                 if engine == ModelEngine::Sqlite && matches!(family, Some(Family::Serial)) {
@@ -1096,8 +1163,8 @@ pub fn preview_schema_model_conversion(
             }
             column.data_type = proposed;
         }
-        if sql_server_route && source != Some(engine) {
-            review_sql_server_constraints(entity, &table, source, engine, &mut issues);
+        if (sql_server_route || oracle_route) && source != Some(engine) {
+            review_cross_engine_constraints(entity, &table, source, engine, &mut issues);
         }
     }
     if !choices.is_empty() {
@@ -1139,6 +1206,18 @@ pub fn preview_schema_model_conversion(
                         issues.push(issue(&object, &format!("SQL Server에서 {event} 동작 {previous}을 NO ACTION으로 바꿉니다."), false));
                         *action = Some("NO ACTION".into());
                     }
+                }
+            }
+            if engine == ModelEngine::Oracle {
+                if relation.on_update.as_deref().is_some_and(|action| !matches!(action, "NO ACTION" | "RESTRICT")) {
+                    issues.push(issue(&object, "Oracle에서 UPDATE 외래 키 동작을 NO ACTION으로 바꿉니다.", false));
+                    relation.on_update = Some("NO ACTION".into());
+                }
+                let required_source = source.columns.iter().any(|column| (column.required || column.primary_key || column.identity.is_some())
+                    && relation.fields.iter().any(|pair| pair.source == column.id));
+                if relation.on_delete.as_deref() == Some("SET DEFAULT") || required_source && relation.on_delete.as_deref() == Some("SET NULL") {
+                    issues.push(issue(&object, "대상 열에서 지원하지 않는 Oracle DELETE 외래 키 동작을 NO ACTION으로 바꿉니다.", false));
+                    relation.on_delete = Some("NO ACTION".into());
                 }
             }
             if let ModelCardinality::ManyToMany = relation.cardinality {

@@ -1017,7 +1017,9 @@ DB 연결과 비교할 때 DB와 모델의 구조가 같았던 **공통 기준 �
 
 **새 버전 저장**은 작업 공간 데이터베이스에 버전 하나를 추가합니다. 이전 버전을 편집기로 가져온 뒤 다시 저장하면 새 버전이 생깁니다. 모델과 버전 이력은 프로젝트 복제에 포함되며 복제본에서 독립적으로 편집할 수 있습니다. 연결된 데이터베이스에 변경을 적용하는 단계는 별도 기능입니다.
 
-**모델 변환**에서 편집 중인 논리 모델을 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server 물리 모델로 만들거나 다섯 엔진의 물리 모델을 서로 변환할 수 있습니다. 미리보기의 열별 매핑에서 자동으로 정한 자료형을 확인하고, 배열이나 사용자 정의 자료형처럼 직접 대응하기 어려운 열은 대상 자료형을 선택합니다. SQLite로 스키마를 펼칠 때 생기는 이름 충돌과 대상에서 대소문자만 다른 이름 충돌을 검토합니다. 길이·정밀도, 기본값, 자동 증가와 외래 키에서 달라지는 항목을 확인한 뒤 변환본을 새 모델로 저장합니다. 원본의 저장 이력과 편집 중인 초안이 보존되며, 변환본의 생성 SQL은 **DDL 미리보기**에서 확인합니다. [SQLite 자료형과 어피니티](https://www.sqlite.org/datatype3.html) · [PostgreSQL 자료형](https://www.postgresql.org/docs/current/datatype.html)
+**모델 변환**에서 편집 중인 논리 모델을 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 물리 모델로 만들거나 지원 엔진 간에 물리 모델을 변환할 수 있습니다. 미리보기의 열별 매핑에서 자동으로 정한 자료형을 확인하고, 배열이나 사용자 정의 자료형처럼 직접 대응하기 어려운 열은 대상 자료형을 선택합니다. SQLite로 스키마를 펼칠 때 생기는 이름 충돌과 대상에서 대소문자만 다른 이름 충돌을 검토합니다. 길이·정밀도, 기본값, 자동 증가와 외래 키에서 달라지는 항목을 확인한 뒤 변환본을 새 모델로 저장합니다. 원본의 저장 이력과 편집 중인 초안이 보존되며, 변환본의 생성 SQL은 **DDL 미리보기**에서 확인합니다. [SQLite 자료형과 어피니티](https://www.sqlite.org/datatype3.html) · [PostgreSQL 자료형](https://www.postgresql.org/docs/current/datatype.html)
+
+Oracle 변환은 숫자 정밀도와 스케일, 문자열 길이, 바이너리와 시간대 자료형을 매핑합니다. 대상 범위를 넘는 정밀도는 선택을 요청합니다. Oracle DATE에 포함된 시각, 제한된 길이의 키와 기본값, 자동 증가 방식, 필터 인덱스 및 외래 키 동작이 달라지는 경우 미리보기에서 확인합니다. [Oracle 자료형](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html)
 
 SQL Server로 변환할 때 유니코드 문자열과 기본값은 NVARCHAR와 N 문자열로 옮기고, 부호 없는 64비트 정수는 DECIMAL(20,0)으로 변환합니다. SQL Server의 ROWVERSION과 TIMESTAMP는 바이너리로 변환하며 갱신에 따른 자동 발급 동작을 검토 항목에 표시합니다. 외래 키는 변환된 기본 키 또는 UNIQUE 키에 연결합니다. 대상에서 해석할 수 있는 단순 NULL 조건을 옮기고, 동작을 확인하기 어려운 CHECK와 필터 인덱스는 제외 항목에 표시합니다. [SQL Server 자료형](https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql) · [SQL Server ROWVERSION](https://learn.microsoft.com/en-us/sql/t-sql/data-types/rowversion-transact-sql)
 

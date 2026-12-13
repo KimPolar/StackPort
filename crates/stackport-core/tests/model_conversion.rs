@@ -62,6 +62,202 @@ fn converts_a_logical_model_and_preserves_portable_constraints() {
 }
 
 #[test]
+fn converts_postgres_to_oracle_and_reports_unportable_relations_and_indexes() {
+    let mut id = field("id", "integer", true, None);
+    id["required"] = json!(true);
+    id["identity"] = json!("always");
+    let name = field("name", "varchar(40)", false, Some("'한글'::text"));
+    let mut parent = table(Some("App"), "invoice", vec![id.clone(), name.clone()]);
+    parent["constraints"] = json!([
+        { "id": Uuid::new_v4(), "kind": "check", "name": "ck_name", "expression": "name IS NOT NULL" }
+    ]);
+    parent["indexes"] = json!([
+        { "id": Uuid::new_v4(), "name": "ix_partial", "unique": false, "columns": [{ "column": name["id"], "descending": false }], "where_sql": "name IS NOT NULL" }
+    ]);
+    let entry = field("invoice_id", "integer", false, None);
+    let child = table(
+        Some("App"),
+        "entry",
+        vec![
+            entry.clone(),
+            field("active", "boolean", false, Some("TRUE")),
+            field("amount", "NUMERIC(21,3)", false, Some("-12.375")),
+        ],
+    );
+    let link = json!({ "id": Uuid::new_v4(), "source": child["id"], "target": parent["id"], "name": "fk_entry",
+        "cardinality": "many_to_one", "optional": true, "identifying": false, "on_delete": "SET DEFAULT", "on_update": "CASCADE",
+        "fields": [{ "source": entry["id"], "target": id["id"] }] });
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Postgres), vec![parent, child], vec![link]),
+        ModelEngine::Oracle,
+        vec![],
+    )
+    .unwrap();
+    let document = preview.document.unwrap_or_else(|| {
+        panic!(
+            "{:?}",
+            preview
+                .issues
+                .iter()
+                .map(|issue| &issue.message)
+                .collect::<Vec<_>>()
+        )
+    });
+    let columns = &document.entities[0].columns;
+    assert_eq!(columns[0].data_type, "NUMBER(10,0)");
+    assert_eq!(
+        serde_json::to_value(&columns[0]).unwrap()["identity"],
+        "always"
+    );
+    assert_eq!(columns[1].data_type, "VARCHAR2(40 CHAR)");
+    assert_eq!(columns[1].default_sql.as_deref(), Some("'한글'"));
+    assert_eq!(
+        document.entities[1].columns[1].default_sql.as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        document.entities[1].columns[2].default_sql.as_deref(),
+        Some("-12.375")
+    );
+    assert_eq!(
+        document.relationships[0].on_update.as_deref(),
+        Some("NO ACTION")
+    );
+    assert_eq!(
+        document.relationships[0].on_delete.as_deref(),
+        Some("NO ACTION")
+    );
+    assert!(document.entities[0].indexes.is_empty());
+    assert!(preview
+        .issues
+        .iter()
+        .any(|issue| issue.message.contains("필터 동작")));
+    let ddl =
+        serde_json::to_value(preview_schema_model_ddl(&document, ModelEngine::Oracle).unwrap())
+            .unwrap();
+    let sql = ddl["sql"].as_str().unwrap();
+    assert!(sql.contains("CHECK (\"name\" IS NOT NULL)"));
+    assert!(sql.contains("CONSTRAINT \"fk_entry\" FOREIGN KEY"));
+}
+
+#[test]
+fn converts_oracle_native_types_and_keeps_high_precision_explicit() {
+    let entity = table(
+        Some("APP"),
+        "EVENTS",
+        vec![
+            field("ID", "NUMBER(10)", true, None),
+            field("STAMP", "DATE", false, None),
+            field("LABEL", "VARCHAR2(50 CHAR)", false, Some("q'[O'Brien]'")),
+            field("EXACT", "NUMBER(31,8)", false, Some("-0.00000003")),
+            field("DATA", "BLOB", false, None),
+        ],
+    );
+    let source = || model(Some(ModelEngine::Oracle), vec![entity.clone()], vec![]);
+    let preview = preview_schema_model_conversion(source(), ModelEngine::Postgres, vec![]).unwrap();
+    let document = preview.document.unwrap();
+    assert_eq!(
+        document.entities[0]
+            .columns
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "BIGINT",
+            "TIMESTAMP",
+            "VARCHAR(50)",
+            "NUMERIC(31,8)",
+            "BYTEA"
+        ]
+    );
+    assert_eq!(
+        document.entities[0].columns[2].default_sql.as_deref(),
+        Some("'O''Brien'")
+    );
+    assert_eq!(
+        document.entities[0].columns[3].default_sql.as_deref(),
+        Some("-0.00000003")
+    );
+    let preview = preview_schema_model_conversion(source(), ModelEngine::Sqlite, vec![]).unwrap();
+    let document = preview.document.unwrap();
+    assert_eq!(document.entities[0].columns[3].data_type, "TEXT");
+    assert_eq!(
+        document.entities[0].columns[3].default_sql.as_deref(),
+        Some("'-0.00000003'")
+    );
+    assert!(preview
+        .issues
+        .iter()
+        .any(|issue| issue.message.contains("정밀도 손실")));
+    for target in [
+        ModelEngine::SqlServer,
+        ModelEngine::Mysql,
+        ModelEngine::MariaDb,
+    ] {
+        let preview = preview_schema_model_conversion(source(), target, vec![]).unwrap();
+        assert!(
+            preview.document.is_some(),
+            "{target:?}: {:?}",
+            preview
+                .issues
+                .iter()
+                .map(|issue| &issue.message)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let high_precision = table(
+        None,
+        "large_values",
+        vec![
+            field("exact", "DECIMAL(65,30)", false, None),
+            field(
+                "count",
+                "BIGINT UNSIGNED",
+                false,
+                Some("18446744073709551615"),
+            ),
+        ],
+    );
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Mysql), vec![high_precision], vec![]),
+        ModelEngine::Oracle,
+        vec![],
+    )
+    .unwrap();
+    assert!(preview.document.is_none());
+    assert_eq!(
+        preview.mappings[1].automatic.as_deref(),
+        Some("NUMBER(20,0)")
+    );
+    assert!(!preview
+        .issues
+        .iter()
+        .any(|issue| issue.blocked && issue.object == "large_values.count"));
+    assert!(preview
+        .issues
+        .iter()
+        .any(|issue| issue.blocked && issue.object == "large_values.exact"));
+
+    let label = table(
+        None,
+        "labels",
+        vec![field("note", "NVARCHAR(50)", false, Some("N'한글'"))],
+    );
+    let document = preview_schema_model_conversion(
+        model(Some(ModelEngine::SqlServer), vec![label], vec![]),
+        ModelEngine::Oracle,
+        vec![],
+    )
+    .unwrap()
+    .document
+    .unwrap();
+    let column = &document.entities[0].columns[0];
+    assert_eq!(column.data_type, "NVARCHAR2(50)");
+    assert_eq!(column.default_sql.as_deref(), Some("N'한글'"));
+}
+
+#[test]
 fn converts_postgres_to_sql_server_and_keeps_alternate_key_relationships() {
     let mut id = field("id", "bigserial", true, None);
     id["required"] = json!(true);
