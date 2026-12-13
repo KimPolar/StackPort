@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { modelConversionEngines, modelEngines, modelKinds, type ModelDocument, type ModelEngine } from "./schemaModel";
+import { modelEngines, modelKinds, type ModelDocument, type ModelEngine } from "./schemaModel";
 
 type Mapping = { entity: string; column: string; table: string; name: string; source: string; automatic: string | null };
 type Issue = { object: string; message: string; blocked: boolean };
@@ -64,7 +64,7 @@ export function ModelConversionDialog({ document, dirty, onSave, onClose }: {
         <label className="field">대상 DB 엔진<select value={engine} disabled={busy} onChange={event => {
           setEngine(event.target.value as ModelEngine); setResult(null); setOverrides({}); setPage(0); setReviewed(false); setError("");
         }}>
-          {Object.entries(modelConversionEngines).filter(([value]) => value !== document.engine)
+          {Object.entries(modelEngines).filter(([value]) => value !== document.engine)
             .map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select></label>
         <label className="field">변환 모델 이름<input value={name} maxLength={80} required disabled={busy}

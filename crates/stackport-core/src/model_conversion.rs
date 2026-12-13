@@ -1,7 +1,10 @@
 use crate::{
-    model_ddl_export::{engine_dialect, fragment},
+    model_ddl_export::{engine_dialect, fragment, quoted_for, same_key_columns},
     preview_schema_model_ddl,
-    schema_model::{ModelCardinality, ModelEntity, ModelKind, ModelRelation},
+    schema_model::{
+        ModelCardinality, ModelEntity, ModelIdentity, ModelKind, ModelRelation,
+        ModelTableConstraint,
+    },
     ModelDefinition, ModelEngine, Result,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +16,26 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod mysql;
+mod sql_server;
+
+struct Mapping {
+    data_type: String,
+    warnings: Vec<&'static str>,
+}
+
+impl Mapping {
+    fn new(data_type: impl Into<String>) -> Self {
+        Self {
+            data_type: data_type.into(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn warn(mut self, warning: &'static str) -> Self {
+        self.warnings.push(warning);
+        self
+    }
+}
 
 const SQLITE_TYPES: &[&str] = &["INTEGER", "BIGINT", "REAL", "NUMERIC", "TEXT", "BLOB"];
 const POSTGRES_TYPES: &[&str] = &[
@@ -281,6 +304,7 @@ fn portable_default(
     let target = target.as_str();
     let declared = mysql::Declaration::parse(target);
     let mysql = engine.mysql_family();
+    let sql_server = engine == ModelEngine::SqlServer;
     let mut value = fragment(engine_dialect(source), sql, Parser::parse_expr)?;
     loop {
         value = match value {
@@ -292,7 +316,10 @@ fn portable_default(
                 ..
             } if {
                 let source_type = data_type.to_string().to_ascii_uppercase();
-                (target == "TEXT" || mysql && fits_text("", &declared)) && source_type == "TEXT"
+                (target == "TEXT"
+                    || mysql && fits_text("", &declared)
+                    || sql_server && sql_server::fits_text("", &declared))
+                    && source_type == "TEXT"
                     || mysql && target == "JSON" && matches!(source_type.as_str(), "JSON" | "JSONB")
             } =>
             {
@@ -321,15 +348,19 @@ fn portable_default(
         _ => return None,
     };
     match value {
-        Value::Null if target != "BIGSERIAL" && !(mysql && required) => Some("NULL".into()),
-        Value::SingleQuotedString(value)
+        Value::Null if target != "BIGSERIAL" && !((mysql || sql_server) && required) => {
+            Some("NULL".into())
+        }
+        Value::SingleQuotedString(value) | Value::NationalStringLiteral(value)
             if !value.contains('\0')
-                && (fits_text(&value, &declared)
-                    || mysql
-                        && (matches!(declared.base.as_str(), "ENUM" | "SET")
-                            || target == "JSON"
-                                && serde_json::from_str::<serde::de::IgnoredAny>(&value)
-                                    .is_ok())) =>
+                && (if sql_server {
+                    sql_server::fits_text(&value, &declared)
+                } else {
+                    fits_text(&value, &declared)
+                } || mysql
+                    && (matches!(declared.base.as_str(), "ENUM" | "SET")
+                        || target == "JSON"
+                            && serde_json::from_str::<serde::de::IgnoredAny>(&value).is_ok())) =>
         {
             let value = value.replace('\'', "''");
             let value = if mysql {
@@ -337,13 +368,16 @@ fn portable_default(
             } else {
                 value
             };
-            Some(format!("'{value}'"))
+            let prefix = if sql_server { "N" } else { "" };
+            Some(format!("{prefix}'{value}'"))
         }
         Value::Boolean(value) if target == "BOOLEAN" => {
             Some(if value { "TRUE" } else { "FALSE" }.into())
         }
         Value::Boolean(value)
-            if matches!(target, "INTEGER" | "BIGINT") || mysql && declared.integer().is_some() =>
+            if matches!(target, "INTEGER" | "BIGINT")
+                || sql_server && target == "BIT"
+                || mysql && declared.integer().is_some() =>
         {
             Some(if value { "1" } else { "0" }.into())
         }
@@ -357,14 +391,19 @@ fn portable_default(
                 "INTEGER" | "BIGINT" if engine != ModelEngine::Postgres || target == "BIGINT" => {
                     sql.parse::<i64>().ok().map(|_| sql)
                 }
-                "REAL" | "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "NUMERIC"
+                "REAL" | "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "FLOAT(53)" | "NUMERIC"
                     if sql.parse::<f64>().is_ok_and(f64::is_finite) =>
                 {
                     Some(sql)
                 }
-                "BOOLEAN" if sql == "0" || sql == "1" => {
-                    Some(if sql == "1" { "TRUE" } else { "FALSE" }.into())
-                }
+                "BOOLEAN" if sql == "0" || sql == "1" => Some(if mysql {
+                    sql
+                } else if sql == "1" {
+                    "TRUE".into()
+                } else {
+                    "FALSE".into()
+                }),
+                _ if sql_server && sql_server::integer_default(&sql, target) => Some(sql),
                 _ if mysql && mysql::integer_default(&sql, &declared) => Some(sql),
                 _ if fits_exact_numeric(&sql, &declared, mysql) => Some(sql),
                 "TEXT" if source.mysql_family() => sql
@@ -384,7 +423,7 @@ fn relation_problem(
     target: &ModelEntity,
     engine: ModelEngine,
 ) -> Option<&'static str> {
-    let target_key: HashSet<_> = target
+    let primary: Vec<_> = target
         .columns
         .iter()
         .filter(|column| column.primary_key)
@@ -393,17 +432,23 @@ fn relation_problem(
     if relation.fields.is_empty() {
         return Some("외래 키 열 대응이 없는 관계를 제외합니다.");
     }
-    if target_key.len() != relation.fields.len()
-        || relation
-            .fields
-            .iter()
-            .any(|pair| !target_key.contains(&pair.target))
+    let fields: Vec<_> = relation.fields.iter().map(|pair| pair.target).collect();
+    if !same_key_columns(&primary, &fields)
+        && !target.constraints.iter().any(|constraint| matches!(constraint, ModelTableConstraint::Unique { columns, .. } if same_key_columns(columns, &fields)))
+        && !target.indexes.iter().any(|index| index.unique && index.where_sql.is_none()
+            && same_key_columns(&index.columns.iter().map(|part| part.column).collect::<Vec<_>>(), &fields))
     {
-        return Some("대상의 전체 기본 키를 참조하지 않는 관계를 제외합니다.");
+        return Some("대상의 전체 기본 키 또는 UNIQUE 키를 참조하지 않는 관계를 제외합니다.");
     }
     let type_key = |value: &str| {
         if engine.mysql_family() {
             return mysql::key_type(value);
+        }
+        if engine == ModelEngine::SqlServer {
+            return value
+                .split_whitespace()
+                .collect::<String>()
+                .to_ascii_uppercase();
         }
         let upper = value.to_ascii_uppercase();
         match upper.split('(').next().unwrap_or(&upper) {
@@ -423,18 +468,23 @@ fn relation_problem(
         .iter()
         .map(|column| (column.id, type_key(&column.data_type)))
         .collect();
-    if engine.mysql_family()
+    let indexable = if engine == ModelEngine::SqlServer {
+        sql_server::indexable
+    } else {
+        mysql::can_index
+    };
+    if (engine.mysql_family() || engine == ModelEngine::SqlServer)
         && relation.fields.iter().any(|pair| {
             source
                 .columns
                 .iter()
                 .find(|column| column.id == pair.source)
-                .is_some_and(|column| !mysql::can_index(&column.data_type))
+                .is_some_and(|column| !indexable(&column.data_type))
                 || target
                     .columns
                     .iter()
                     .find(|column| column.id == pair.target)
-                    .is_some_and(|column| !mysql::can_index(&column.data_type))
+                    .is_some_and(|column| !indexable(&column.data_type))
         })
     {
         return Some("대상에서 외래 키에 사용할 수 없는 자료형이 있어 관계를 제외합니다.");
@@ -452,6 +502,170 @@ fn relation_problem(
     None
 }
 
+fn mysql_identity_keys(entity: &ModelEntity) -> HashSet<Uuid> {
+    entity
+        .columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .min_by_key(|column| column.primary_key_position.unwrap_or(u32::MAX))
+        .map(|column| column.id)
+        .into_iter()
+        .chain(
+            entity
+                .constraints
+                .iter()
+                .filter_map(|constraint| match constraint {
+                    ModelTableConstraint::Unique { columns, .. } => columns.first().copied(),
+                    _ => None,
+                }),
+        )
+        .chain(
+            entity
+                .indexes
+                .iter()
+                .filter(|index| index.where_sql.is_none())
+                .filter_map(|index| {
+                    index
+                        .columns
+                        .first()
+                        .filter(|column| !column.descending)
+                        .map(|column| column.column)
+                }),
+        )
+        .collect()
+}
+
+fn review_sql_server_constraints(
+    entity: &mut ModelEntity,
+    table: &str,
+    source: Option<ModelEngine>,
+    engine: ModelEngine,
+    issues: &mut Vec<ConversionIssue>,
+) {
+    let nullable: HashSet<_> = entity
+        .columns
+        .iter()
+        .filter(|column| !column.required && !column.primary_key)
+        .map(|column| column.id)
+        .collect();
+    let types: HashMap<_, _> = entity
+        .columns
+        .iter()
+        .map(|column| (column.id, column.data_type.as_str()))
+        .collect();
+    let columns = &entity.columns;
+    let null_check = |sql: &str| {
+        let mut expression = fragment(
+            engine_dialect(source.unwrap_or(engine)),
+            sql,
+            Parser::parse_expr,
+        )?;
+        while let Expr::Nested(inner) = expression {
+            expression = *inner;
+        }
+        let (value, operator) = match expression {
+            Expr::IsNull(value) => (value, "IS NULL"),
+            Expr::IsNotNull(value) => (value, "IS NOT NULL"),
+            _ => return None,
+        };
+        let Expr::Identifier(ident) = *value else {
+            return None;
+        };
+        let name = if source == Some(ModelEngine::Postgres) && ident.quote_style.is_none() {
+            ident.value.to_ascii_lowercase()
+        } else {
+            ident.value
+        };
+        let column = columns.iter().find(|column| column.name == name)?;
+        Some(format!("{} {operator}", quoted_for(&column.name, engine)))
+    };
+    entity.constraints.retain_mut(|constraint| {
+        let object = constraint
+            .name()
+            .map_or_else(|| table.into(), |name| format!("{table}.{name}"));
+        match constraint {
+            ModelTableConstraint::Check { expression, .. } => {
+                if let Some(sql) = null_check(expression) {
+                    *expression = sql;
+                    return true;
+                }
+                issues.push(issue(
+                    &object,
+                    "대상에서 같은 동작을 확인하기 어려운 CHECK 조건을 제외합니다.",
+                    false,
+                ));
+                false
+            }
+            ModelTableConstraint::Unique { columns, .. } => {
+                if engine.mysql_family()
+                    && columns
+                        .iter()
+                        .any(|column| !mysql::can_index(types[column]))
+                {
+                    issues.push(issue(
+                        &object,
+                        "대상에서 인덱싱할 수 없는 자료형이 있어 UNIQUE 제약을 제외합니다.",
+                        false,
+                    ));
+                    return false;
+                }
+                if columns.iter().any(|column| nullable.contains(column)) {
+                    issues.push(issue(
+                        &object,
+                        "UNIQUE 제약에서 NULL이 포함된 키의 중복 허용 방식이 달라집니다.",
+                        false,
+                    ));
+                }
+                true
+            }
+        }
+    });
+    entity.indexes.retain_mut(|index| {
+        let object = format!("{table}.{}", index.name);
+        if let Some(predicate) = &mut index.where_sql {
+            if let Some(sql) = (!engine.mysql_family())
+                .then(|| null_check(predicate))
+                .flatten()
+            {
+                *predicate = sql;
+            } else {
+                issues.push(issue(
+                    &object,
+                    "대상에서 같은 필터 동작을 확인하기 어려워 인덱스를 제외합니다.",
+                    false,
+                ));
+                return false;
+            }
+        }
+        let invalid = index.columns.iter().any(|column| match engine {
+            ModelEngine::SqlServer => !sql_server::indexable(types[&column.column]),
+            ModelEngine::Mysql | ModelEngine::MariaDb => !mysql::can_index(types[&column.column]),
+            _ => false,
+        });
+        if invalid {
+            issues.push(issue(
+                &object,
+                "대상에서 인덱싱할 수 없는 자료형이 있어 인덱스를 제외합니다.",
+                false,
+            ));
+            return false;
+        }
+        if index.unique
+            && index
+                .columns
+                .iter()
+                .any(|column| nullable.contains(&column.column))
+        {
+            issues.push(issue(
+                &object,
+                "고유 인덱스에서 NULL이 포함된 키의 중복 허용 방식이 달라집니다.",
+                false,
+            ));
+        }
+        true
+    });
+}
+
 pub fn preview_schema_model_conversion(
     mut document: ModelDefinition,
     engine: ModelEngine,
@@ -462,19 +676,18 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
-    if engine == ModelEngine::SqlServer || source == Some(ModelEngine::SqlServer) {
-        return Err("SQL Server 모델의 엔진 변환은 아직 지원하지 않습니다.".into());
-    }
     let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
         ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
-        ModelEngine::SqlServer => &[],
+        ModelEngine::SqlServer => sql_server::TYPES,
     }
     .to_vec();
     if engine == ModelEngine::MariaDb {
         target_types.extend_from_slice(mysql::MARIADB_TYPES);
     }
+    let sql_server_route =
+        engine == ModelEngine::SqlServer || source == Some(ModelEngine::SqlServer);
     let mysql_route = engine.mysql_family() || source.is_some_and(ModelEngine::mysql_family);
     let mut choices = HashMap::new();
     for entry in overrides {
@@ -544,6 +757,8 @@ pub fn preview_schema_model_conversion(
                         &table,
                         if engine.mysql_family() {
                             "임시 스키마의 테이블을 대상의 기본 데이터베이스로 옮깁니다."
+                        } else if engine == ModelEngine::SqlServer {
+                            "임시 스키마를 대상의 dbo 스키마로 옮깁니다."
                         } else {
                             "임시 스키마를 대상의 public 스키마로 옮깁니다."
                         },
@@ -580,7 +795,11 @@ pub fn preview_schema_model_conversion(
                 entity.schema.as_deref().unwrap_or("public").to_owned(),
                 entity.name.clone(),
             ),
-            ModelEngine::Mysql | ModelEngine::MariaDb | ModelEngine::SqlServer => (
+            ModelEngine::SqlServer => (
+                entity.schema.as_deref().unwrap_or("dbo").to_lowercase(),
+                entity.name.to_lowercase(),
+            ),
+            ModelEngine::Mysql | ModelEngine::MariaDb => (
                 entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
             ),
@@ -600,15 +819,50 @@ pub fn preview_schema_model_conversion(
             .iter()
             .filter(|column| column.primary_key)
             .count();
+        let unique_fields: HashSet<_> = entity
+            .constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                ModelTableConstraint::Unique { columns, .. } => Some(columns),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let index_fields: HashSet<_> = entity
+            .indexes
+            .iter()
+            .filter(|index| index.where_sql.is_none())
+            .flat_map(|index| index.columns.iter().map(|part| part.column))
+            .collect();
+        let identity_keys = if sql_server_route && engine.mysql_family() {
+            mysql_identity_keys(entity)
+        } else {
+            HashSet::new()
+        };
+        let mut identity_assigned = false;
         let mut column_names = HashSet::new();
         for column in &mut entity.columns {
             let object = format!("{table}.{}", column.name);
             let original = column.data_type.clone();
             let single_primary = primary == 1 && column.primary_key;
             let family = family(&original, source);
-            let mysql_mapping = if mysql_route && source != Some(engine) {
-                let key =
-                    column.primary_key || foreign_key_fields.contains(&(entity.id, column.id));
+            let relationship_key = foreign_key_fields.contains(&(entity.id, column.id));
+            let mapping = if sql_server_route && source != Some(engine) {
+                let key = column.primary_key
+                    || relationship_key
+                    || unique_fields.contains(&column.id)
+                    || index_fields.contains(&column.id);
+                sql_server::convert(
+                    &original,
+                    source,
+                    engine,
+                    key,
+                    single_primary,
+                    column.identity.is_some(),
+                )
+            } else if mysql_route && source != Some(engine) {
+                let key = column.primary_key || relationship_key;
                 mysql::convert(&original, source, engine, key, single_primary)
             } else {
                 None
@@ -623,10 +877,8 @@ pub fn preview_schema_model_conversion(
                     }
                 })
                 .or_else(|| {
-                    if mysql_route {
-                        mysql_mapping
-                            .as_ref()
-                            .map(|mapping| mapping.data_type.clone())
+                    if mysql_route || sql_server_route {
+                        mapping.as_ref().map(|mapping| mapping.data_type.clone())
                     } else {
                         family
                             .and_then(|family| mapped_type(family, engine, single_primary))
@@ -636,8 +888,14 @@ pub fn preview_schema_model_conversion(
             let proposed = choices
                 .remove(&(entity.id, column.id))
                 .or_else(|| automatic.clone());
-            if (engine == ModelEngine::Sqlite || engine.mysql_family())
-                && !column_names.insert(column.name.to_ascii_lowercase())
+            if (engine == ModelEngine::Sqlite
+                || engine.mysql_family()
+                || engine == ModelEngine::SqlServer)
+                && !column_names.insert(if engine == ModelEngine::SqlServer {
+                    column.name.to_lowercase()
+                } else {
+                    column.name.to_ascii_lowercase()
+                })
             {
                 issues.push(issue(
                     &object,
@@ -667,12 +925,17 @@ pub fn preview_schema_model_conversion(
             if engine.mysql_family() && column.primary_key && !mysql::can_index(&proposed) {
                 issues.push(issue(&object, "대상의 기본 키에 이 자료형을 사용할 수 없습니다. 키에 맞는 대상 자료형을 지정하세요.", true));
             }
+            if engine == ModelEngine::SqlServer
+                && (column.primary_key || unique_fields.contains(&column.id))
+                && !sql_server::indexable(&proposed)
+            {
+                issues.push(issue(&object, "SQL Server의 기본 키 또는 UNIQUE 키에 이 자료형을 사용할 수 없습니다. 키에 맞는 자료형을 지정하세요.", true));
+            }
             if source != Some(engine) || proposed != original {
                 if automatic.as_deref() != Some(proposed.as_str()) {
                     issues.push(issue(&object, "직접 지정한 자료형을 사용합니다. 원본 자료형의 값 제한과 연산을 검토하세요.", false));
                 }
-                if let Some(mapping) = mysql_mapping.filter(|mapping| mapping.data_type == proposed)
-                {
+                if let Some(mapping) = mapping.filter(|mapping| mapping.data_type == proposed) {
                     issues.extend(
                         mapping
                             .warnings
@@ -711,6 +974,51 @@ pub fn preview_schema_model_conversion(
                             "대상에서 같은 동작을 확인하기 어려운 기본값을 제외합니다.",
                             false,
                         ));
+                    }
+                }
+                if sql_server_route && source != Some(engine) {
+                    let serial = matches!(family, Some(Family::Serial));
+                    if column.identity.is_some() || serial {
+                        let supports_identity = match engine {
+                            ModelEngine::SqlServer => sql_server::identity_type(&proposed),
+                            ModelEngine::Postgres => {
+                                matches!(proposed.as_str(), "SMALLINT" | "INTEGER" | "BIGINT")
+                            }
+                            ModelEngine::Sqlite => single_primary && proposed == "INTEGER",
+                            ModelEngine::Mysql | ModelEngine::MariaDb => {
+                                identity_keys.contains(&column.id)
+                                    && mysql::Declaration::parse(&proposed).integer().is_some()
+                                    && proposed != "BOOLEAN"
+                            }
+                        };
+                        let serial_type =
+                            engine == ModelEngine::Postgres && proposed == "BIGSERIAL";
+                        if (supports_identity || serial_type) && !identity_assigned {
+                            column.identity = (!serial_type).then_some(ModelIdentity::ByDefault);
+                            column.required = true;
+                            if column.default_sql.take().is_some() {
+                                issues.push(issue(
+                                    &object,
+                                    "자동 증가를 유지하기 위해 별도 기본값을 제외합니다.",
+                                    false,
+                                ));
+                            }
+                            identity_assigned = engine != ModelEngine::Postgres;
+                            issues.push(issue(&object, "대상의 자동 증가를 사용합니다. 직접 값을 지정하는 방식과 시퀀스 동작이 달라질 수 있습니다.", false));
+                        } else {
+                            column.identity = None;
+                            issues.push(issue(
+                                &object,
+                                "선택한 대상 자료형 또는 키에서 원본의 자동 증가를 제외합니다.",
+                                false,
+                            ));
+                        }
+                    } else if engine == ModelEngine::SqlServer
+                        && source == Some(ModelEngine::Sqlite)
+                        && single_primary
+                        && original.eq_ignore_ascii_case("INTEGER")
+                    {
+                        issues.push(issue(&object, "SQLite의 행 ID 자동 생성이 필요한 경우 SQL Server IDENTITY 열을 지정하세요.", false));
                     }
                 }
                 if engine == ModelEngine::Sqlite && matches!(family, Some(Family::Serial)) {
@@ -782,6 +1090,9 @@ pub fn preview_schema_model_conversion(
             }
             column.data_type = proposed;
         }
+        if sql_server_route && source != Some(engine) {
+            review_sql_server_constraints(entity, &table, source, engine, &mut issues);
+        }
     }
     if !choices.is_empty() {
         return Err("지정한 대상 자료형에 해당하는 열이 없습니다.".into());
@@ -807,6 +1118,20 @@ pub fn preview_schema_model_conversion(
                     if let Some(previous) = action.as_deref().filter(|value| *value == "SET DEFAULT" || (required_source && *value == "SET NULL")) {
                         issues.push(issue(&object, &format!("대상 InnoDB에서 지원하지 않는 {event} 동작 {previous}을 RESTRICT로 바꿉니다."), false));
                         *action = Some("RESTRICT".into());
+                    }
+                }
+            }
+            if engine == ModelEngine::SqlServer {
+                for (event, action) in [("삭제", &mut relation.on_delete), ("갱신", &mut relation.on_update)] {
+                    let Some(previous) = action.as_deref() else { continue };
+                    let invalid = previous == "RESTRICT" || source.columns.iter().any(|column| {
+                        (column.required || column.primary_key || column.identity.is_some())
+                            && (previous == "SET NULL" || previous == "SET DEFAULT" && column.default_sql.is_none())
+                            && relation.fields.iter().any(|pair| pair.source == column.id)
+                    });
+                    if invalid {
+                        issues.push(issue(&object, &format!("SQL Server에서 {event} 동작 {previous}을 NO ACTION으로 바꿉니다."), false));
+                        *action = Some("NO ACTION".into());
                     }
                 }
             }

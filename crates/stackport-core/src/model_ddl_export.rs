@@ -87,7 +87,7 @@ struct Table<'a> {
     indexes: Vec<CreatedIndex>,
 }
 
-fn same_key_columns(key: &[Uuid], columns: &[Uuid]) -> bool {
+pub(crate) fn same_key_columns(key: &[Uuid], columns: &[Uuid]) -> bool {
     key.len() == columns.len() && columns.iter().all(|column| key.contains(column))
 }
 
@@ -95,7 +95,7 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn quoted_for(name: &str, engine: ModelEngine) -> String {
+pub(crate) fn quoted_for(name: &str, engine: ModelEngine) -> String {
     if engine.mysql_family() { crate::mysql::quoted(name) }
     else if engine == ModelEngine::SqlServer { crate::sql_server::quoted_identifier(name) }
     else { quoted(name) }

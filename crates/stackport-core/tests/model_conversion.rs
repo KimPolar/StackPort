@@ -62,6 +62,280 @@ fn converts_a_logical_model_and_preserves_portable_constraints() {
 }
 
 #[test]
+fn converts_postgres_to_sql_server_and_keeps_alternate_key_relationships() {
+    let mut id = field("id", "bigserial", true, None);
+    id["required"] = json!(true);
+    let code = field("code", "varchar(50)", false, Some("'분류'::text"));
+    let mut parent = table(Some("catalog"), "item", vec![id, code.clone()]);
+    parent["constraints"] = json!([
+        { "id": Uuid::new_v4(), "kind": "unique", "name": "uq_item_code", "columns": [code["id"]] },
+        { "id": Uuid::new_v4(), "kind": "check", "name": "ck_item_code", "expression": "length(code) > 0" }
+    ]);
+    parent["indexes"] = json!([
+        { "id": Uuid::new_v4(), "name": "ix_item_partial", "unique": true, "columns": [{ "column": code["id"], "descending": false }], "where_sql": "length(code) > 0" },
+        { "id": Uuid::new_v4(), "name": "ix_item_present", "unique": false, "columns": [{ "column": code["id"], "descending": false }], "where_sql": "code IS NOT NULL" }
+    ]);
+    let mut reference = field("item_code", "varchar(50)", false, Some("lower('draft')"));
+    reference["required"] = json!(true);
+    let child = table(
+        None,
+        "entry",
+        vec![
+            reference.clone(),
+            field("active", "boolean", false, Some("TRUE")),
+            field("total", "numeric(12,3)", false, Some("-12.375")),
+        ],
+    );
+    let link = json!({
+        "id": Uuid::new_v4(), "source": child["id"], "target": parent["id"], "name": "fk_entry_item",
+        "cardinality": "many_to_one", "optional": false, "identifying": false, "on_delete": "SET DEFAULT", "on_update": "RESTRICT",
+        "fields": [{ "source": reference["id"], "target": code["id"] }],
+    });
+    let conversion = preview_schema_model_conversion(
+        model(Some(ModelEngine::Postgres), vec![parent, child], vec![link]),
+        ModelEngine::SqlServer,
+        vec![],
+    )
+    .unwrap();
+    assert!(conversion
+        .issues
+        .iter()
+        .any(|item| item.object.ends_with("ck_item_code") && item.message.contains("CHECK")));
+    assert!(conversion
+        .issues
+        .iter()
+        .any(|item| item.object.ends_with("ix_item_partial") && item.message.contains("필터")));
+    assert!(conversion
+        .issues
+        .iter()
+        .any(|item| item.message.contains("SET DEFAULT") && item.message.contains("NO ACTION")));
+    assert!(conversion
+        .issues
+        .iter()
+        .any(|item| item.message.contains("NULL이 포함된 키")));
+    let document = conversion
+        .document
+        .unwrap_or_else(|| panic!("{:?}", serde_json::to_string(&conversion.issues)));
+    let fields = &document.entities[0].columns;
+    assert_eq!(fields[0].data_type, "BIGINT");
+    assert_eq!(
+        serde_json::to_value(fields[0].identity).unwrap(),
+        "by_default"
+    );
+    assert_eq!(fields[1].data_type, "NVARCHAR(50)");
+    assert_eq!(fields[1].default_sql.as_deref(), Some("N'분류'"));
+    assert_eq!(
+        document.entities[1].columns[1].default_sql.as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        document.entities[1].columns[2].default_sql.as_deref(),
+        Some("-12.375")
+    );
+    assert_eq!(document.entities[0].constraints.len(), 1);
+    assert_eq!(document.entities[0].indexes.len(), 1);
+    assert_eq!(
+        document.entities[0].indexes[0].where_sql.as_deref(),
+        Some("[code] IS NOT NULL")
+    );
+    assert_eq!(
+        document.relationships[0].on_delete.as_deref(),
+        Some("NO ACTION")
+    );
+    assert_eq!(
+        document.relationships[0].on_update.as_deref(),
+        Some("NO ACTION")
+    );
+    let ddl = preview_schema_model_ddl(&document, ModelEngine::SqlServer).unwrap();
+    let sql = serde_json::to_value(ddl).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(sql.contains("[id] BIGINT IDENTITY(1, 1) NOT NULL"));
+    assert!(sql
+        .contains("REFERENCES [catalog].[item] ([code]) ON DELETE NO ACTION ON UPDATE NO ACTION"));
+}
+
+#[test]
+fn converts_sql_server_generated_types_and_defaults_to_supported_targets() {
+    let mut id = field("id", "[bigint]", true, None);
+    id["identity"] = json!("by_default");
+    let entity = table(
+        Some("dbo"),
+        "ledger",
+        vec![
+            id,
+            field("edition", "timestamp", false, None),
+            field("label", "nvarchar(50)", false, Some("((N'상태''값'))")),
+            field("active", "bit", false, Some("((1))")),
+            field("changed_at", "datetimeoffset(7)", false, None),
+            field("cost", "money", false, Some("((1.2345))")),
+            field("external_id", "uniqueidentifier", false, None),
+        ],
+    );
+    for (engine, expected, active) in [
+        (
+            ModelEngine::Postgres,
+            [
+                "BIGINT",
+                "BYTEA",
+                "VARCHAR(50)",
+                "BOOLEAN",
+                "TIMESTAMPTZ(6)",
+                "NUMERIC(19,4)",
+                "UUID",
+            ],
+            "TRUE",
+        ),
+        (
+            ModelEngine::Mysql,
+            [
+                "BIGINT",
+                "BINARY(8)",
+                "VARCHAR(50)",
+                "BOOLEAN",
+                "DATETIME(6)",
+                "DECIMAL(19,4)",
+                "CHAR(36)",
+            ],
+            "1",
+        ),
+        (
+            ModelEngine::MariaDb,
+            [
+                "BIGINT",
+                "BINARY(8)",
+                "VARCHAR(50)",
+                "BOOLEAN",
+                "DATETIME(6)",
+                "DECIMAL(19,4)",
+                "UUID",
+            ],
+            "1",
+        ),
+        (
+            ModelEngine::Sqlite,
+            [
+                "INTEGER", "BLOB", "TEXT", "INTEGER", "TEXT", "NUMERIC", "TEXT",
+            ],
+            "1",
+        ),
+    ] {
+        let conversion = preview_schema_model_conversion(
+            model(Some(ModelEngine::SqlServer), vec![entity.clone()], vec![]),
+            engine,
+            vec![],
+        )
+        .unwrap();
+        assert!(conversion
+            .issues
+            .iter()
+            .any(|item| item.object.ends_with("edition") && item.message.contains("행 버전")));
+        let document = conversion.document.unwrap_or_else(|| {
+            panic!(
+                "{engine:?}: {:?}",
+                serde_json::to_string(&conversion.issues)
+            )
+        });
+        let columns = &document.entities[0].columns;
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.data_type.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(columns[2].default_sql.as_deref(), Some("'상태''값'"));
+        assert_eq!(columns[3].default_sql.as_deref(), Some(active));
+        assert_eq!(columns[5].default_sql.as_deref(), Some("1.2345"));
+        assert_eq!(
+            serde_json::to_value(columns[0].identity).unwrap(),
+            "by_default"
+        );
+        let ddl = preview_schema_model_ddl(&document, engine).unwrap();
+        if engine == ModelEngine::Sqlite {
+            let sql = serde_json::to_value(ddl).unwrap()["sql"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch(&sql).unwrap();
+            db.execute_batch("INSERT INTO dbo__ledger DEFAULT VALUES; DELETE FROM dbo__ledger; INSERT INTO dbo__ledger DEFAULT VALUES;").unwrap();
+            let stored: (i64, String, i64) = db
+                .query_row("SELECT id, label, active FROM dbo__ledger", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(stored, (2, "상태'값".into(), 1));
+        }
+    }
+}
+
+#[test]
+fn sql_server_conversion_reports_collisions_and_widens_unsigned_integers() {
+    let source = table(
+        Some("patch"),
+        "items",
+        vec![
+            field("id", "BIGINT UNSIGNED", true, Some("18446744073709551615")),
+            field("caption", "VARCHAR(500)", false, Some("'내용'")),
+            field("oversize", "DECIMAL(40,2)", false, Some("1.02")),
+        ],
+    );
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Mysql), vec![source.clone()], vec![]),
+        ModelEngine::SqlServer,
+        vec![],
+    )
+    .unwrap();
+    assert!(preview.document.is_none());
+    assert!(preview
+        .issues
+        .iter()
+        .any(|item| item.blocked && item.object.ends_with("oversize")));
+    let overrides = serde_json::from_value(json!([{"entity": source["id"], "column": source["columns"][2]["id"], "data_type": "DECIMAL(38,10)"}])).unwrap();
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Mysql), vec![source], vec![]),
+        ModelEngine::SqlServer,
+        overrides,
+    )
+    .unwrap();
+    let document = preview
+        .document
+        .unwrap_or_else(|| panic!("{:?}", serde_json::to_string(&preview.issues)));
+    assert_eq!(document.entities[0].columns[0].data_type, "DECIMAL(20,0)");
+    assert_eq!(
+        document.entities[0].columns[0].default_sql.as_deref(),
+        Some("18446744073709551615")
+    );
+    assert_eq!(document.entities[0].columns[1].data_type, "NVARCHAR(500)");
+    let upper = table(Some("dbo"), "Sample", vec![field("id", "INT", true, None)]);
+    let lower = table(
+        None,
+        "sample",
+        vec![
+            field("Á", "INT", false, None),
+            field("á", "INT", false, None),
+        ],
+    );
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Postgres), vec![upper, lower], vec![]),
+        ModelEngine::SqlServer,
+        vec![],
+    )
+    .unwrap();
+    assert!(preview.document.is_none());
+    assert_eq!(
+        preview
+            .issues
+            .iter()
+            .filter(|item| item.blocked && item.message.contains("이름이 중복"))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn remaps_postgres_names_and_foreign_keys_and_reports_semantic_losses() {
     let parent = table(
         Some("inventory"),

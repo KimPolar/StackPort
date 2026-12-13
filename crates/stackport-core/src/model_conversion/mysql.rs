@@ -1,4 +1,4 @@
-use super::{family, mapped_type, Family};
+use super::{family, mapped_type, Family, Mapping};
 use crate::ModelEngine;
 use sqlparser::ast::Expr;
 
@@ -40,25 +40,6 @@ const PORTABLE_TEXT: &str =
 const SERIAL_LOSS: &str =
     "시퀀스 또는 자동 증가 속성을 제외합니다. 대상에서 키를 생성하는 방식을 확인하세요.";
 const TEMPORAL_RANGE: &str = "대상에서 시간의 허용 범위와 정밀도가 달라질 수 있습니다.";
-
-pub(super) struct Mapping {
-    pub data_type: String,
-    pub warnings: Vec<&'static str>,
-}
-
-impl Mapping {
-    fn new(data_type: impl Into<String>) -> Self {
-        Self {
-            data_type: data_type.into(),
-            warnings: Vec::new(),
-        }
-    }
-
-    fn warn(mut self, warning: &'static str) -> Self {
-        self.warnings.push(warning);
-        self
-    }
-}
 
 pub(super) struct Declaration<'a> {
     pub base: String,

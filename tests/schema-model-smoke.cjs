@@ -471,6 +471,49 @@ async function verifyModelConversion(command, projectId) {
     const maria = (await invoke('open_schema_model', { projectId, id: mariaEntry.id })).document;
     assert.equal(maria.engine, 'maria_db');
     assert.deepEqual(maria.entities[0].columns, mysql.entities[0].columns);
+
+    await library(page).getByRole('button', { name: /^PostgreSQL 변환본 / }).click();
+    await open.click();
+    await dialog.getByLabel('대상 DB 엔진').selectOption('sql_server');
+    await dialog.getByLabel('변환 모델 이름').fill('SQL Server 변환본');
+    await prepare.click();
+    await review.waitFor();
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await dialog.getByLabel('invoice.caption 대상 자료형', { exact: true }).locator('option').first().textContent(), 'NVARCHAR(24) · 자동');
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'SQL Server 변환본', exact: true }).waitFor();
+    const sqlServerEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'SQL Server 변환본');
+    const sqlServer = (await invoke('open_schema_model', { projectId, id: sqlServerEntry.id })).document;
+    assert.equal(sqlServer.engine, 'sql_server');
+    assert.deepEqual(sqlServer.entities[0].columns.map(column => column.data_type), ['BIGINT', 'DECIMAL(38,10)', 'NVARCHAR(24)']);
+    assert.equal(sqlServer.entities[0].columns[2].default_sql, "N'송장'");
+    assert.deepEqual((await invoke('open_schema_model', { projectId, id: pgEntry.id })).document, pg);
+
+    await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+    const preview = page.getByRole('dialog', { name: '모델 DDL 미리보기', exact: true });
+    const rendered = await preview.getByLabel('생성 SQL 원문', { exact: true }).textContent();
+    assert.match(rendered, /\[caption\] NVARCHAR\(24\) NULL DEFAULT \(N''송장''\)/);
+    const exportPath = path.join(root, 'sqlserver-model-conversion.sql');
+    await preview.getByRole('button', { name: '정의 파일 저장', exact: true }).click();
+    const saveFile = page.getByRole('dialog', { name: 'SQL 파일로 저장', exact: true });
+    await saveFile.getByLabel('새 SQL 파일 경로', { exact: true }).fill(exportPath);
+    await saveFile.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
+    await preview.getByRole('status').getByText(/SQL 파일 저장 완료/).waitFor();
+    assert.equal(fs.readFileSync(exportPath, 'utf8'), rendered);
+    await preview.getByRole('button', { name: '닫기', exact: true }).click();
+
+    await open.click();
+    await dialog.getByLabel('변환 모델 이름').fill('SQL Server에서 PostgreSQL 변환본');
+    await prepare.click();
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'SQL Server에서 PostgreSQL 변환본', exact: true }).waitFor();
+    const backEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'SQL Server에서 PostgreSQL 변환본');
+    const back = (await invoke('open_schema_model', { projectId, id: backEntry.id })).document;
+    assert.equal(back.engine, 'postgres');
+    assert.deepEqual(back.entities[0].columns.map(column => column.data_type), ['BIGINT', 'NUMERIC(38,10)', 'VARCHAR(24)']);
+    assert.equal(back.entities[0].columns[2].default_sql, "'송장'");
   });
 }
 
@@ -1248,6 +1291,11 @@ async function main() {
     if (process.env.STACKPORT_MODEL_DDL_IMPORT_ONLY === '1') {
       await verifyDdlImport(projectId);
       console.log('Windows PostgreSQL and SQL Server DDL files passed preview, model save, and SQL Server generation.');
+      return;
+    }
+    if (process.env.STACKPORT_MODEL_CONVERSION_ONLY === '1') {
+      await verifyModelConversion(command, projectId);
+      console.log('Windows model conversion passed with SQL Server preview, export, review, and reverse conversion.');
       return;
     }
     if (process.env.STACKPORT_SQLITE_MODEL_CREATE_ONLY === '1') {
