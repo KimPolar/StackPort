@@ -1,13 +1,24 @@
+use super::super::Session;
 use super::{query_error, read_diagram, rows, Manager, OracleDiagramTable, SCOPE};
 use crate::{
-    model_ddl_export::{check_expression, engine_dialect, oracle_change_sql, oracle_generation},
+    model_ddl_export::{
+        check_expression, engine_dialect, oracle_change_plan, oracle_generation, OracleChangePlan,
+    },
     ModelDdlChange, ModelDefinition, ModelEngine, Result,
 };
 use oracledb::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
+
+mod apply;
+mod verify;
+pub(in crate::oracle) use apply::State as ModelSyncState;
+pub use apply::{OracleModelSyncPreview, OracleModelSyncReport};
 
 const SNAPSHOT_CHANGED: &str = "Oracle 대상의 구조 또는 연결 범위가 달라졌습니다. 다시 비교하세요.";
 const NAME_LIMIT: usize = 32_000;
@@ -38,7 +49,17 @@ impl Manager {
         schema: String,
     ) -> Result<OracleModelBaseline> {
         oracle_generation::validate_identifier(&schema, "Oracle 스키마")?;
-        let profile = self.session(id)?.profile.clone();
+        self.validate_model_session(id, project).await?;
+        let session = id.to_owned();
+        self.read(id, move |connection| {
+            read_baseline(connection, &session, &schema)
+        })
+        .await
+    }
+
+    async fn validate_model_session(&self, id: &str, project: &str) -> Result<Arc<Session>> {
+        let session = self.session(id)?;
+        let profile = session.profile.clone();
         if profile.project_id != project {
             return Err("같은 프로젝트에서 연결된 Oracle 데이터베이스를 선택하세요.".into());
         }
@@ -56,11 +77,7 @@ impl Manager {
         })
         .await
         .map_err(|_| "Oracle 연결 설정을 읽을 수 없습니다.")??;
-        let session = id.to_owned();
-        self.read(id, move |connection| {
-            read_baseline(connection, &session, &schema)
-        })
-        .await
+        Ok(session)
     }
 
     pub async fn preview_model_changes(
@@ -208,9 +225,20 @@ impl OracleModelBaseline {
         &self,
         schema: &str,
         fingerprint: &str,
-        mut document: ModelDefinition,
+        document: ModelDefinition,
         changes: &[ModelDdlChange],
     ) -> Result<String> {
+        self.checked_change_plan(schema, fingerprint, document, changes)?
+            .script()
+    }
+
+    fn checked_change_plan(
+        &self,
+        schema: &str,
+        fingerprint: &str,
+        mut document: ModelDefinition,
+        changes: &[ModelDdlChange],
+    ) -> Result<OracleChangePlan> {
         if self.fingerprint != fingerprint {
             return Err(SNAPSHOT_CHANGED.into());
         }
@@ -363,7 +391,7 @@ impl OracleModelBaseline {
                 Some((entity.id, visible_keys(table, entity)))
             })
             .collect();
-        oracle_change_sql(&document, changes, &existing_keys)
+        oracle_change_plan(&document, changes, &existing_keys)
     }
 }
 
@@ -646,6 +674,23 @@ mod tests {
         let foreign = sql.find("ALTER TABLE \"App\".\"Entry\" ADD CONSTRAINT \"FK_PARENT\" FOREIGN KEY (\"PARENT_ID\") REFERENCES \"App\".\"Parent\" (\"ID\");").unwrap();
         assert!(create < foreign);
         assert!(sql.contains("COMMENT ON COLUMN \"App\".\"Entry\".\"PARENT_ID\" IS '부모 참조'"));
+        let plan = baseline
+            .checked_change_plan("App", "before", doc(), &changes)
+            .unwrap();
+        let clear_default = plan
+            .steps
+            .iter()
+            .find(|step| {
+                matches!(
+                    step.effect,
+                    crate::model_ddl_export::OracleDdlEffect::Default { .. }
+                )
+            })
+            .unwrap();
+        assert!(!baseline.verifies("App", clear_default, Some(42)));
+        baseline.tables[0].table.columns[1].default_sql = Some("NULL".into());
+        assert!(baseline.verifies("App", clear_default, Some(42)));
+        assert!(!baseline.verifies("App", clear_default, Some(41)));
         assert!(baseline
             .checked_change_sql("App", "stale", doc(), &changes)
             .unwrap_err()

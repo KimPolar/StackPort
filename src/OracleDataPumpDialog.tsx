@@ -40,8 +40,9 @@ const importOutcomeText: Record<Outcome["status"], string> = {
 };
 const bytes = new Intl.NumberFormat("ko-KR");
 
-export function OracleDataPumpDialog({ id, server, database, environment, onClose }: {
+export function OracleDataPumpDialog({ id, server, database, environment, onClose, exportOnly = false, onBusy }: {
   id: string; server: string; database: string; environment: string; onClose: () => void;
+  exportOnly?: boolean; onBusy?: (busy: boolean) => void;
 }) {
   const [mode, setMode] = useState<"export" | "inspect" | "import">("export");
   const [capabilities, setCapabilities] = useState<Capabilities>();
@@ -119,6 +120,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
     event.preventDefault();
     if (submitting.current || !ready) return;
     submitting.current = true; setBusy(true); setError(""); setReport(undefined); setFile(undefined);
+    onBusy?.(true);
     setStarted(false); setVerifying(false); setPercent(null);
     try {
       if (mode === "inspect") {
@@ -140,6 +142,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
       discard(); setError(String(cause));
     } finally {
       submitting.current = false; setBusy(false); setRequest(undefined); setCancelling(false);
+      onBusy?.(false);
     }
   }
 
@@ -161,7 +164,7 @@ export function OracleDataPumpDialog({ id, server, database, environment, onClos
   return <Dialog title="Oracle Data Pump" className="restore-dialog" busy={busy} onClose={close}>
     <div className="mysql-views" role="group" aria-label="Data Pump 작업">
       <button type="button" className="secondary small" aria-pressed={mode === "export"} disabled={busy} onClick={() => switchMode("export")}>스키마 백업</button>
-      <button type="button" className="secondary small" aria-pressed={importing} disabled={busy} onClick={() => switchMode("import")}>덤프 가져오기</button>
+      {!exportOnly && <button type="button" className="secondary small" aria-pressed={importing} disabled={busy} onClick={() => switchMode("import")}>덤프 가져오기</button>}
       <button type="button" className="secondary small" aria-pressed={mode === "inspect"} disabled={busy} onClick={() => switchMode("inspect")}>덤프 헤더 확인</button>
     </div>
     <form onSubmit={submit} aria-busy={busy}>

@@ -16,7 +16,7 @@ use uuid::Uuid;
 mod mysql_generation;
 pub(crate) mod oracle_generation;
 mod oracle_changes;
-pub(crate) use oracle_changes::oracle_change_sql;
+pub(crate) use oracle_changes::{oracle_change_plan, OracleChangePlan, OracleColumnShape, OracleDdlEffect, OracleDdlStep};
 mod sql_server_generation;
 pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;

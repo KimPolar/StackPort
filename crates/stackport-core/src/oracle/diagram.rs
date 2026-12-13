@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 mod model_changes;
 mod model_metadata;
 pub use model_changes::OracleModelBaseline;
+pub use model_changes::{OracleModelSyncPreview, OracleModelSyncReport};
+pub(super) use model_changes::ModelSyncState;
 
 const SCOPE: &str = include_str!("diagram_scope.sql");
 const TABLE_LIMIT: usize = 150;

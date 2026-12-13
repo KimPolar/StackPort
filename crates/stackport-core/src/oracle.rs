@@ -11,6 +11,7 @@ pub use crate::result_export::{
 };
 pub use catalog::{CatalogPage, Column, DataPage, Object};
 pub use diagram::{OracleDiagramTable, OracleModelBaseline};
+pub use diagram::{OracleModelSyncPreview, OracleModelSyncReport};
 pub use crate::credential_store::CredentialStatus;
 pub use data_pump::{
     BackupScope, BackupSource, DumpHeader, PumpCapabilities, PumpExportOptions, PumpImportOptions, PumpImportOutcome,
@@ -79,6 +80,7 @@ struct Session {
     export: Mutex<export::State>,
     data_pump: Mutex<data_pump::State>,
     query: Mutex<Option<query::ActiveQuery>>,
+    model_sync: Mutex<diagram::ModelSyncState>,
     _wallet: Option<TempDir>,
     _permit: OwnedSemaphorePermit,
 }
@@ -159,6 +161,7 @@ impl Manager {
             export: Mutex::new(export::State::default()),
             data_pump: Mutex::new(data_pump::State::default()),
             query: Mutex::new(None),
+            model_sync: Mutex::new(diagram::ModelSyncState::default()),
             _wallet: wallet,
             _permit: permit,
         };

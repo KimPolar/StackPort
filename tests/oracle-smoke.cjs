@@ -125,6 +125,7 @@ async function verify(page, hiddenObject, exportFolder) {
     const ownedBaseline = await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: reader });
     assert.ok(ownedBaseline.scope.occupied_objects.includes('Diagram Parent'));
     assert.match(ownedBaseline.fingerprint, /^[a-f0-9]{64}$/);
+    await verifyOracleModelDefault(command, id, profile.project_id, ownedBaseline);
     await assert.rejects(command('oracle_model_baseline', { id, projectId: randomUUID(), schema: owner }), /같은 프로젝트/);
     await assert.rejects(diagram(owner, hiddenObject), /찾을 수 없습니다/);
     const table = objects[1].id;
@@ -448,6 +449,7 @@ async function verifyMockBindEditor(page) {
   await page.evaluate(projectId => {
     const bridge = window.__TAURI_INTERNALS__;
     const fetchNative = window.fetch.bind(window);
+    let modelApplied = false;
     const source = { sql: 'SELECT :input || :INPUT AS marker FROM dual;', first_line: 2, cursor_byte: null };
     const check = args => {
       if (args.id !== 'oracle-fixture' || Object.entries(source).some(([key, value]) => args.input[key] !== value)) {
@@ -456,8 +458,8 @@ async function verifyMockBindEditor(page) {
     };
     const commands = {
       oracle_credential_status: () => ({ supported: true, stored: false, usable: false }),
-      open_oracle: ({ password, useSavedPassword, rememberPassword }) => {
-        if (password !== 'synthetic-local-fixture' || useSavedPassword !== false || rememberPassword !== true) {
+      open_oracle: ({ password, useSavedPassword, rememberPassword, confirmation }) => {
+        if (password !== 'synthetic-local-fixture' || useSavedPassword !== false || rememberPassword !== true || confirmation !== 'PROD') {
           throw new Error('Expected the entered password and explicit storage request');
         }
         return { id: 'oracle-fixture', database: 'FREEPDB1', version: 'fixture', credential_warning: '검증용 암호 저장 오류' };
@@ -497,9 +499,10 @@ async function verifyMockBindEditor(page) {
         const tables = commands.oracle_schema_diagram({ id: args.id, schema: 'SP_FIXTURE', object: 42 });
         const label = tables[1].columns.find(column => column.name === 'LABEL');
         label.comment = 'DB에서 수정한 메모';
-        label.default_sql = "'DB 기본값'";
+        label.default_sql = modelApplied ? "q'[O'Brien]'" : "'DB 기본값'";
+        tables[1].indexes[0].columns[0].descending = true;
         tables[1].ordinary_table = true;
-        return { tables, fingerprint: 'f'.repeat(64), scope: {
+        return { tables, fingerprint: (modelApplied ? 'e' : 'f').repeat(64), scope: {
           occupied_objects: ['Order Header'], occupied_indexes: ['IX_LABEL'], occupied_constraints: ['UQ_CODE', 'CK_LABEL'],
           protected_indexes: {}, hidden_columns: {},
         } };
@@ -512,6 +515,29 @@ async function verifyMockBindEditor(page) {
             || changes[0].column !== label.id || label.default_sql !== "q'[O'Brien]'") throw new Error('Invalid Oracle change request');
         return 'ALTER TABLE "SP_ARCHIVE"."Order Header" MODIFY ("LABEL" DEFAULT q\'[O\'Brien]\');\n';
       },
+      review_oracle_model_changes: args => {
+        const pending = args.changes.find(change => change.operation === 'change_default');
+        const index = args.changes.find(change => change.operation === 'set_index');
+        if (modelApplied || args.changes.length !== 2 || !pending || !index?.replace || index.entity !== pending.entity) {
+          throw new Error('Expected an Oracle default change and index replacement');
+        }
+        const sql = commands.preview_oracle_model_changes({ ...args, changes: [pending] });
+        return { token: 'oracle-model-review', objects: ['Order Header'], statements: 3, requires_production_confirmation: true,
+          sql: sql + 'DROP INDEX "SP_ARCHIVE"."IX_LABEL";\nCREATE INDEX "SP_ARCHIVE"."IX_LABEL" ON "SP_ARCHIVE"."Order Header" ("LABEL" ASC);\n' };
+      },
+      apply_oracle_model_sync: ({ id, token, confirmed, production }) => {
+        if (modelApplied || id !== 'oracle-fixture' || token !== 'oracle-model-review' || !confirmed || production !== 'PROD') {
+          throw new Error('Invalid Oracle model application confirmation');
+        }
+        modelApplied = true;
+        return { audit_warning: false, statements: [
+          { position: 1, table: 'Order Header', operation: '기본값 변경', status: 'applied', detail: null },
+          { position: 2, table: 'Order Header', operation: '인덱스 삭제', status: 'rejected', detail: 'Oracle이 DDL 실행을 거부했습니다. 서버 오류 ORA-00054' },
+          { position: 3, table: 'Order Header', operation: '인덱스 생성', status: 'skipped', detail: null },
+        ] };
+      },
+      cancel_oracle_model_sync: () => null,
+      oracle_pump_capabilities: () => ({ directories: [], create_table: false, checksum_supported: false }),
       close_oracle: () => null,
       oracle_query_parameters: args => {
         check(args);
@@ -548,12 +574,14 @@ async function verifyMockBindEditor(page) {
   await profile.getByLabel('호스트 이름 또는 IP').fill('127.0.0.1');
   await profile.getByLabel('서비스 이름', { exact: true }).fill('FREEPDB1');
   await profile.getByLabel('사용자 이름').fill('SP_FIXTURE');
+  await profile.getByLabel('환경').selectOption('PROD');
   await profile.getByRole('button', { name: '저장', exact: true }).click();
   await profile.waitFor({ state: 'detached' });
   const workspace = page.getByRole('region', { name: engine + ' 작업 공간', exact: true });
   await workspace.getByRole('button', { name: engine + ' 연결', exact: true }).click();
   const login = page.getByRole('dialog', { name: engine + ' 연결', exact: true });
   await login.getByLabel(engine + ' 암호', { exact: true }).fill('synthetic-local-fixture');
+  await login.getByPlaceholder('PROD', { exact: true }).fill('PROD');
   await login.getByLabel('연결 성공 후 Windows에 암호 저장', { exact: true }).check();
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await login.waitFor({ state: 'detached' });
@@ -565,7 +593,7 @@ async function verifyMockBindEditor(page) {
   const editor = pane.getByRole('textbox', { name: 'Oracle SQL 문장', exact: true });
   await editor.fill("<<control>>\nBEGIN\n  NULL;\nEND;\n/");
   await pane.getByRole('button', { name: '전체 실행', exact: true }).click();
-  const risk = page.getByRole('dialog', { name: 'SQL 실행 검토', exact: true });
+  const risk = page.getByRole('dialog', { name: '운영 SQL 실행 검토', exact: true });
   await risk.getByText('2줄 · BEGIN', { exact: true }).waitFor();
   await risk.getByRole('button', { name: '취소', exact: true }).click();
   await risk.waitFor({ state: 'detached' });
@@ -681,6 +709,27 @@ async function verifyMockModelImport(page, workspace) {
   await exportDialog.getByRole('button', { name: '새 파일에 저장', exact: true }).click();
   await exportDialog.waitFor({ state: 'hidden' });
   assert.equal(fs.readFileSync(changePath, 'utf8'), changeSql);
+  await comparison.getByRole('checkbox', { name: /IX_LABEL 변경 SQL에 포함/ }).check();
+  await comparison.getByRole('button', { name: 'Oracle 적용 검토', exact: true }).click();
+  const review = page.getByRole('dialog', { name: 'Oracle 모델 변경 적용', exact: true });
+  await review.getByText(/DDL 3문/).waitFor();
+  await review.getByRole('button', { name: '사전 백업', exact: true }).click();
+  const backup = page.getByRole('dialog', { name: 'Oracle Data Pump', exact: true });
+  await backup.getByRole('button', { name: '스키마 백업', exact: true }).waitFor();
+  assert.equal(await backup.getByRole('button', { name: '덤프 가져오기', exact: true }).count(), 0);
+  await backup.getByLabel('닫기', { exact: true }).click();
+  const apply = review.getByRole('button', { name: '선택한 변경 적용', exact: true });
+  assert.equal(await apply.isDisabled(), true);
+  await review.getByRole('checkbox', { name: '대상 스키마와 적용할 SQL을 검토했습니다.', exact: true }).check();
+  assert.equal(await apply.isDisabled(), true);
+  await review.getByLabel('운영 환경 확인', { exact: true }).fill('PROD');
+  await apply.click();
+  await review.waitFor({ state: 'hidden' });
+  const applied = comparison.getByRole('region', { name: 'Oracle 변경 적용 결과', exact: true });
+  await applied.getByRole('status').getByText('확정 및 확인 1문 · 실행 거부 1문 · 실행하지 않음 1문', { exact: true }).waitFor();
+  await applied.getByText(/인덱스 삭제.*ORA-00054/).waitFor();
+  await change.getByText(/q'\[O'Brien\]'.*DB에서 수정한 메모/).waitFor();
+  assert.equal(await change.getByRole('checkbox', { name: /LABEL 변경 SQL에 포함/ }).count(), 0);
   await comparison.getByRole('button', { name: '모델 병합', exact: true }).click();
   await change.getByRole('checkbox').check();
   await comparison.getByRole('button', { name: '병합 미리보기', exact: true }).click();
@@ -696,6 +745,36 @@ async function verifyMockModelImport(page, workspace) {
   assert.equal(saved.revision, 1);
   assert.equal(comment(saved.document), '계정 메모');
   assert.equal(comment(saved.draft.document), 'DB에서 수정한 메모');
+}
+
+async function verifyOracleModelDefault(command, id, projectId, firstBaseline) {
+  const schema = reader;
+  const tableName = 'Diagram Parent';
+  const scope = { id, projectId, schema };
+  const labelColumn = baseline => baseline.tables.find(table => table.source.schema === schema && table.source.name === tableName)
+    .columns.find(column => column.name === 'LABEL');
+  const apply = async (baseline, value) => {
+    const original = labelColumn(baseline);
+    const field = { id: randomUUID(), name: 'LABEL', data_type: original.declared_type, required: original.not_null,
+      primary_key: false, default_sql: value };
+    const entity = { id: randomUUID(), schema, name: tableName, columns: [field] };
+    const review = await command('review_oracle_model_changes', { ...scope, fingerprint: baseline.fingerprint,
+      document: { format: 2, name: 'Oracle 동기화 픽스처', kind: 'physical', engine: 'oracle', entities: [entity], relationships: [] },
+      changes: [{ operation: 'change_default', entity: entity.id, column: field.id }] });
+    assert.equal(review.statements, 1);
+    const request = { id, token: review.token, confirmed: true, production: 'PROD' };
+    assert.equal(review.requires_production_confirmation, true);
+    await assert.rejects(command('apply_oracle_model_sync', { ...request, production: '' }), /PROD/);
+    const report = await command('apply_oracle_model_sync', request);
+    assert.deepEqual(report.statements.map(step => step.status), ['applied'], JSON.stringify(report));
+    await assert.rejects(command('apply_oracle_model_sync', request), /만료|사용/);
+    const after = await command('oracle_model_baseline', scope);
+    assert.equal(labelColumn(after).default_sql, value);
+    return after;
+  };
+  const before = labelColumn(firstBaseline).default_sql;
+  const changed = await apply(firstBaseline, "'model-reviewed'");
+  await apply(changed, before);
 }
 
 async function verifyOracleBindings(command, id) {
@@ -1173,7 +1252,7 @@ async function main() {
     const browser = await chromium.connectOverCDP(cdp);
     try { await verifyMockBindEditor(browser.contexts()[0].pages()[0]); }
     finally { await browser.close(); }
-    console.log('Oracle relationships, model comparison, change DDL export, draft merge, and binding editor passed in Windows with mocked Oracle server metadata.');
+    console.log('Oracle model comparison, SQL export, production confirmation, partial application and refresh passed in Windows with mocked Oracle server metadata.');
     return;
   }
   assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535);

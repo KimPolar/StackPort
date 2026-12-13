@@ -2254,6 +2254,24 @@ async fn preview_oracle_model_changes(manager: State<'_, oracle::Manager>, id: S
 }
 
 #[tauri::command]
+async fn review_oracle_model_changes(manager: State<'_, oracle::Manager>, id: String, project_id: String, schema: String,
+    fingerprint: String, document: stackport_core::ModelDefinition, changes: Vec<stackport_core::ModelDdlChange>)
+    -> Result<oracle::OracleModelSyncPreview, String> {
+    manager.review_model_changes(&id, &project_id, schema, fingerprint, document, changes).await
+}
+
+#[tauri::command]
+async fn apply_oracle_model_sync(manager: State<'_, oracle::Manager>, id: String, token: String, confirmed: bool, production: String)
+    -> Result<oracle::OracleModelSyncReport, String> {
+    manager.apply_model_sync(&id, &token, confirmed, &production).await
+}
+
+#[tauri::command]
+fn cancel_oracle_model_sync(manager: State<'_, oracle::Manager>, id: String, token: String) -> Result<(), String> {
+    manager.cancel_model_sync(&id, &token)
+}
+
+#[tauri::command]
 async fn oracle_definition(manager: State<'_, oracle::Manager>, id: String, object: i64) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4551,6 +4569,9 @@ fn main() {
             oracle_schema_diagram,
             oracle_model_baseline,
             preview_oracle_model_changes,
+            review_oracle_model_changes,
+            apply_oracle_model_sync,
+            cancel_oracle_model_sync,
             oracle_definition,
             oracle_data,
             oracle_query_review,
