@@ -13,6 +13,7 @@ const { startGateway } = require('./ssh-forward-fixture.cjs');
 const { chooseDatabase } = require('./database-picker.cjs');
 const { withSecondDesktopInstance } = require('./desktop-instance.cjs');
 const { verifyRecordForm } = require('./record-form.cjs');
+const { verifyTextTools } = require('./cell-editor.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const binary = process.env.STACKPORT_MYSQL_BIN;
@@ -1653,6 +1654,9 @@ async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
   const picker = page.getByRole('dialog', { name: '참조 행 선택', exact: true });
   const rows = picker.getByRole('table', { name: '참조 행 목록' }).locator('tbody tr');
   const launch = edit.getByRole('button', { name: 'ref_item 참조 행 선택' });
+  await edit.getByLabel('ref_item 변경 방식').selectOption('text');
+  await verifyTextTools(edit, 'ref_item 새 값');
+  await edit.getByLabel('ref_item 변경 방식').selectOption('keep');
   try { await launch.click(); }
   catch (error) {
     await page.screenshot({ path: path.join(root, 'fk-editor-failure.png') });

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { verifyRecordForm } = require('./record-form.cjs');
+const { verifyTextTools } = require('./cell-editor.cjs');
 const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
 const button = (scope, name) => role(scope, 'button', name);
 const field = (scope, name) => scope.getByLabel(name, { exact: true });
@@ -385,6 +386,7 @@ async function verify(page, fixture, root, password) {
       await button(data, '1행 branch 편집').click();
       const edit = role(page, 'dialog', 'PostgreSQL 행 편집');
       const launch = button(edit, 'branch 참조 행 선택');
+      await verifyTextTools(edit, '변경할 값');
       const dialog = role(page, 'dialog', '참조 행 선택');
       const rows = role(dialog, 'table', '참조 행 목록').locator('tbody tr');
       const first = rows.filter({ hasText: '지점-1' }).first();
