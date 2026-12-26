@@ -538,6 +538,14 @@ Windows 로컬 터미널은 ConPTY와 xterm.js를 사용하며 PowerShell(`-NoPr
 
 저장한 이름과 본문·기본값은 암호화되지 않습니다. 버전 1 JSON은 이름·셸·템플릿만 포함하며 가져온 내용은 검토와 저장을 거칩니다. 프로젝트 간 복사와 JSON 공유는 각각 독립된 사본을 만듭니다. 원격 공동 저장소와 자동 동기화는 지원하지 않습니다.
 
+**터미널 명령 기록**은 창마다 기본으로 꺼져 있습니다. 로컬 셸은 CMD와 PowerShell을 분리합니다. 저장된 SSH 연결은 프로젝트·프로필·리비전이 모두 같을 때만 직접 연결과 경유 연결의 기록을 공유합니다. 임시 SSH는 해당 탭에서만 사용할 수 있고 탭을 닫으면 지웁니다. 켜기와 끄기도 같은 범위에 적용합니다. 최근 기록은 범위당 최대 100개, 창 전체 최대 500개이며 디스크에 저장하지 않습니다. 삭제는 StackPort의 명령 기록에만 적용됩니다.
+
+Enter 입력 시 일반 화면에서 인식한 프롬프트의 위치를 표시하고, 셸이 다음 줄로 이동하면 그 위치에 표시된 명령을 읽습니다. 로컬 드라이브의 CMD·PowerShell 기본 프롬프트와 일반적인 SSH 셸의 `user@host:~$ ` 등을 인식합니다. 숨긴 입력이나 키 입력 스트림을 조합하지 않습니다. 대체 화면, 마우스 보고 모드, 인식하지 못한 프롬프트, 공백으로 시작하는 명령, 제어 문자나 4,095바이트 한도를 넘긴 명령은 건너뜁니다. 사용자 지정 프롬프트, 여러 줄 편집, 화면 재배치나 5초 넘게 지연된 응답에서는 기록이 빠질 수 있습니다. 셸 실행 결과나 종료 코드를 확인한 기록은 아닙니다.
+
+민감한 인수·인증 정보·SQL 리터럴 등을 감지하면 명령 전체를 가리고 시각과 세션 정보만 남깁니다. 패턴에 따라 일반 명령도 가려지거나 비밀값을 놓칠 수 있습니다. 민감한 붙여넣기 직후 서버 응답이 지연되거나 프롬프트를 인식하지 못하면 다음 기록도 가려질 수 있습니다. 가려진 명령은 원문 검색과 재입력을 지원하지 않습니다. **기록 비우기**는 현재 필터에서 보이지 않는 명령도 포함합니다.
+
+재입력은 선택한 명령만 붙여넣으며 운영 탭에서는 추가 확인을 거칩니다. 입력 직전에 일반 화면에서 식별할 수 있는 빈 프롬프트인지 다시 확인합니다. 이미 입력한 내용이 있거나 암호 질문으로 바뀌면 전송하지 않습니다. 화면에 표시된 프롬프트는 서버가 보낸 텍스트이므로 실행 전에 실제 대상과 내용을 확인하세요.
+
 **화면 설정 → 입력**은 열린 모든 터미널에 적용됩니다. `Ctrl+Shift+C`는 현재 선택 영역을 복사하고 `Ctrl+Shift+V`는 클립보드의 일반 텍스트를 붙여넣습니다. 자동 복사와 우클릭 붙여넣기는 기본으로 꺼져 있습니다. 자동 복사를 켜면 마우스로 선택한 내용을 시스템 클립보드에 씁니다. 검색 결과 강조에는 적용하지 않습니다. 마우스 보고를 요청한 터미널 프로그램은 우클릭을 그대로 받습니다. 기존 마우스 프로토콜의 좌표 바이트에는 문자 인코딩 변환을 적용하지 않습니다.
 
 Backspace는 기본 DEL 또는 BS, Delete는 기본 `ESC [3~` 또는 DEL을 선택할 수 있습니다. Home과 End는 기본 터미널 모드, `ESC [1~`·`ESC [4~`, `Ctrl+A`·`Ctrl+E` 중에서 지정합니다. 조합 키와 IME 조합 중인 입력은 기존 키 처리를 유지합니다.
@@ -1199,6 +1207,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/ssh-terminal-settings.cjs`와 `tests/terminal-ssh-input.cjs`는 로컬 SSH 서버에서 운영 환경·비밀값 확인 및 취소 시 입력 차단, 창 본문에 비밀값 미노출, 변경 전후 키 입력 바이트, 대체 화면에서의 커서 모드, VT200과 SGR 우클릭 보고, 일반 화면 복귀를 확인합니다.
 - `tests/terminal-interactive-smoke.cjs`는 Windows 앱과 검사 프로세스 양쪽에 같은 임시 `STACKPORT_TEST_ROOT`를 설정한 뒤 실행합니다. Git for Windows의 `C:\Program Files\Git\usr\bin`에 있는 Vim, less, nano가 필요합니다. 240줄짜리 임시 문서에서 Vim 편집·저장, less 검색과 nano 읽기 전용 탐색을 확인합니다. 각 프로그램에서 창 크기를 바꿔 표시 행 수와 화면 경계를 측정하고, 종료한 뒤 CMD로 돌아와 명령을 실행합니다. top, tmux, screen의 실사용 검증은 남아 있습니다.
 - `crates/stackport-core/tests/terminal_snippets.rs`와 `tests/terminal-snippets.test.mjs`는 저장소 이전, 범위·동시 편집, 변수 처리와 JSON을 검사합니다. `tests/terminal-snippets-smoke.cjs`는 격리 앱과 테스트 프로세스에 같은 `STACKPORT_TEST_ROOT`를 설정하고 실행합니다. CMD에서 직접 Enter를 누르기 전까지 입력을 이어 쓸 수 있는지 확인합니다. `tests/ssh-terminal-settings.cjs`는 `tests/terminal-ssh-snippets.cjs`를 호출해 로컬 SSH 서버에서 PROD 승인과 취소, 전체 화면 전환, 민감한 값 가림, 한글 바이트를 검사합니다.
+- `tests/terminal-history.test.mjs`와 `tests/terminal-history-capture.test.mjs`는 프로필 격리·보존 한도·가림, 화면 줄바꿈과 입력 제외 조건을 검사합니다. `tests/terminal-history-smoke.cjs`는 격리된 Windows 앱에서 CMD·PowerShell 수집과 검색, 재사용, 삭제를 검사합니다. `tests/ssh-terminal-settings.cjs`가 호출하는 `tests/terminal-ssh-history.cjs`는 같은 호스트의 SSH 프로필 분리, 화면에 표시되지 않은 응답 제외, Windows-1252 재입력을 검사합니다.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/ssh-smoke.cjs`: 루프백 SSH 서버에서 DNS·TCP 진단, 지문 대조, 암호 로그인, 대화형 인증의 서버 안내·다중 프롬프트·표시 정책, 인증 실패 제한, 키 변경 차단과 교체, 운영 연결 확인 및 신뢰 기록을 검사합니다.
 - `tests/ssh-key-smoke.cjs`: 합성 RSA 키와 루프백 SSH 서버에서 다중 키, 중복 경로 차단, 암호화 키의 암호 입력, 지정 키 실패 시 암호 인증 차단, 저장된 운영 연결 및 자격 증명 비저장을 검사합니다.
