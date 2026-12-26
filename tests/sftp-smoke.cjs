@@ -2810,15 +2810,43 @@ async function verifyDirectLinkedSftp(page, server) {
 
   const firstClients = new Set(server.clients);
   server.stats.sharedSftpFailure = 'reject';
+  const longArchive = 'production-export-'.repeat(9) + '.zip';
+  downloadFixtures.set(longArchive, { data: Buffer.alloc(0) });
   let second;
   try { second = await openDirect(); }
-  finally { server.stats.sharedSftpFailure = ''; }
+  finally { server.stats.sharedSftpFailure = ''; downloadFixtures.delete(longArchive); }
   const secondClients = [...server.clients].filter(client => !firstClients.has(client));
   assert.equal(secondClients.length, 2);
   await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport');
   assert.equal(await remote.getByLabel('원격 파일 이름으로 찾기').inputValue(), '');
   assert.equal(shells.length, 2);
+  const list = remote.getByRole('table', { name: '원격 파일 목록', exact: true });
+  const archiveRow = list.getByRole('row').filter({ hasText: longArchive });
+  const checkRow = async () => {
+    await archiveRow.getByRole('button', { name: longArchive + ' 보관 파일 풀기', exact: true }).waitFor();
+    assert.ok(await list.evaluate(table => table.parentElement.scrollWidth <= table.parentElement.clientWidth + 1),
+      'Long names and file actions should fit the file pane.');
+    assert.ok(await archiveRow.evaluate(row => {
+      const label = row.querySelector('.files-entry span');
+      const name = label.getBoundingClientRect();
+      const actions = row.querySelector('.files-row-actions').getBoundingClientRect();
+      return name.width > 40 && label.scrollWidth > label.clientWidth &&
+        (name.right <= actions.left || name.bottom <= actions.top);
+    }), 'A long archive name must leave every action accessible.');
+  };
+  await checkRow();
+  const multi = remote.getByRole('button', { name: '여러 파일 선택', exact: true });
+  await multi.click();
+  await archiveRow.getByRole('checkbox').check();
+  await checkRow();
+  await multi.click();
+  if (process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT) {
+    await remote.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT), 'files-compact.png') });
+  }
+  await page.setViewportSize({ width: 2500, height: 900 });
+  try { await checkRow(); }
+  finally { await page.setViewportSize({ width: 1440, height: 900 }); }
   await verifyDirectoryInput(page, remote, shells[1], shells[0], '/home/stackport');
 
   await page.getByRole('tab', { name: first, exact: true }).click();

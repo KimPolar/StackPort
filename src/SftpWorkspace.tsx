@@ -1483,18 +1483,18 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
             <input type="checkbox" aria-label={`${entry.name} ${deletion ? "삭제 선택" : "선택"}`} checked={checked}
               disabled={busy || (!checked && deletion?.items.size === maxSftpBatchDeleteItems)}
               onChange={() => toggleSelected(selectable)} />}</td>}
-          <td>{entry.kind === "directory" && location ? <button type="button" className="files-entry" disabled={busy}
+          <td className="files-entry-cell" title={entry.name}>{entry.kind === "directory" && location ? <button type="button" className="files-entry" disabled={busy}
             {...(!busy && !entry.name_is_lossy ? drop({ name: entry.name, location }) : {})}
             data-native-upload-target={acceptsNativeDrop && !entry.name_is_lossy ? "" : undefined}
             data-native-upload-folder={acceptsNativeDrop && !entry.name_is_lossy ? location : undefined}
             data-native-upload-name={acceptsNativeDrop && !entry.name_is_lossy ? entry.name : undefined}
-            onClick={() => void navigate({ kind: "token", value: location })}>{icon}{entry.name}</button>
+            onClick={() => void navigate({ kind: "token", value: location })}>{icon}<span>{entry.name}</span></button>
             : <span className="files-entry" draggable={draggable} title={draggable ? "반대쪽 폴더로 끌어 전송" : undefined}
               onDragStart={event => {
                 if (!draggable || !location || !onFileDrag) return;
                 const files = checked && batch ? Array.from(batch.items.values()) : [{ name: entry.name, location }];
                 onFileDrag(event, files);
-              }}>{icon}{entry.name}</span>}</td>
+              }}>{icon}<span title={entry.name}>{entry.name}</span></span>}</td>
           <td>{entry.kind !== "directory" && entry.size !== null ? `${numbers.format(BigInt(entry.size))} B` : "—"}</td>
           <td>{entry.modified === null ? "—" : dates.format(entry.modified * 1000)}</td>
           {!chooseFolder && <td>{onPermissions && location && !entry.name_is_lossy && (kind === "file" || kind === "directory") &&
@@ -1502,7 +1502,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
             ? <button type="button" className="files-sort files-permission-value" disabled={busy} aria-label={`${entry.name} 권한 변경`}
               title="권한·소유자 변경" onClick={() => onPermissions({ parent: directory, item: { ...entry, kind, location } })}>{rights}</button>
             : rights}</td>}
-          <td>{location && (kind === "file" || kind === "directory") && <div className="files-row-actions">
+          <td className="files-actions-cell">{location && (kind === "file" || kind === "directory") && <div className="files-row-actions">
             {kind === "file" && <>
               {onPreview && <button type="button" className="icon-button" disabled={busy} aria-label={`${entry.name} 미리보기`} title="미리보기"
                 onClick={() => onPreview({ name: entry.name, location })}><Eye size={14} /></button>}
