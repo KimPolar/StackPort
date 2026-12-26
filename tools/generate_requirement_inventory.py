@@ -85,6 +85,7 @@ PARTIAL = {
     "SP-TM-021": "Windows에서 Ctrl+백틱과 선택적 전역 단축키로 현재 세션을 팝업에 표시, 항상 위·트레이 숨김과 복귀·종료 확인, 분할 배치와 SSH 파일 패널 유지",
     "SP-TM-022": "탭별 검색·정규식 줄 필터, 일반 화면의 오류·경고와 사용자 정규식 강조 설정, HTTP(S)·OSC 8 웹 주소 인식과 확인 후 복사·Windows 기본 브라우저 열기",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
+    "SP-TM-024": "탭별 선택 녹화, 일반 셸의 명령 제출·Ctrl+C·Ctrl+L 시각과 동작만 저장, 민감 입력 제외, 출력과 입력을 검토한 뒤 ZIP의 output.log·input.jsonl로 분리 저장",
     "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
@@ -470,6 +471,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/main.tsx; src/QuickTerminalBar.tsx; src/quickTerminal.ts; src/TerminalWorkspace.tsx; src-tauri/src/main.rs; src-tauri/src/quick_terminal.rs; src-tauri/src/quick_shortcut.rs; tests/quick-terminal.test.mjs; tests/quick-terminal-smoke.cjs; tests/quick-terminal-tray.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-TM-023":
                 evidence = "src/terminalDirectory.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshDirectoryDialog.tsx; src/main.tsx; tests/terminal-directory.test.mjs; tests/sftp-smoke.cjs"
+            elif requirement_id == "SP-TM-024":
+                evidence = "src/TerminalOutputDialog.tsx; src/TerminalWorkspace.tsx; src/terminalTimeLog.ts; src/terminalLogMask.ts; src/terminalHistoryCapture.ts; src-tauri/src/main.rs; crates/stackport-core/src/terminal_output.rs; crates/stackport-core/tests/terminal_output.rs; tests/terminal-history-capture.test.mjs; tests/terminal-time-log.test.mjs; tests/terminal-recording-smoke.cjs; tests/terminal-ssh-recording.cjs; tests/ssh-terminal-settings.cjs"
             elif requirement_id == "SP-FL-018":
                 evidence = "crates/stackport-core/src/terminal.rs; crates/stackport-core/tests/terminal.rs; src/terminalDirectory.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/terminal-smoke.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-022":
