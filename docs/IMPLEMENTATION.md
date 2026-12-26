@@ -530,6 +530,10 @@ Windows 로컬 터미널은 ConPTY와 xterm.js를 사용하며 PowerShell(`-NoPr
 
 터미널 상단에 PowerShell·CMD 열기와 SSH 연결을 배치합니다. 직접 입력하는 SSH 연결은 별도 창에서 호스트·포트, 사용자·인증 방식을 각각 나란히 보여줍니다. 탐색기에서 저장된 SSH 연결을 열면 해당 서버와 환경을 연결 창에 표시합니다.
 
+**시작 명령**은 현재 PC의 별도 ConPTY에서 CMD 또는 Windows PowerShell로 검토한 한 줄을 한 번 실행합니다. 제한은 UTF-8 기준 4,095바이트이며 첫 공백, 제어 문자, 여러 줄, 민감한 정보로 판별한 입력은 거부합니다. CMD는 `/D /V:OFF /S /C`, PowerShell은 `-NoLogo -NoProfile -Command`를 사용합니다. CMD에서 인용 부호와 끝의 역슬래시를 보존하기 위해 변환한 문자열이 8,191 UTF-16 코드 단위를 넘으면 실행하지 않습니다. 셸이 반환한 프로세스 종료 코드를 표시합니다. 연결 후 원격 서버에 자동으로 명령을 보내는 기능은 아직 없습니다.
+
+기본값은 **종료 후 탭 유지**입니다. 해제하면 종료 코드 0, 출력 오류 없음, 고정 해제, Windows 작업 개체의 활성 프로세스 0개를 확인한 경우에만 탭을 자동으로 닫습니다. 자동으로 닫힌 탭은 최근 목록에서 제외합니다. 실행 명령은 검토 화면에서만 보관합니다. 탭과 복원 데이터에는 로컬 셸 종류만 넘깁니다. 명령은 운영체제의 프로세스 정보나 호출한 프로그램의 기록에 노출될 수 있습니다.
+
 **터미널 명령 스니펫**은 작업 공간 스키마 v77에 개인용과 프로젝트별로 각각 최대 128개를 저장합니다. 이름은 80자 이내이고 템플릿과 치환 결과는 각각 UTF-8 기준 4,095바이트 이내의 한 줄입니다. 프로젝트를 복제하면 해당 프로젝트의 스니펫에 새 ID가 부여됩니다. 편집과 삭제에는 읽었을 때의 리비전이 필요합니다. 입력 직전에도 저장소의 리비전과 대상 탭을 확인합니다.
 
 변수는 `{{경로}}`, 기본값은 `{{개수=10}}`처럼 쓰며 서로 다른 변수는 최대 16개입니다. 같은 이름에는 같은 기본값을 사용합니다. 변수는 한 인자 또는 `--옵션={{변수}}`의 값으로 놓습니다. PowerShell·CMD와 SSH용 POSIX 셸에 맞춰 값을 인용하며 CMD의 확장 문자 등은 거부합니다. 셸 문법 전체나 인자를 다시 코드로 실행하는 프로그램까지 검사하지 않으므로 공유받은 명령은 내용을 확인해야 합니다.
@@ -1233,6 +1237,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/terminal-broadcast.test.mjs`와 `tests/terminal-input-queue.test.mjs`는 대상 변경, 중복 전송, 확인 문구와 입력 순서를 검사합니다. `tests/terminal-broadcast-smoke.cjs`는 Windows 앱의 CMD·PowerShell 동시 입력과 미선택 탭, 좁은 화면을 확인합니다. `tests/ssh-terminal-settings.cjs`에서 실행하는 `tests/terminal-ssh-broadcast.cjs`는 가상 그룹, 운영 확인, 암호 질문이 나타난 뒤 전체 차단, Enter 전송 여부와 인코딩별 수신 바이트를 검사합니다.
 - `tests/terminal-batch.test.mjs`는 SSH 일괄 실행 검토와 재사용 차단을 검사합니다. 코어의 `terminal::batch` 테스트는 종료 코드와 채널 닫힘, 출력 상한, 인코딩, 중단·시간 초과를 검사합니다. `tests/terminal-ssh-batch.cjs`와 `tests/terminal-ssh-batch-group.cjs`는 로컬 SSH 서버를 사용하는 Windows 앱에서 호스트별 실행 결과, 실패 필터, 기존 셸과 SFTP 유지 여부를 검사합니다.
 - `crates/stackport-core/tests/terminal_macros.rs`는 이전 버전에서의 업그레이드와 저장·충돌·민감 정보 처리를 검사합니다. `tests/terminal-macros.test.mjs`는 검토와 출력 판별을, `tests/terminal-macros-smoke.cjs`는 Windows CMD 녹화·편집·다른 탭 재생을 검사합니다. `tests/terminal-ssh-macros.cjs`는 로컬 SSH 서버에서 실제 입력 바이트, 운영 환경 확인, 오류·시간 초과·중지·저장본 변경 후 추가 전송 차단을 검사합니다.
+- `crates/stackport-core/tests/terminal_startup.rs`에서 CMD·PowerShell의 인용 부호, 한글 출력, 종료 코드와 세션 정리를 확인합니다. `tests/terminal-startup.test.mjs`와 `tests/terminal-startup-smoke.cjs`에서 한 번만 실행하는 검토 절차, 탭 유지·자동 닫기, 복원 시 재실행 방지와 비저장을 검사합니다.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/ssh-smoke.cjs`: 루프백 SSH 서버에서 DNS·TCP 진단, 지문 대조, 암호 로그인, 대화형 인증의 서버 안내·다중 프롬프트·표시 정책, 인증 실패 제한, 키 변경 차단과 교체, 운영 연결 확인 및 신뢰 기록을 검사합니다.
 - `tests/ssh-key-smoke.cjs`: 합성 RSA 키와 루프백 SSH 서버에서 다중 키, 중복 경로 차단, 암호화 키의 암호 입력, 지정 키 실패 시 암호 인증 차단, 저장된 운영 연결 및 자격 증명 비저장을 검사합니다.

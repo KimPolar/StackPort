@@ -77,6 +77,7 @@ PARTIAL = {
     "SP-TM-012": "연결된 SSH 탭별 별도 채널에서 병렬 실행, 표준·오류 출력과 종료 코드·소요 시간·실패 필터, 제한 시간과 중단",
     "SP-TM-013": "선택한 탭의 표시된 명령과 Ctrl+C·Ctrl+L 기록, 개인 매크로 편집·저장, 셸별 대상과 운영·관리자 확인 후 재생",
     "SP-TM-014": "명령 변수 치환, 새 출력의 문구와 빈 프롬프트 대기, 단계별 시간 제한·오류 감지·중단 및 재생 기록",
+    "SP-TM-015": "로컬 CMD·PowerShell에서 검토한 한 줄을 새 탭에서 한 번 실행, 종료 후 탭 유지 또는 성공 시 닫기, 탭 복원 시 재실행 방지",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
@@ -394,6 +395,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id == "SP-TM-010":
                 evidence = "src/terminalHistory.ts; src/terminalHistoryCapture.ts; src/TerminalHistoryDialog.tsx; src/TerminalWorkspace.tsx; tests/terminal-history.test.mjs; tests/terminal-history-capture.test.mjs; tests/terminal-history-smoke.cjs; tests/terminal-ssh-history.cjs"
+            elif requirement_id == "SP-TM-015":
+                evidence = "src/TerminalWorkspace.tsx; src/terminalStartup.ts; src/TerminalStartupDialog.tsx; src-tauri/src/main.rs; crates/stackport-core/src/terminal/startup.rs; crates/stackport-core/tests/terminal_startup.rs; tests/terminal-startup.test.mjs; tests/terminal-startup-smoke.cjs"
             elif requirement_id in {"SP-TM-013", "SP-TM-014"}:
                 evidence = "src/TerminalWorkspace.tsx; src/terminalMacros.ts; src/terminalMacroPort.ts; src/useTerminalMacros.tsx; src/TerminalMacroDialog.tsx; src/TerminalMacroStepEditor.tsx; crates/stackport-core/src/terminal_macros.rs; crates/stackport-core/tests/terminal_macros.rs; src-tauri/src/main.rs; tests/terminal-macros.test.mjs; tests/terminal-macros-smoke.cjs; tests/terminal-ssh-macros.cjs"
             elif requirement_id == "SP-TM-012":
