@@ -1,0 +1,218 @@
+// Run via postgres-smoke.cjs with STACKPORT_GRID_CLIPBOARD_ONLY=1.
+// All mutations are confined to the newly initialized TLS fixture and SQLite test file.
+const { DatabaseSync } = require('node:sqlite');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
+const button = (scope, name) => role(scope, 'button', name);
+const field = (scope, name) => scope.getByLabel(name, { exact: true });
+
+async function verify(page, fixture, root, password) {
+  assert.ok(path.isAbsolute(root) && path.resolve(root) !== path.parse(root).root);
+  assert.match(process.env.STACKPORT_CDP_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
+  page.setDefaultTimeout(15000);
+  await page.setViewportSize({ width: 1580, height: 940 });
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const invoke = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+  await button(page, '명령 팔레트').waitFor();
+  const info = await invoke('get_runtime_info');
+  const rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(info.data_directory));
+  assert.ok(rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
+
+  const seed = path.join(root, 'clipboard.sql');
+  fs.writeFileSync(seed, 'CREATE TABLE report.clipboard_test (id bigint PRIMARY KEY, label text NOT NULL, extra text, amount numeric(30,3));\n' +
+    'GRANT SELECT, INSERT ON report.clipboard_test TO fixture_reader;\n', { flag: 'wx' });
+  fixture.runScript(seed);
+  const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
+  const sqlite = new DatabaseSync(file);
+  const original = [
+    [9007199254740993n, '가,나\t"다"\n두 번째 줄', null, '9007199254740993.125'],
+    [9007199254740995n, "=O'Brien", '', '-0.875'],
+  ];
+  const check = name => {
+    const statement = sqlite.prepare('SELECT * FROM ' + name + ' ORDER BY id');
+    statement.setReadBigInts(true);
+    return statement.all().map(row => Object.values(row));
+  };
+  async function picture(scope, name) {
+    assert.ok(await scope.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      const content = el.querySelector('.paste-content');
+      return bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= -1 &&
+        bounds.bottom <= innerHeight + 1 && el.scrollWidth <= el.clientWidth + 1 &&
+        (!content || content.scrollWidth <= content.clientWidth + 1);
+    }), name + ' has unexpected overflow');
+    await scope.screenshot({ path: path.join(root, 'clipboard-' + name + '.png') });
+  }
+  try {
+    for (const table of ['original', 'csv_replay', 'json_replay', 'insert_replay']) {
+      sqlite.exec('CREATE TABLE ' + table + ' (id INTEGER PRIMARY KEY, label TEXT, extra TEXT, amount TEXT)');
+    }
+    sqlite.exec("CREATE TABLE typed_rows (id INTEGER PRIMARY KEY, label TEXT, extra TEXT DEFAULT '기본값', amount TEXT)");
+    for (const row of original) sqlite.prepare('INSERT INTO original VALUES (?,?,?,?)').run(...row);
+    const { id: projectId } = await invoke('create_project', { name: '행 복사 검증' });
+    await invoke('create_sqlite_profile', { projectId, name: '재고', path: file, environment: 'DEV' });
+    await invoke('create_postgres_profile', { projectId, input: {
+      name: '이동 대상', host: 'localhost', port: fixture.port, database: 'postgres',
+      username: 'fixture_reader', ca_path: fixture.ca, environment: 'PROD',
+    } });
+    await page.reload();
+    await field(page, '프로젝트').selectOption(projectId);
+    // Intercept writes to keep the user's real Windows clipboard untouched.
+    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true,
+      value: async value => { window.copiedRows = value; } }));
+    const explorer = role(page, 'complementary', '작업 공간 탐색기');
+    const grid = page.locator('.database-results:visible');
+    const tools = role(page, 'group', '선택한 행 복사 옵션');
+
+    async function copy(format) {
+      await role(tools, 'combobox', '복사 형식').selectOption(format);
+      await page.evaluate(() => { window.copiedRows = null; });
+      await button(tools, '선택한 행 복사').click();
+      await page.waitForFunction(() => typeof window.copiedRows === 'string');
+      return page.evaluate(() => window.copiedRows);
+    }
+    async function paste(name, format, value) {
+      await button(page, '행 붙여넣기').click();
+      const dialog = role(page, 'dialog', name + ' 행 붙여넣기');
+      await role(dialog, 'combobox', '붙여넣기 형식').selectOption(format);
+      const heading = field(dialog, '첫 행에 열 이름이 있음');
+      if (format === 'csv') {
+        await heading.check();
+        await field(dialog, 'StackPort의 NULL과 빈 문자열 복원').check();
+      } else assert.equal(await heading.count(), 0);
+      await field(dialog, '붙여넣을 범위').fill(value);
+      if (format === 'csv') await picture(dialog, 'input');
+      await button(dialog, '열 매핑').click();
+      if (name === 'PostgreSQL') {
+        await button(dialog, '붙여넣기 미리보기').waitFor();
+        await page.setViewportSize({ width: 480, height: 560 });
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+        await picture(dialog, 'mapping-dark');
+        await page.setViewportSize({ width: 1580, height: 940 });
+        await page.emulateMedia({ colorScheme: 'light' });
+        await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'light');
+      }
+      await button(dialog, '붙여넣기 미리보기').click();
+      const table = role(dialog, 'table', '붙여넣기 미리보기');
+      await table.getByText('9007199254740993', { exact: true }).waitFor();
+      await table.getByText('NULL', { exact: true }).waitFor();
+      await table.getByText('(빈 문자열)', { exact: true }).waitFor();
+      const apply = button(dialog, '붙여넣기 적용');
+      if (name === 'PostgreSQL') {
+        await apply.click();
+        await dialog.getByRole('alert').filter({ hasText: 'PROD' }).waitFor();
+        const confirm = field(dialog, '운영 환경 확인 · PROD 입력');
+        assert.ok(await confirm.evaluate(el => el === document.activeElement));
+        await confirm.fill('PROD');
+        await dialog.getByRole('alert').waitFor({ state: 'hidden' });
+        await picture(dialog, 'postgres-preview');
+      } else assert.deepEqual(check(format + '_replay'), []);
+      await apply.click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.getByText('행 2개 붙여넣기 완료', { exact: true }).waitFor();
+    }
+
+    await button(explorer, '재고 DEV').click();
+    await button(explorer, 'original').click();
+    await button(grid, '행 선택').click();
+    await field(grid, '이 페이지의 행 모두 선택').check();
+    const tsv = await copy('tsv');
+    assert.ok(tsv.startsWith('id\tlabel\textra\tamount\n'));
+    assert.ok(tsv.includes("'=O'Brien"));
+    await field(tools, '스프레드시트 수식 보호').uncheck();
+    const csv = await copy('csv');
+    assert.match(csv, /"가,나\t""다""\n두 번째 줄",\\N,/);
+    await picture(grid, 'csv');
+    const envelope = await copy('json');
+    assert.deepEqual(JSON.parse(envelope).rows[0][0], { integer: '9007199254740993' });
+    assert.equal(JSON.parse(envelope).format, 'stackport.sqlite-results');
+    await role(tools, 'combobox', '복사 형식').selectOption('sql');
+    await field(tools, '대상 테이블').fill('insert_replay');
+    const script = await copy('sql');
+    assert.match(script, /^INSERT INTO "insert_replay"/);
+    assert.deepEqual(check('insert_replay'), []);
+    // Only the test harness executes the generated SQL, on the isolated file.
+    sqlite.exec(script);
+    assert.deepEqual(check('insert_replay'), original);
+    await button(grid, '행 선택').click();
+    await button(explorer, 'csv_replay').click();
+    await grid.getByText('조회된 행이 없습니다.', { exact: true }).waitFor();
+    await paste('SQLite', 'csv', csv);
+    assert.deepEqual(check('csv_replay'), original);
+
+    await button(page, 'PostgreSQL 이동 대상 열기').click();
+    await button(page, 'PostgreSQL 연결').click();
+    const login = role(page, 'dialog', 'PostgreSQL 연결');
+    await field(login, 'PostgreSQL 암호').fill(password);
+    await login.getByLabel('이 연결에서 데이터 그리드 편집 허용').check();
+    await login.getByLabel('운영 환경 확인').fill('PROD');
+    await button(login, '연결').click();
+    const catalog = role(page, 'complementary', 'PostgreSQL 객체 탐색');
+    await button(catalog, 'report').click();
+    await button(catalog, 'clipboard_test 테이블').click();
+    await paste('PostgreSQL', 'json', envelope);
+    const data = role(page, 'table', 'PostgreSQL 데이터');
+    await data.getByText('9007199254740993.125', { exact: true }).waitFor();
+    await button(page, '행 선택').click();
+    await field(data, '이 페이지의 행 모두 선택').check();
+    await button(page, '열 통계').click();
+    const stats = role(page, 'dialog', '열 통계');
+    await role(stats, 'combobox', '분석할 열').selectOption({ label: 'amount' });
+    await stats.getByText('9007199254740992.25', { exact: true }).waitFor();
+    assert.equal(await button(stats, '선택한 행').getAttribute('aria-pressed'), 'true');
+    await button(stats, '닫기').click();
+    const pgText = await copy('json');
+    assert.equal(JSON.parse(pgText).format, 'stackport.postgres-results');
+    assert.equal(JSON.parse(pgText).rows[0][0], '9007199254740993');
+    const pgSql = await copy('sql');
+    assert.match(pgSql, /^INSERT INTO "report"\."clipboard_test"/);
+    assert.ok(pgSql.includes("O''Brien"));
+    // Replay into a second table inside the temporary cluster, then compare both directions.
+    await field(tools, '대상 테이블').fill('replay "quoted"');
+    const replay = await copy('sql');
+    const validation = path.join(root, 'check-insert.sql');
+    fs.writeFileSync(validation, [
+      'CREATE TABLE report."replay ""quoted""" (LIKE report.clipboard_test INCLUDING ALL);',
+      replay,
+      'DO $body$ BEGIN IF EXISTS ((TABLE report."replay ""quoted""" EXCEPT ALL TABLE report.clipboard_test)',
+      'UNION ALL (TABLE report.clipboard_test EXCEPT ALL TABLE report."replay ""quoted"""))',
+      "THEN RAISE EXCEPTION 'PostgreSQL INSERT changed the data'; END IF; END $body$;",
+    ].join('\n'), { flag: 'wx' });
+    fixture.runScript(validation);
+    await button(page, 'PostgreSQL 연결 끊기').click();
+    await button(explorer, '재고 DEV').click();
+    await button(explorer, 'json_replay').click();
+    await grid.getByText('조회된 행이 없습니다.', { exact: true }).waitFor();
+    await paste('SQLite', 'json', pgText);
+    assert.deepEqual(check('json_replay'), original);
+    await button(explorer, 'typed_rows').click();
+    await grid.getByText('조회된 행이 없습니다.', { exact: true }).waitFor();
+    await button(grid, '행 붙여넣기').click();
+    const json = role(page, 'dialog', 'SQLite 행 붙여넣기');
+    await role(json, 'combobox', '붙여넣기 형식').selectOption('json');
+    const documents = role(json, 'textbox', '붙여넣을 범위');
+    await documents.fill('[{"id":1,"id":2}]');
+    await button(json, '열 매핑').click();
+    await json.getByRole('alert').filter({ hasText: '중복' }).waitFor();
+    await documents.fill('[{"id":9007199254740993,"label":"첫째","amount":1234567890.123456789},{"id":2,"label":"둘째","extra":null}]');
+    await button(json, '열 매핑').click();
+    await button(json, '붙여넣기 미리보기').click();
+    assert.deepEqual(check('typed_rows'), []);
+    await button(json, '붙여넣기 적용').click();
+    await json.waitFor({ state: 'hidden' });
+    assert.deepEqual(check('typed_rows'), [[2n, '둘째', null, null], [9007199254740993n, '첫째', '기본값', '1234567890.123456789']]);
+    assert.deepEqual(errors, []);
+    console.log('SQLite TSV, CSV, typed JSON and SQL copy plus two-way TLS PostgreSQL transfer, statistics and PROD approval passed.');
+  } catch (error) {
+    await page.screenshot({ path: path.join(root, 'clipboard-failure.png') }).catch(() => {});
+    throw error;
+  } finally {
+    sqlite.close();
+    await page.evaluate(() => { delete navigator.clipboard.writeText; delete window.copiedRows; }).catch(() => {});
+  }
+}
+module.exports = { verify };

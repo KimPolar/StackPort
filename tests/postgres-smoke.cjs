@@ -3521,6 +3521,11 @@ async function main() {
       await require('./sqlite-postgres-transfer-smoke.cjs').verify(browser.contexts()[0].pages()[0], fixture, root);
       return;
     }
+    if (process.env.STACKPORT_GRID_CLIPBOARD_ONLY === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await require('./grid-clipboard-smoke.cjs').verify(browser.contexts()[0].pages()[0], fixture, root, password);
+      return;
+    }
     if (process.env.STACKPORT_POSTGRES_SQL_FILE_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await verifyPostgresSqlFile(browser, fixture);
