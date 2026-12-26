@@ -12,6 +12,7 @@ use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{TerminalSnippet, TerminalSnippetWrite};
+use stackport_core::{TerminalMacro, TerminalMacroWrite};
 use stackport_core::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpFolderInspection, SftpQueueHealth, SftpArchiveInput, SftpArchivePreview};
 use stackport_core::{render_model_dictionary, save_model_dictionary, ModelDefinition, ModelDictionary, ModelDictionaryFormat};
 use stackport_core::{MysqlManager, SchemaDictionary, SchemaDictionaryPreview};
@@ -4029,6 +4030,31 @@ async fn write_sql_definition(destination: String, definition: String) -> Result
 }
 
 #[tauri::command]
+async fn list_terminal_macros(store: State<'_, Store>) -> Result<Vec<TerminalMacro>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_terminal_macros()).await
+}
+
+#[tauri::command]
+async fn save_terminal_macro(
+    store: State<'_, Store>,
+    write: TerminalMacroWrite,
+) -> Result<TerminalMacro, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_terminal_macro(write)).await
+}
+
+#[tauri::command]
+async fn delete_terminal_macro(
+    store: State<'_, Store>,
+    id: String,
+    revision: i64,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.delete_terminal_macro(&id, revision)).await
+}
+
+#[tauri::command]
 async fn list_terminal_snippets(
     store: State<'_, Store>,
     project_id: Option<String>,
@@ -4939,6 +4965,9 @@ fn main() {
             open_sql_script_favorite,
             write_sql_document,
             write_sql_definition,
+            list_terminal_macros,
+            save_terminal_macro,
+            delete_terminal_macro,
             list_terminal_snippets,
             save_terminal_snippet,
             delete_terminal_snippet,

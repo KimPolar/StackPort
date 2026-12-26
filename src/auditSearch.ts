@@ -10,6 +10,8 @@ export const auditOperationNames: Record<string, string> = {
   "database_folder.place_connection": "연결 폴더 이동", "database_folder.delete": "연결 폴더 삭제",
   "terminal_snippet.create": "터미널 스니펫 생성", "terminal_snippet.update": "터미널 스니펫 편집",
   "terminal_snippet.delete": "터미널 스니펫 삭제",
+  "terminal_macro.create": "터미널 매크로 생성", "terminal_macro.update": "터미널 매크로 편집",
+  "terminal_macro.delete": "터미널 매크로 삭제",
   "sql_template.create": "SQL 템플릿 생성", "sql_template.update": "SQL 템플릿 편집", "sql_template.favorite": "SQL 템플릿 즐겨찾기 변경",
   "mongo_pipeline.create": "MongoDB 파이프라인 생성", "mongo_pipeline.update": "MongoDB 파이프라인 편집", "mongo_pipeline.delete": "MongoDB 파이프라인 삭제",
   "mongo.document.insert": "MongoDB 문서 삽입", "mongo.document.duplicate": "MongoDB 문서 복제", "mongo.document.replace": "MongoDB 문서 수정",
