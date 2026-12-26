@@ -1,9 +1,9 @@
 use super::{
     display_value, edit_value, editable_table, ensure_column_allowed, ensure_identity, file_handle,
-    insert_audit, key_predicate, open_edit_db, open_schema_db, parse_cell_input, parse_input,
-    quote, read_row, schema_version, validate_keys, verify_profile, wipe_value, AuditRecord, Cell,
-    Connection, EditInput, EditKey, Handle, ObjectDetails, Path, Profile, Result, RowBatchSource,
-    Store, TransactionBehavior, Uuid, Value, ValueRef, MAX_GRID_SNAPSHOT_BYTES, SESSION_LIFETIME,
+    insert_audit, key_predicate, open_schema_db, parse_cell_input, parse_input, quote, read_row,
+    schema_version, validate_keys, verify_profile, wipe_value, write_edit, AuditRecord, Cell,
+    Connection, EditInput, EditKey, EditTrace, Handle, ObjectDetails, Path, Profile, Result,
+    RowBatchSource, Store, Uuid, Value, ValueRef, MAX_GRID_SNAPSHOT_BYTES, SESSION_LIFETIME,
 };
 use crate::{db_error, json_import, CELL_MAX_CHARS};
 use rusqlite::{params_from_iter, OptionalExtension, Transaction};
@@ -457,19 +457,28 @@ impl Store {
             }
             state.rows.remove(token).ok_or(EXPIRED)?
         };
-        verify_profile(self, &plan.profile)?;
-        let operation = match plan.action {
-            Action::Insert(_) => "sqlite.row.insert",
+        let (operation, count) = match &plan.action {
+            Action::Insert(_) => ("sqlite.row.insert", 1),
             Action::Paste {
                 source: RowBatchSource::Clipboard,
+                rows,
                 ..
-            } => "sqlite.row.paste",
+            } => ("sqlite.row.paste", rows.len()),
             Action::Paste {
                 source: RowBatchSource::File,
+                rows,
                 ..
-            } => "sqlite.row.import",
-            Action::Delete { .. } => "sqlite.row.delete",
+            } => ("sqlite.row.import", rows.len()),
+            Action::Delete { .. } => ("sqlite.row.delete", 1),
         };
+        let trace = self.trace_edit(
+            "sqlite",
+            &plan.profile.environment,
+            &plan.profile.id,
+            &plan.table,
+            operation,
+            count,
+        );
         let correlation_id = Uuid::new_v4().to_string();
         let audit = |outcome, affected_count| AuditRecord {
             correlation_id: &correlation_id,
@@ -481,8 +490,12 @@ impl Store {
             outcome,
             affected_count,
         };
-        insert_audit(&self.connect()?, audit("started", None))?;
-        let result = apply(self, &plan);
+        verify_profile(self, &plan.profile)
+            .and_then(|_| insert_audit(&self.connect()?, audit("started", None)))
+            .inspect_err(|error| trace.failed(error))?;
+        let result = write_edit(&plan.profile, &plan.identity, &trace, count, |tx| {
+            apply(self, tx, &plan, &trace)
+        });
         let outcome = if result.is_ok() {
             "succeeded"
         } else {
@@ -638,19 +651,14 @@ struct Applied {
     fields: Vec<RowChangeField>,
 }
 
-fn apply(store: &Store, plan: &Plan) -> Result<Applied> {
-    ensure_identity(&plan.identity, &plan.profile.path)?;
-    let mut db = open_edit_db(&plan.profile.path)?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_error)?;
-    plan.check_target(store, &tx)?;
-    let details = editable_table(&tx, &plan.table)?;
+fn apply(store: &Store, tx: &Transaction<'_>, plan: &Plan, trace: &EditTrace) -> Result<Applied> {
+    plan.check_target(store, tx)?;
+    let details = editable_table(tx, &plan.table)?;
     let before = tx.total_changes();
     let result = match &plan.action {
         Action::Insert(values) => Applied {
             count: 1,
-            fields: execute_insert(&tx, &details, &values.0, InsertCheck::FullRow)?,
+            fields: execute_insert(tx, &details, &values.0, InsertCheck::FullRow, trace, 1)?,
         },
         Action::Paste {
             source,
@@ -664,12 +672,14 @@ fn apply(store: &Store, plan: &Plan) -> Result<Applied> {
                 InsertCheck::Keys
             };
             for (index, values) in rows.iter().enumerate() {
-                execute_insert(&tx, &details, &values.0, check).map_err(|error| {
-                    format!(
-                        "{operation} {}행 저장에 실패해 전체를 롤백했습니다. {error}",
-                        index + 1
-                    )
-                })?;
+                execute_insert(tx, &details, &values.0, check, trace, index + 1).map_err(
+                    |error| {
+                        format!(
+                            "{operation} {}행 저장에 실패해 전체를 롤백했습니다. {error}",
+                            index + 1
+                        )
+                    },
+                )?;
             }
             Applied {
                 count: rows.len(),
@@ -677,8 +687,9 @@ fn apply(store: &Store, plan: &Plan) -> Result<Applied> {
             }
         }
         Action::Delete { keys, fingerprint } => {
-            ensure_delete_scope(&tx, &plan.table)?;
-            let snapshot = read_row(&tx, &plan.table, &keys.0, &[])?;
+            ensure_delete_scope(tx, &plan.table)?;
+            trace.row(1);
+            let snapshot = read_row(tx, &plan.table, &keys.0, &[])?;
             if &snapshot.fingerprint != fingerprint {
                 return Err(
                     "미리보기 이후 행이 변경되어 삭제하지 않았습니다. 다시 조회하세요.".into(),
@@ -686,6 +697,7 @@ fn apply(store: &Store, plan: &Plan) -> Result<Applied> {
             }
             let (predicate, values) = key_predicate(&keys.0);
             let sql = format!("DELETE FROM main.{} WHERE {predicate}", quote(&plan.table));
+            trace.statement(&sql, 1, 1);
             if tx
                 .execute(&sql, params_from_iter(values.iter()))
                 .map_err(db_error)?
@@ -699,22 +711,11 @@ fn apply(store: &Store, plan: &Plan) -> Result<Applied> {
             }
         }
     };
+    trace.row(0);
     if tx.total_changes() != before + result.count as u64 {
         return Err("예정된 행 외에 변경된 데이터가 있어 롤백했습니다.".into());
     }
-    plan.check_target(store, &tx)?;
-    tx.commit().map_err(|error| {
-        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
-            return format!(
-                "제약조건 위반으로 전체 변경을 롤백했습니다. {}",
-                db_error(error)
-            );
-        }
-        format!(
-            "커밋 결과를 확정하지 못했습니다. 재시도 전에 원본을 다시 조회하세요: {}",
-            db_error(error)
-        )
-    })?;
+    plan.check_target(store, tx)?;
     Ok(result)
 }
 
@@ -730,7 +731,10 @@ fn execute_insert(
     details: &ObjectDetails,
     values: &[(String, Value)],
     check: InsertCheck,
+    trace: &EditTrace,
+    ordinal: usize,
 ) -> Result<Vec<RowChangeField>> {
+    trace.row(ordinal);
     let capture_row = matches!(check, InsertCheck::FullRow);
     let typed = matches!(check, InsertCheck::TypedValues);
     // Single inserts retain SQLite affinity for other types. Explicit BLOBs
@@ -780,6 +784,7 @@ fn execute_insert(
         )
     };
     let mut statement = tx.prepare_cached(&sql).map_err(db_error)?;
+    trace.statement(&sql, ordinal, 1);
     let mut rows = statement
         .query(params_from_iter(values.iter().map(|(_, value)| value)))
         .map_err(db_error)?;

@@ -73,10 +73,11 @@ use super::{
     display_value, insert_audit, open_schema_db, AuditRecord, Cell, ObjectDetails, Profile, Result,
     Store,
 };
+use crate::edit_history::EditTrace;
 use rusqlite::{
     params_from_iter,
     types::{Value, ValueRef},
-    Connection, OpenFlags, OptionalExtension, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
@@ -671,7 +672,6 @@ impl Store {
             }
             state.pending.remove(token).expect("checked pending edit")
         };
-        verify_profile(self, &plan.profile)?;
         let correlation_id = Uuid::new_v4().to_string();
         let changes = &plan.changes.as_ref().expect("preview checked").rows;
         let (operation, target) = if multiple {
@@ -684,6 +684,14 @@ impl Store {
         } else {
             ("sqlite.row.update", plan.table.clone())
         };
+        let trace = self.trace_edit(
+            "sqlite",
+            &plan.profile.environment,
+            &plan.profile.id,
+            &plan.table,
+            operation,
+            changes.len(),
+        );
         let audit = |outcome, affected_count| AuditRecord {
             correlation_id: &correlation_id,
             operation,
@@ -694,8 +702,12 @@ impl Store {
             outcome,
             affected_count,
         };
-        insert_audit(&self.connect()?, audit("started", None))?;
-        let result = apply_changes(self, &plan, changes);
+        verify_profile(self, &plan.profile)
+            .and_then(|_| insert_audit(&self.connect()?, audit("started", None)))
+            .inspect_err(|error| trace.failed(error))?;
+        let result = write_edit(&plan.profile, &plan.identity, &trace, changes.len(), |tx| {
+            apply_changes(self, tx, &plan, changes, &trace)
+        });
         let outcome = if result.is_ok() {
             "succeeded"
         } else {
@@ -851,26 +863,77 @@ fn preview_row_changes(
     Ok((previews, changes))
 }
 
-fn apply_changes(
-    store: &Store,
-    plan: &PendingEdit,
-    changes: &[StagedRow],
-) -> Result<Vec<SavedEditRow>> {
-    ensure_identity(&plan.identity, &plan.profile.path)?;
-    let mut db = open_edit_db(&plan.profile.path)?;
+// Keep the trace at the transaction boundary. Rows returned by a statement
+// are provisional until the entire batch has passed validation and committed.
+fn write_edit<T>(
+    profile: &Profile,
+    identity: &Handle,
+    trace: &EditTrace,
+    rows: usize,
+    write: impl FnOnce(&Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut db = ensure_identity(identity, &profile.path)
+        .and_then(|_| open_edit_db(&profile.path))
+        .inspect_err(|error| trace.failed(error))?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(super::db_error)?;
+        .map_err(super::db_error)
+        .inspect_err(|error| trace.failed(error))?;
+    trace.begin();
+    let result = match write(&tx) {
+        Ok(result) => result,
+        Err(error) => {
+            // SQLite may already have aborted the transaction on a write error.
+            if tx.is_autocommit() || tx.rollback().is_ok() {
+                trace.rolled_back(&error);
+                return Err(error);
+            }
+            trace.failed(&error);
+            return Err("롤백을 확인하지 못했습니다. 재시도 전에 원본을 다시 조회하세요.".into());
+        }
+    };
+    trace.commit_started();
+    if let Err(error) = tx.commit() {
+        // On a deferred constraint violation rusqlite drops the failed
+        // transaction with rollback. Confirm it closed before reporting that.
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)
+            && db.is_autocommit()
+        {
+            let message = format!(
+                "제약조건 위반으로 전체 변경을 롤백했습니다. {}",
+                super::db_error(error)
+            );
+            trace.rolled_back(&message);
+            return Err(message);
+        }
+        trace.unknown();
+        return Err(format!(
+            "커밋 결과를 확정하지 못했습니다. 재시도 전에 원본을 다시 조회하세요: {}",
+            super::db_error(error)
+        ));
+    }
+    trace.committed(rows);
+    Ok(result)
+}
+
+fn apply_changes(
+    store: &Store,
+    tx: &Transaction<'_>,
+    plan: &PendingEdit,
+    changes: &[StagedRow],
+    trace: &EditTrace,
+) -> Result<Vec<SavedEditRow>> {
     ensure_identity(&plan.identity, &plan.profile.path)?;
-    if schema_version(&tx)? != plan.schema_version {
+    if schema_version(tx)? != plan.schema_version {
         return Err("테이블 구조가 변경되었습니다. 행을 다시 선택하세요.".into());
     }
-    let details = editable_table(&tx, &plan.table)?;
+    let details = editable_table(tx, &plan.table)?;
     let mut saved = Vec::with_capacity(changes.len());
     for change in changes {
         let row = &plan.rows[change.index];
+        trace.row(change.index + 1);
         let cells =
-            apply_row_changes(&tx, &plan.table, &details, row, &change.cells).map_err(|error| {
+            apply_row_changes(tx, &plan.table, &details, row, change, trace).map_err(|error| {
                 if plan.multiple_rows() {
                     edit_row_error(
                         true,
@@ -886,20 +949,9 @@ fn apply_changes(
             cells,
         });
     }
+    trace.row(0);
     ensure_identity(&plan.identity, &plan.profile.path)?;
     verify_profile(store, &plan.profile)?;
-    tx.commit().map_err(|error| {
-        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
-            return format!(
-                "제약조건 위반으로 변경을 롤백했습니다. {}",
-                super::db_error(error)
-            );
-        }
-        format!(
-            "커밋 결과를 확정하지 못했습니다. 재시도 전에 원본을 다시 조회하세요: {}",
-            super::db_error(error)
-        )
-    })?;
     Ok(saved)
 }
 
@@ -908,8 +960,10 @@ fn apply_row_changes(
     table: &str,
     details: &ObjectDetails,
     row: &PendingRow,
-    changes: &[Change],
+    staged: &StagedRow,
+    trace: &EditTrace,
 ) -> Result<Vec<SavedEditCell>> {
+    let changes = &staged.cells;
     for change in changes {
         ensure_column_allowed(details, &change.column)?;
     }
@@ -936,6 +990,7 @@ fn apply_row_changes(
         quote(table)
     );
     let total_before = db.total_changes();
+    trace.statement(&sql, staged.index + 1, 1);
     let changed = db
         .execute(&sql, params_from_iter(values))
         .map_err(super::db_error)?;
