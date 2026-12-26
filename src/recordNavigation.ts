@@ -64,10 +64,25 @@ export function readBookmarks(storage: Pick<Storage, "getItem">): Bookmark[] {
   });
 }
 
-export function writeBookmark(storage: Pick<Storage, "getItem" | "setItem">, scope: string, row: number, stamp: string | null) {
+export class BookmarkLimit extends Error {
+  oldest: Bookmark;
+  constructor(oldest: Bookmark) {
+    super("저장된 북마크가 500개입니다.");
+    this.oldest = oldest;
+  }
+}
+
+export function writeBookmark(storage: Pick<Storage, "getItem" | "setItem">, scope: string, row: number,
+  stamp: string | null, replace?: Bookmark) {
   const next = readBookmarks(storage).filter(item => item.scope !== scope || item.row !== row);
   if (stamp) {
-    if (next.length >= maxBookmarks) throw new Error("북마크가 500개입니다. 사용하지 않는 항목을 먼저 해제하세요.");
+    if (next.length >= maxBookmarks) {
+      const oldest = next.reduce((a, b) => a.saved < b.saved ? a : b);
+      // A second window may have changed the list while confirmation was open.
+      if (!replace || replace.scope !== oldest.scope || replace.row !== oldest.row ||
+          replace.saved !== oldest.saved || replace.stamp !== oldest.stamp) throw new BookmarkLimit(oldest);
+      next.splice(next.indexOf(oldest), 1);
+    }
     next.unshift({ scope, row, stamp, saved: Date.now() });
   }
   storage.setItem(recordBookmarkKey, JSON.stringify(next));

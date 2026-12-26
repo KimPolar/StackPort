@@ -5,7 +5,7 @@ import { Bookmark, BookmarkCheck, ChevronFirst, ChevronLast, ChevronLeft, Chevro
 import { Dialog } from "./Dialog";
 import { createSearchRequest } from "./databaseSearchRequest";
 import type { RecordSource } from "./recordData";
-import { readBookmarks, recordBookmarkKey, recordPosition, recordScopeKey, recordStamp, writeBookmark,
+import { BookmarkLimit, readBookmarks, recordBookmarkKey, recordPosition, recordScopeKey, recordStamp, writeBookmark,
   type Bookmark as Mark } from "./recordNavigation";
 import "./recordForm.css";
 
@@ -41,6 +41,7 @@ function RecordForm({ source, index, close }: View & { close: () => void }) {
   const [storageError, setStorageError] = useState("");
   const [scopeKey, setScopeKey] = useState("");
   const [marks, setMarks] = useState<Mark[]>([]);
+  const [replace, setReplace] = useState<Mark>();
   const [busy, setBusy] = useState<"count" | "page" | "save" | "stopping" | null>(null);
   const pending = useRef<ReturnType<typeof createSearchRequest> | null>(null);
   const jump = useRef<HTMLInputElement>(null);
@@ -87,6 +88,7 @@ function RecordForm({ source, index, close }: View & { close: () => void }) {
 
   async function move(target: string | null, mark?: Mark) {
     if (busy || pending.current) return;
+    setReplace(undefined);
     setMessage("");
     const task = createSearchRequest(scope.engine, source.id);
     pending.current = task;
@@ -133,16 +135,18 @@ function RecordForm({ source, index, close }: View & { close: () => void }) {
     }
   }
 
-  async function changeMark(position: number, save: boolean) {
+  async function changeMark(position: number, save: boolean, approved?: Mark) {
     if (busy || !scopeKey) return;
     setMessage("");
+    setReplace(undefined);
     setBusy("save");
     try {
       const stamp = save ? await recordStamp(fields) : null;
-      setMarks(writeBookmark(localStorage, scopeKey, position, stamp));
+      setMarks(writeBookmark(localStorage, scopeKey, position, stamp, approved));
       setStorageError("");
     } catch (error) {
-      setStorageError(error instanceof Error && error.message.includes("500개") ? error.message : "북마크를 저장할 수 없습니다.");
+      if (error instanceof BookmarkLimit) setReplace(error.oldest);
+      else setStorageError("북마크를 저장할 수 없습니다.");
     } finally { setBusy(null); }
   }
 
@@ -233,7 +237,13 @@ function RecordForm({ source, index, close }: View & { close: () => void }) {
           {canStop && <button type="button" className="secondary small" onClick={() => {
             pending.current?.cancel(); setBusy("stopping");
           }}><Square size={12} aria-hidden /> 중단</button>}</>
-          : message ? <span role="alert">{message}</span> : <>
+          : replace ? <div className="record-replace">
+            <span role="alert">북마크 500개를 모두 사용했습니다. 가장 오래된 북마크
+              ({replace.scope === scopeKey ? "현재" : "다른"} 조회 · {replace.row}행 · {new Date(replace.saved).toLocaleString("ko-KR")})를
+              현재 행으로 교체할까요?</span>
+            <button type="button" className="secondary small" onClick={() => setReplace(undefined)}>취소</button>
+            <button type="button" className="primary small" onClick={() => void changeMark(row, true, replace)}>북마크 교체</button>
+          </div> : message ? <span role="alert">{message}</span> : <>
             <span>읽기 전용{current.data.partial && " · 일부 열만 표시"}{scope.clauses.filters.length > 0 && " · 필터 적용"}</span>
             {limited ? <span>미리보기 범위 내에서 이동합니다.</span> :
               source.unstable ? <span>조회할 때 행 순서가 바뀔 수 있습니다.</span> : <span>현재 필터와 정렬 기준</span>}

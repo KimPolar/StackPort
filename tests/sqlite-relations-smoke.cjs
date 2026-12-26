@@ -253,6 +253,23 @@ async function checkRecordForm(page, file) {
   await field('주문 011').waitFor();
   await action('101행 북마크 삭제').click();
   await action('101행 북마크로 이동').waitFor({ state: 'hidden' });
+  await page.evaluate(() => {
+    localStorage.setItem('stackport.record-bookmarks.v1', JSON.stringify(Array.from({ length: 500 }, (_, i) => ({
+      scope: 'a'.repeat(64), row: i + 1, saved: 1700000000000 + i, stamp: 'b'.repeat(64),
+    }))));
+  });
+  const bookmarks = () => page.evaluate(() => JSON.parse(localStorage.getItem('stackport.record-bookmarks.v1')));
+  const full = await bookmarks();
+  await action('북마크 추가').click();
+  await action('취소').click();
+  assert.deepEqual(await bookmarks(), full);
+  await action('북마크 추가').click();
+  await action('북마크 교체').click();
+  await action('1행 북마크로 이동').waitFor();
+  const updated = await bookmarks();
+  assert.equal(updated.length, 500);
+  assert.deepEqual(updated.slice(1), full.slice(1));
+  assert.notEqual(updated[0].scope, full[0].scope);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1500, height: 940 });

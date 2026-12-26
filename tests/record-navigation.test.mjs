@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readBookmarks, recordBookmarkKey, recordPosition, recordScopeKey, recordStamp, writeBookmark } from "../src/recordNavigation.ts";
+import { BookmarkLimit, readBookmarks, recordBookmarkKey, recordPosition, recordScopeKey, recordStamp, writeBookmark } from "../src/recordNavigation.ts";
 
 const scope = {
   engine: "sqlite", profile: "alpha", revision: "D:/secret/고객.sqlite", schema: "main", table: "orders",
@@ -12,6 +12,28 @@ const row = [
   { name: "번호", type: "bigint", value: "9007199254740993" },
   { name: "위치", type: "text", value: "서울" },
 ];
+
+test("a full bookmark store can replace only the explicitly confirmed oldest entry across scopes", async () => {
+  const key = await recordScopeKey(scope);
+  const large = Array.from({ length: 500 }, (_, i) => ({
+    scope: "b".repeat(64), stamp: "c".repeat(64), row: i + 1, saved: i + 1,
+  }));
+  let raw = JSON.stringify(large);
+  const api = { getItem: () => raw, setItem: (_, data) => { raw = data; } };
+  const save = replace => writeBookmark(api, key, 1, "d".repeat(64), replace);
+  assert.throws(() => save(), BookmarkLimit);
+  assert.equal(raw, JSON.stringify(large));
+  const stale = large[0];
+  large[0] = { ...stale, saved: 600 };
+  raw = JSON.stringify(large);
+  assert.throws(() => save(stale), error => error instanceof BookmarkLimit && error.oldest.row === 2);
+  assert.equal(raw, JSON.stringify(large));
+  assert.equal(save(large[1]).length, 1);
+  const remaining = readBookmarks(api);
+  assert.equal(remaining.length, 500);
+  assert.ok(remaining.some(mark => mark.saved === 600));
+  assert.ok(!remaining.some(mark => mark.saved === 2));
+});
 
 test("record jumps are one-based, exact to the last u32 page and reject partial numerals", () => {
   for (const size of [50, 100]) {

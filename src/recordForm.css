@@ -71,6 +71,8 @@
   padding: 7px var(--record-pad); gap: 4px;
 }
 .record-body [role="alert"] { color: var(--danger-text); }
+.record-replace { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.record-replace span { flex: 1 1 240px; line-height: 1.5; }
 @media (max-width: 640px) {
   .dialog.record-form { --record-pad: 13px; }
   .record-table { flex-basis: 100%; }
