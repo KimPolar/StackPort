@@ -2744,6 +2744,22 @@ async function verifyDirectoryInput(page, remote, active, inactive, directory, s
     assert.equal(await open.evaluate(button => button === document.activeElement), true);
     verifyBytes(0);
 
+    // A full-screen program can take over after the user opens the review.
+    const screen = page.locator('[role=tabpanel]:visible .xterm-rows');
+    await open.click();
+    await dialog.waitFor();
+    active.write('\x1b[?1049h\x1b[HSTACKPORT_ALT_BUFFER\r\n');
+    await screen.getByText('STACKPORT_ALT_BUFFER', { exact: true }).waitFor();
+    const insert = dialog.getByRole('button', { name: '명령 입력', exact: true });
+    await insert.click();
+    await dialog.getByRole('alert').getByText(/터미널에 입력할 수 없습니다/).waitFor();
+    assert.equal(await insert.isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    active.write('\x1b[?1049l');
+    await screen.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+    verifyBytes(0);
+
     // Editing the path field alone does not change the listed directory.
     await address.fill('/home/stackport/정리');
     await open.click();
@@ -2888,8 +2904,18 @@ async function verifyDirectLinkedSftp(page, server) {
   assert.equal(await page.getByRole('tab', { name: first, exact: true }).getAttribute('aria-selected'), 'true');
   const firstClient = [...server.clients].find(client => !existingClients.has(client));
   assert.ok(firstClient);
+  await remote.getByRole('button', { name: '터미널에 경로 입력', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'SSH 터미널에 경로 입력', exact: true });
+  await dialog.waitFor();
+  shells[0].exit(0);
+  shells[0].end();
+  await dialog.getByRole('alert').getByText(/연결된 SSH 탭이나 폴더가 바뀌었습니다/).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '명령 입력', exact: true }).isDisabled(), true);
+  await dialog.getByRole('button', { name: '취소', exact: true }).click();
+  await disconnect.waitFor({ state: 'detached' });
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: `${first} 터미널 닫기`, exact: true }).click();
+  await page.getByRole('tab', { name: first, exact: true }).waitFor({ state: 'detached' });
   if (server.clients.has(firstClient)) await once(firstClient, 'close', { signal: AbortSignal.timeout(8000) });
   await disconnect.waitFor({ state: 'detached' });
 }
