@@ -1029,7 +1029,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       let lastStatus: TimeLogSnapshot["status"] = "empty";
       log.subscribe(() => {
         const snapshot = log.getSnapshot();
-        const status = snapshot.status === "stopped" && !snapshot.count ? "empty" : snapshot.status;
+        const status = snapshot.status === "stopped" && !snapshot.count && !snapshot.eventCount ? "empty" : snapshot.status;
         if (lastStatus !== status) { lastStatus = status; onLog(tab.id, status); }
       });
       highlighter.current = marks;
@@ -1091,6 +1091,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       let recordStep: Recorder | null = null;
       const capture = bindTerminalHistory(emulator, {
         shell: tab.shell, active: acceptingInput, enabled: () => tab.shell !== "custom" && !tab.startup && (!!recordStep || history.get(historyKey).enabled),
+        beginCommand: tab.shell !== "custom" && !tab.startup ? log.beginCommand : undefined,
         record(command, sensitive) {
           history.record(historyKey, tab.id, command, sensitive);
           if (recordStep && acceptingInput()) recordStep(recordedCommand(command, sensitive));
@@ -1099,22 +1100,23 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       const macroPort: MacroPanePort = {
         ...createMacroPort(emulator, queue.port, acceptingInput),
         focus() { if (acceptingInput()) emulator.focus(); },
-        captureTo(record) { capture.cancel(); recordStep = record; },
+        captureTo(record) { capture.cancelHistory(); recordStep = record; },
       };
       macroPorts.set(tab.id, macroPort);
       // Printable input is read only from a submitted, displayed shell line.
       // Only these two explicit actions can be recorded as standalone keys.
       const recordKey = emulator.onKey(({ key, domEvent }) => {
-        if (!recordStep || !acceptingInput() || !domEvent.ctrlKey || domEvent.isComposing ||
+        if ((!recordStep && !log.getSnapshot().options.controls) || !acceptingInput() || !domEvent.ctrlKey || domEvent.isComposing ||
             domEvent.repeat || domEvent.altKey || domEvent.metaKey || domEvent.shiftKey ||
             (key !== "\x03" && key !== "\x0c") || queue.port.check() !== null) return;
-        recordStep({ kind: "key", key: key === "\x03" ? "Ctrl+C" : "Ctrl+L", timeoutSeconds: 10 });
+        log.control(key === "\x03" ? "interrupt" : "clear");
+        recordStep?.({ kind: "key", key: key === "\x03" ? "Ctrl+C" : "Ctrl+L", timeoutSeconds: 10 });
       });
       const input = emulator.onData(value => queue.enqueue(value, false, sensitivePaste.current ? capture.markSensitive() : undefined));
       let previous = history.get(historyKey);
       const unsubscribe = history.subscribe(() => {
         const next = history.get(historyKey);
-        if (next !== previous && (!next.enabled || !next.entries.length)) capture.cancel();
+        if (next !== previous && (!next.enabled || !next.entries.length)) capture.cancelHistory();
         previous = next;
       });
       const binaryInput = emulator.onBinary(value => queue.enqueue(value, true));
@@ -1350,6 +1352,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       data-bell={ringing && appearance.visualBell || undefined} aria-label={`${tabName(tab)} 터미널 화면`} />
     {outputDialog && visible && logRef.current && <TerminalOutputDialog tab={tabName(tab)} capture={captureOutput}
       log={logRef.current} canRecord={outputOpen.current && !tab.exit && tab.startup !== "closeOnSuccess"}
+      allowEvents={!tab.startup && tab.shell !== "custom"}
       onClose={closeOutput} onSaved={(path, bytes) => { setSavedOutput({ path, bytes }); closeOutput(); }} />}
   </div>;
 }
