@@ -32,6 +32,21 @@
 .terminal-card .terminal-remote { align-items: center; gap: 4px 12px; }
 .terminal-tools .ssh-session-settings { margin-inline-end: auto; }
 .terminal-tools .ssh-session-settings span { margin: 0; color: var(--text-accent); }
+.terminal-tools .terminal-history-trigger span { margin: 0; color: inherit; white-space: nowrap; }
+.terminal-history-trigger[data-enabled="true"] { color: var(--text-accent); background: var(--surface-selected); }
+.terminal-history-trigger[data-enabled="true"]::before {
+  content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+}
+@container terminal (max-width: 560px) {
+  .terminal-tools .terminal-history-trigger span { display: none; }
+}
+@container terminal (max-width: 420px) {
+  .terminal-tools .ssh-session-settings span { display: none; }
+}
+@container terminal (max-width: 265px) {
+  .terminal-card .terminal-tools { padding-inline: 3px; gap: 0; flex-wrap: wrap; }
+  .terminal-card .terminal-tool-button { padding-inline: 4px; }
+}
 
 .terminal-bell {
   display: inline-flex;

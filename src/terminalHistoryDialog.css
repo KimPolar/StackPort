@@ -1,0 +1,151 @@
+.dialog:is(.terminal-history, .terminal-history-confirm) {
+  --history-inset: 18px;
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.dialog.terminal-history { width: min(688px, calc(100vw - 32px)); }
+.dialog.terminal-history.is-empty { width: min(482px, calc(100vw - 32px)); }
+.terminal-history.is-empty .terminal-history-intro { padding-block: 16px; }
+.terminal-history-explainer {
+  padding: 12px 14px;
+  margin-block: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface-inset);
+}
+.terminal-history-explainer strong { display: block; margin-bottom: 4px; font-size: 14px; color: var(--text-strong); }
+.dialog:is(.terminal-history, .terminal-history-confirm)[open] { display: flex; flex-direction: column; }
+.terminal-history .dialog-heading {
+  flex: none;
+  border-bottom: 1px solid var(--divider);
+  padding: 11px var(--history-inset);
+  color: var(--text-strong);
+}
+.terminal-history p { margin: 0; }
+.terminal-history-body { min-height: 0; overflow: auto; }
+.terminal-history-intro { padding: 13px var(--history-inset) 0; color: var(--text-muted); }
+.terminal-history-scope, .terminal-history-scope label, .terminal-history-target > div, .terminal-history-masked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.terminal-history-scope { margin-bottom: 6px; color: var(--text-accent); }
+.terminal-history-scope strong, .terminal-history-target strong[title] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+}
+.terminal-history-scope strong { font-size: 13px; }
+.terminal-history-scope label { flex: none; margin-left: auto; cursor: pointer; color: var(--text); font-weight: 600; }
+.terminal-history-scope input { accent-color: var(--primary); margin: 0; }
+.terminal-history .terminal-history-privacy {
+  display: flex;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--warning-text);
+}
+.terminal-history-privacy svg { flex: none; margin-top: 2px; }
+.terminal-history-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  padding: 12px var(--history-inset);
+}
+.terminal-history-tools label { display: flex; align-items: center; position: relative; }
+.terminal-history-tools svg { position: absolute; left: 9px; color: var(--text-muted); }
+.terminal-history-tools :is(input, select) {
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+}
+.terminal-history-tools input { width: 100%; padding-left: 29px; }
+.terminal-history-tools select { min-width: 112px; }
+.terminal-history-tools .secondary.small { padding-block: 5px; font-size: 12px; }
+.terminal-history-list, .terminal-history-empty { border-top: 1px solid var(--divider); }
+.terminal-history-empty { text-align: center; color: var(--text-muted); padding: 26px var(--history-inset); }
+.terminal-history-list { margin: 0; padding: 0; list-style: none; max-height: min(308px, 44dvh); overflow: auto; }
+.terminal-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-right: 10px; }
+.terminal-history-list li + li { border-top: 1px solid var(--divider); }
+.terminal-history-list li:hover { background: var(--surface-hover); }
+.terminal-history-list li:has([aria-pressed="true"]) {
+  background: var(--surface-selected);
+  box-shadow: inset 3px 0 var(--primary);
+}
+.terminal-history-list .icon-button { margin-block: 4px; }
+.terminal-history-list .icon-button:hover { color: var(--danger-text); background: var(--danger-surface); }
+.terminal-history-entry {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  min-height: 38px;
+  border: 0;
+  padding: 9px var(--history-inset);
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+  font-size: 11px;
+}
+.terminal-history-entry:focus-visible { outline-offset: -3px; }
+.terminal-history-entry code {
+  font: 13px/1.5 Consolas, "Cascadia Code", "Malgun Gothic", monospace;
+  color: var(--text-strong);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.terminal-history-entry[aria-pressed="true"] code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.terminal-history-masked { font-size: 12px; }
+.terminal-history-footer {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 11px var(--history-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.terminal-history-footer button { flex: none; min-height: 32px; padding-block: 6px; }
+.terminal-history-target { min-width: 0; margin-right: auto; color: var(--text-muted); }
+.terminal-history-target span { flex: none; }
+.terminal-history-target .environment { padding-block: 2px; }
+.terminal-history-target p { margin-top: 2px; font-size: 11px; }
+.terminal-history-target p strong { color: var(--danger-text); }
+.terminal-history-confirm > p { padding: 16px var(--history-inset); overflow: auto; }
+@media (max-width: 520px), (max-height: 460px) {
+  .dialog:is(.terminal-history, .terminal-history-confirm) { --history-inset: 12px; }
+  .terminal-history .dialog-heading, .terminal-history-footer { padding-block: 7px; }
+  .terminal-history-intro { padding-top: 9px; }
+  .terminal-history-tools { gap: 6px; padding-block: 9px; }
+  .terminal-history-tools select { min-width: 0; padding-inline: 4px; }
+  .terminal-history-tools .secondary.small { padding-inline: 6px; }
+  .terminal-history-empty { padding-block: 16px; }
+  .terminal-history-list { max-height: none; overflow: visible; }
+}
+@media (max-width: 520px) {
+  .terminal-history-list li { padding-right: 6px; }
+  .terminal-history-entry { grid-template-columns: auto 1fr; padding-block: 6px; gap: 2px 8px; }
+  .terminal-history-entry :is(code, .terminal-history-masked) { grid-column: 1 / -1; }
+  .terminal-history-footer { flex-wrap: wrap; gap: 6px; }
+  .terminal-history-target { width: 100%; }
+}
+@media (forced-colors: active) {
+  .terminal-history-entry[aria-pressed="true"] { border-left: 3px solid Highlight; }
+}

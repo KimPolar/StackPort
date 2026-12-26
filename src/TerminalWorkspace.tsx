@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, SquareCode, TerminalSquare, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, History, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, SquareCode, TerminalSquare, X } from "lucide-react";
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -23,6 +23,9 @@ import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type Termi
 import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
 import { bindTerminalClipboard } from "./terminalClipboard";
 import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./TerminalSnippetLibrary";
+import { TerminalHistoryDialog } from "./TerminalHistoryDialog";
+import { TerminalHistoryStore, historyScopeKey, type HistoryEntry } from "./terminalHistory";
+import { bindTerminalHistory } from "./terminalHistoryCapture";
 import type { TerminalInputSettings } from "./terminalInput";
 import { TerminalPasteDialog } from "./TerminalPasteDialog";
 import { reviewTerminalPaste, type TerminalPasteReview } from "./terminalPaste";
@@ -44,6 +47,9 @@ type DirectoryInputRef = RefObject<((terminalId: string, path: string) => boolea
 type SnippetInputRef = RefObject<((terminalId: string, command: string, sensitive: boolean, source: SnippetSource) => boolean) | null>;
 const snippetBlocked = "전체 화면 프로그램이 열려 있어 스니펫 입력을 취소했습니다. 셸로 돌아가 다시 시도하세요.";
 const snippetOutdated = "최신 스니펫을 확인할 수 없어 입력을 취소했습니다. 스니펫을 다시 열어 확인하세요.";
+const historyBlocked = "전체 화면 프로그램이 열려 있어 기록 입력을 취소했습니다. 셸로 돌아가 다시 시도하세요.";
+const historyOutdated = "선택한 명령이 기록에서 삭제되어 입력을 취소했습니다.";
+type PasteSource = { kind: "snippet"; revision: SnippetSource } | { kind: "history"; id: number };
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "saved_ssh"; projectId: string; profileId: string; name: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
   | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
@@ -165,6 +171,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const [sshDialog, setSshDialog] = useState<SshDialogRequest | null>(null);
   const [group, setGroup] = useState<SshGroup | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [history] = useState(() => new TerminalHistoryStore());
   const snippetInput = useRef<SnippetInputRef["current"]>(null);
   const [sshOpening, setSshOpening] = useState(false);
   const [closing, setClosing] = useState<string[]>([]);
@@ -350,6 +357,9 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     const results = await Promise.allSettled(available.map(tab => tab.restored ? Promise.resolve() : call("close_terminal", { id: tab.id })));
     const closed = available.filter((_, index) => results[index].status === "fulfilled");
     const closedIds = new Set(closed.map(tab => tab.id));
+    for (const tab of closed) {
+      if (!tab.restored && tab.launch.kind === "direct_ssh") history.forget(historyScopeKey(tab.launch, tab.id));
+    }
     setTabs(current => current.filter(tab => !closedIds.has(tab.id)));
     setRecentTabs(current => [...closed.map(tab => ({ number: tab.number, name: tabName(tab), launch: tab.launch })), ...current].slice(0, 12));
     const failures = results.flatMap((result, index) => result.status === "rejected"
@@ -506,7 +516,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput}
+        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
@@ -552,12 +562,13 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
   snippetInput: SnippetInputRef;
+  history: TerminalHistoryStore;
   inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onOpenSettings: (target: SettingsTarget) => void;
@@ -576,7 +587,13 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   const outputOpen = useRef(false);
   const inputOptions = useRef(inputSettings);
   inputOptions.current = inputSettings;
-  const pendingPaste = useRef<{ text: string; snippet?: SnippetSource } | null>(null);
+  const historyKey = historyScopeKey(tab.launch, tab.id);
+  const historyCapture = useRef<ReturnType<typeof bindTerminalHistory> | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyEnabled = useSyncExternalStore(
+    history.subscribe, () => history.get(historyKey).enabled,
+  );
+  const pendingPaste = useRef<{ text: string; source?: PasteSource; sensitive: boolean } | null>(null);
   const [review, setReview] = useState<TerminalPasteReview | null>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
   const serializeAddon = useRef<SerializeAddon | null>(null);
@@ -608,34 +625,39 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       && terminal.current !== null && !terminal.current.options.disableStdin;
   }
 
-  function sendPaste(text: string, snippet?: SnippetSource) {
-    if (snippet) {
-      if (terminal.current?.buffer.active.type !== "normal") {
-        setError(snippetBlocked);
+  function sendPaste(text: string, source?: PasteSource, sensitive = false) {
+    if (source) {
+      if (source.kind === "history" && !history.get(historyKey).entries.some(e => e.id === source.id && e.command === text)) {
+        setError(historyOutdated);
         return;
       }
-      setError(current => current === snippetBlocked || current === snippetOutdated ? "" : current);
+      if (terminal.current?.buffer.active.type !== "normal") {
+        setError(source.kind === "snippet" ? snippetBlocked : historyBlocked);
+        return;
+      }
+      setError(current => [snippetBlocked, snippetOutdated, historyBlocked, historyOutdated].includes(current) ? "" : current);
     }
+    if (sensitive) historyCapture.current?.markSensitive();
     terminal.current?.paste(text);
   }
 
-  function requestPaste(text: string, sensitive = false, snippet?: SnippetSource) {
+  function requestPaste(text: string, sensitive = false, source?: PasteSource) {
     if (!text || pendingPaste.current !== null || !acceptingInput()) return;
     const risk = reviewTerminalPaste(text, tab.environment === "PROD", sensitive);
     if (!risk) {
-      sendPaste(text, snippet);
+      sendPaste(text, source);
       return;
     }
     // The modal only receives metadata. Keep this exact snapshot scoped to the originating terminal.
-    pendingPaste.current = { text, snippet };
+    pendingPaste.current = { text, source, sensitive: risk.sensitive || risk.multiline || risk.controls };
     setReview(risk);
   }
 
   async function finishPaste(confirmed: boolean) {
     const pending = pendingPaste.current;
-    if (confirmed && pending?.snippet) {
+    if (confirmed && pending?.source?.kind === "snippet") {
       // The confirmation (including the optional delay) can outlive an edit in another window.
-      const current = await isCurrentSnippet(pending.snippet).catch(() => false);
+      const current = await isCurrentSnippet(pending.source.revision).catch(() => false);
       if (pendingPaste.current !== pending) return;
       if (!current) {
         confirmed = false;
@@ -644,10 +666,20 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
     }
     pendingPaste.current = null;
     setReview(null);
-    if (confirmed && pending && acceptingInput()) sendPaste(pending.text, pending.snippet);
+    if (confirmed && pending && acceptingInput()) sendPaste(pending.text, pending.source, pending.sensitive);
     requestAnimationFrame(() => {
       if (acceptingInput() && !document.querySelector("dialog[open]")) terminal.current?.focus();
     });
+  }
+
+  function insertHistory(entry: HistoryEntry) {
+    if (!entry.command || !acceptingInput() || pendingPaste.current ||
+        terminal.current?.buffer.active.type !== "normal" || !history.get(historyKey).entries.includes(entry)) return false;
+    requestPaste(entry.command, false, { kind: "history", id: entry.id });
+    requestAnimationFrame(() => {
+      if (acceptingInput() && !document.querySelector("dialog[open]")) terminal.current?.focus();
+    });
+    return true;
   }
 
   useLayoutEffect(() => {
@@ -662,7 +694,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       const emulator = terminal.current;
       if (id !== tab.id || !emulator || !acceptingInput() || pendingPaste.current !== null ||
           emulator.buffer.active.type !== "normal" || /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(command)) return false;
-      requestPaste(command, sensitive, source);
+      requestPaste(command, sensitive, { kind: "snippet", revision: source });
       requestAnimationFrame(() => {
         if (acceptingInput() && !document.querySelector("dialog[open]")) emulator.focus();
       });
@@ -709,7 +741,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   }, [appearance, colors]);
 
   useEffect(() => {
-    if (!visible) { setFilterOpen(false); return; }
+    if (!visible) { setFilterOpen(false); setHistoryOpen(false); return; }
     const frame = requestAnimationFrame(() => { fit.current?.(); });
     return () => cancelAnimationFrame(frame);
   }, [visible, appearance.font, appearance.fontSize, appearance.lineHeight]);
@@ -791,6 +823,17 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         }).catch(e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
       }
       const input = emulator.onData(value => enqueueInput(value, false));
+      const capture = bindTerminalHistory(emulator, {
+        shell: tab.shell, active: acceptingInput, enabled: () => history.get(historyKey).enabled,
+        record: (command, sensitive) => history.record(historyKey, tab.id, command, sensitive),
+      });
+      historyCapture.current = capture;
+      let previous = history.get(historyKey);
+      const unsubscribe = history.subscribe(() => {
+        const next = history.get(historyKey);
+        if (next !== previous && (!next.enabled || !next.entries.length)) capture.cancel();
+        previous = next;
+      });
       const binaryInput = emulator.onBinary(value => enqueueInput(value, true));
       const resized = emulator.onResize(({ rows, cols }) => {
         resizeQueue = resizeQueue.then(async () => {
@@ -843,6 +886,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       dispose = () => {
         outputOpen.current = false;
         pendingPaste.current = null;
+        unsubscribe();
+        capture.dispose();
+        historyCapture.current = null;
         unbindClipboard();
         binaryInput.dispose();
         window.clearTimeout(bellTimeout);
@@ -900,6 +946,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         <SlidersHorizontal size={14} aria-hidden /><span>{encodingLabel(tab.encoding)} · 세션 설정</span>
       </button>}
       {ringing && appearance.visualBell && <span className="terminal-bell" role="status"><Bell size={14} aria-hidden />터미널 알림</span>}
+      <button className="terminal-tool-button terminal-history-trigger" aria-haspopup="dialog" aria-label="터미널 명령 기록"
+        title={historyEnabled ? "터미널 명령 기록 사용 중" : "터미널 명령 기록"} data-enabled={historyEnabled}
+        onClick={() => setHistoryOpen(true)}><History size={14} aria-hidden /><span>명령 기록</span></button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}><FileDown size={14} /> 출력 저장</button>
       <button className="terminal-tool-button" aria-expanded={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}><Search size={14} /> 출력 찾기 <span>Ctrl+Shift+F</span></button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
@@ -938,6 +987,10 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         <button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={closeSearch}><X size={16} /></button>
       </div>
     </form>}
+    {historyOpen && visible && <TerminalHistoryDialog store={history} scopeKey={historyKey} session={tab.id}
+      scopeLabel={target ? target.name : tab.shell === "ssh" ? "이 SSH 탭" : shellName(tab.shell)}
+      target={tabName(tab)} production={tab.environment === "PROD"} available={!tab.exit && acceptingInput()}
+      onInsert={insertHistory} onClose={() => setHistoryOpen(false)} />}
     {review && visible && !tab.exit && <TerminalPasteDialog target={tabName(tab)} review={review}
       onClose={() => finishPaste(false)} onConfirm={() => finishPaste(true)} />}
     {filterOpen && visible && <TerminalFilterDialog tab={tabName(tab)} capture={captureFilterText} initialPattern={searchText}
