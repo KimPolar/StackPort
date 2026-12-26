@@ -419,7 +419,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
           });
           return;
         }
-        stats.onLinkedShell?.(stream);
+        stats.onLinkedShell?.(stream, client);
         stream.write('SFTP_FOLLOW_SHELL_READY\r\n');
         stream.on('data', buffer => {
           for (const value of buffer.toString('utf8')) {
@@ -457,6 +457,13 @@ async function startHost(host, identity, port = 0, terminal = false) {
     clients,
     stats,
     uploads,
+    async reopen() {
+      assert.ok(closing, 'Stop the fixture before rebinding its port.');
+      await closing;
+      server.listen(this.port, '127.0.0.1');
+      await once(server, 'listening');
+      closing = undefined;
+    },
     close() {
       if (closing) return closing;
       closing = once(server, 'close');
@@ -996,6 +1003,13 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
+    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1') {
+      await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
+      const { data_directory } = await command('get_runtime_info');
+      const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
+      assert.ok(relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep),
+        'The reconnect test requires a disposable app under STACKPORT_TEST_ROOT.');
+    }
     if (process.env.STACKPORT_SFTP_RESUME_ONLY === '1') {
       assert.notEqual(process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS, '1');
       await verifyRoutedSftp(page, command, identity);
@@ -1046,6 +1060,14 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1') {
+      const replacement = makeHost();
+      await require('./ssh-reconnect.cjs')({ page, command, profile, server, password, root,
+        replaceHost: () => startHost(replacement, identity, port) });
+      assert.deepEqual(errors, []);
+      console.log('Windows SSH disconnect, backoff, linked SFTP, no replay, stop, logout, refusal and profile revision passed.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_POPUP_ONLY === '1') {
       await verifyPopupLinkedSftp(page, command, server);
       assert.deepEqual(errors, []);
