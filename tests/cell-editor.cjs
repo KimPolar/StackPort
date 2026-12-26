@@ -38,7 +38,7 @@ async function verifySqlite(page, invoke, root) {
     db.prepare("INSERT INTO products(id,detail,updated,icon,large_blob) VALUES(1, ?, ?, x'00FF10', zeroblob(8193))").run(text, when);
     const stored = () => db.prepare('SELECT detail, updated, hex(icon) AS icon, typeof(icon) AS storage FROM products WHERE id=1').get();
     const project = await invoke('create_project', { name: '셀 편집 검증' });
-    await invoke('create_sqlite_profile', {
+    const profile = await invoke('create_sqlite_profile', {
       projectId: project.id, name: '상품', path: location, environment: 'PROD',
     });
     await page.reload();
@@ -123,6 +123,7 @@ async function verifySqlite(page, invoke, root) {
     await editor.getByText('HEX ' + hex, { exact: true }).waitFor();
     await action('변경 적용').click();
     await editor.getByText('운영 환경을 확인하려면 PROD를 입력하세요.').waitFor();
+    assert.deepEqual(await invoke('list_edit_history'), []);
     assert.equal(stored().icon, '00FF10');
     await field(editor, '운영 환경 확인').fill('PROD');
     await action('변경 적용').click();
@@ -176,6 +177,8 @@ async function verifySqlite(page, invoke, root) {
     await insert.waitFor({ state: 'hidden' });
     const inserted = db.prepare('SELECT detail, updated, hex(icon) AS icon, typeof(icon) AS storage, typeof(large_blob) AS empty, length(large_blob) AS size, label,note,flag,description FROM products WHERE id=2').get();
     assert.deepEqual({ ...inserted }, { ...stored(), empty: 'blob', size: 0, label: 'NULL', note: null, flag: '', description: '빈 문자열' });
+    await require('./edit-history.cjs').sqliteHistory(page, invoke, root, profile.id, hex);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM products').get().count, 2);
   } finally { db.close(); }
 }
 

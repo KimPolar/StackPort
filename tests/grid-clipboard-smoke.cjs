@@ -171,6 +171,7 @@ async function verify(page, fixture, root, password) {
       if (name === 'PostgreSQL') {
         await apply.click();
         await dialog.getByRole('alert').filter({ hasText: 'PROD' }).waitFor();
+        assert.equal((await invoke('list_edit_history')).filter(item => item.engine === 'postgres').length, 0);
         const confirm = field(dialog, '운영 환경 확인 · PROD 입력');
         assert.ok(await confirm.evaluate(el => el === document.activeElement));
         await confirm.fill('PROD');
@@ -709,7 +710,13 @@ async function verify(page, fixture, root, password) {
     await button(pgEdit, '변경 버리기').click();
     await pgEdit.waitFor({ state: 'hidden' });
     fixture.runScript(unchanged);
+    await require('./edit-history.cjs').postgresHistory(page, invoke, profile.id, password);
+    fixture.runScript(unchanged);
     await choosePostgresReference(catalog, data);
+    const rowEntry = (await invoke('list_edit_history')).find(item => item.engine === 'postgres' && item.operation === 'postgres.edit.row');
+    assert.equal(rowEntry.status, 'committed');
+    assert.match(rowEntry.statements[0].sql, /^UPDATE ONLY /);
+    assert.ok(!JSON.stringify(rowEntry).includes('지점-35'));
     await browsePostgresRelations(data);
     await previewPostgresReferences(catalog, data);
     await button(catalog, 'record_navigation 테이블').click();
