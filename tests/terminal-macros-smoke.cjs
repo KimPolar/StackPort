@@ -79,7 +79,8 @@ async function verifyMacros(page) {
   async function echo(value) {
     await input.focus();
     await page.keyboard.insertText('echo ' + value);
-    await line('echo ' + value).first().waitFor();
+    // A long Windows working directory can wrap the command across xterm rows.
+    await rows.filter({ hasText: 'echo ' + value }).waitFor();
     await page.keyboard.press('Enter');
     await line(new RegExp('^' + value + '\\s*$')).first().waitFor();
   }
