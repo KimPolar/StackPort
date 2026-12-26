@@ -1,0 +1,20 @@
+.grid-draft-replace {
+  margin: 10px 0 16px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-subtle);
+  background: var(--surface-inset);
+}
+.grid-draft-replace summary { cursor: pointer; padding-block: 9px; font-weight: 600; color: var(--text-accent); }
+.grid-draft-replace summary svg { vertical-align: -3px; margin-inline: 2px; }
+.grid-draft-replace > div { padding-block: 0 10px; }
+.grid-draft-replace .form-note { margin: 0 0 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.grid-draft-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
+.grid-draft-inputs label.field { margin: 0; min-width: 0; }
+.grid-draft-inputs input { width: 100%; min-width: 0; }
+.grid-draft-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.grid-draft-action span { flex: 1 1 180px; overflow-wrap: anywhere; }
+.grid-draft-action [role=alert] { color: var(--danger-text); }
+.grid-draft-action button { margin-inline-start: auto; }

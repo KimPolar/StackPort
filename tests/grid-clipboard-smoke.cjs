@@ -23,7 +23,7 @@ async function verify(page, fixture, root, password) {
 
   const seed = path.join(root, 'clipboard.sql');
   fs.writeFileSync(seed, 'CREATE TABLE report.clipboard_test (id bigint PRIMARY KEY, label text NOT NULL, extra text, amount numeric(30,3));\n' +
-    'GRANT SELECT, INSERT ON report.clipboard_test TO fixture_reader;\n', { flag: 'wx' });
+    'GRANT SELECT, INSERT, UPDATE ON report.clipboard_test TO fixture_reader;\n', { flag: 'wx' });
   fixture.runScript(seed);
   const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
   const sqlite = new DatabaseSync(file);
@@ -115,6 +115,72 @@ async function verify(page, fixture, root, password) {
       await dialog.waitFor({ state: 'hidden' });
       await page.getByText('행 2개 붙여넣기 완료', { exact: true }).waitFor();
     }
+    async function searchSelected(data) {
+      const scroll = role(page, 'region', 'PostgreSQL 데이터 스크롤');
+      await scroll.press('Control+f');
+      const search = role(page, 'search', '결과 찾기');
+      const column = field(search, '찾을 열');
+      const query = field(search, '찾을 값');
+      const hit = data.locator('td[data-grid-match="current"]');
+      const second = field(data, '2행 선택');
+      await column.selectOption('1');
+      await button(search, '선택한 행만').click();
+      await query.fill("O'Brien");
+      await hit.getByText("=O'Brien", { exact: true }).waitFor();
+      // The selection column shifts the cell index but must never be searched.
+      assert.equal(await hit.evaluate(td => td.cellIndex), 2);
+      assert.match(await search.getByRole('status').innerText(), /2행 2열/);
+      const missing = search.getByRole('status').filter({ hasText: '일치 없음' });
+      await second.uncheck();
+      await missing.waitFor();
+      assert.equal(await hit.count(), 0);
+      await second.check();
+      await hit.waitFor();
+      await column.selectOption('2');
+      await missing.waitFor();
+      assert.equal(await hit.count(), 0);
+      await column.selectOption('1');
+      await hit.getByText("=O'Brien", { exact: true }).waitFor();
+      await query.press('Escape');
+      await search.waitFor({ state: 'hidden' });
+      await scroll.and(page.locator(':focus')).waitFor();
+      assert.equal(await data.locator('td[data-grid-match]').count(), 0);
+      assert.ok(await field(data, '이 페이지의 행 모두 선택').isChecked());
+    }
+    async function previewReplacement(engine) {
+      const pg = engine === 'PostgreSQL';
+      await button(page, '선택한 행 편집').click();
+      const edit = role(page, 'dialog', engine + ' 여러 행 편집');
+      const row = role(edit, 'combobox', '편집할 행');
+      const value = role(edit, 'textbox', '변경할 값');
+      await role(edit, 'combobox', '변경할 열').selectOption('label');
+      if (pg) {
+        // Exercise replacement on a pending draft as well as an unedited cell.
+        assert.equal(await value.inputValue(), original[0][1]);
+        await value.fill("접수 O'Brien / O'Brien");
+      }
+      await edit.locator('summary').filter({ hasText: '찾기 및 바꾸기' }).click();
+      await field(edit, '찾을 문자열').fill(pg ? "O'Brien" : '째');
+      const replacementText = field(edit, '바꿀 문자열');
+      await replacementText.fill('[$&]');
+      await edit.getByText(pg ? '2개 셀 · 3곳 일치' : '2개 셀 · 2곳 일치', { exact: true }).waitFor();
+      await replacementText.press('Enter');
+      assert.equal(await replacementText.inputValue(), '[$&]');
+      assert.equal(await value.inputValue(), pg ? "접수 O'Brien / O'Brien" : '둘째');
+      if (!pg) await picture(edit, 'replace-draft');
+      await button(edit, '초안에 반영').click();
+      const expected = pg ? ['접수 [$&] / [$&]', '=[$&]'] : ['둘[$&]', '첫[$&]'];
+      for (const [i, replacement] of expected.entries()) {
+        await row.selectOption(String(i));
+        assert.equal(await value.inputValue(), replacement);
+      }
+      await button(edit, '변경 미리보기').click();
+      await edit.getByText('변경 미리보기 · 2행 / 2셀', { exact: true }).waitFor();
+      for (const [i, replacement] of expected.entries()) {
+        await role(edit, 'region', (i + 1) + '행 label 변경 비교').getByText(replacement, { exact: true }).waitFor();
+      }
+      return edit;
+    }
 
     await button(explorer, '재고 DEV').click();
     await button(explorer, 'original').click();
@@ -165,6 +231,8 @@ async function verify(page, fixture, root, password) {
     await stats.getByText('9007199254740992.25', { exact: true }).waitFor();
     assert.equal(await button(stats, '선택한 행').getAttribute('aria-pressed'), 'true');
     await button(stats, '닫기').click();
+    await stats.waitFor({ state: 'hidden' });
+    await searchSelected(data);
     const pgText = await copy('json');
     assert.equal(JSON.parse(pgText).format, 'stackport.postgres-results');
     assert.equal(JSON.parse(pgText).rows[0][0], '9007199254740993');
@@ -175,14 +243,25 @@ async function verify(page, fixture, root, password) {
     await field(tools, '대상 테이블').fill('replay "quoted"');
     const replay = await copy('sql');
     const validation = path.join(root, 'check-insert.sql');
-    fs.writeFileSync(validation, [
-      'CREATE TABLE report."replay ""quoted""" (LIKE report.clipboard_test INCLUDING ALL);',
-      replay,
+    const compare = [
       'DO $body$ BEGIN IF EXISTS ((TABLE report."replay ""quoted""" EXCEPT ALL TABLE report.clipboard_test)',
       'UNION ALL (TABLE report.clipboard_test EXCEPT ALL TABLE report."replay ""quoted"""))',
-      "THEN RAISE EXCEPTION 'PostgreSQL INSERT changed the data'; END IF; END $body$;",
+      "THEN RAISE EXCEPTION 'PostgreSQL clipboard data does not match original rows'; END IF; END $body$;",
+    ].join('\n');
+    fs.writeFileSync(validation, [
+      'CREATE TABLE report."replay ""quoted""" (LIKE report.clipboard_test INCLUDING ALL);',
+      replay, compare,
     ].join('\n'), { flag: 'wx' });
     fixture.runScript(validation);
+    const unchanged = path.join(root, 'check-unapplied-edit.sql');
+    fs.writeFileSync(unchanged, compare, { flag: 'wx' });
+    const pgEdit = await previewReplacement('PostgreSQL');
+    assert.equal(await field(pgEdit, '운영 환경 확인').inputValue(), '');
+    fixture.runScript(unchanged);
+    await button(pgEdit, '닫기').last().click();
+    await button(pgEdit, '변경 버리기').click();
+    await pgEdit.waitFor({ state: 'hidden' });
+    fixture.runScript(unchanged);
     await button(page, 'PostgreSQL 연결 끊기').click();
     await button(explorer, '재고 DEV').click();
     await button(explorer, 'json_replay').click();
@@ -204,9 +283,20 @@ async function verify(page, fixture, root, password) {
     assert.deepEqual(check('typed_rows'), []);
     await button(json, '붙여넣기 적용').click();
     await json.waitFor({ state: 'hidden' });
-    assert.deepEqual(check('typed_rows'), [[2n, '둘째', null, null], [9007199254740993n, '첫째', '기본값', '1234567890.123456789']]);
+    const before = [[2n, '둘째', null, null], [9007199254740993n, '첫째', '기본값', '1234567890.123456789']];
+    assert.deepEqual(check('typed_rows'), before);
+    await grid.getByText('둘째', { exact: true }).waitFor();
+    const selectRows = button(grid, '행 선택');
+    if (await selectRows.getAttribute('aria-pressed') !== 'true') await selectRows.click();
+    await field(grid, '이 페이지의 행 모두 선택').check();
+    const edit = await previewReplacement('SQLite');
+    assert.deepEqual(check('typed_rows'), before);
+    await button(edit, '변경 적용').click();
+    await edit.waitFor({ state: 'hidden' });
+    await grid.getByText('첫[$&]', { exact: true }).waitFor();
+    assert.deepEqual(check('typed_rows'), [[2n, '둘[$&]', null, null], [9007199254740993n, '첫[$&]', '기본값', '1234567890.123456789']]);
     assert.deepEqual(errors, []);
-    console.log('SQLite TSV, CSV, typed JSON and SQL copy plus two-way TLS PostgreSQL transfer, statistics and PROD approval passed.');
+    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, grid search and reviewed replacements passed.');
   } catch (error) {
     await page.screenshot({ path: path.join(root, 'clipboard-failure.png') }).catch(() => {});
     throw error;

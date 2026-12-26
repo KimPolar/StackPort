@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { GridDraftReplace } from "./GridDraftReplace";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
 
 export type PostgresRowStamp = { tuple: string; version: string; keys: string[] };
@@ -276,27 +277,33 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
   }
 
   function update(next: DraftValue, fill = false) {
-    if (!session || !fields || busy || unavailable || atLimit) return;
+    if (!fields || atLimit) return;
+    stage(Array.from(fill ? fields.keys() : [row], index => [index, next]));
+  }
+
+  function stage(changes: [number, DraftValue][]) {
+    if (!session || !fields || busy || unavailable || preview || expired) return false;
     const updated = new Map(drafts);
-    for (const index of fill ? fields.keys() : [row]) {
+    for (const [index, next] of changes) {
       const target = fields[index];
-      if (!target) return;
+      if (!target) return false;
       const cells = new Map(updated.get(index));
       if (changed({ field: target, ...next })) cells.set(column, next);
       else cells.delete(column);
       if (cells.size > session.max_cells_per_row) {
         setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
-        return;
+        return false;
       }
       if (cells.size) updated.set(index, cells);
       else updated.delete(index);
     }
     if (draftCount(updated) > session.max_total_cells) {
       setError("변경할 셀 수를 줄인 뒤 다시 시도하세요.");
-      return;
+      return false;
     }
     setDrafts(updated);
     setError("");
+    return true;
   }
 
   async function submit(event: FormEvent) {
@@ -371,6 +378,13 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
                   onClick={() => update(fromField(draft.field))}>이 열의 변경 취소</button>}
               </div>}
             </fieldset>}
+            {fields && <GridDraftReplace key={column} column={column} disabled={busy || Boolean(unavailable) || expired}
+              values={fields.map((target, index) => {
+                if (!target || !/^(text|varchar|character varying|character|char|bpchar)(\(\d+\))?$/i.test(target.data_type)) return null;
+                const value = drafts.get(index)?.get(column) ?? fromField(target);
+                return value.kind === "text" ? value.value : null;
+              })}
+              onApply={changes => stage(Array.from(changes, ([index, value]) => [index, { kind: "text", value }]))} />}
           </>}
           {preview && <div className="edit-preview">
             <strong>변경 미리보기 · {preview.rows.length}행 / {preview.rows.reduce((total, item) => total + item.changes.length, 0)}셀</strong>

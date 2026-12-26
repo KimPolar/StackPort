@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { GridDraftReplace } from "./GridDraftReplace";
 
 type Kind = "text" | "integer" | "real" | "null";
 type Cell = { kind: string; display: string };
@@ -109,11 +110,16 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
 
   function update(next: Input, fillColumn = false) {
     if (!session || !defaultInput || atLimit) return;
-    const updated = new Map(drafts);
     const targets = fillColumn ? session.rows.keys() : [row];
-    for (const index of targets) {
+    stage(Array.from(targets, index => [index, next]));
+  }
+
+  function stage(changes: [number, Input][]) {
+    if (!session || busy || preview || needsRestart) return false;
+    const updated = new Map(drafts);
+    for (const [index, next] of changes) {
       const field = session.rows[index].fields.find(field => field.name === column && field.editable);
-      if (!field) return;
+      if (!field) return false;
       const original = fromCell(field.current);
       const same = original.kind === next.kind && (next.kind === "null" || next.value === original.value);
       const cells = new Map(updated.get(index));
@@ -121,17 +127,18 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
       else cells.set(column, next);
       if (cells.size > session.max_changes) {
         setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
-        return;
+        return false;
       }
       if (cells.size > 0) updated.set(index, cells);
       else updated.delete(index);
     }
     if ([...updated.values()].reduce((total, cells) => total + cells.size, 0) > session.max_total_changes) {
       setError("변경할 셀 수를 줄인 뒤 다시 시도하세요.");
-      return;
+      return false;
     }
     setDrafts(updated);
     setError("");
+    return true;
   }
 
   async function submit(event: FormEvent) {
@@ -219,6 +226,14 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
                 {currentDraft && defaultInput && <button type="button" className="secondary small" onClick={() => update(defaultInput)}>이 열의 변경 취소</button>}
               </div>}
             </fieldset>}
+            {current && <GridDraftReplace key={column} column={column} disabled={busy || needsRestart}
+              values={session.rows.map((target, index) => {
+                const field = target.fields.find(field => field.name === column && field.editable);
+                if (!field) return null;
+                const value = drafts.get(index)?.get(column) ?? fromCell(field.current);
+                return value.kind === "text" ? value.value : null;
+              })}
+              onApply={changes => stage(Array.from(changes, ([index, value]) => [index, { kind: "text", value }]))} />}
             {atLimit && <p className="form-note" role="status">변경 한도에 도달했습니다. 기존 변경을 취소하면 다른 열을 편집할 수 있습니다.</p>}
           </>}
           {preview && <div className="edit-preview">
