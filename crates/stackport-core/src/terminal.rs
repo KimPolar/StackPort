@@ -1,7 +1,10 @@
 //! Terminal sessions. Input and output are never written to workspace storage.
 
+mod batch;
 mod encoded_input;
 mod routed;
+
+pub use batch::{SshBatchRequest, SshBatchResult, SshBatchTarget};
 
 use crate::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -115,6 +118,7 @@ impl Drop for Session {
 #[derive(Default)]
 pub struct TerminalManager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    batches: Mutex<batch::Registry>,
 }
 
 impl TerminalManager {

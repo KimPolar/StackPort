@@ -112,6 +112,10 @@ impl RemoteFiles {
 }
 
 impl RemoteControl {
+    pub(super) fn batch_connection(&self) -> (&Arc<SshRoute>, Option<&str>) {
+        (&self.route, self.profile.as_ref().map(|profile| profile.environment.as_str()))
+    }
+
     pub(super) fn write_encoded(&self, text: &str, encoding: &str) -> Result<()> {
         super::encoded_input::send(&self.input, text, encoding)
     }

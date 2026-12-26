@@ -150,7 +150,10 @@ pub use sftp::{
     SyncDeleteInput, SyncDeletePreview,
 };
 mod terminal;
-pub use terminal::{TerminalExit, TerminalInfo, TerminalManager, TerminalRead};
+pub use terminal::{
+    SshBatchRequest, SshBatchResult, SshBatchTarget, TerminalExit, TerminalInfo, TerminalManager,
+    TerminalRead,
+};
 mod terminal_output;
 pub use terminal_output::{save_terminal_output, TerminalOutputFormat};
 mod terminal_snippets;
