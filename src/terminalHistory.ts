@@ -34,6 +34,28 @@ const sensitivePatterns = [
   /\b(?:insert|replace|merge) +(?:or +\w+ +)?into\b|\bdelete +from\b|\bvalues *\(|\bupdate +\S+ +set\b/i,
 ];
 
+// Keep short switches scoped to their utility. In particular, unzip -p writes
+// to stdout, ssh -p selects a port, and sudo -s does not read a password.
+function usesPasswordSwitch(command: string): boolean {
+  if (!/\b(?:unzip|zip|7z(?:a|r|zs?)?|sudo)\b/i.test(command)) return false;
+  const redirected = /[|<]/.test(command);
+  for (const segment of command.split(/[;|&()]/)) {
+    let zip = false, sevenZip = false, sudo = false;
+    for (const raw of segment.split(/\s+/)) {
+      const word = raw.replace(/^["']+|["']+$/g, "");
+      if (zip && /^-[a-zA-Z0-9]*P/.test(word)) return true;
+      if (sevenZip && /^-p/i.test(word)) return true;
+      if (sudo && (/^-[a-zA-Z]*S/.test(word) || word === "--stdin")) return true;
+      if (!redirected && !word.startsWith("-")) sudo = false;
+      const program = word.split(/[\\/]/).at(-1)?.toLowerCase().replace(/\.exe$/, "");
+      if (program === "zip" || program === "unzip") zip = true;
+      if (program === "7z" || program === "7za" || program === "7zr" || program === "7zz" || program === "7zzs") sevenZip = true;
+      if (program === "sudo") sudo = true;
+    }
+  }
+  return false;
+}
+
 function containsSensitiveData(command: string): boolean {
   if (sensitivePatterns.some(pattern => pattern.test(command))) return true;
   if (/\b(?:select|insert|update|replace|merge|delete|alter|where|having|call|exec(?:ute)?|copy)[ (]/i.test(command)
@@ -44,7 +66,7 @@ function containsSensitiveData(command: string): boolean {
   if (/\b(?:mysql\w*|mariadb\w*|mongo\w*|sqlcmd|redis-cli|valkey-cli|pg_dump|psql|expdp|impdp)\b/i.test(command)
     && /(?:^| )-[pPauU]/.test(command)) return true;
   if (/\b(?:curl|wget|httpie)\b/i.test(command) && /(?:^| )-[uUHdFb]/.test(command)) return true;
-  return false;
+  return usesPasswordSwitch(command);
 }
 
 export function redactHistoryCommand(command: string, sensitive: boolean): string | null | undefined {

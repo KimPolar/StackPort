@@ -61,6 +61,29 @@ test("credential assignments, CLI arguments, auth utilities and Korean secret la
   ]) assert.equal(redactHistoryCommand(command, false), null);
 });
 
+test("mask archive passwords and sudo stdin while preserving unrelated short switches", () => {
+  const store = new TerminalHistoryStore();
+  store.setEnabled("a", true);
+  for (const command of [
+    "zip -P PRIVATE file.zip src", "/usr/bin/zip -rPPRIVATE file.zip src",
+    "unzip '-PPRIVATE' file.zip", "7z a file.7z -pPRIVATE src", "7za x -p'PRIVATE' file.7z",
+    '"C:\\Program Files\\7-Zip\\7z.exe" x "-pPRIVATE" file.7z', "7zz x file.7z -pPRIVATE",
+    "echo PRIVATE | sudo -S whoami", "printf PRIVATE|/usr/bin/sudo -u user -kS id",
+    "sudo --stdin whoami <<< 'PRIVATE'", "echo PRIVATE | sudo -S -v",
+  ]) {
+    assert.equal(redactHistoryCommand(command, false), null);
+    assert.equal(RegExp.input, "");
+    store.record("a", "tab", command, false);
+  }
+  assert.ok(store.get("a").entries.every(entry => entry.command === null));
+  assert.doesNotMatch(JSON.stringify(store.get("a")), /PRIVATE/);
+  for (const command of [
+    "unzip -p file.zip readme", "ssh -p 22 user@host", "scp -P 2222 file.zip user@host:/tmp",
+    "sudo -s", "sudo journalctl -S today", "7z a backup.7z /projects/source",
+    "7z l backup.7z && mkdir -p logs", "zip a.zip readme && scp -P 2222 a.zip user@host:/tmp",
+  ]) assert.equal(redactHistoryCommand(command, false), command);
+});
+
 test("URL, HTTP, key material and opaque token patterns are masked without retaining regex input", () => {
   for (const command of [
     "psql postgresql://user:demo@db:5432/shop", "redis://:demo@cache", "git clone https://demo@host/repo",

@@ -24,7 +24,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS terminal_macro_names ON terminal_macros(name);
 const STALE: &str = "매크로가 변경되었거나 삭제되었습니다. 새로 고침 후 다시 시도하세요.";
 const INVALID_STEPS: &str = "저장된 매크로의 단계 형식을 확인할 수 없습니다.";
 const SENSITIVE: &str =
-    "암호나 토큰은 저장할 수 없습니다. 명령에서는 기본값 없는 {{변수}}를 사용하세요.";
+    "민감한 정보가 포함된 것으로 보입니다. 매크로에서 암호, 토큰, 인증 관련 옵션을 제거하세요.";
 
 #[derive(Serialize)]
 pub struct TerminalMacro {
@@ -90,8 +90,57 @@ fn forbidden(c: char) -> bool {
         || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffd}')
 }
 
+// Check the utility as well as the switch. Preserve unrelated options like
+// ssh -p, unzip -p or sudo -s. Match quoted Windows executables and POSIX paths.
+fn uses_password_switch(text: &str) -> bool {
+    let redirected = text.contains(['|', '<']);
+    for segment in text.split([';', '|', '&', '(', ')']) {
+        let (mut zip, mut seven_zip, mut sudo) = (false, false, false);
+        for raw in segment.split_whitespace() {
+            let word = raw.trim_matches(['"', '\'']);
+            if let Some(flags) = word.strip_prefix('-') {
+                if zip
+                    && flags
+                        .bytes()
+                        .take_while(u8::is_ascii_alphanumeric)
+                        .any(|c| c == b'P')
+                {
+                    return true;
+                }
+                if seven_zip && flags.starts_with(['p', 'P']) {
+                    return true;
+                }
+                if sudo
+                    && (word == "--stdin"
+                        || flags
+                            .bytes()
+                            .take_while(u8::is_ascii_alphabetic)
+                            .any(|c| c == b'S'))
+                {
+                    return true;
+                }
+            } else if !redirected {
+                sudo = false;
+            }
+            let program = word
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match program.strip_suffix(".exe").unwrap_or(&program) {
+                "zip" | "unzip" => zip = true,
+                "7z" | "7za" | "7zr" | "7zz" | "7zzs" => seven_zip = true,
+                "sudo" => sudo = true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 fn sensitive(text: &str) -> bool {
     contains_secret(text)
+        || uses_password_switch(text)
         || text
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
             .any(|word| {
@@ -171,6 +220,16 @@ impl TerminalMacroInput {
 }
 
 impl Store {
+    pub fn terminal_macro_is_current(&self, id: &str, revision: i64) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM terminal_macros WHERE id=?1 AND revision=?2)",
+                params![id, revision],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
+    }
+
     pub fn list_terminal_macros(&self) -> Result<Vec<TerminalMacro>> {
         let db = self.connect()?;
         let mut statement = db

@@ -46,6 +46,8 @@ fn ordered_steps_round_trip_and_stale_edits_and_deletes_are_rejected() {
         .unwrap_err()
         .contains("같은 이름"));
     let other = Store::open_existing(&path).unwrap();
+    assert!(other.terminal_macro_is_current(&first.id, 1).unwrap());
+    assert!(!other.terminal_macro_is_current("unknown", 1).unwrap());
     assert_eq!(
         serde_json::to_value(other.list_terminal_macros().unwrap()).unwrap(),
         json!([{
@@ -57,6 +59,8 @@ fn ordered_steps_round_trip_and_stale_edits_and_deletes_are_rejected() {
         .unwrap();
     assert_eq!(saved.id, first.id);
     assert_eq!(saved.revision, 2);
+    assert!(!other.terminal_macro_is_current(&first.id, 1).unwrap());
+    assert!(other.terminal_macro_is_current(&saved.id, 2).unwrap());
     assert!(other
         .save_terminal_macro(update(&first, "echo old"))
         .is_err());
@@ -71,6 +75,7 @@ fn ordered_steps_round_trip_and_stale_edits_and_deletes_are_rejected() {
     other
         .delete_terminal_macro(&saved.id, saved.revision)
         .unwrap();
+    assert!(!store.terminal_macro_is_current(&saved.id, 2).unwrap());
     assert!(store
         .save_terminal_macro(update(&saved, "echo old"))
         .is_err());
@@ -155,6 +160,15 @@ fn secrets_runtime_arguments_and_execution_results_cannot_be_persisted() {
         "psql postgres://user:PRIVATE@localhost/db",
         "echo ghp_PRIVATE0000000000000000",
         "비밀번호=PRIVATE",
+        "zip -P PRIVATE file.zip src",
+        "/usr/bin/zip -rPPRIVATE file.zip src",
+        "unzip '-PPRIVATE' file.zip",
+        "7z a file.7z -pPRIVATE src",
+        r#""C:\Program Files\7-Zip\7z.exe" x "-pPRIVATE" file.7z"#,
+        "7zz x file.7z -p'PRIVATE'",
+        "echo PRIVATE | sudo -S whoami",
+        "printf PRIVATE|/usr/bin/sudo -u user -kS id",
+        "sudo --stdin whoami <<< 'PRIVATE'",
     ] {
         for input in [
             create("x", "cmd", vec![command(text, "", 1)]),
@@ -162,7 +176,9 @@ fn secrets_runtime_arguments_and_execution_results_cannot_be_persisted() {
             create(text, "cmd", vec![key("Ctrl+C", 1)]),
         ] {
             let error = store.save_terminal_macro(input).unwrap_err();
-            assert!(error.contains("변수") && !error.contains("PRIVATE"));
+            assert!(
+                error.contains("민감") && !error.contains("PRIVATE") && !error.contains("변수")
+            );
         }
     }
     let raw = json!({"kind":"create","input":{"name":"x","shell":"cmd","steps":[command("echo {{x}}", "", 5)]}});
@@ -179,6 +195,25 @@ fn secrets_runtime_arguments_and_execution_results_cannot_be_persisted() {
     }
     assert!(store.list_terminal_macros().unwrap().is_empty());
     assert!(store.list_audit_events(None).unwrap().events.is_empty());
+}
+
+#[test]
+fn short_switches_are_scoped_to_their_utility_and_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("workspace.sqlite")).unwrap();
+    let steps = [
+        "unzip -p file.zip readme",
+        "ssh -p 22 user@host",
+        "scp -P 2222 file.zip user@host:/tmp",
+        "sudo -s",
+        "sudo journalctl -S today",
+        "7z a backup.7z /projects/source",
+        "7z l backup.7z && mkdir -p logs",
+    ]
+    .map(|text| command(text, "", 5));
+    store
+        .save_terminal_macro(create("점검", "posix", steps.to_vec()))
+        .unwrap();
 }
 
 #[test]

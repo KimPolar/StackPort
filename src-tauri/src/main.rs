@@ -4036,6 +4036,16 @@ async fn list_terminal_macros(store: State<'_, Store>) -> Result<Vec<TerminalMac
 }
 
 #[tauri::command]
+async fn terminal_macro_is_current(
+    store: State<'_, Store>,
+    id: String,
+    revision: i64,
+) -> Result<bool, String> {
+    let store = store.inner().clone();
+    worker(move || store.terminal_macro_is_current(&id, revision)).await
+}
+
+#[tauri::command]
 async fn save_terminal_macro(
     store: State<'_, Store>,
     write: TerminalMacroWrite,
@@ -4966,6 +4976,7 @@ fn main() {
             write_sql_document,
             write_sql_definition,
             list_terminal_macros,
+            terminal_macro_is_current,
             save_terminal_macro,
             delete_terminal_macro,
             list_terminal_snippets,
