@@ -17,7 +17,7 @@
   color: var(--text-strong);
 }
 .terminal-broadcast p { margin: 0; }
-.terminal-broadcast :is(select, input[type="text"]) {
+.terminal-broadcast :is(select, input[type="text"], input[type="number"]) {
   min-width: 0;
   height: 32px;
   padding: 0 8px;
@@ -27,6 +27,43 @@
   border-radius: 5px;
 }
 .terminal-broadcast input[type="checkbox"] { margin: 0; }
+.broadcast-modes {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px var(--broadcast-inset) 0;
+  color: var(--text-muted);
+  flex: none;
+}
+.broadcast-modes [role="radiogroup"] {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  background: var(--surface-inset);
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+}
+.broadcast-modes label {
+  position: relative;
+  cursor: pointer;
+  border-radius: 4px;
+  font-weight: 600;
+  padding: 4px 12px;
+}
+.broadcast-modes input {
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.broadcast-modes label:has(input:checked) { color: var(--text-accent); background: var(--surface-selected); }
+.broadcast-modes label:has(input:focus-visible) { outline: 2px solid var(--focus); }
+.broadcast-footer input[type="number"] { width: 72px; }
+.batch-progress { display: grid; flex: 1; }
+.batch-progress span { color: var(--text-muted); }
 .broadcast-summary, .broadcast-content { flex: none; padding: 12px var(--broadcast-inset); }
 .broadcast-summary > div, .broadcast-caption, .broadcast-footer, .broadcast-meta {
   display: flex;
@@ -117,6 +154,8 @@
 .broadcast-confirm strong { color: var(--danger-text); }
 .broadcast-confirm input { width: 96px; }
 @media (max-width: 550px), (max-height: 480px) {
+  .broadcast-modes { padding-top: 6px; }
+  .broadcast-modes > span { display: none; }
   .dialog.terminal-broadcast { --broadcast-inset: 12px; }
   .terminal-broadcast .dialog-heading, .broadcast-summary, .broadcast-content, .broadcast-footer { padding-block: 7px; }
   .broadcast-summary select, .broadcast-footer input[type="text"] { height: 28px; }

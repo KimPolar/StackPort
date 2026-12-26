@@ -1,0 +1,127 @@
+.dialog.terminal-batch:has(> .terminal-batch-results) {
+  width: min(752px, calc(100vw - 32px));
+  overflow: hidden;
+}
+.terminal-batch-results {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  --result-font: Consolas, "Cascadia Code", "Malgun Gothic", monospace;
+}
+.batch-result-toolbar, .batch-result-toolbar :is(label, [role="status"]),
+.batch-result-host > span, .batch-result-caption, .batch-result-caption span,
+.batch-result-failure, .batch-result-success {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.batch-result-toolbar {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 9px var(--broadcast-inset);
+}
+.batch-result-toolbar [role="status"] { margin-right: auto; gap: 12px; color: var(--text-muted); }
+.batch-result-toolbar strong { color: var(--text-strong); font-size: 13px; }
+.batch-result-toolbar label { cursor: pointer; }
+.batch-result-toolbar .secondary.small { padding-block: 6px; font-size: 12px; }
+.batch-result-failure, .batch-result-success { font-weight: 600; }
+.batch-result-success { color: var(--success-text); }
+.batch-result-failure { color: var(--danger-text); }
+.batch-result-hosts {
+  flex: none;
+  max-height: min(225px, 30dvh);
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-block: 1px solid var(--divider);
+}
+.batch-result-hosts li + li { border-top: 1px solid var(--divider); }
+.batch-result-hosts button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 114px 80px;
+  gap: 10px;
+  align-items: center;
+  border: none;
+  padding: 8px var(--broadcast-inset);
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+}
+.batch-result-hosts button > span:last-child { text-align: right; }
+.batch-result-hosts button:hover { background: var(--surface-hover); }
+.batch-result-hosts button[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--primary);
+  background: var(--surface-selected);
+}
+.batch-result-hosts button:focus-visible { outline-offset: -3px; }
+.batch-result-host .environment { flex: none; padding-block: 2px; }
+.batch-result-host strong { color: var(--text-strong); }
+.batch-result-host code { font: 12px/1.5 var(--result-font); }
+.batch-result-detail {
+  min-height: 84px;
+  overflow: auto;
+  padding: 13px var(--broadcast-inset) 16px;
+}
+.batch-result-caption { flex-wrap: wrap; justify-content: space-between; }
+.batch-result-caption h3 { color: var(--text-strong); font-size: 13px; margin: 0; }
+.batch-result-caption [role="status"] { color: var(--warning-text); }
+.batch-result-detail p[role="alert"] {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--danger-text);
+  color: var(--danger-text);
+  background: var(--danger-surface);
+  white-space: pre-wrap;
+}
+.batch-output h4 { margin: 10px 0 5px; font-size: 12px; color: var(--text-muted); font-weight: 600; }
+.batch-output pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: min(192px, 23dvh);
+  overflow: auto;
+  border: 1px solid var(--divider);
+  border-radius: 5px;
+  background: var(--surface-inset);
+  color: var(--text-strong);
+  font: 13px/1.5 var(--result-font);
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  tab-size: 4;
+  user-select: text;
+}
+.batch-output pre:empty::before {
+  content: "출력 없음";
+  color: var(--text-muted);
+  font: 12px/1.5 "Segoe UI", "Malgun Gothic", sans-serif;
+}
+.batch-output pre:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.terminal-batch-results .batch-result-empty {
+  padding: 32px var(--broadcast-inset);
+  color: var(--text-muted);
+  text-align: center;
+  border-top: 1px solid var(--divider);
+}
+@media (max-width: 590px) {
+  .batch-result-hosts button { grid-template-columns: auto 1fr auto; gap: 4px 12px; }
+  .batch-result-host { grid-column: 1 / -1; }
+  .batch-result-toolbar [role="status"] { gap: 8px; }
+}
+@media (max-width: 430px) {
+  .batch-result-toolbar [role="status"] { flex-basis: 100%; }
+  .batch-result-toolbar label { margin-right: auto; }
+}
+@media (max-height: 500px) {
+  .batch-result-toolbar { padding-block: 6px; }
+  .batch-result-hosts { max-height: 24dvh; }
+  .batch-result-detail { padding-block: 9px; }
+  .batch-output pre { max-height: none; }
+}
+@media (forced-colors: active) {
+  .batch-result-hosts button[aria-pressed="true"] { border-left: 3px solid Highlight; }
+}

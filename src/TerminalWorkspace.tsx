@@ -115,13 +115,18 @@ const errorText = (error: unknown) => typeof error === "string" ? error : String
 const shellName = (shell: Shell) => shell === "powershell" ? "PowerShell" : shell === "cmd" ? "CMD" : "SSH";
 const tabName = (tab: Tab) => `${shellName(tab.shell)} ${tab.number}${tab.target ? ` · ${tab.target}` : ""}`;
 
+function nativeSsh(launch: TerminalLaunch) {
+  return launch.kind === "routed_ssh" || (launch.kind === "direct_ssh" && launch.withFiles)
+    || (launch.kind === "saved_ssh" && (launch.withFiles || launch.authentication === "profile_password"));
+}
+
 function broadcastTarget(tab: LiveTab, closing: string[]): BroadcastTarget {
   const ssh = tab.shell === "ssh";
   const suffix = ssh ? ` · ${settingsTarget(tab.launch)?.name ?? "임시 연결"}` : "";
   return {
     id: tab.id, label: `${shellName(tab.shell)} ${tab.number}${suffix}`,
     endpoint: ssh ? tab.target ?? "호스트 미확인" : "이 컴퓨터",
-    environment: tab.environment, encoding: encodingLabel(tab.encoding),
+    environment: tab.environment, encoding: encodingLabel(tab.encoding), nativeSsh: nativeSsh(tab.launch),
     privileged: ssh && !!tab.target && privilegedEndpoint(tab.target),
     available: !tab.exit && !closing.includes(tab.id) && (!ssh || !!tab.target),
   };
@@ -343,8 +348,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     const target = settingsTarget(launch);
     const overrides = target && readSshTerminalOverrides(target);
     // OpenSSH on Windows goes through ConPTY, which already produces UTF-8.
-    const native = launch.kind === "routed_ssh" || (launch.kind === "saved_ssh"
-      && (launch.withFiles || launch.authentication === "profile_password"));
+    const native = nativeSsh(launch);
     const tab: LiveTab = { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files,
       overrides, encoding: native ? overrides?.encoding : undefined };
     setTabs(current => reopened?.kind === "restored"
@@ -546,7 +550,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
             disabled={closing.includes(tab.id) || (tab.restored && opening)} onClick={() => void closeTerminal(tab)}><X size={14} aria-hidden /></button>
         </div>)}</div>
         <button type="button" className="terminal-tool-button terminal-broadcast-trigger" aria-label="터미널 동시 입력" aria-haspopup="dialog"
-          title={broadcastEnabled ? "터미널 동시 입력" : "터미널을 두 개 이상 열면 동시 입력을 사용할 수 있습니다."}
+          title={broadcastEnabled ? "터미널 동시 입력 및 SSH 일괄 실행" : "터미널을 두 개 이상 열면 동시 입력을 사용할 수 있습니다."}
           disabled={!broadcastEnabled} onClick={() => setBroadcastOpen(true)}>
           <RadioTower size={15} aria-hidden /><span>동시 입력</span>
         </button>
