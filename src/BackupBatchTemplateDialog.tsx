@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, ArrowRight, CircleAlert, Copy, Download, Plus, RefreshCw, Upload } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
+import { BackupTemplateComparison } from "./BackupTemplateComparison";
 import { Dialog } from "./Dialog";
 import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { formatBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
@@ -175,10 +176,11 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
                 </option>)}
               </select></label>
             </header>
-            <div className="backup-template-preview-content">
+            <div className="backup-template-preview-content" key={preview.id + ":" + preview.revision}>
               {!preview.reviewed && <p className="backup-template-review-state">
                 <CircleAlert size={14} aria-hidden /> 검토 대기 · 배치에서 백업 계획을 확인하세요.
               </p>}
+              <BackupTemplateComparison preview={preview} versions={versions} busy={busy} />
               {(preview.definition.max_parallelism ?? 1) > 1 && <p className="form-note">동시 실행 최대 {preview.definition.max_parallelism}개</p>}
               {preview.definition.retry_failed_steps && <p className="form-note">계획의 재시도 설정 사용</p>}
               <h4 className="backup-template-plan-heading" id="batch-template-plans">백업 계획 <span>{preview.definition.items.length}개</span></h4>

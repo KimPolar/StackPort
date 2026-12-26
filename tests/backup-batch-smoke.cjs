@@ -837,10 +837,69 @@ async function verifyBackupFavorites(page, command, define) {
   await assert.rejects(resolve(task, 'project'), /찾을 수 없습니다/);
   assert.equal((await resolve(task, 'personal')).revision, changed.revision);
   await assert.rejects(command('set_workspace_favorite', { ...scopeArgs(task), present: true }), /이 프로젝트의 백업 계획으로/);
+  const identical = await save(changed.definition.name, [first, outside], [changed.id, changed.revision]);
+  await openLibrary.click();
+  await catalog.getByRole('button', { name: /^교차 프로젝트 배치 v3 / }).click();
+  await preview.getByRole('heading', { name: changed.definition.name, exact: true }).waitFor();
+  await verifyTemplateVersions(page, library, preview, versionSelect);
+  await applyTemplate.click();
+  await batchName.and(page.locator(':focus')).waitFor();
+  assert.equal(await batchName.inputValue(), template.definition.name);
+  await batchEditor.getByRole('checkbox', { name: /^보조 계획/, checked: true }).waitFor();
+  await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
+  assert.deepEqual((await command('backup_batch_template_history', { id: identical.id })).map(v => v.revision), [3, 2, 1]);
   await command('delete_profile', { id: first.profile.id });
   assert.equal((await list()).some(favorite => favorite.target.kind === 'backup_plan'), false);
   assert.equal((await command('list_backup_batches', { before: null })).entries.length, 0);
   for (const { folder } of [first, second, outside]) assert.deepEqual(fs.readdirSync(folder), []);
+}
+
+async function verifyTemplateVersions(page, library, preview, select) {
+  const comparison = preview.getByRole('region', { name: '버전 비교', exact: true });
+  const toggle = comparison.getByRole('button', { name: /버전 비교/ });
+  const baseline = comparison.getByRole('combobox', { name: '비교 기준', exact: true });
+  const changes = comparison.getByRole('list', { name: '버전별 변경 내용', exact: true });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  await toggle.press('Enter');
+  await comparison.getByText('두 버전의 배치 설정과 계획이 같습니다.').waitFor();
+  assert.equal(await baseline.inputValue(), '2');
+  assert.equal(await baseline.locator('option').count(), 2);
+  await baseline.selectOption('1');
+  await changes.waitFor();
+  assert.equal(await select.inputValue(), '3');
+  assert.equal(await changes.getByRole('listitem').count(), 3);
+  assert.match(await changes.innerText(), /주간 백업 배치 → 교차 프로젝트 배치/);
+  assert.match(await changes.innerText(), /제외\s*보조 계획/);
+  assert.match(await changes.innerText(), /추가\s*다른 계획/);
+  assert.doesNotMatch(await comparison.textContent(), /fixture-detail-excluded|PRIVATE_LABEL/);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'light');
+  await library.screenshot({ path: path.join(root, 'backup-template-comparison.png') });
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 775, deviceScaleFactor: 1, mobile: false });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+    for (const area of [library, comparison, changes]) {
+      assert.ok(await area.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    }
+    await library.screenshot({ path: path.join(root, 'backup-template-comparison-narrow.png') });
+    await select.selectOption('1');
+    await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await changes.count(), 0);
+    await toggle.click();
+    await changes.waitFor();
+    assert.equal(await baseline.inputValue(), '2');
+    assert.match(await changes.innerText(), /추가\s*보조 계획/);
+    assert.match(await changes.innerText(), /제외\s*다른 계획/);
+    assert.equal(await select.inputValue(), '1');
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+    await client.send('Emulation.clearDeviceMetricsOverride');
+    await client.detach();
+  }
 }
 
 async function verifyEmail(page, command, view, result, prepare) {
