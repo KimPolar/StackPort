@@ -269,7 +269,9 @@ fn prefix(value: &str, limit: usize) -> &str {
 fn issue(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
     let has = |tokens: &[&str]| tokens.iter().any(|token| lower.contains(token));
-    if has(&["제약", "constraint", "외래 키", "고유 키", "not null"]) {
+    if has(&["행이 변경되었거나 편집 권한"]) {
+        "stale"
+    } else if has(&["제약", "constraint", "외래 키", "고유 키", "not null"]) {
         "constraint"
     } else if has(&["deadlock", "교착", "데드락"]) {
         "deadlock"
@@ -316,6 +318,15 @@ mod tests {
 
     fn trace(store: &Store) -> EditTrace {
         store.trace_edit("postgres", "DEV", "p", "t", "postgres.edit.grid", 2)
+    }
+
+    #[test]
+    fn a_stale_postgres_row_is_not_a_definite_permission_denial() {
+        assert_eq!(
+            issue("행이 변경되었거나 편집 권한이 달라졌습니다. 다시 조회하세요."),
+            "stale"
+        );
+        assert_eq!(issue("서버가 행 변경 권한을 거부했습니다."), "permission");
     }
 
     #[test]

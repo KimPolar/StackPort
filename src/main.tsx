@@ -63,6 +63,7 @@ import { ArchivedProjectsDialog } from "./ArchivedProjectsDialog";
 import type { WorkspaceCommand } from "./CommandPalette";
 import type { CatalogObject, CatalogObjectRequest, CatalogSource, PublishCatalogSource } from "./catalogPalette";
 import { auditOperationNames, auditOutcomeNames, type AuditLocation } from "./auditSearch";
+import { EditHistoryView } from "./EditHistoryView";
 import { QuickConnectDialog } from "./QuickConnectDialog";
 import { matchesMongoAddress, matchesNetworkAddress, networkAddressText,
   type NetworkAddress, type QuickDatabaseTarget, type QuickFtpTarget, type QuickTarget } from "./quickConnect";
@@ -502,7 +503,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const batchPanel = useRef<BackupBatchHandle>(null);
-  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart }>({ request: 0 });
+  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart; edits?: boolean }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
   const [rowChange, setRowChange] = useState<Extract<RowChangeRequest, { engine: "sqlite" }> | null>(null);
@@ -2113,9 +2114,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     }
   }
 
-  function showHistory(location?: AuditLocation, batchStart?: BackupBatchStart) {
+  function showHistory(location?: AuditLocation, batchStart?: BackupBatchStart, edits = false) {
     showTool("workspace");
-    setAuditPosition(current => ({ location, batchStart, request: current.request + 1 }));
+    setAuditPosition(current => ({ location, batchStart, edits, request: current.request + 1 }));
     setHistoryOpen(true);
   }
 
@@ -2206,6 +2207,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           setSftpRecoveryOpen(true);
         } },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
+        { id: "open:edit-history", title: "행 편집 기록", group: "작업", keywords: "SQL 변경 커밋 롤백 edit history commit rollback", Icon: History, run: () => showHistory(undefined, undefined, true) },
         { id: "open:backup-templates", title: "백업 배치 템플릿", group: "작업", keywords: "backup batch templates 가져오기", Icon: LayoutTemplate, run: () => openBackupTemplates() },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
@@ -2500,6 +2502,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>
       <div key={tab.id} id={databasePanelId(tab.id)} role="tabpanel" aria-label={tab.name} hidden />)}
     {historyOpen ? <AuditPanel key={auditPosition.request} batchRef={batchPanel} location={auditPosition.location}
+      edits={auditPosition.edits} profileNames={new Map([...profiles, ...postgresProfiles, ...mysqlProfiles]
+        .map(profile => [profile.id, "settings" in profile ? profile.settings.name : profile.name]))}
       batchStart={auditPosition.batchStart} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
@@ -3237,11 +3241,12 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
   </form></Dialog>;
 }
 
-function AuditPanel({ location, onBack, backup, batchStart, batchRef }: {
+function AuditPanel({ location, onBack, backup, batchStart, batchRef, edits, profileNames }: {
   location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps;
+  edits?: boolean; profileNames: Map<string, string>;
   batchStart?: BackupBatchStart; batchRef: React.Ref<BackupBatchHandle>;
 }) {
-  const [view, setView] = useState<"audit" | "backup" | "batch">(batchStart ? "batch" : "audit");
+  const [view, setView] = useState<"audit" | "backup" | "batch" | "edits">(batchStart ? "batch" : edits ? "edits" : "audit");
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -3277,11 +3282,13 @@ function AuditPanel({ location, onBack, backup, batchStart, batchRef }: {
       </div>
       <div className="audit-view-picker" role="group" aria-label="작업 기록 유형">
         <button type="button" aria-pressed={view === "audit"} onClick={() => setView("audit")}>감사 기록</button>
+        <button type="button" aria-pressed={view === "edits"} onClick={() => setView("edits")}>행 편집 기록</button>
         <button type="button" aria-pressed={view === "backup"} onClick={() => setView("backup")}>백업 실행</button>
         <button type="button" aria-pressed={view === "batch"} onClick={() => setView("batch")}>백업 배치</button>
       </div>
       {view === "audit" && <button className="secondary small" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} aria-hidden /> 새로고침</button>}
     </header>
+    {view === "edits" && <EditHistoryView names={profileNames} />}
     <BackupHistoryView {...backup} active={view === "backup"} />
     <BackupBatchView ref={batchRef} active={view === "batch"} start={batchStart}
       onFileBusy={backup.onFileBusy} onShow={() => setView("batch")} />
