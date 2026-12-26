@@ -38,8 +38,16 @@ function RelationBrowser({ root, close }: { root: Origin; close: () => void }) {
   const order = [0, ...tabs.map(tab => tab.key)];
   useLayoutEffect(() => {
     const selected = strip.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
-    selected?.focus({ preventScroll: true });
-    selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const group = selected?.parentElement;
+    if (!selected || !group || !strip.current) return;
+    selected.focus({ preventScroll: true });
+    // Keep the close button within reach when a wide dialog becomes narrow.
+    const reveal = () => group.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    const resize = new ResizeObserver(reveal);
+    resize.observe(strip.current);
+    resize.observe(group);
+    return () => resize.disconnect();
   }, [active]);
 
   function follow(row: Origin) {
@@ -89,9 +97,13 @@ function RelationBrowser({ root, close }: { root: Origin; close: () => void }) {
       <div className="relation-tabs" role="tablist" aria-label="참조 탭" ref={strip}>
         <div>{tabButton(0, "관계 목록")}</div>
         {tabs.map(tab => {
-          const name = tableName(tab.relation);
+          const table = tableName(tab.relation);
+          const duplicate = tabs.some(other => other !== tab && tableName(other.relation) === table);
+          const name = duplicate ? "#" + tab.key + " " + table : table;
+          const detail = tableName(tab.source) + " " + tab.number + "행 · " + tab.relation.columns.join(", ")
+            + " → " + table + " · " + tab.relation.target_columns.join(", ");
           return <div key={tab.key}>
-            {tabButton(tab.key, name, tableName(tab.source) + " " + tab.number + "행 → " + name)}
+            {tabButton(tab.key, name, detail)}
             <button type="button" className="icon-button" title="탭 닫기" aria-label={name + " 탭 닫기"}
               onClick={() => remove(tab.key)}><X size={13} aria-hidden /></button>
           </div>;
@@ -124,6 +136,11 @@ function RelationList({ origin, open, back, notice }: {
     return () => { live = false; };
   }, [origin, reload]);
   const query = filter.toLowerCase().trim();
+  const counts = new Map<string, number>();
+  for (const item of data?.list ?? []) {
+    const key = item.direction + tableName(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   const matches = data?.list?.filter(item => [tableName(item), ...item.columns, ...item.target_columns]
     .some(name => name.toLowerCase().includes(query))) ?? [];
   return <>
@@ -154,8 +171,10 @@ function RelationList({ origin, open, back, notice }: {
             {group.map(item => {
               const { link, reason } = resolveLink(origin, item);
               const target = tableName(item);
+              const label = (counts.get(direction + target) ?? 0) > 1
+                ? target + " · " + item.columns.join(", ") + " → " + item.target_columns.join(", ") : target;
               return <button type="button" key={JSON.stringify([item.schema, item.table, item.id])}
-                className="relation-choice" aria-label={name + " " + target + " 열기"}
+                className="relation-choice" aria-label={name + " " + label + " 열기"}
                 disabled={!link} onClick={() => link && open(link)}>
                 <GitFork size={16} aria-hidden />
                 <span><strong>{target}</strong>
@@ -213,8 +232,9 @@ function ResultTab({ tab, visible, follow }: { tab: RelationTab; visible: boolea
   return <>
     <div className="relation-toolbar">
       <div className="relation-location">
-        <span>{tableName(source)} · {number}행</span><ArrowRight size={14} aria-hidden />
-        <strong>{target}</strong><span>{directionName(relation.direction)}</span>
+        <span>{tableName(source)} · {number}행</span>
+        <span className="relation-destination"><ArrowRight size={14} aria-hidden />
+          <strong>{target}</strong>{directionName(relation.direction)}</span>
       </div>
       {!!data?.rows.length && <GridFindButton find={find} />}
       {busy ? <button type="button" className="secondary small" disabled={status === "stopping"}

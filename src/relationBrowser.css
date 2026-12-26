@@ -42,6 +42,7 @@
   border-bottom: 1px solid var(--border);
 }
 .relation-location { flex: 1 1 auto; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--text-muted); }
+.relation-destination { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .relation-location strong { font-size: 13px; color: var(--text-strong); }
 .relation-filter {
   gap: 6px; height: 30px; min-width: 0; padding: 0 9px; border: 1px solid var(--control-border);
@@ -71,6 +72,7 @@
 }
 .relation-condition code { color: var(--text); white-space: pre-wrap; }
 .relation-grid { min-height: min(98px, 25dvh); max-height: 51dvh; overflow: auto; }
+.relation-grid:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .relation-grid table {
   width: 100%; border-spacing: 0; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;
 }

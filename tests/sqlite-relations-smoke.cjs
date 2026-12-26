@@ -24,8 +24,11 @@ function prepareFile() {
       'WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<125)',
       "INSERT INTO orders SELECT i, CASE WHEN i<=5 THEN 'west' ELSE 'east' END, 9007199254740993, printf('주문 %03d', i) FROM ids;",
       "INSERT INTO orders VALUES (126,NULL,9007199254740993,'미배정 주문'), (127,printf('%4500s','긴 값'),42,'긴 키 주문');",
-      'CREATE TABLE deliveries(order_id INTEGER REFERENCES orders(id), note TEXT);',
-      "INSERT INTO deliveries VALUES (111,'출고 확인'), (111,'배송 중'), (112,'다른 주문');",
+      'CREATE TABLE staff(id INTEGER PRIMARY KEY, name TEXT);',
+      "INSERT INTO staff VALUES (1,'접수 담당'), (2,'배송 담당');",
+      'CREATE TABLE deliveries(order_id INTEGER REFERENCES orders(id), note TEXT,',
+      '  receiver INTEGER REFERENCES staff(id), courier INTEGER REFERENCES staff(id));',
+      "INSERT INTO deliveries VALUES (111,'출고 확인',1,2), (111,'배송 중',1,2), (112,'다른 주문',1,2);",
     ].join('\n'));
   } finally { db.close(); }
   return file;
@@ -165,6 +168,18 @@ async function verify(page, invoke) {
   await delivery.getByText('출고 확인', { exact: true }).waitFor();
   await delivery.getByText('배송 중', { exact: true }).waitFor();
   assert.equal(await delivery.locator('tbody tr').count(), 2);
+  await button(delivery, '1행 참조 탐색').click();
+  await button(dialog, '부모 main.staff · receiver → id 열기').click();
+  await linked('staff').getByText('접수 담당', { exact: true }).waitFor();
+  await tab('관계 목록').click();
+  await button(dialog, '부모 main.staff · courier → id 열기').click();
+  await linked('staff').getByText('배송 담당', { exact: true }).waitFor();
+  assert.match(await tab('#2 main.staff').getAttribute('title'), /receiver/);
+  assert.match(await tab('#3 main.staff').getAttribute('title'), /courier/);
+  await capture('same-table');
+  await button(dialog, '#3 main.staff 탭 닫기').click();
+  assert.equal(await tab('main.staff').getAttribute('aria-selected'), 'true');
+  await linked('staff').getByText('접수 담당', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   for (const number of [116, 117]) {

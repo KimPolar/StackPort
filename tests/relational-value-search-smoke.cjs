@@ -21,6 +21,14 @@ async function createSession(page, prefix, engine) {
   const input = { term: 'needle', schema: null, column: '', table: '', case_sensitive: false, whole: false };
   await assert.rejects(native('search_' + prefix + '_values', { id, request: crypto.randomUUID(), input }), /닫혔습니다/);
   await assert.rejects(native('search_' + prefix + '_values', { id, request: crypto.randomUUID(), input: { ...input, term: '' } }), /128/);
+  const source = prefix === 'snowflake' ? { schema: 'SALES', table: 'orders' } : { object: 102 };
+  const relation = { id: '42', schema: 'SALES', table: 'customers', object: prefix === 'snowflake' ? null : 103,
+    direction: 'parent', columns: ['customer'], target_columns: ['id'] };
+  const pageInput = { relation, values: [{ kind: 'text', value: '1' }], page: 0 };
+  await assert.rejects(native(prefix + '_relations', { id, ...source }), /닫혔습니다/);
+  await assert.rejects(native(prefix + '_related_page', {
+    id, ...source, request: crypto.randomUUID(), input: pageInput,
+  }), /닫혔습니다/);
   await page.reload();
   await field(page, '프로젝트').selectOption(project.id);
   await page.evaluate(({ prefix, first, second }) => {
@@ -35,8 +43,23 @@ async function createSession(page, prefix, engine) {
       name, data_type: name === 'LABEL' ? 'VARCHAR' : 'NUMBER', nullable: false, identity: false,
     }));
     const record = (value, label) => ['1', value, label].map(text => ({ text, encoding: 'utf8', bytes: null, truncated: false }));
-    const fixture = window.searchProbe = { requests: [], reads: [], stops: [], errors: [] };
+    const fixture = window.searchProbe = { requests: [], reads: [], stops: [], errors: [], relations: [], pages: [] };
     const pending = new Map();
+    const parents = {
+      id: 'fk:parent', schema: 'ORG.정보', table: '회사 "목록"', object: snow ? null : 501,
+      direction: 'parent', columns: ['ID', 'TENANT'], target_columns: ['ref', 'owner'],
+    };
+    const children = {
+      id: 'fk:child', schema: 'ARCHIVE', table, object: snow ? null : 103,
+      direction: 'child', columns: parents.target_columns, target_columns: parents.columns,
+    };
+    const parentSource = args => snow ? args.schema === parents.schema && args.table === parents.table : args.object === 501;
+    const childSource = args => snow ? args.schema === 'ARCHIVE' && args.table === table : args.object === 103;
+    const text = display => ({ kind: 'text', display, truncated: false });
+    const parentPage = { columns: ['owner','ref','label'], rows: [[text('1'), text(first), text('동부 물류')]],
+      more_columns: false, has_next: false };
+    const childPage = { columns: ['TENANT','ID','LABEL'], rows: [[text('1'), text(first), text('원본 주문')]],
+      more_columns: false, has_next: false };
     const hit = (schema, value) => ({
       schema, table, kind: 'table', column: 'ID', excerpt: value, engine: null, schema_id: null,
       object_id: snow ? null : item(schema).id, catalog_id: snow ? item(schema).id : null,
@@ -50,6 +73,21 @@ async function createSession(page, prefix, engine) {
       [prefix + '_schemas']: () => ({ items: ['SALES', 'ARCHIVE'], has_next: false }),
       [prefix + '_objects']: ({ schema }) => ({ items: [item(schema)], has_next: false }),
       [prefix + '_columns']: () => ({ items: columns, has_next: false }),
+      [prefix + '_relations']: args => {
+        if (args.id !== session.id) throw new Error('Wrong session for relation discovery');
+        fixture.relations.push(args);
+        if (childSource(args)) return [parents];
+        if (parentSource(args)) return [children];
+        throw new Error('Wrong relation source');
+      },
+      [prefix + '_related_page']: args => {
+        if (args.id !== session.id || !args.request) throw new Error('Wrong relation read');
+        fixture.pages.push(args);
+        if (fixture.pages.length === 1) return new Promise(resolve => pending.set(args.request, resolve));
+        if (childSource(args) && args.input.relation.id === parents.id) return parentPage;
+        if (parentSource(args) && args.input.relation.id === children.id) return childPage;
+        throw new Error('Wrong target');
+      },
       [prefix + '_data']: ({ id, page, object, clauses }) => {
         fixture.reads.push({ id, object, page, clauses });
         const all = [record(first, '부산'), record(second, '서울')];
@@ -70,7 +108,7 @@ async function createSession(page, prefix, engine) {
         fixture.stops.push(requestId);
         // Simulate Stop getting ahead of request registration, then a late result.
         if (fixture.stops.length === 1) return false;
-        pending.get(requestId)(result([hit('SALES', first)]));
+        pending.get(requestId)(fixture.pages.some(page => page.request === requestId) ? parentPage : result([hit('SALES', first)]));
         pending.delete(requestId);
         return true;
       },
@@ -173,6 +211,58 @@ async function verify(page, prefix, engine) {
   assert.equal(state.reads.at(-1).object, snow ? JSON.stringify(['ARCHIVE', table]) : 103);
   assert.equal(new Set(state.requests.map(item => item.request)).size, state.requests.length);
   assert.deepEqual(state.errors, []);
+  await browseRelations(page, workspace, engine, prefix);
+}
+
+async function browseRelations(page, workspace, engine, prefix) {
+  const grid = role(workspace, 'table', engine + ' 데이터 미리보기');
+  const dialog = role(page, 'dialog', '참조 탐색');
+  const company = 'ORG.정보.회사 "목록"';
+  const orders = 'ARCHIVE.주문 "상세"';
+  const open = button(grid, '1행 참조 탐색');
+  await open.click();
+  await button(dialog, '부모 ' + company + ' 열기').click();
+  await page.waitForFunction(() => window.searchProbe.pages.length === 1);
+  await button(dialog, '중단').click();
+  await dialog.getByText('조회를 중단했습니다.', { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('table').count(), 0);
+  await button(dialog, '새로 고침').click();
+  const parent = role(dialog, 'table', company + ' 관련 행');
+  await parent.getByText('동부 물류', { exact: true }).waitFor();
+  await button(parent, '1행 참조 탐색').click();
+  await button(dialog, '자식 ' + orders + ' 열기').click();
+  const child = role(dialog, 'table', orders + ' 관련 행');
+  await child.getByText('원본 주문', { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('tab').count(), 3);
+  await page.setViewportSize({ width: 490, height: 570 });
+  await page.waitForFunction(() => {
+    const tab = document.querySelector('.relation-tabs [aria-selected="true"]');
+    const group = tab.parentElement.getBoundingClientRect();
+    const strip = tab.closest('[role="tablist"]').getBoundingClientRect();
+    return group.left >= strip.left - 1 && group.right <= strip.right + 1;
+  });
+  await button(dialog, '결과 찾기').click();
+  await field(dialog, '찾을 값').fill('원본');
+  await page.keyboard.press('Escape');
+  await child.waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await dialog.screenshot({ path: path.join(root, prefix + '-relations.png') });
+  await page.setViewportSize(desktop);
+  await role(dialog, 'tab', company).click();
+  await parent.getByText('동부 물류', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  const probe = await page.evaluate(() => window.searchProbe);
+  assert.deepEqual(probe.errors, []);
+  assert.equal(probe.relations.length, 2);
+  assert.equal(probe.pages.length, 3);
+  assert.equal(new Set(probe.pages.map(p => p.request)).size, 3);
+  assert.equal(probe.stops.at(-1), probe.pages[0].request);
+  for (const { input } of probe.pages) {
+    assert.deepEqual(input.values, [first, '1'].map(value => ({ kind: 'text', value })));
+    assert.equal(input.page, 0);
+  }
+  assert.equal(probe.reads.at(-1).object, prefix === 'snowflake' ? JSON.stringify(['ARCHIVE', '주문 "상세"']) : 103);
 }
 
 async function main() {
@@ -197,7 +287,7 @@ async function main() {
       }
     }
     assert.deepEqual(errors, []);
-    console.log('SQL Server, Oracle and Snowflake search UI passed with local session fixtures and native closed-session validation.');
+    console.log('SQL Server, Oracle and Snowflake search, parent/child tabs and cancellation passed with local UI fixtures and native closed-session validation.');
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
