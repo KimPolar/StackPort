@@ -3,17 +3,19 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(specifier === "./editorSyntax" && context.parentURL?.endsWith("/src/sqlHistory.ts") ? "./editorSyntax.ts" : specifier, context);
+  return next(["./sqlHistory", "./sqlHistoryPreview", "./sqlHistorySecrets", "./editorSyntax"].includes(specifier) &&
+    context.parentURL?.includes("/src/sqlHistory") ? specifier + ".ts" : specifier, context);
 } });
-const { addSqlHistoryEntry, createSqlHistoryEntry, maskHistorySql, sqlHistorySource, sumHistoryCounts } = await import("../src/sqlHistory.ts");
+const { addSqlHistoryEntry, createSqlHistoryEntry, filterSqlHistory, maskHistorySql, sqlHistorySource, sumHistoryCounts } = await import("../src/sqlHistory.ts");
+const { SqlHistorySession } = await import("../src/sqlHistorySession.ts");
 hooks.deregister();
 
 function entry(id, profile, sql = "SELECT 1", scope = "document") {
-  return createSqlHistoryEntry(id, profile, scope, sql, 100, { status: "completed", displayedRows: 1, elapsedMs: 5 });
+  return createSqlHistoryEntry(id, profile, scope, sql, 100, { status: "completed", displayedRows: 1, elapsedMs: 5 }, "sqlite", true);
 }
 
 test("masked SQLite history hides literals, parameter names, identifiers, and comments", () => {
-  const sql = "select 'literal😀 ; ''inside''', \"quoted-secret\", 1234, x'BEEF', :internalName, `privateName` from privateTable /* sensitive note */;";
+  const sql = "select 'literal😀 ; ''inside''', \"quoted-column\", 1234, x'BEEF', :internalName, `privateName` from privateTable /* sensitive note */;";
   const masked = maskHistorySql(sql);
   assert.equal(masked, "SELECT … , … , … , … , … , … FROM … ;");
   assert.equal(maskHistorySql("SELECT 'unterminated secret"), "SELECT …");
@@ -49,7 +51,7 @@ test("masks network SQL using each dialect and supports retaining preview metada
     assert.equal(result.sql, null);
     assert.equal(result.withheld, "masked_only");
     assert.doesNotMatch(result.masked, hidden);
-    assert.match(result.masked, /^SELECT.*FROM/u);
+    assert.match(result.masked, dialect === "mysql" ? /^SELECT …$/u : /^SELECT.*FROM/u);
     assert.equal(result.outcome.affectedRows, 2);
     assert.ok(maskHistorySql("SELECT 'word' FROM hidden; ".repeat(100), dialect).length <= 162);
   }
@@ -79,4 +81,84 @@ test("bounds total entries and retained SQL independently of profile counts", ()
   const oversized = entry(161, "a", large + "more");
   assert.equal(oversized.sql, null);
   assert.equal(addSqlHistoryEntry(history, oversized)[0], oversized);
+});
+
+test("default previews, opt-in credentials and search never expose an unmasked fragment", () => {
+  const session = new SqlHistorySession();
+  const sql = "SELECT 'hidden-value' FROM hidden_table";
+  const run = () => session.start("dev", "sqlite", "selection", sql)({ status: "completed" });
+  run();
+  assert.doesNotMatch(JSON.stringify(session.snapshot()), /hidden/);
+  session.configure("dev", { mode: "source", minutes: 0 });
+  run();
+  session.start("dev", "postgres", "document", "SELECT 1 /* password=do-not-save */")({ status: "error" });
+  const { entries } = session.snapshot();
+  assert.equal(entries[0].withheld, "secret");
+  assert.equal(entries[0].sql, null);
+  assert.equal(entries[1].sql, sql);
+  assert.equal(entries[2].sql, null);
+  assert.doesNotMatch(JSON.stringify(entries), /do-not-save/);
+  assert.deepEqual(filterSqlHistory(entries, "hidden", ""), []);
+  assert.deepEqual(filterSqlHistory(entries, "선택 select 완료", "completed"), entries.slice(1));
+  assert.deepEqual(filterSqlHistory(entries, "select", "error"), []);
+  session.remove("prod", entries[1].id);
+  assert.equal(session.snapshot().entries.length, 3);
+  session.remove("dev", entries[1].id);
+  assert.deepEqual(session.snapshot().entries, [entries[0], entries[2]]);
+});
+
+test("late replies cannot revive cleared, suspended or discarded SQL on a connection", () => {
+  const session = new SqlHistorySession();
+  const mode = mode => session.configure("a", { mode, minutes: 0 });
+  const begin = (profile = "a") => session.start(profile, "postgres", "statement", "SELECT 'original'");
+  const complete = { status: "completed" };
+  const before = begin();
+  mode("source");
+  before(complete, "SELECT 'resolved'");
+  const pending = begin();
+  const other = begin("b");
+  begin()(complete);
+  mode("masked");
+  mode("source");
+  pending(complete, "SELECT 'resolved'");
+  pending(complete);
+  assert.equal(session.snapshot().entries.length, 3);
+  assert.doesNotMatch(JSON.stringify(session.snapshot()), /original|resolved/);
+  const old = begin();
+  mode("off");
+  const skipped = begin();
+  mode("source");
+  old(complete);
+  skipped(complete);
+  assert.equal(session.snapshot().entries.length, 3);
+  const cleared = begin();
+  session.clear(new Set(["a"]), true);
+  other(complete);
+  cleared(complete);
+  assert.equal(session.policy("a").mode, "masked");
+  assert.deepEqual(session.snapshot().entries.map(e => e.profileId), ["b"]);
+  const cancelled = begin();
+  cancelled(null);
+  cancelled(complete);
+  assert.equal(session.snapshot().entries.length, 1);
+});
+
+test("retention uses submission time, including pending queries and changes to the interval", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  const session = new SqlHistorySession();
+  const begin = () => session.start("test", "sqlite", "document", "SELECT 1");
+  const complete = { status: "completed" };
+  session.configure("test", { mode: "source", minutes: 15 });
+  begin()(complete);
+  const pending = begin();
+  assert.equal(session.snapshot().nextExpiry, 900100);
+  t.mock.timers.tick(900000);
+  session.configure("test", { mode: "source", minutes: 60 });
+  pending(complete);
+  assert.equal(session.snapshot().entries.length, 0);
+  begin()(complete);
+  t.mock.timers.tick(1200000);
+  session.configure("test", { mode: "masked", minutes: 15 });
+  assert.equal(session.snapshot().entries.length, 0);
+  assert.equal(session.snapshot().nextExpiry, Infinity);
 });

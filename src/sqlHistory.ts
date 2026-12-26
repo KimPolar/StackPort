@@ -1,15 +1,21 @@
-import { editorSyntaxTokens, isSqliteKeyword, sqliteEditorTokens, type EditorLanguage } from "./editorSyntax";
+import type { EditorLanguage } from "./editorSyntax";
+import { maskHistorySql } from "./sqlHistoryPreview";
+import { hasSqlHistorySecret } from "./sqlHistorySecrets";
+export { maskHistorySql };
 
 export type SqlHistoryScope = "document" | "selection" | "statement" | "batch" | "plan" | "replay";
 export type SqlHistoryLanguage = Exclude<EditorLanguage, "xml" | "json">;
 export type SqlSourceRange = { start: number; end: number };
-type HistoryStatus = "completed" | "planned" | "error" | "cancelled" | "timed_out" | "parameters_required";
+export type HistoryStatus = "completed" | "planned" | "error" | "cancelled" | "timed_out" | "parameters_required";
 export type SqlHistoryOutcome = {
   status: HistoryStatus;
   elapsedMs?: number;
   database?: string | null;
   displayedRows?: number;
   affectedRows?: number;
+  transaction?: "not_started" | "cleanup_confirmed" | "none_open" | "rolled_back" | "unknown";
+  interrupted?: boolean | null;
+  errorLine?: number | null;
   batch?: { finished: number; total: number };
 };
 export type SqlHistoryEntry = {
@@ -19,7 +25,7 @@ export type SqlHistoryEntry = {
   scope: SqlHistoryScope;
   masked: string;
   sql: string | null;
-  withheld?: "masked_only" | "too_long" | "scope_unknown";
+  withheld?: "masked_only" | "too_long" | "scope_unknown" | "secret";
   outcome: SqlHistoryOutcome;
 };
 export type StartSqlHistory = (scope: SqlHistoryScope, sql?: string) =>
@@ -37,50 +43,35 @@ const maxPerConnection = 30;
 const maxEntries = 120;
 const maxStatementUnits = 64 * 1024;
 const maxTotalUnits = 1024 * 1024;
-const maxMaskInput = 4096;
-const maxPreview = 160;
-const visibleOperators = new Set(["(", ")", ".", ",", ";", "*", "=", "<", ">", "<=", ">=", "<>", "!=", "==", "+", "-", "/", "%", "||", "&", "|", "~", "<<", ">>", "->", "->>"]);
+export type SqlHistoryText = Pick<SqlHistoryEntry, "masked" | "sql" | "withheld">;
 
-export function maskHistorySql(sql: string, language: SqlHistoryLanguage = "sqlite") {
-  if (language !== "sqlite") {
-    const input = sql.slice(0, maxMaskInput);
-    const tokens = editorSyntaxTokens(input, language) ?? [];
-    const parts: string[] = [];
-    let cursor = 0;
-    let length = 0;
-    for (const token of tokens) {
-      if (token.kind !== "keyword") continue;
-      const keyword = input.slice(token.start, token.end).toUpperCase();
-      const part = input.slice(cursor, token.start).trim() ? "… " + keyword : keyword;
-      if (length + part.length > maxPreview) break;
-      parts.push(part);
-      length += part.length + 1;
-      cursor = token.end;
-    }
-    if (input.slice(cursor).trim() || input.length < sql.length || !parts.length) parts.push("…");
-    return parts.join(" ");
+export function prepareSqlHistoryText(sql: string | undefined, language: SqlHistoryLanguage, keepSource: boolean): SqlHistoryText {
+  if (sql === undefined) return { masked: "…", sql: null, withheld: "scope_unknown" };
+  if (sql.length > maxStatementUnits) return { masked: "…", sql: null, withheld: "too_long" };
+  if (hasSqlHistorySecret(sql)) return { masked: "…", sql: null, withheld: "secret" };
+  try {
+    const masked = maskHistorySql(sql, language);
+    return keepSource ? { masked, sql } : { masked, sql: null, withheld: "masked_only" };
+  } finally {
+    // The highlighter also uses RegExp. Drop the last match's input.
+    /(?:)/.test("");
   }
-  const parts: string[] = [];
-  let length = 0;
-  for (const token of sqliteEditorTokens(sql.slice(0, maxMaskInput))) {
-    if (token.kind === "comment") continue;
-    // Identifiers and parameter names may carry values, including SQLite double-quoted literals.
-    const part = token.kind === "word" && isSqliteKeyword(token.text) ? token.text.toUpperCase()
-      : token.kind === "punctuation" && visibleOperators.has(token.text) ? token.text : "…";
-    if (length + part.length > maxPreview) return parts.join(" ") + " …";
-    parts.push(part);
-    length += part.length + 1;
-  }
-  const masked = parts.join(" ");
-  return sql.length > maxMaskInput ? (masked ? masked + " …" : "…") : masked || "…";
 }
 
 export function createSqlHistoryEntry(id: number, profileId: string, scope: SqlHistoryScope, sql: string | undefined, startedAt: number,
-  outcome: SqlHistoryOutcome, language: SqlHistoryLanguage = "sqlite", keepSource = true): SqlHistoryEntry {
-  const withheld = sql === undefined ? "scope_unknown" : !keepSource ? "masked_only"
-    : sql.length > maxStatementUnits ? "too_long" : undefined;
-  return { id, profileId, scope, startedAt, masked: sql === undefined ? "…" : maskHistorySql(sql, language),
-    sql: withheld ? null : sql ?? null, withheld, outcome };
+  outcome: SqlHistoryOutcome, language: SqlHistoryLanguage = "sqlite", keepSource = false): SqlHistoryEntry {
+  return { id, profileId, scope, startedAt, ...prepareSqlHistoryText(sql, language, keepSource), outcome };
+}
+
+// Search only the same projection the user can see before revealing any SQL.
+export function filterSqlHistory(entries: SqlHistoryEntry[], search: string, status: HistoryStatus | "") {
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.filter(entry => {
+    if (status && status !== entry.outcome.status) return false;
+    if (!terms.length) return true;
+    const preview = [sqlHistoryScopeLabels[entry.scope], sqlHistoryStatusLabels[entry.outcome.status], entry.masked].join(" ").toLowerCase();
+    return terms.every(term => preview.includes(term));
+  });
 }
 
 export function sqlHistorySource(source: string, range?: SqlSourceRange): string | undefined {
