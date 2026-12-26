@@ -51,10 +51,24 @@ impl TerminalManager {
         rows: u16,
         cols: u16,
     ) -> Result<TerminalInfo> {
+        self.open_local_with_tools(options, rows, cols, &[])
+    }
+
+    pub fn open_local_with_tools(
+        &self,
+        options: LocalTerminalOptions,
+        rows: u16,
+        cols: u16,
+        tools: &[String],
+    ) -> Result<TerminalInfo> {
+        if !tools.is_empty() && !matches!(options.shell.as_str(), "cmd" | "powershell" | "git-bash")
+        {
+            return Err("도구 패키지는 CMD, PowerShell, Git Bash에서 사용할 수 있습니다.".into());
+        }
         let size = super::terminal_size(rows, cols)?;
         #[cfg(windows)]
         {
-            let (process, authority) = windows::configure(&options)?;
+            let (process, authority) = windows::configure(&options, tools)?;
             // CreateProcess diagnostics can contain the executable and cwd.
             let mut info = self
                 .launch_pty(&options.shell, None, process, size, None, false)
@@ -361,7 +375,11 @@ mod windows {
             || sensitive(value)
     }
 
-    fn overrides(command: &mut CommandBuilder, options: &LocalTerminalOptions) -> Result<()> {
+    fn overrides(
+        command: &mut CommandBuilder,
+        options: &LocalTerminalOptions,
+        tools: &[String],
+    ) -> Result<()> {
         if options.environment.len() > 64 || options.path_entries.len() > 32 {
             return Err("환경 변수는 64개, PATH 폴더는 32개까지 지정하세요.".into());
         }
@@ -388,7 +406,7 @@ mod windows {
             }
             command.env(name, &variable.value);
         }
-        if !options.path_entries.is_empty() {
+        if !options.path_entries.is_empty() || !tools.is_empty() {
             let mut paths = Vec::new();
             let mut seen = HashSet::new();
             for entry in &options.path_entries {
@@ -403,8 +421,23 @@ mod windows {
             }
             let mut path = env::join_paths(paths).map_err(|_| "PATH 폴더를 확인하세요.")?;
             if let Some(original) = command.get_env("PATH").filter(|path| !path.is_empty()) {
-                path.push(";");
+                if !path.is_empty() {
+                    path.push(";");
+                }
                 path.push(original);
+            }
+            // Keep existing command resolution intact. Verified packages are
+            // available only to this local PTY, after the inherited PATH.
+            for entry in tools {
+                let dir = folder(entry)?;
+                let key = dir.to_string_lossy().to_lowercase();
+                if key.contains(';') || !seen.insert(key) {
+                    return Err("도구 폴더와 직접 지정한 PATH가 겹치거나 유효하지 않습니다.".into());
+                }
+                if !path.is_empty() {
+                    path.push(";");
+                }
+                path.push(dir);
             }
             if path.encode_wide().count() >= 32767 {
                 return Err("폴더를 추가한 PATH가 너무 깁니다.".into());
@@ -416,6 +449,7 @@ mod windows {
 
     pub(super) fn configure(
         options: &LocalTerminalOptions,
+        tools: &[String],
     ) -> Result<(CommandBuilder, Option<String>)> {
         let shell = options.shell.as_str();
         if (options.executable.is_some() && !matches!(shell, "custom" | "git-bash"))
@@ -467,7 +501,7 @@ mod windows {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        overrides(&mut command, options)?;
+        overrides(&mut command, options, tools)?;
         Ok((command, authority))
     }
 }

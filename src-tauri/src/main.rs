@@ -10,6 +10,7 @@ mod pdf_export;
 mod quick_shortcut;
 mod quick_terminal;
 mod terminal_link;
+mod tool_packages;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -1186,6 +1187,8 @@ async fn choose_local_terminal_executable(
 async fn open_local_terminal(
     terminals: State<'_, Arc<TerminalManager>>,
     selection: State<'_, LocalShellSelection>,
+    location: State<'_, DataLocation>,
+    tools: Option<stackport_core::tool_packages::Selection>,
     options: stackport_core::LocalTerminalOptions,
     rows: u16,
     cols: u16,
@@ -1198,13 +1201,20 @@ async fn open_local_terminal(
         selected.take();
     }
     let terminals = Arc::clone(terminals.inner());
+    let data = location.directory.clone();
     worker(move || {
         if options.shell == "git-bash" && options.executable.is_some()
             && options.executable != stackport_core::local_terminal_catalog().git_bash
         {
             return Err("Git Bash 설치 경로가 변경되었습니다. 창을 다시 열어 확인하세요.".into());
         }
-        terminals.open_local(options, rows, cols)
+        if let Some(selected) = tools {
+            stackport_core::tool_packages::with_verified_paths(&data, &selected, |paths| {
+                terminals.open_local_with_tools(options, rows, cols, paths)
+            })
+        } else {
+            terminals.open_local(options, rows, cols)
+        }
     })
     .await
 }
@@ -4495,6 +4505,7 @@ fn main() {
             app.manage(store);
             app.manage(Arc::new(TerminalManager::default()));
             app.manage(LocalShellSelection::default());
+            app.manage(tool_packages::ToolPicker::default());
             app.manage(Arc::new(SshManager::new(location.directory.clone())));
             app.manage(Arc::new(NetworkManager::default()));
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
@@ -4661,6 +4672,12 @@ fn main() {
             quick_shortcut::set_quick_shortcut,
             terminal_link::open_terminal_link,
             local_terminal_catalog,
+            tool_packages::list_terminal_tools,
+            tool_packages::choose_terminal_tool,
+            tool_packages::discard_terminal_tool,
+            tool_packages::install_terminal_tool,
+            tool_packages::change_terminal_tool,
+            tool_packages::verify_terminal_tools,
             choose_local_terminal_executable,
             open_local_terminal,
             open_startup_terminal,
