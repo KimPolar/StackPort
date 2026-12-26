@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useMemo,
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, BookOpen, Database, Download, Network, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import { useGridFind } from "./GridFindBar";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
@@ -232,7 +233,10 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   onFileBusy?: (busy: boolean) => void;
 } & Adapter & Favorites) {
   const [schema, setSchema] = useState("");
-  const [object, setObject] = useState<ServerObject | null>(null);
+  const [selection, setSelection] = useState<{
+    object: ServerObject; initialClauses: TableQueryClauses; version: number;
+  } | null>(null);
+  const object = selection?.object;
   const [view, setView] = useState<ObjectView>("data");
   const [searchOpen, setSearchOpen] = useState(false);
   const [dictionary, setDictionary] = useState<LiveSchemaDictionaryTarget | null>(null);
@@ -249,12 +253,13 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
     const destination = pendingFocus.current === "object" ? detailHeading : searchTrigger;
     destination.current?.focus();
     pendingFocus.current = null;
-  }, [visible, searchOpen, object, view]);
+  }, [visible, searchOpen, selection, view]);
 
-  function openObject(hit: ServerObject, nextView: ObjectView) {
+  function openObject(hit: ServerObject, nextView: ObjectView, initialClauses = emptyTableQueryClauses) {
     setFavoriteError("");
     setSchema(hit.schema);
-    setObject(hit);
+    // Searching twice in one table must reset paging and replace the previous key filters.
+    setSelection(current => ({ object: hit, initialClauses, version: (current?.version ?? 0) + 1 }));
     setView(nextView);
     pendingFocus.current = "object";
     setSearchOpen(false);
@@ -292,10 +297,22 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
       {favoriteRequest && <p className="form-note" role="status">즐겨찾기 객체를 확인하는 중…</p>}
       {favoriteError && !favoriteRequest && <p className="error-banner" role="alert">{favoriteError}</p>}
       <Catalog<string> title="스키마" engine={engine} command={prefix + "_schemas"} args={schemaArgs} revision={revision} id={name => name}
-        name={name => name} selected={schema} onSelect={name => { setFavoriteError(""); setSchema(name); setObject(null); }}
-        actions={<button ref={searchTrigger} type="button" className="secondary small" onClick={() => setSearchOpen(true)}>
-          <Search size={14} aria-hidden /> 객체 검색
-        </button>} />
+        name={name => name} selected={schema} onSelect={name => { setFavoriteError(""); setSchema(name); setSelection(null); }}
+        tools={<div className="catalog-search-actions">
+          <button ref={searchTrigger} type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setSearchOpen(true)}>
+            <Search size={14} aria-hidden /> 객체 검색
+          </button>
+          <DatabaseValueSearch id={session.id} engine={prefix} current={schema || undefined}
+            connection={`${engine} · ${profile.settings.name} / ${session.database}`}
+            onOpen={(hit, clauses) => {
+              const id = prefix === "snowflake" ? hit.catalog_id : hit.object_id;
+              if (id == null) {
+                setFavoriteError("검색 결과의 테이블 식별자를 확인할 수 없습니다. 다시 검색하세요.");
+                return;
+              }
+              openObject({ id, schema: hit.schema, name: hit.table, kind: "table" }, "data", clauses);
+            }} />
+        </div>} />
       {schema && <Catalog<ServerObject> key={schema} title="테이블과 뷰" engine={engine} command={prefix + "_objects"} args={objectArgs}
         revision={revision} id={item => String(item.id)} name={item => item.name} selected={object ? String(object.id) : ""}
         actions={<>
@@ -303,17 +320,20 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
             <Network size={14} aria-hidden /> 관계도
           </button>}
           <button type="button" className="secondary small" onClick={() => setDictionary({ engine: prefix,
-            id: session.id, profileId: profile.id, schema, object, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
+            id: session.id, profileId: profile.id, schema, object: object ?? null, connection: profile.settings.name, environment: profile.settings.environment, product: engine })}>
             <BookOpen size={14} aria-hidden /> 데이터 사전
           </button>
         </>}
         detail={item => objectKind[item.kind]} onSelect={next => {
           setFavoriteError("");
-          if (next.id !== object?.id) setView("data");
-          setObject(next);
+          if (next.id !== object?.id) {
+            setView("data");
+            setSelection({ object: next, initialClauses: emptyTableQueryClauses, version: 0 });
+          }
         }} />}
     </div>
-    {object ? <ObjectDetail key={object.id} id={session.id} profile={profile} object={object} revision={revision} refresh={refresh}
+    {selection && object ? <ObjectDetail key={JSON.stringify([object.id, selection.version])}
+      id={session.id} profile={profile} object={object} revision={revision} refresh={refresh} initialClauses={selection.initialClauses}
       headingRef={detailHeading} view={view} setView={setView} engine={engine} prefix={prefix}
       favoriteAction={<ObjectFavoriteButton target={{ kind: "native_relational_object", engine: prefix, profile_id: profile.id,
         schema_name: object.schema, object_name: object.name }} sessionId={session.id} scope={favoriteScope} favorites={favorites} />}
@@ -324,10 +344,10 @@ function Browse({ session, profile, engine, prefix, revision, refresh, catalogOb
   </div>;
 }
 
-function Catalog<T>({ title, command, args, revision, id, name, selected, detail, onSelect, engine, actions }: {
+function Catalog<T>({ title, command, args, revision, id, name, selected, detail, onSelect, engine, actions, tools }: {
   title: string; command: string; args: Record<string, unknown>; revision: number; engine: string;
   id: (item: T) => string; name: (item: T) => string; selected: string; detail?: (item: T) => string; onSelect: (item: T) => void;
-  actions?: ReactNode;
+  actions?: ReactNode; tools?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
@@ -336,6 +356,7 @@ function Catalog<T>({ title, command, args, revision, id, name, selected, detail
   const result = useNativeRead<CatalogPage<T>>(command, input, revision);
 
   return <section className="results-card" aria-label={`${engine} ${title} 목록`} aria-busy={result.loading}>
+    {tools}
     <div className="panel-heading"><h2>{title}</h2>{actions}</div>
     <form className="mysql-search" onSubmit={event => { event.preventDefault(); setSearch(draft); setPage(0); }}>
       <input type="search" aria-label={`${title} 검색`} value={draft} onChange={event => setDraft(event.target.value)} maxLength={128} />
@@ -351,13 +372,13 @@ function Catalog<T>({ title, command, args, revision, id, name, selected, detail
   </section>;
 }
 
-function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view, setView, engine, prefix, onFollow, favoriteAction }: {
-  id: string; profile: Profile; object: ServerObject; revision: number; refresh: () => void;
+function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view, setView, engine, prefix, onFollow, favoriteAction, initialClauses }: {
+  id: string; profile: Profile; object: ServerObject; revision: number; refresh: () => void; initialClauses: TableQueryClauses;
   headingRef: RefObject<HTMLHeadingElement | null>; view: ObjectView; setView: (view: ObjectView) => void;
   onFollow: (table: SqlServerRelatedTable) => void; favoriteAction: ReactNode;
 } & Adapter) {
   const [page, setPage] = useState(0);
-  const [clauses, setClauses] = useState<TableQueryClauses>(emptyTableQueryClauses);
+  const [clauses, setClauses] = useState(initialClauses);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportReport, setExportReport] = useState<ExportReport | null>(null);
   const gridFind = useGridFind();
@@ -399,7 +420,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
     </div>
     {exportReport && <ResultFileReport report={exportReport} onDismiss={() => setExportReport(null)} />}
     <div hidden={view !== "data"}>
-      <TableQueryControls columns={columns.data?.items.map(column => column.name) ?? []}
+      <TableQueryControls columns={columns.data?.items.map(column => column.name) ?? []} initialClauses={initialClauses}
         busy={data.loading || columns.loading} target={presetTarget} errorId={data.error ? dataErrorId : undefined}
         apply={settings => { setPage(0); setClauses(settings); }} />
     </div>

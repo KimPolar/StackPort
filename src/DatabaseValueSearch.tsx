@@ -4,13 +4,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Database, Search, Square } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { TableQueryClauses } from "./TableQueryControls";
+import type { RelationalEngine } from "./catalogPalette";
 import "./databaseValueSearch.css";
 
-type Engine = "sqlite" | "postgres" | "mysql";
+type Engine = "sqlite" | "postgres" | "mysql" | RelationalEngine;
 type Hit = {
   schema: string; table: string; kind: string; column: string; excerpt: string;
   keys: { column: string; kind: "integer" | "text" | "real"; value: string }[];
-  schema_id: number | null; object_id: number | null; engine: string | null;
+  schema_id: number | null; object_id: number | null; catalog_id: string | null; engine: string | null;
 };
 type Report = {
   hits: Hit[]; scanned_tables: number; skipped_tables: number; skipped_columns: number;
@@ -143,7 +144,9 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
         state === "cancelled" ? "검색을 중단했습니다." :
         tooLong ? "찾을 값과 테이블·열 이름은 각각 128자까지 입력할 수 있습니다." :
         report ? <><strong>{report.hits.length ? `일치하는 셀 ${report.hits.length}개` : "확인한 범위에 일치하는 셀이 없습니다."}</strong>
-          <span>테이블 {report.scanned_tables}개 검색</span></> : !error && "일반 테이블의 값을 검색합니다."}</span>
+          <span>테이블 {report.scanned_tables}개 검색</span></> : !error && (engine === "snowflake"
+            ? "현재 웨어하우스에서 테이블을 조회합니다. 범위를 좁히면 조회량을 줄일 수 있습니다."
+            : "일반 테이블의 값을 검색합니다.")}</span>
       {running && <button type="button" className="secondary small" disabled={state === "stopping"}
         onClick={() => { if (active.current) { setState("stopping"); cancel(active.current); } }}>
         <Square size={12} aria-hidden /> 검색 중단
@@ -175,7 +178,9 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
           </tr>)}</tbody>
         </table>
       </div>}
-    <footer>{report?.hits.length ? "기본 키로 행을 특정할 수 없으면 테이블을 엽니다." :
+    <footer>{report?.hits.length ? (engine === "snowflake"
+      ? "Snowflake 결과는 해당 테이블의 미리보기로 이동합니다."
+      : "기본 키로 행을 특정할 수 없으면 테이블을 엽니다.") :
       "뷰·시스템 테이블·NULL·바이너리는 제외합니다. 최대 256개 테이블에서 각 128개 열을 검색하고 결과는 200개까지 표시합니다."}</footer>
   </Dialog>;
 }
@@ -183,7 +188,8 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
 async function interrupt(engine: Engine, id: string, task: SearchTask) {
   const { request } = task;
   const [command, args] = engine === "sqlite" ? ["cancel_query", { token: request }] :
-    engine === "postgres" ? ["cancel_postgres_sql", { id, request }] : ["cancel_mysql_sql", { id, requestId: request }];
+    engine === "postgres" ? ["cancel_postgres_sql", { id, request }] :
+    [engine === "mysql" ? "cancel_mysql_sql" : `cancel_${engine}_query`, { id, requestId: request }];
   // A network search may still be registering its UUID when Stop is clicked.
   for (const delay of [0, 40, 120]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));

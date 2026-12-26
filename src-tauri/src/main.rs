@@ -958,6 +958,27 @@ async fn search_mysql_values(
 }
 
 #[tauri::command]
+async fn search_sql_server_values(
+    manager: State<'_, sql_server::Manager>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    manager.search_values(&id, &request, input).await
+}
+
+#[tauri::command]
+async fn search_oracle_values(
+    manager: State<'_, oracle::Manager>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    manager.search_values(&id, &request, input).await
+}
+
+#[tauri::command]
+async fn search_snowflake_values(
+    manager: State<'_, snowflake::Manager>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    manager.search_values(&id, &request, input).await
+}
+
+#[tauri::command]
 fn prepare_query(store: State<'_, Store>) -> Result<String, String> {
     store.prepare_query()
 }
@@ -4718,6 +4739,9 @@ fn main() {
             search_sqlite_values,
             search_postgres_values,
             search_mysql_values,
+            search_sql_server_values,
+            search_oracle_values,
+            search_snowflake_values,
             execute_sqlite_sql_file,
             current_sql_statement,
             cancel_query,
