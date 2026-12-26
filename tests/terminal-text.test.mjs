@@ -34,3 +34,10 @@ test('a wide character crossing the edge skips the empty cell but preserves type
     assert.equal(terminalText(buffer, 8, conpty), 'abcdefg한글\r\n1234567 한글\r\n');
   }
 });
+
+test('print capture excludes whole wrapped lines with SGR 8 text and preserves adjacent output', async t => {
+  const buffer = await screen(t, 8, '한글\r\nPREFIX-123\x1b[8mPRIVATE\x1b[28m-end\r\nnext\r\n');
+  const printable = terminalText(buffer, 8, false, 256, true);
+  assert.equal(printable, '한글\r\n[숨김 내용 제외]\r\nnext\r\n');
+  assert.equal(terminalText(buffer, 8, false, 10, true), null);
+});

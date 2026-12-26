@@ -1,0 +1,75 @@
+.terminal-print-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px var(--inset, 20px);
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.terminal-print-summary, .terminal-print-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.terminal-print-summary { font-variant-numeric: tabular-nums; }
+.terminal-print-summary strong { color: var(--text-strong); font-size: 13px; }
+.terminal-print-preview p { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.terminal-print-actions {
+  padding: 10px var(--inset, 20px);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-raised);
+}
+.terminal-print-actions button { min-height: 32px; }
+
+.terminal-print-preview pre, .terminal-print-sheet {
+  margin: 0;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  tab-size: 8;
+  font: 13px/1.5 Consolas, "Malgun Gothic", monospace;
+  font-variant-ligatures: none;
+}
+.terminal-print-preview pre {
+  overflow: auto;
+  min-height: 70px;
+  max-height: 55dvh;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--text);
+  user-select: text;
+}
+.terminal-print-preview pre:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+body > .terminal-print-sheet { display: none; }
+body:has(> .terminal-print-sheet) > .terminal-print-sheet { --print-ready: 1; }
+
+@media print {
+  /* Keep every workspace, modal and popover out of the printed document. */
+  :root:has(> body > .terminal-print-sheet), body:has(> .terminal-print-sheet) {
+    color-scheme: light;
+    background: white;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  body:has(> .terminal-print-sheet) > :not(.terminal-print-sheet),
+  body:has(> .terminal-print-sheet) dialog,
+  body:has(> .terminal-print-sheet) dialog::backdrop { display: none !important; }
+  body > .terminal-print-sheet {
+    display: block;
+    color: black;
+    font-size: 10pt;
+  }
+}
