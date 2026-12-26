@@ -37,7 +37,9 @@
 .terminal-history-trigger[data-enabled="true"]::before {
   content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
 }
+.terminal-tab-strip .terminal-broadcast-trigger { flex: none; margin: 5px 0 0 4px; }
 @container terminal (max-width: 560px) {
+  .terminal-broadcast-trigger span { display: none; }
   .terminal-tools .terminal-history-trigger span { display: none; }
 }
 @container terminal (max-width: 420px) {

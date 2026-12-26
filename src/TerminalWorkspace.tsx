@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, History, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, SquareCode, TerminalSquare, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, History, ListFilter, Pin, Plug, Plus, RadioTower, Search, Settings, SlidersHorizontal, SquareCode, TerminalSquare, X } from "lucide-react";
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -26,6 +26,10 @@ import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./
 import { TerminalHistoryDialog } from "./TerminalHistoryDialog";
 import { TerminalHistoryStore, historyScopeKey, type HistoryEntry } from "./terminalHistory";
 import { bindTerminalHistory, historyPromptReady } from "./terminalHistoryCapture";
+import { TerminalBroadcastDialog } from "./TerminalBroadcastDialog";
+import { privilegedEndpoint, type BroadcastPort, type BroadcastTarget } from "./terminalBroadcast";
+import { createTerminalInputQueue } from "./terminalInputQueue";
+import { useWorkspaceGroups } from "./WorkspaceGroups";
 import type { TerminalInputSettings } from "./terminalInput";
 import { TerminalPasteDialog } from "./TerminalPasteDialog";
 import { reviewTerminalPaste, type TerminalPasteReview } from "./terminalPaste";
@@ -110,6 +114,18 @@ const call = <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(
 const errorText = (error: unknown) => typeof error === "string" ? error : String(error);
 const shellName = (shell: Shell) => shell === "powershell" ? "PowerShell" : shell === "cmd" ? "CMD" : "SSH";
 const tabName = (tab: Tab) => `${shellName(tab.shell)} ${tab.number}${tab.target ? ` · ${tab.target}` : ""}`;
+
+function broadcastTarget(tab: LiveTab, closing: string[]): BroadcastTarget {
+  const ssh = tab.shell === "ssh";
+  const suffix = ssh ? ` · ${settingsTarget(tab.launch)?.name ?? "임시 연결"}` : "";
+  return {
+    id: tab.id, label: `${shellName(tab.shell)} ${tab.number}${suffix}`,
+    endpoint: ssh ? tab.target ?? "호스트 미확인" : "이 컴퓨터",
+    environment: tab.environment, encoding: encodingLabel(tab.encoding),
+    privileged: ssh && !!tab.target && privilegedEndpoint(tab.target),
+    available: !tab.exit && !closing.includes(tab.id) && (!ssh || !!tab.target),
+  };
+}
 const restoredId = (number: number) => `restored-${number}`;
 
 function restoreTab(tab: ResumeTerminalTab): RestoredTab {
@@ -172,6 +188,9 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const [group, setGroup] = useState<SshGroup | null>(null);
   const [planning, setPlanning] = useState(false);
   const [history] = useState(() => new TerminalHistoryStore());
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastPorts] = useState(() => new Map<string, BroadcastPort>());
+  const workspaceGroups = useWorkspaceGroups();
   const snippetInput = useRef<SnippetInputRef["current"]>(null);
   const [sshOpening, setSshOpening] = useState(false);
   const [closing, setClosing] = useState<string[]>([]);
@@ -194,6 +213,27 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   } : null;
   const sessionProject = activeLaunch && settingsTarget(activeLaunch)?.projectId;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
+  useEffect(() => { if (!visible) setBroadcastOpen(false); }, [visible]);
+  const broadcastTargets = useMemo(() => tabs.flatMap(tab => tab.restored ? [] : [broadcastTarget(tab, closing)]), [tabs, closing]);
+  const broadcastEnabled = broadcastTargets.filter(target => target.available).length >= 2;
+  const broadcastGroups = useMemo(() => {
+    if (!broadcastOpen || !workspaceGroups || workspaceGroups.loading || workspaceGroups.error) return [];
+    const revisions = new Map(sshProfiles.filter(p => p.project_id === projectId).map(p => [p.id, p.revision]));
+    // A group refers to current profiles. An existing session can still point
+    // to an earlier host after a profile has been edited.
+    const connected = tabs.flatMap(tab => {
+      if (tab.restored || tab.exit || closing.includes(tab.id) || !tab.target) return [];
+      const launch = tab.launch;
+      if ((launch.kind !== "saved_ssh" && launch.kind !== "routed_ssh") ||
+          launch.projectId !== projectId || revisions.get(launch.profileId) !== launch.revision) return [];
+      return [{ id: tab.id, profileId: launch.profileId }];
+    });
+    return workspaceGroups.groups.flatMap(({ id, name, members }) => {
+      const profiles = new Set(members.filter(member => member.kind === "ssh").map(member => member.profile_id));
+      const ids = connected.filter(tab => profiles.has(tab.profileId)).map(tab => tab.id);
+      return ids.length >= 2 ? [{ id, name, ids }] : [];
+    });
+  }, [broadcastOpen, workspaceGroups, sshProfiles, projectId, tabs, closing]);
   const groupIndex = group?.outcomes.length ?? 0;
   const orderedProfiles = useMemo(() => {
     if (!group) return [];
@@ -505,6 +545,11 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           <button type="button" className="terminal-close" aria-label={`${tabName(tab)} 터미널 닫기`}
             disabled={closing.includes(tab.id) || (tab.restored && opening)} onClick={() => void closeTerminal(tab)}><X size={14} aria-hidden /></button>
         </div>)}</div>
+        <button type="button" className="terminal-tool-button terminal-broadcast-trigger" aria-label="터미널 동시 입력" aria-haspopup="dialog"
+          title={broadcastEnabled ? "터미널 동시 입력" : "터미널을 두 개 이상 열면 동시 입력을 사용할 수 있습니다."}
+          disabled={!broadcastEnabled} onClick={() => setBroadcastOpen(true)}>
+          <RadioTower size={15} aria-hidden /><span>동시 입력</span>
+        </button>
         <button type="button" className="icon-button terminal-tab-menu" aria-label="터미널 탭 관리" aria-haspopup="dialog"
           title="터미널 탭 관리" disabled={!activeTab} onClick={() => setTabDialogOpen(true)}><Ellipsis size={17} aria-hidden /></button>
       </div>
@@ -516,12 +561,14 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
+        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history} broadcastPorts={broadcastPorts}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
+    {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups}
+      ports={broadcastPorts} onClose={() => setBroadcastOpen(false)} />}
     {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
       canMoveLeft={Boolean(activeTab && tabs[activeIndex - 1]?.pinned === activeTab.pinned)}
       canMoveRight={Boolean(activeTab && tabs[activeIndex + 1]?.pinned === activeTab.pinned)}
@@ -562,13 +609,14 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, broadcastPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
   snippetInput: SnippetInputRef;
   history: TerminalHistoryStore;
+  broadcastPorts: Map<string, BroadcastPort>;
   inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onOpenSettings: (target: SettingsTarget) => void;
@@ -798,7 +846,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       terminal.current = emulator;
       searchAddon.current = search;
       serializeAddon.current = serializer;
-      let inputQueue = Promise.resolve();
+      let rendering = false;
       let resizeQueue = Promise.resolve();
       let reportedExit = false;
       const directoryUpdates = emulator.parser.registerOscHandler(7, data => {
@@ -810,37 +858,40 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       });
       const encoder = new TextEncoder();
       const decoder = tab.encoding && createSshOutputDecoder(tab.encoding);
-      function enqueueInput(value: string, binary: boolean) {
-        if (reportedExit) return;
-        const rejected = sensitivePaste.current ? capture.markSensitive() : undefined;
-        inputQueue = inputQueue.then(async () => {
-          if (stopped) return;
-          if (!binary && tab.encoding) {
-            // Native encoding validates the whole input and reserves every queue
-            // slot before delivering any bytes. Chunked writes do not guarantee this.
-            try { await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding }); }
-            catch (reason) { rejected?.(); throw reason; }
-            return;
-          }
-          // Legacy mouse coordinates are bytes, including values above 0x7f.
-          const data = binary ? Uint8Array.from(value, char => char.charCodeAt(0)) : encoder.encode(value);
-          for (let start = 0; start < data.length && !stopped; start += 16384) {
-            await call("write_terminal", { id: tab.id, data: Array.from(data.subarray(start, start + 16384)) });
-          }
-        }).catch(e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
+      async function writeInput(value: string, binary: boolean, rejected?: () => void) {
+        if (stopped || reportedExit) throw new Error("터미널이 종료되었습니다.");
+        if (!binary && tab.encoding) {
+          // Validate all encoded bytes and reserve the native queue before writing.
+          try { await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding }); }
+          catch (reason) { rejected?.(); throw reason; }
+          return;
+        }
+        // Legacy mouse coordinates are bytes, including values above 0x7f.
+        const data = binary ? Uint8Array.from(value, char => char.charCodeAt(0)) : encoder.encode(value);
+        for (let start = 0; start < data.length && !stopped; start += 16384) {
+          await call("write_terminal", { id: tab.id, data: Array.from(data.subarray(start, start + 16384)) });
+        }
       }
+      const queue = createTerminalInputQueue(writeInput, () => {
+        if (stopped || reportedExit || !outputOpen.current || closingRef.current.has(tab.id)
+          || terminal.current !== emulator || emulator.options.disableStdin) return "연결이 종료되었거나 닫히는 중입니다.";
+        if (pendingPaste.current !== null || rendering) return "이전 입력 또는 화면 갱신을 확인하세요.";
+        if (!historyPromptReady(emulator, tab.shell)) return "빈 셸 프롬프트를 확인할 수 없습니다.";
+        return null;
+      }, e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
+      broadcastPorts.set(tab.id, queue.port);
       const capture = bindTerminalHistory(emulator, {
         shell: tab.shell, active: acceptingInput, enabled: () => history.get(historyKey).enabled,
         record: (command, sensitive) => history.record(historyKey, tab.id, command, sensitive),
       });
-      const input = emulator.onData(value => enqueueInput(value, false));
+      const input = emulator.onData(value => queue.enqueue(value, false, sensitivePaste.current ? capture.markSensitive() : undefined));
       let previous = history.get(historyKey);
       const unsubscribe = history.subscribe(() => {
         const next = history.get(historyKey);
         if (next !== previous && (!next.enabled || !next.entries.length)) capture.cancel();
         previous = next;
       });
-      const binaryInput = emulator.onBinary(value => enqueueInput(value, true));
+      const binaryInput = emulator.onBinary(value => queue.enqueue(value, true));
       const resized = emulator.onResize(({ rows, cols }) => {
         resizeQueue = resizeQueue.then(async () => {
           if (!stopped) await call("resize_terminal", { id: tab.id, rows, cols });
@@ -873,7 +924,13 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
               const bytes = new Uint8Array(output.data);
               const rendered = decoder ? decoder.decode(bytes, { stream: !endOfStream }) : bytes;
               if (!visibleRef.current) activityCallback.current(tab.id);
-              if (rendered.length) await new Promise<void>(resolve => emulator.write(rendered, resolve));
+              if (rendered.length) {
+                rendering = true;
+                try {
+                  await new Promise<void>(resolve => emulator.write(rendered, resolve));
+                  queue.rendered();
+                } finally { rendering = false; }
+              }
             }
             if (output.exit && !reportedExit) { reportedExit = true; emulator.options.disableStdin = true; exitCallback.current(tab.id, output.exit); }
             if (output.output_error) { setError(output.output_error); break; }
@@ -890,6 +947,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       })();
 
       dispose = () => {
+        if (broadcastPorts.get(tab.id) === queue.port) broadcastPorts.delete(tab.id);
         outputOpen.current = false;
         pendingPaste.current = null;
         unsubscribe();
