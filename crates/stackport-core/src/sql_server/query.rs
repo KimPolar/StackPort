@@ -6,6 +6,7 @@ pub(super) mod value_search;
 
 pub use file::{FileInput, FileProgress, FileReport};
 use super::{connect, Manager, Session, SqlClient, TIMEOUT};
+use crate::column_mask::{ColumnMask, MASKED};
 use crate::{insert_audit, AuditRecord, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use futures_util::{future::ready, TryStream, TryStreamExt};
@@ -442,8 +443,8 @@ async fn read_preview(
                 }
                 let cells = row
                     .cells()
-                    .take(MAX_COLUMNS)
-                    .map(|(_, value)| cell(value))
+                    .zip(&set.columns)
+                    .map(|((_, value), column)| cell(ColumnMask::current(), &column.name, value))
                     .collect::<tiberius::Result<Vec<_>>>()?;
                 let size = cells
                     .iter()
@@ -491,7 +492,14 @@ fn sql_error(error: Error, first_line: u64, masked: bool) -> QueryError {
     }
 }
 
-fn cell(value: &ColumnData<'static>) -> tiberius::Result<Option<Cell>> {
+fn cell(
+    mask: &ColumnMask,
+    name: &str,
+    value: &ColumnData<'static>,
+) -> tiberius::Result<Option<Cell>> {
+    if mask.matches(name) {
+        return Ok(Some(text_cell(MASKED)));
+    }
     let value = match value {
         ColumnData::U8(value) => value.map(display_cell),
         ColumnData::I16(value) => value.map(display_cell),
@@ -546,5 +554,26 @@ fn text_cell(text: &str) -> Cell {
         encoding: "utf8",
         bytes: text.len(),
         truncated: end < text.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_query_columns_always_produce_the_same_text_cell() {
+        let mask = ColumnMask::new(&["email"]);
+        let marker = serde_json::to_value(text_cell(MASKED)).unwrap();
+        for value in [
+            ColumnData::I32(None),
+            ColumnData::String(Some("private".into())),
+            ColumnData::Binary(Some(vec![1; MAX_CELL_BYTES + 1].into())),
+        ] {
+            let hidden = cell(&mask, "EMAIL", &value).unwrap();
+            assert_eq!(serde_json::to_value(hidden).unwrap(), marker);
+        }
+        let amount = cell(&mask, "amount", &ColumnData::I32(Some(12))).unwrap();
+        assert_eq!(amount.unwrap().text, "12");
     }
 }

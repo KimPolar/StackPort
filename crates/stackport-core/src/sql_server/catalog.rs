@@ -1,5 +1,6 @@
 use super::{query_error, required_text, Manager};
 use crate::{
+    column_mask::{ColumnMask, MASKED},
     native_table_filter as input,
     relational_object_search::{ObjectKind, RelationalObjectSearch, SearchField},
     sql_file::{validate_definition, DEFINITION_TOO_LARGE, MAX_BYTES},
@@ -567,6 +568,14 @@ pub(super) fn text_expression(native: &str, name: &str) -> Option<String> {
 }
 
 fn decode_value(row: &Row, index: usize, column: &Column) -> Result<Option<Value>> {
+    if ColumnMask::current().matches(&column.name) {
+        return Ok(Some(Value {
+            text: MASKED.into(),
+            encoding: "utf8",
+            bytes: MASKED.len() as u64,
+            truncated: false,
+        }));
+    }
     let Some(text) = row.try_get::<&str, _>(index * 2).map_err(query_error)? else {
         return Ok(None);
     };

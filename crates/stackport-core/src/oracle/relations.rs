@@ -8,6 +8,7 @@ use super::{
     query_error, Manager,
 };
 use crate::{
+    column_mask::ColumnMask,
     foreign_key_picker::MAX_PARTS,
     relations::{preview_column, RelatedPage, Relation, RelationInput, MAX_COLUMNS, PAGE_SIZE},
     table_query::{FilterOperand, FilterValue},
@@ -152,6 +153,7 @@ fn collect(object: i64, parts: &[Part]) -> Vec<Relation> {
         if group.len() > MAX_PARTS
             || group.iter().enumerate().any(|(i, part)| {
                 !part.supported
+                    || ColumnMask::current().any([part.from.as_str(), part.to.as_str()])
                     || part.position != i as i64 + 1
                     || part.child != first.child
                     || part.parent != first.parent

@@ -9,6 +9,7 @@ use super::{
     },
     Manager, Session,
 };
+use crate::column_mask::{ColumnMask, MASKED};
 use crate::{insert_audit, AuditRecord, Result};
 use parameters::{Bindings, ParameterInput};
 use reqwest::StatusCode;
@@ -467,6 +468,7 @@ async fn preview(
         width,
         partition_rows(payload.data, first_count)?,
         budget,
+        ColumnMask::current(),
     )?;
     for (index, partition) in meta.partition_info.into_iter().enumerate().skip(1) {
         if data.rows.len() == MAX_ROWS || *budget == 0 {
@@ -485,13 +487,20 @@ async fn preview(
             width,
             partition_rows(payload.data, partition.row_count)?,
             budget,
+            ColumnMask::current(),
         )?;
     }
     result.data = Some(data);
     Ok(result)
 }
 
-fn push_rows(data: &mut ResultSet, width: usize, rows: Vec<Row>, budget: &mut usize) -> Result<()> {
+fn push_rows(
+    data: &mut ResultSet,
+    width: usize,
+    rows: Vec<Row>,
+    budget: &mut usize,
+    mask: &ColumnMask,
+) -> Result<()> {
     for row in rows {
         if row.len() != width {
             return Err(BAD_RESPONSE.into());
@@ -502,7 +511,12 @@ fn push_rows(data: &mut ResultSet, width: usize, rows: Vec<Row>, budget: &mut us
         let cells = row
             .into_iter()
             .zip(&data.columns)
-            .map(|(value, column)| value.map(|value| cell(&value, column.binary)).transpose())
+            .map(|(value, column)| {
+                if mask.matches(&column.name) {
+                    return cell(MASKED, false).map(Some);
+                }
+                value.map(|value| cell(&value, column.binary)).transpose()
+            })
             .collect::<Result<Vec<_>>>()?;
         let size = cells
             .iter()
@@ -535,4 +549,40 @@ fn cell(value: &str, binary: bool) -> Result<Cell> {
 
 fn limited_text(value: &str) -> String {
     value[..value.floor_char_boundary(value.len().min(MAX_CELL_BYTES))].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_duplicate_aliases_do_not_affect_preview_size_or_other_fields() {
+        let column = |name: &str, binary| ResultColumn {
+            name: name.into(),
+            data_type: if binary { "BINARY" } else { "TEXT" }.into(),
+            binary,
+        };
+        let mut data = ResultSet {
+            columns: vec![column("a", true), column("B", false), column("A", false)],
+            rows: Vec::new(),
+            rows_received: 2,
+            more_columns: false,
+        };
+        let rows = vec![
+            vec![Some("1F".repeat(1024)), Some("yes".into()), None],
+            vec![None, None, Some("sensitive".into())],
+        ];
+        let mask = ColumnMask::new(&["a"]);
+        let mut budget = 6 * 32 + 4 * MASKED.len() + 3;
+        push_rows(&mut data, 3, rows, &mut budget, &mask).unwrap();
+        assert_eq!(budget, 0);
+        assert_eq!(data.rows.len(), 2);
+        let marker = serde_json::to_value(cell(MASKED, false).unwrap()).unwrap();
+        for row in &data.rows {
+            assert_eq!(serde_json::to_value(&row[0]).unwrap(), marker);
+            assert_eq!(serde_json::to_value(&row[2]).unwrap(), marker);
+        }
+        assert_eq!(data.rows[0][1].as_ref().unwrap().text, "yes");
+        assert!(data.rows[1][1].is_none());
+    }
 }

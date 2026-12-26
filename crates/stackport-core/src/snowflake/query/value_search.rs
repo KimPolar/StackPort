@@ -3,6 +3,7 @@
 
 use super::{query_id, Registration, DEADLINE};
 use crate::{
+    column_mask::ColumnMask,
     data_search::{MAX_COLUMNS, MAX_HITS, MAX_TABLES, PREVIEW_CHARS},
     snowflake::{
         api::{unavailable_object, Row, BAD_RESPONSE},
@@ -203,7 +204,9 @@ async fn scan(
         remaining -= tables.len();
         cursor = tables.last().map(|t| (t.schema.clone(), t.name.clone()));
         for table in &mut tables {
-            table.columns.retain(|(_, ty)| supported(ty));
+            table
+                .columns
+                .retain(|(name, ty)| supported(ty) && !ColumnMask::current().matches(name));
             report.skipped_columns += table.total - table.columns.len();
         }
         tables.retain(|table| !table.columns.is_empty());

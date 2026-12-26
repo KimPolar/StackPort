@@ -5,6 +5,7 @@ use super::{
     Manager, Session,
 };
 use crate::{
+    column_mask::{ColumnMask, MASKED},
     native_table_filter as input,
     relational_object_search::{ObjectKind, RelationalObjectSearch, SearchField},
     sql_file::{validate_definition, DEFINITION_TOO_LARGE, MAX_BYTES},
@@ -205,7 +206,7 @@ impl Manager {
         let rows = rows
             .into_iter()
             .take(DATA_ROWS)
-            .map(|row| parse_preview_row(row, &columns.items))
+            .map(|row| parse_preview_row(row, &columns.items, ColumnMask::current()))
             .collect::<Result<_>>()?;
         Ok(DataPage {
             columns: columns.items,
@@ -699,7 +700,7 @@ pub(super) fn filter_binding(
 }
 
 pub(super) fn related_row(row: Row, columns: &[Column]) -> Result<Vec<crate::Cell>> {
-    Ok(parse_preview_row(row, columns)?
+    Ok(parse_preview_row(row, columns, ColumnMask::current())?
         .into_iter()
         .map(|cell| match cell {
             Some(cell) => crate::Cell {
@@ -718,7 +719,7 @@ pub(super) fn related_row(row: Row, columns: &[Column]) -> Result<Vec<crate::Cel
         .collect())
 }
 
-fn parse_preview_row(row: Row, columns: &[Column]) -> Result<Vec<Option<Cell>>> {
+fn parse_preview_row(row: Row, columns: &[Column], mask: &ColumnMask) -> Result<Vec<Option<Cell>>> {
     if row.len() != columns.len() * 2 {
         return Err(INVALID_RESULT.into());
     }
@@ -728,6 +729,15 @@ fn parse_preview_row(row: Row, columns: &[Column]) -> Result<Vec<Option<Cell>>> 
         .map(|column| {
             let text = values.next().flatten();
             let size = values.next().flatten();
+            // Always consume both fields so later columns remain aligned.
+            if mask.matches(&column.name) {
+                return Ok(Some(Cell {
+                    text: MASKED.into(),
+                    encoding: "utf8",
+                    bytes: MASKED.len(),
+                    truncated: false,
+                }));
+            }
             match (text, size) {
                 (None, None) => Ok(None),
                 (Some(text), Some(size)) => {
@@ -863,7 +873,7 @@ mod tests {
         ]
         .map(|value| value.map(str::to_owned))
         .to_vec();
-        let row = parse_preview_row(row, &columns).unwrap();
+        let row = parse_preview_row(row, &columns, ColumnMask::current()).unwrap();
         assert_eq!(row[0].as_ref().unwrap().text, number);
         assert!(!row[0].as_ref().unwrap().truncated);
         assert!(row[1].as_ref().unwrap().truncated);
@@ -873,6 +883,33 @@ mod tests {
             ("hex", 9, true)
         );
         assert!(row[3].is_none());
+    }
+
+    #[test]
+    fn masked_preview_conceals_nulls_and_binary_sizes_without_shifting_columns() {
+        let columns = [
+            column("PHOTO", "BINARY"),
+            column("email", "TEXT"),
+            column("amount", "NUMBER"),
+        ];
+        let row = [
+            Some("AA00"),
+            Some("91234"),
+            None,
+            None,
+            Some("23"),
+            Some("2"),
+        ]
+        .map(|value| value.map(str::to_owned))
+        .to_vec();
+        let mask = ColumnMask::new(&["photo", "email"]);
+        let cells = parse_preview_row(row, &columns, &mask).unwrap();
+        let masked = serde_json::json!({
+            "text": MASKED, "encoding": "utf8", "bytes": MASKED.len(), "truncated": false
+        });
+        assert_eq!(serde_json::to_value(&cells[0]).unwrap(), masked);
+        assert_eq!(serde_json::to_value(&cells[1]).unwrap(), masked);
+        assert_eq!(cells[2].as_ref().unwrap().text, "23");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! excerpts and complete grid-compatible keys cross the connection.
 use super::{query_id, Failure, Job, Manager, Registration, Status};
 use crate::{
+    column_mask::ColumnMask,
     data_search::{
         DataSearchHit, DataSearchInput, DataSearchKey, DataSearchReport, MAX_COLUMNS, MAX_HITS,
         MAX_KEY_CHARS, MAX_TABLES, PREVIEW_CHARS,
@@ -306,10 +307,18 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(columns: &'a [Column], input: &DataSearchInput) -> Self {
+        Self::with_mask(columns, input, ColumnMask::current())
+    }
+
+    fn with_mask(columns: &'a [Column], input: &DataSearchInput, mask: &ColumnMask) -> Self {
         let mut cells = Vec::new();
         let mut keys = Vec::new();
         let mut skipped = 0;
         for column in columns {
+            if mask.matches(&column.name) {
+                skipped += usize::from(input.matches_column(&column.name));
+                continue;
+            }
             if column.primary.is_some() {
                 if let Some(expression) = column.key_expression() {
                     keys.push((column, expression));
@@ -592,6 +601,27 @@ mod tests {
             schema: "A.B".into(),
             name: "Name\"'--".into(),
         }
+    }
+
+    #[test]
+    fn search_omits_masked_excerpts_and_incomplete_keys() {
+        let columns = [
+            pk("ID", "NUMBER", 1),
+            pk("EMAIL", "VARCHAR2", 2),
+            column("Memo", "CLOB"),
+        ];
+        let mask = ColumnMask::new(&["email"]);
+        let mut input = input();
+        let plan = Plan::with_mask(&columns, &input, &mask);
+        assert!(plan.keys.is_empty());
+        assert_eq!(plan.skipped, 1);
+        assert_eq!(plan.cells.len(), 2);
+        assert!(!plan.sql(&target()).contains("EMAIL"));
+        input.column = "memo".into();
+        let scoped = Plan::with_mask(&columns, &input, &mask);
+        assert!(scoped.keys.is_empty());
+        assert_eq!(scoped.cells.len(), 1);
+        assert_eq!(scoped.skipped, 0);
     }
 
     #[test]

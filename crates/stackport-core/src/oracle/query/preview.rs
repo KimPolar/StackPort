@@ -1,4 +1,5 @@
 use super::{Failure, Job};
+use crate::column_mask::{ColumnMask, MASKED};
 use crate::oracle::export::read_lob_chunk;
 use oracledb::{
     Connection, Cursor, Error, FromDbValue, Lob, Metadata, OracleIntervalDS, OracleIntervalYM,
@@ -100,6 +101,10 @@ fn cell(
     connection: &Connection,
     job: &Job,
 ) -> Result<Option<Cell>, Failure> {
+    // Avoid reading a masked LOB or exposing whether the value is NULL.
+    if ColumnMask::current().matches(column.name()) {
+        return Ok(Some(text(MASKED)));
+    }
     let value = match column.db_type() {
         DB_TYPE_NUMBER => formatted::<OracleNumber>(row, index)?,
         DB_TYPE_BINARY_FLOAT => formatted::<f32>(row, index)?,

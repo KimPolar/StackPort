@@ -5,6 +5,7 @@ use super::{
     query_error, required_text, valid_identifier, Manager, SqlClient,
 };
 use crate::{
+    column_mask::ColumnMask,
     foreign_key_picker::MAX_PARTS,
     relations::{preview_column, RelatedPage, Relation, RelationInput, MAX_COLUMNS, PAGE_SIZE},
     table_query::{FilterOperand, FilterValue},
@@ -127,6 +128,7 @@ fn collect(object: i32, parts: &[Part]) -> Vec<Relation> {
         if group.len() > MAX_PARTS
             || group.iter().enumerate().any(|(i, p)| {
                 !p.allowed
+                    || ColumnMask::current().any([p.from.as_str(), p.to.as_str()])
                     || p.ordinal != i as i32 + 1
                     || p.count != group.len() as i32
                     || p.child != first.child

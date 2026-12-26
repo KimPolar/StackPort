@@ -8,6 +8,7 @@ use super::{
     connect, query_id, Manager, Registration, SqlClient, CANCEL_TIMEOUT, QUERY_TIMEOUT, TIMEOUT,
 };
 use crate::{
+    column_mask::ColumnMask,
     data_search::{
         DataSearchHit, DataSearchInput, DataSearchKey, DataSearchReport, MAX_COLUMNS, MAX_HITS,
         MAX_KEY_CHARS, MAX_TABLES, PREVIEW_CHARS,
@@ -179,6 +180,15 @@ struct Projection<'a> {
 
 impl<'a> Projection<'a> {
     fn new(columns: &'a [Column], input: &DataSearchInput, report: &mut DataSearchReport) -> Self {
+        Self::with_mask(columns, input, report, ColumnMask::current())
+    }
+
+    fn with_mask(
+        columns: &'a [Column],
+        input: &DataSearchInput,
+        report: &mut DataSearchReport,
+        mask: &ColumnMask,
+    ) -> Self {
         let mut cells = Vec::new();
         let mut keys = Vec::new();
         let mut complete = true;
@@ -191,7 +201,11 @@ impl<'a> Projection<'a> {
             if !wanted && column.key == 0 {
                 continue;
             }
-            let expression = column.expression();
+            let expression = if mask.matches(&column.name) {
+                None
+            } else {
+                column.expression()
+            };
             if column.key > 0 {
                 if let Some(key) = expression
                     .as_ref()
@@ -450,6 +464,28 @@ mod tests {
             key,
             allowed: true,
         }
+    }
+
+    #[test]
+    fn hidden_search_fields_cannot_reappear_as_primary_key_values() {
+        let columns = [
+            column("tenant", "int", 1),
+            column("email", "nvarchar", 2),
+            column("label", "nvarchar", 0),
+        ];
+        let mask = ColumnMask::new(&["EMAIL"]);
+        let mut report = DataSearchReport::default();
+        let mut input = input();
+        let plan = Projection::with_mask(&columns, &input, &mut report, &mask);
+        assert!(plan.keys.is_empty());
+        assert_eq!(report.skipped_columns, 1);
+        assert_eq!(plan.cells.len(), 2);
+        assert!(plan.cells.iter().all(|(c, _)| c.name != "email"));
+        input.column = "label".into();
+        let scoped = Projection::with_mask(&columns, &input, &mut report, &mask);
+        assert!(scoped.keys.is_empty());
+        assert_eq!(scoped.cells.len(), 1);
+        assert_eq!(report.skipped_columns, 1);
     }
 
     #[test]

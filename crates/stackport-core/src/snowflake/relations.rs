@@ -10,6 +10,7 @@ use super::{
     valid_identifier, Manager, Session,
 };
 use crate::{
+    column_mask::ColumnMask,
     foreign_key_picker::MAX_PARTS,
     relations::{preview_column, RelatedPage, Relation, RelationInput, MAX_COLUMNS, PAGE_SIZE},
     table_query::{FilterOperand, FilterValue},
@@ -175,6 +176,12 @@ fn decode(
         let Some(pairs) = parts.into_values().collect::<Option<Vec<_>>>() else {
             continue;
         };
+        if pairs
+            .iter()
+            .any(|(from, to)| ColumnMask::current().any([from.as_str(), to.as_str()]))
+        {
+            continue;
+        }
         let (columns, target_columns) = pairs.into_iter().unzip();
         result.push(Relation {
             id,
