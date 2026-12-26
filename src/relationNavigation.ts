@@ -1,7 +1,8 @@
 import type { Cell } from "./sqlResults";
+import type { RelationalEngine } from "./catalogPalette";
 
 export type RelationSource = {
-  engine: "sqlite" | "postgres" | "mysql";
+  engine: "sqlite" | "postgres" | "mysql" | RelationalEngine;
   id: string;
   schema: string;
   table: string;
@@ -33,7 +34,8 @@ export const tableName = (target: RelationSource | Relation) => target.schema + 
 export const directionName = (direction: Relation["direction"]) => direction === "parent" ? "부모" : "자식";
 
 export function sourceArgs({ engine, schema, table, object }: RelationSource) {
-  if (engine === "postgres") return { object };
+  if (engine === "postgres" || engine === "sql_server" || engine === "oracle") return { object };
+  if (engine === "snowflake") return { schema, table };
   if (engine === "mysql") return { database: schema, table };
   return { table };
 }

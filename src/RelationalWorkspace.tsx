@@ -435,7 +435,10 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
           <p className="form-note">필터 값은 별도 매개변수로 전달됩니다.</p>
           <pre><code>{data.data.query_sql}</code></pre>
         </details>}
-        {data.data.rows.length > 0 && <DatabasePreviewGrid find={gridFind} offset={page * 50} columns={data.data.columns} rows={data.data.rows} label={engine + " 데이터 미리보기"} />}
+        {data.data.rows.length > 0 && <DatabasePreviewGrid find={gridFind} offset={page * 50}
+          columns={data.data.columns} rows={data.data.rows} label={engine + " 데이터 미리보기"}
+          source={object.kind === "table" && !data.loading ? { engine: prefix, id, schema: object.schema, table: object.name,
+            object: typeof object.id === "number" ? object.id : null } : undefined} />}
       </>}
       <PostgresPager label="데이터" page={page} next={data.data?.has_next === true} change={setPage} />
     </>}

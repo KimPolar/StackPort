@@ -998,6 +998,68 @@ async fn mysql_related_page(
 }
 
 #[tauri::command]
+async fn sql_server_relations(
+    manager: State<'_, sql_server::Manager>,
+    id: String,
+    object: i32,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    manager.relations(&id, object).await
+}
+
+#[tauri::command]
+async fn sql_server_related_page(
+    manager: State<'_, sql_server::Manager>,
+    id: String,
+    object: i32,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    manager.related_page(&id, object, &request, input).await
+}
+
+#[tauri::command]
+async fn oracle_relations(
+    manager: State<'_, oracle::Manager>,
+    id: String,
+    object: i64,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    manager.relations(&id, object).await
+}
+
+#[tauri::command]
+async fn oracle_related_page(
+    manager: State<'_, oracle::Manager>,
+    id: String,
+    object: i64,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    manager.related_page(&id, object, &request, input).await
+}
+
+#[tauri::command]
+async fn snowflake_relations(
+    manager: State<'_, snowflake::Manager>,
+    id: String,
+    schema: String,
+    table: String,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    manager.relations(&id, &schema, &table).await
+}
+
+#[tauri::command]
+async fn snowflake_related_page(
+    manager: State<'_, snowflake::Manager>,
+    id: String,
+    schema: String,
+    table: String,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    manager.related_page(&id, &schema, &table, &request, input).await
+}
+
+#[tauri::command]
 async fn sqlite_foreign_keys(store: State<'_, Store>, id: String, table: String)
     -> Result<Vec<stackport_core::ForeignKeyReference>, String> {
     let store = store.inner().clone();
@@ -4842,6 +4904,12 @@ fn main() {
             postgres_related_page,
             mysql_relations,
             mysql_related_page,
+            sql_server_relations,
+            sql_server_related_page,
+            oracle_relations,
+            oracle_related_page,
+            snowflake_relations,
+            snowflake_related_page,
             sqlite_foreign_keys,
             sqlite_foreign_key_page,
             postgres_foreign_keys,

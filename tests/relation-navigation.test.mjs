@@ -54,9 +54,11 @@ test("nested reads stay on the same connection and switch to the target database
   const { link } = resolveLink(origin, relation);
   for (const [engine, expected] of [
     ["mysql", { database: "a.b", table: 'quote"items' }], ["postgres", { object: 4294967295 }],
+    ["oracle", { object: 4294967295 }], ["sql_server", { object: 2147483647 }],
+    ["snowflake", { schema: "a.b", table: 'quote"items' }],
   ]) {
     const next = targetSource({ ...link, source: { ...source, engine },
-      relation: { ...relation, schema: "a.b", object: engine === "postgres" ? 4294967295 : null } });
+      relation: { ...relation, schema: "a.b", object: expected.object ?? null } });
     assert.equal(next.id, source.id);
     assert.equal(next.engine, engine);
     assert.deepEqual(sourceArgs(next), expected);
