@@ -29,6 +29,8 @@ import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane
 import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type ProfileExchangeRequest } from "./profileActions";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
+import { GridStatistics } from "./GridStatisticsDialog";
+import { sqliteStatCell } from "./gridStatistics";
 import { gridGeometry, useGridLayout, visibleColumns } from "./GridColumnLayout";
 import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from "./gridValuePresentation";
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
@@ -2645,6 +2647,11 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
             onClick={event => openRowBatch(event.currentTarget, "file")}>파일 가져오기</button>}
           {tableLayoutKey && !!result?.columns.length && <button ref={sqliteLayoutButton} type="button" className="secondary small"
             onClick={() => setSqliteLayoutDialog(tableLayoutKey)}>열 설정</button>}
+          {result && <GridStatistics snapshot={result} columns={displayColumns.map(item => item.name)}
+            rowCount={result.rows.length} selected={rowSelection.rows} disabled={querying}
+            readCell={(row, col) => sqliteStatCell(result.rows[row][displayColumns[col].index])}
+            table={tableLayoutTarget && executedQuery?.kind === "table"
+              ? { profileId: tableLayoutTarget.profile, request: executedQuery.request } : undefined} />}
           {!pinned && liveQueryResult?.target.kind === "sql" && <button type="button" className="secondary small"
             disabled={querying || alreadyPinned || sqlView.pins.length >= maxResultPins}
             title={sqlView.pins.length >= maxResultPins ? "SQL 탭마다 최대 8개 페이지를 고정할 수 있습니다." : "현재 조회 페이지를 메모리에 고정합니다."}
