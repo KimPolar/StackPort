@@ -225,6 +225,8 @@ pub use relational_object_search::RelationalObjectSearch;
 mod data_search;
 pub use data_search::{DataSearchHit, DataSearchInput, DataSearchKey, DataSearchReport};
 mod foreign_key_picker;
+mod relations;
+pub use relations::{RelatedPage, Relation, RelationInput};
 pub use foreign_key_picker::{
     ForeignKeyInput, ForeignKeyPage, ForeignKeyReference, ForeignKeyRow, ForeignKeyValue,
 };

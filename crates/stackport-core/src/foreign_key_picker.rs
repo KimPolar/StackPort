@@ -118,7 +118,8 @@ pub struct ForeignKeyRow {
     pub labels: Vec<Option<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ForeignKeyValue {
     pub kind: String,
     pub value: String,
