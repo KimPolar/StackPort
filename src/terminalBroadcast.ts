@@ -8,6 +8,7 @@ export type BroadcastTarget = {
   encoding: string;
   privileged: boolean;
   available: boolean;
+  nativeSsh?: boolean;
 };
 
 export type BroadcastPlan = {
