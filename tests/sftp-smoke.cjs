@@ -1042,6 +1042,13 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SSH_SETTINGS_ONLY === '1') {
+      const { verifySshTerminalSettings } = require('./ssh-terminal-settings.cjs');
+      await verifySshTerminalSettings(page, command, profile, server, password);
+      assert.deepEqual(errors, []);
+      console.log('SSH profile appearance, isolated native stream codecs, exact bytes and unchanged SFTP passed.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_DRAFT_RECOVERY_ONLY === '1') {
       await verifySftpDraftRecovery(command, server, profile);
       assert.deepEqual(errors, []);
@@ -3080,6 +3087,10 @@ async function verifyInteractivePasswordAndFullLayout(page, command, profile, se
   await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
   await ssh.getByRole('button', { name: '연결', exact: true }).click();
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
+  if (process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT) {
+    await shell.waitFor();
+    await page.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT), 'ssh-full-layout.png') });
+  }
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });

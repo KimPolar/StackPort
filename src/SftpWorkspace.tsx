@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FileArchive, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
@@ -60,6 +60,16 @@ const names = new Intl.Collator("ko-KR", { numeric: true, sensitivity: "base" })
 const fileColumns = [["name", "이름"], ["size", "크기"], ["modified", "수정"]] as const;
 const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료", archiveCreate: "원격 보관 파일 생성 완료", archiveExtract: "원격 보관 파일 풀기 완료" };
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
+
+function FileAction({ icon: Icon, label, onClick, disabled, dialog, count }: {
+  icon: LucideIcon; label: string; onClick: () => void; disabled?: boolean; dialog?: boolean; count?: number;
+}) {
+  const title = count ? `${label} (${count})` : label;
+  return <button type="button" className="secondary small" title={title} aria-label={title}
+    aria-haspopup={dialog ? "dialog" : undefined} disabled={disabled} onClick={onClick}>
+    <Icon size={15} aria-hidden /><span>{label}</span>{count ? ` (${count})` : null}
+  </button>;
+}
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName, onDirectoryInput,
   quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
@@ -826,29 +836,25 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           {remoteProfile && <span className={`environment ${remoteProfile.environment.toLowerCase()}`}>{remoteProfile.environment}</span>}
           <strong>{remoteProfile?.name ?? remote.endpoint}</strong>
           {remote.terminalId && <span>{remote.separate ? "터미널과 별도 연결" : "SSH 터미널과 공유"}</span>}
-          {remoteProfile && <span>{[remote.projectName, remote.endpoint].filter(Boolean).join(" · ")}</span>}
+          {remoteProfile && <span className="files-endpoint" title={remote.endpoint}>{[remote.projectName, remote.endpoint].filter(Boolean).join(" · ")}</span>}
           {remote.route.length > 0 && <span>경유 {remote.route.map(hop => hop.name).join(" → ")}</span>}
         </div>}
       </div>
-      <div className="files-header-actions">
-        {!ftp && <button type="button" className="secondary small" aria-haspopup="dialog" disabled={closing || connecting || Boolean(quickTarget)}
-          onClick={() => setFtpDialog(true)}>FTP / FTPS 연결</button>}
-        {ftp && <button type="button" className="secondary small" onClick={() => { setFtpVisible(!activeFtp); setActivePane("remote"); }}>
-          {activeFtp ? "SFTP 보기" : "FTP / FTPS 보기"}
-        </button>}
-        {activeFtp && <button type="button" className="secondary small" onClick={() => void closeFtp(activeFtp)}>{ftpProtocol} 연결 끊기</button>}
-        {!activeFtp && <>
-        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={closing} onClick={() => onRecoveryOpen(true)}>
-          SFTP 초안 복구{recoveryStatus.count > 0 ? ` (${recoveryStatus.count})` : ""}
-        </button>
-        {remote && <>
-        <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("files")}>파일 비교</button>
-        <button type="button" className="secondary small" disabled={closing || !localFolder || !remoteDirectory} onClick={() => openComparison("folder")}>
-          <GitCompareArrows size={14} aria-hidden /> 폴더 비교
-        </button>
-        {remoteProfile && <button type="button" className="secondary small" disabled={closing} onClick={() => setShowSyncProfiles(true)}>동기화 프로필</button>}
-        <button type="button" className="secondary small" disabled={closing} onClick={() => void disconnect()}>SFTP 연결 끊기</button>
-        </>}
+      <div className="files-header-actions" role="group" aria-label="파일 탐색 작업">
+        {!ftp ? <FileAction icon={Cable} label="FTP / FTPS 연결" dialog disabled={closing || connecting || Boolean(quickTarget)}
+          onClick={() => setFtpDialog(true)} /> : <FileAction icon={Server} label={activeFtp ? "SFTP 보기" : "FTP / FTPS 보기"}
+          onClick={() => { setFtpVisible(!activeFtp); setActivePane("remote"); }} />}
+        {activeFtp ? <FileAction icon={Unplug} label={`${ftpProtocol} 연결 끊기`} onClick={() => void closeFtp(activeFtp)} /> : <>
+          <FileAction icon={History} label="SFTP 초안 복구" dialog disabled={closing} count={recoveryStatus.count}
+            onClick={() => onRecoveryOpen(true)} />
+          {remote && <>
+            <FileAction icon={FileDiff} label="파일 비교" dialog disabled={closing || !localFolder || !remoteDirectory}
+              onClick={() => openComparison("files")} />
+            <FileAction icon={GitCompareArrows} label="폴더 비교" dialog disabled={closing || !localFolder || !remoteDirectory}
+              onClick={() => openComparison("folder")} />
+            {remoteProfile && <FileAction icon={FolderSync} label="동기화 프로필" dialog disabled={closing} onClick={() => setShowSyncProfiles(true)} />}
+            <FileAction icon={Unplug} label="SFTP 연결 끊기" disabled={closing} onClick={() => void disconnect()} />
+          </>}
         </>}
       </div>
     </header>
@@ -1390,10 +1396,9 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
       {directory && <span aria-live="polite">{numbers.format(shown.length)}{filter ? ` / ${numbers.format(available)}` : ""}개 항목</span>}</div>
       {chooseFolder ? <button type="button" className="secondary small" disabled={busy} onClick={() => void navigate(null)}>폴더 선택</button>
         : directory && <div className="files-pane-actions">
-          {onNameAction && <button type="button" className="secondary small" disabled={busy}
-            onClick={() => onNameAction({ kind: "create", parent: directory })}><FolderPlus size={14} aria-hidden /> 새 폴더</button>}
-          {onInspect && <button type="button" className="secondary small" disabled={busy} aria-haspopup="dialog"
-            onClick={() => onInspect(directory)}>폴더 검사</button>}
+          {onNameAction && <FileAction icon={FolderPlus} label="새 폴더" dialog disabled={busy}
+            onClick={() => onNameAction({ kind: "create", parent: directory })} />}
+          {onInspect && <FileAction icon={FolderSearch} label="폴더 검사" dialog disabled={busy} onClick={() => onInspect(directory)} />}
         </div>}
     </div>
     <form className="files-path" onSubmit={go}>
