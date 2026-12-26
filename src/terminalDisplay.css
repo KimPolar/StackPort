@@ -37,7 +37,7 @@
 .macro-recorder > span { margin-right: auto; overflow-wrap: anywhere; }
 .macro-recorder > span :is(strong, svg) { color: var(--danger-text); }
 @container (max-width: 720px) {
-  .terminal-actions :is(.terminal-macros-open, .terminal-snippets-open) span { display: none; }
+  .terminal-actions :is(.terminal-macros-open, .terminal-snippets-open, .terminal-startup-open) span { display: none; }
 }
 
 .ssh-dialog .ssh-profile-context {

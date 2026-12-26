@@ -1158,6 +1158,27 @@ async fn open_terminal(
 }
 
 #[tauri::command]
+async fn open_startup_terminal(
+    terminals: State<'_, Arc<TerminalManager>>,
+    shell: String,
+    command: String,
+    rows: u16,
+    cols: u16,
+) -> Result<TerminalInfo, String> {
+    let terminals = Arc::clone(terminals.inner());
+    worker(move || terminals.open_startup(&shell, &command, rows, cols)).await
+}
+
+#[tauri::command]
+async fn close_finished_startup(
+    terminals: State<'_, Arc<TerminalManager>>,
+    id: String,
+) -> Result<bool, String> {
+    let terminals = Arc::clone(terminals.inner());
+    worker(move || terminals.close_finished_startup(&id)).await
+}
+
+#[tauri::command]
 async fn read_terminal(
     terminals: State<'_, Arc<TerminalManager>>,
     id: String,
@@ -4568,6 +4589,8 @@ fn main() {
             apply_row_paste,
             cancel_row_change,
             open_terminal,
+            open_startup_terminal,
+            close_finished_startup,
             read_terminal,
             write_terminal,
             run_ssh_batch,
