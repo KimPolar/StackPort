@@ -56,11 +56,11 @@ fn interrupted(reason: QueryFailure) -> String {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 1024 && !name.contains('\0')
 }
 
-fn ordinary_table(db: &Connection, name: &str) -> Result<Option<String>> {
+pub(super) fn ordinary_table(db: &Connection, name: &str) -> Result<Option<String>> {
     if !valid_name(name) || name.to_ascii_lowercase().starts_with("sqlite_") {
         return Ok(None);
     }
@@ -112,27 +112,44 @@ fn references(db: &Connection, table: &str) -> Result<Vec<ForeignKeyReference>> 
     let Some(table) = ordinary_table(db, table)? else {
         return Ok(Vec::new());
     };
+    table_references(db, &table, None)
+}
+
+// The caller has already resolved the ordinary child and optional parent on
+// this read snapshot. Skip unrelated tables before looking up any columns.
+pub(super) fn table_references(
+    db: &Connection,
+    table: &str,
+    parent_filter: Option<&str>,
+) -> Result<Vec<ForeignKeyReference>> {
     let mut stmt = db
         .prepare(&format!(
             "PRAGMA main.foreign_key_list({})",
-            quote_identifier(&table)
+            quote_identifier(table)
         ))
         .map_err(db_error)?;
     let mut rows = stmt.query([]).map_err(db_error)?;
     let mut groups = BTreeMap::<i64, Vec<Part>>::new();
     while let Some(row) = rows.next().map_err(db_error)? {
+        let parent: String = row.get("table").map_err(db_error)?;
+        if parent_filter.is_some_and(|name| !name.eq_ignore_ascii_case(&parent)) {
+            continue;
+        }
         let parts = groups.entry(row.get("id").map_err(db_error)?).or_default();
         // Keep one extra entry so an overly wide FK is rejected as a whole.
         if parts.len() <= MAX_PARTS {
             parts.push(Part {
                 sequence: row.get("seq").map_err(db_error)?,
-                parent: row.get("table").map_err(db_error)?,
+                parent,
                 from: row.get("from").map_err(db_error)?,
                 to: row.get("to").map_err(db_error)?,
             });
         }
     }
-    let child = Store::object_columns(db, &table)?;
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let child = Store::object_columns(db, table)?;
     let mut result = Vec::new();
     for (id, mut parts) in groups {
         parts.sort_by_key(|p| p.sequence);
@@ -147,8 +164,12 @@ fn references(db: &Connection, table: &str) -> Result<Vec<ForeignKeyReference>> 
         let Some(columns) = resolve_columns(&child, parts.iter().map(|p| p.from.as_str())) else {
             continue;
         };
-        let Some(table) = ordinary_table(db, &parts[0].parent)? else {
-            continue;
+        let table = match parent_filter {
+            Some(name) => name.to_owned(),
+            None => match ordinary_table(db, &parts[0].parent)? {
+                Some(actual) => actual,
+                None => continue,
+            },
         };
         let parent = Store::object_columns(db, &table)?;
         let mut primary: Vec<_> = parent

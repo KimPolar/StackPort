@@ -2,6 +2,7 @@
 
 mod column_statistics;
 mod foreign_keys;
+mod relations;
 mod value_search;
 pub use column_statistics::SqliteColumnStatistics;
 mod file;
