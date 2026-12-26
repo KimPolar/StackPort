@@ -401,16 +401,19 @@ pub(in crate::postgres::edit::row) async fn write(
     target: &Target,
     columns: &[Attribute],
     batch: &paste::PasteRows,
+    trace: &crate::edit_history::EditTrace,
 ) -> Result<()> {
     let (schema_name, _) = namespace(tx, target.schema).await?;
     if schema_name != target.schema_name {
         return Err("PostgreSQL 대상 스키마 이름이 바뀌었습니다. 다시 검토하세요.".into());
     }
     ensure_vacant(tx, target.schema, &target.table_name).await?;
+    // create_statement emits only identifiers, mapped types, NOT NULL and the key.
+    trace.statement(&target.ddl, 1, 0);
     tx.batch_execute(&target.ddl).await.map_err(pg_error)?;
     verify_structure(tx, target, columns).await?;
     let table = target.qualified();
-    paste::apply(tx, &table, batch).await?;
+    paste::apply(tx, &table, batch, trace).await?;
     let counted = tx
         .query_one(&format!("SELECT count(*) FROM {table}"), &[])
         .await

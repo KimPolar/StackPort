@@ -1,15 +1,16 @@
 use super::{
-    access, audit, bind, bounded, catalog, cell, commit, exactly_one, field, key_predicate,
-    pg_error, preview_expression, query, visible_default, write_error, Attribute, Client,
-    EditTable, IsolationLevel, PostgresCellChange, PostgresEditInput, PostgresProfile,
-    PostgresRowStamp, Result, Row, Store, Transaction, Uuid, Zeroizing, DEADLINE, KEY_LIMIT,
-    LIFETIME, STALE, VALUE_LIMIT,
+    access, audit, bind, bounded, catalog, cell, check_write, commit_edit, exactly_one, field,
+    key_predicate, pg_error, preview_expression, query, visible_default, write_error,
+    write_transaction, Attribute, Client, EditTable, IsolationLevel, PostgresCellChange,
+    PostgresEditInput, PostgresProfile, PostgresRowStamp, Result, Row, Store, Transaction, Uuid,
+    Zeroizing, DEADLINE, KEY_LIMIT, LIFETIME, STALE, VALUE_LIMIT,
 };
 use crate::{
     edit::{
         InsertColumn, RowBatchSource, RowChangeField, RowChangePreview, RowChangeResult,
         RowChangeSession, RowChangeValue, RowPasteResult,
     },
+    edit_history::EditTrace,
     quote_identifier as quote, Cell,
 };
 use serde::{Deserialize, Serialize};
@@ -336,6 +337,14 @@ pub(in crate::postgres) async fn apply(
         ),
         Action::Paste(_, None) => return Err("추가할 행을 먼저 미리 보세요.".into()),
     };
+    let trace = store.trace_edit(
+        "postgres",
+        &profile.settings.environment,
+        &profile.id,
+        &plan.table,
+        operation,
+        count,
+    );
     let record = |status| {
         audit(
             store,
@@ -347,18 +356,37 @@ pub(in crate::postgres) async fn apply(
             count,
         )
     };
-    record("started").await?;
-    let (tx, fields) = match timeout(DEADLINE, write(client, &plan)).await {
-        Ok(Ok(result)) => result,
-        failure => {
-            let _ = record("failed").await;
-            return match failure {
-                Ok(Err(error)) => Err(error),
-                _ => Err("행 변경 시간이 초과되었습니다. 다시 조회하세요.".into()),
-            };
+    record("started")
+        .await
+        .inspect_err(|error| trace.failed(error))?;
+    let rolled_back = |error: String| {
+        if matches!(plan.action, Action::CreateSqlite(..)) {
+            format!("테이블 생성과 데이터 전송을 롤백했습니다. {error}")
+        } else if let Some(source) = plan.batch_source() {
+            format!("{} 전체를 롤백했습니다. {error}", source.name())
+        } else {
+            error
         }
     };
-    match commit(tx).await {
+    let attempted = timeout(DEADLINE, async {
+        let tx = write_transaction(client, &trace).await?;
+        let result = write(&tx, &plan, &trace).await;
+        check_write(tx, result, &trace, rolled_back).await
+    })
+    .await;
+    let (tx, fields) = match attempted {
+        Ok(Ok(result)) => result,
+        failure => {
+            let error = match failure {
+                Ok(Err(error)) => error,
+                _ => "행 변경 시간이 초과되었습니다. 다시 조회하세요.".into(),
+            };
+            trace.failed(&error);
+            let _ = record("failed").await;
+            return Err(error);
+        }
+    };
+    match commit_edit(tx, &trace, count).await {
         Ok(true) => {
             let audit_warning = record("succeeded").await.err();
             if plan.is_paste() {
@@ -383,33 +411,19 @@ pub(in crate::postgres) async fn apply(
         }
         Err(error) => {
             let _ = record("failed").await;
-            if matches!(plan.action, Action::CreateSqlite(..)) {
-                Err(format!("테이블 생성과 데이터 전송을 롤백했습니다. {error}"))
-            } else if let Some(source) = plan.batch_source() {
-                Err(format!("{} 전체를 롤백했습니다. {error}", source.name()))
-            } else {
-                Err(error)
-            }
+            Err(rolled_back(error))
         }
     }
 }
 
-async fn write<'a>(
-    client: &'a mut Client,
+async fn write(
+    tx: &Transaction<'_>,
     plan: &Plan,
-) -> Result<(Transaction<'a>, Vec<RowChangeField>)> {
-    let tx = client
-        .build_transaction()
-        .read_only(false)
-        .isolation_level(IsolationLevel::ReadCommitted)
-        .start()
-        .await
-        .map_err(write_error)?;
+    trace: &EditTrace,
+) -> Result<Vec<RowChangeField>> {
     if let Action::CreateSqlite(target, batch) = &plan.action {
-        sqlite_transfer::create::write(&tx, target, &plan.columns, batch)
-            .await
-            .map_err(|error| format!("테이블 생성과 데이터 전송을 롤백했습니다. {error}"))?;
-        return Ok((tx, Vec::new()));
+        sqlite_transfer::create::write(tx, target, &plan.columns, batch, trace).await?;
+        return Ok(Vec::new());
     }
     tx.batch_execute(&format!(
         "LOCK TABLE ONLY {} IN ROW EXCLUSIVE MODE",
@@ -417,13 +431,11 @@ async fn write<'a>(
     ))
     .await
     .map_err(write_error)?;
-    plan.recheck(&tx).await?;
+    plan.recheck(tx).await?;
     let fields = match &plan.action {
-        Action::Insert(changes) => execute_insert(&tx, plan, changes).await?,
-        Action::Paste(source, Some(batch)) => {
-            paste::apply(&tx, &plan.table, batch)
-                .await
-                .map_err(|error| format!("{} 전체를 롤백했습니다. {error}", source.name()))?;
+        Action::Insert(changes) => execute_insert(tx, plan, changes, trace).await?,
+        Action::Paste(_, Some(batch)) => {
+            paste::apply(tx, &plan.table, batch, trace).await?;
             Vec::new()
         }
         Action::Paste(_, None) => return Err("추가할 행을 먼저 미리 보세요.".into()),
@@ -437,17 +449,19 @@ async fn write<'a>(
             values.push(bind(stamp.version.clone()));
             let sql = format!("DELETE FROM ONLY {} WHERE {predicate}
                 AND ctid = ${tuple}::pg_catalog.tid AND xmin::pg_catalog.text = ${version} RETURNING true", plan.table);
-            exactly_one(&mut query(&tx, &sql, &values).await?)?;
+            trace.statement(&sql, 1, 1);
+            exactly_one(&mut query(tx, &sql, &values).await?)?;
             Vec::new()
         }
     };
-    Ok((tx, fields))
+    Ok(fields)
 }
 
 async fn execute_insert(
     tx: &Transaction<'_>,
     plan: &Plan,
     changes: &[FieldChange],
+    trace: &EditTrace,
 ) -> Result<Vec<RowChangeField>> {
     let mut values = Vec::new();
     let mut columns = Vec::new();
@@ -486,12 +500,13 @@ async fn execute_insert(
         plan.table,
         returning.join(", ")
     );
+    trace.statement(&sql, 1, 1);
     let row = exactly_one(&mut query(tx, &sql, &values).await?)?;
     for (index, change) in changes.iter().enumerate() {
         let actual = cell(field(&row, plan.columns.len() + index)?)?;
         if actual.value.as_deref() != change.normalized.as_ref().map(|value| value.as_str()) {
             return Err(format!(
-                "{} · 서버의 저장 결과가 미리보기와 달라 롤백했습니다.",
+                "{} · 서버의 저장 결과가 미리보기와 다릅니다.",
                 change.name
             ));
         }

@@ -4,7 +4,9 @@ use super::{
     session::{field, pg_error, secret, Cell},
     PostgresProfile,
 };
-use crate::{insert_audit, quote_identifier as quote, AuditRecord, Result, Store};
+use crate::{
+    edit_history::EditTrace, insert_audit, quote_identifier as quote, AuditRecord, Result, Store,
+};
 use bytes::BytesMut;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -753,19 +755,36 @@ pub(super) async fn apply(
     } else {
         "postgres.edit.row"
     };
-    audit(store, profile, plan.token, operation, None, "started", 1).await?;
-    let attempted = timeout(DEADLINE, update(client, &plan)).await;
+    let trace = store.trace_edit(
+        "postgres",
+        &profile.settings.environment,
+        &profile.id,
+        &plan.target.table,
+        operation,
+        1,
+    );
+    audit(store, profile, plan.token, operation, None, "started", 1)
+        .await
+        .inspect_err(|error| trace.failed(error))?;
+    let attempted = timeout(DEADLINE, async {
+        let tx = write_transaction(client, &trace).await?;
+        let result = update(&tx, &plan, &trace).await;
+        check_write(tx, result, &trace, std::convert::identity).await
+    })
+    .await;
     let (tx, actual) = match attempted {
         Ok(Ok(result)) => result,
         other => {
-            let _ = audit(store, profile, plan.token, operation, None, "failed", 1).await;
-            return match other {
-                Ok(Err(error)) => Err(error),
-                _ => Err("행 변경 시간이 초과되었습니다. 다시 조회하세요.".into()),
+            let error = match other {
+                Ok(Err(error)) => error,
+                _ => "행 변경 시간이 초과되었습니다. 다시 조회하세요.".into(),
             };
+            trace.failed(&error);
+            let _ = audit(store, profile, plan.token, operation, None, "failed", 1).await;
+            return Err(error);
         }
     };
-    match commit(tx).await {
+    match commit_edit(tx, &trace, 1).await {
         Ok(true) => Ok(PostgresEditOutcome::Applied {
             actual,
             affected_cells,
@@ -779,6 +798,18 @@ pub(super) async fn apply(
         }
         Ok(false) => Ok(PostgresEditOutcome::Unknown),
     }
+}
+
+async fn commit_edit(tx: Transaction<'_>, trace: &EditTrace, rows: usize) -> Result<bool> {
+    trace.commit_started();
+    let result = commit(tx).await;
+    // commit() distinguishes a server-rejected transaction from a lost reply.
+    match &result {
+        Ok(true) => trace.committed(rows),
+        Ok(false) => trace.unknown(),
+        Err(error) => trace.rolled_back(error),
+    }
+    result
 }
 
 pub(super) async fn commit(tx: Transaction<'_>) -> Result<bool> {
@@ -795,9 +826,8 @@ pub(super) async fn commit(tx: Transaction<'_>) -> Result<bool> {
     }
 }
 
-async fn update<'a>(client: &'a mut Client, plan: &Plan) -> Result<(Transaction<'a>, Cell)> {
-    let tx = write_transaction(client, &plan.target).await?;
-    let table = recheck(&tx, &plan.target).await?;
+async fn update(tx: &Transaction<'_>, plan: &Plan, trace: &EditTrace) -> Result<Cell> {
+    let table = lock_update_target(tx, &plan.target).await?;
     let change = plan
         .change
         .as_ref()
@@ -805,13 +835,12 @@ async fn update<'a>(client: &'a mut Client, plan: &Plan) -> Result<(Transaction<
     for cell in &change.cells {
         checked_field(&plan.fields, &table, &cell.column)?;
     }
-    let actual = update_cells(&tx, &plan.target, &plan.stamp, &change.cells).await?;
-    Ok((tx, actual))
+    update_cells(tx, &plan.target, &plan.stamp, &change.cells, trace, 1).await
 }
 
 async fn write_transaction<'a>(
     client: &'a mut Client,
-    target: &EditTarget,
+    trace: &EditTrace,
 ) -> Result<Transaction<'a>> {
     let tx = client
         .build_transaction()
@@ -820,13 +849,41 @@ async fn write_transaction<'a>(
         .start()
         .await
         .map_err(write_error)?;
+    trace.begin();
+    Ok(tx)
+}
+
+async fn check_write<'a, T>(
+    tx: Transaction<'a>,
+    result: Result<T>,
+    trace: &EditTrace,
+    confirmed: impl FnOnce(String) -> String,
+) -> Result<(Transaction<'a>, T)> {
+    match result {
+        Ok(value) => Ok((tx, value)),
+        Err(error) => {
+            // Stay within the write deadline. If the connection is lost or the
+            // deadline expires, the caller reports an unconfirmed abort.
+            if tx.rollback().await.is_ok() {
+                trace.rolled_back(&error);
+                Err(confirmed(error))
+            } else {
+                Err(format!(
+                    "{error} 롤백 응답을 확인하지 못했습니다. 행을 다시 조회하세요."
+                ))
+            }
+        }
+    }
+}
+
+async fn lock_update_target(tx: &Transaction<'_>, target: &EditTarget) -> Result<EditTable> {
     tx.batch_execute(&format!(
         "LOCK TABLE ONLY {} IN SHARE UPDATE EXCLUSIVE MODE",
         target.table
     ))
     .await
     .map_err(write_error)?;
-    Ok(tx)
+    recheck(tx, target).await
 }
 
 async fn update_cells(
@@ -834,6 +891,8 @@ async fn update_cells(
     target: &EditTarget,
     stamp: &PostgresRowStamp,
     changes: &[Change],
+    trace: &EditTrace,
+    row_number: usize,
 ) -> Result<Cell> {
     let mut values = stamp.values();
     let predicate = key_predicate(target.object, &target.key);
@@ -864,6 +923,7 @@ async fn update_cells(
         assignments.join(", "),
         returned.join(", "),
     );
+    trace.statement(&sql, row_number, 1);
     let row = exactly_one(&mut query_params(tx, &sql, bindings).await?)?;
     let mut first = None;
     for (index, change) in changes.iter().enumerate() {
@@ -872,7 +932,7 @@ async fn update_cells(
             && actual.value.as_deref() != change.normalized.as_ref().map(|value| value.as_str())
         {
             return Err(format!(
-                "{} · 서버의 변경 결과가 미리보기와 달라 롤백했습니다.",
+                "{} · 서버의 변경 결과가 미리보기와 다릅니다.",
                 change.column
             ));
         }
@@ -1011,9 +1071,10 @@ where
 fn write_error(error: Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("42501" | "25006") => "서버가 행 변경 권한을 거부했습니다.".into(),
-        Some("55P03" | "40P01" | "40001") => {
-            "다른 작업과 충돌했습니다. 행을 다시 조회하세요.".into()
+        Some("40P01") => {
+            "다른 작업과 충돌해 교착 상태(데드락)가 발생했습니다. 행을 다시 조회하세요.".into()
         }
+        Some("55P03" | "40001") => "다른 작업과 충돌했습니다. 행을 다시 조회하세요.".into(),
         Some(code) if code.starts_with("22") => "열 타입에 맞는 값과 범위를 확인하세요.".into(),
         Some(code) if code.starts_with("23") => {
             format!("PostgreSQL 제약조건이 변경을 거부했습니다 (SQLSTATE {code}).")

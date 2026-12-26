@@ -231,7 +231,12 @@ fn prepare_row(
     Ok((format!("({})", expressions.join(", ")), omitted))
 }
 
-pub(super) async fn apply(tx: &Transaction<'_>, table: &str, batch: &PasteRows) -> Result<()> {
+pub(super) async fn apply(
+    tx: &Transaction<'_>,
+    table: &str,
+    batch: &PasteRows,
+    trace: &crate::edit_history::EditTrace,
+) -> Result<()> {
     if batch.rows.is_empty() {
         return Ok(());
     }
@@ -269,9 +274,10 @@ pub(super) async fn apply(tx: &Transaction<'_>, table: &str, batch: &PasteRows) 
         "INSERT INTO {table} ({columns}) VALUES {} RETURNING {returned}",
         tuples.join(", ")
     );
+    trace.statement(&sql, 1, batch.count());
     let rows = query(tx, &sql, &bindings).await?;
     if rows.len() != batch.count() {
-        return Err("예정된 행 수와 저장 결과가 달라 전체를 롤백했습니다.".into());
+        return Err("예정된 행 수와 저장 결과가 다릅니다.".into());
     }
     if batch.verify_values {
         let mut expected: Vec<_> = batch

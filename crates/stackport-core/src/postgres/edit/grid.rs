@@ -1,10 +1,11 @@
 use super::{
-    audit, bounded, cell, commit, edit_field, field, key_predicate_at, pg_error, preview_cells,
-    query, read_target, read_transaction, recheck, row::validate_stamp, stamp_keys, update_cells,
-    write_transaction, Attribute, CellPreview, Change, EditTarget, PostgresCellChange,
-    PostgresEditField, PostgresRowStamp, CELL_LIMIT, STALE, VALUE_LIMIT,
+    audit, bounded, cell, check_write, commit_edit, edit_field, field, key_predicate_at,
+    lock_update_target, pg_error, preview_cells, query, read_target, read_transaction, recheck,
+    row::validate_stamp, stamp_keys, update_cells, write_transaction, Attribute, CellPreview,
+    Change, EditTarget, PostgresCellChange, PostgresEditField, PostgresRowStamp, CELL_LIMIT, STALE,
+    VALUE_LIMIT,
 };
-use crate::{PostgresProfile, Result, Store, PAGE_SIZE};
+use crate::{edit_history::EditTrace, PostgresProfile, Result, Store, PAGE_SIZE};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -284,30 +285,49 @@ pub(in crate::postgres) async fn apply(
         .ok_or("변경 내용을 먼저 미리 보세요.")?;
     let affected_rows = rows.len();
     let affected_cells = rows.iter().map(|row| row.cells.len()).sum();
+    let operation = "postgres.edit.grid";
+    let trace = store.trace_edit(
+        "postgres",
+        &profile.settings.environment,
+        &profile.id,
+        &plan.target.table,
+        operation,
+        affected_rows,
+    );
     let record = |status| {
         audit(
             store,
             profile,
             plan.token,
-            "postgres.edit.grid",
+            operation,
             Some(&plan.target.table),
             status,
             affected_rows,
         )
     };
-    record("started").await?;
-    let tx = match timeout(TIME_LIMIT, write(client, &plan, rows)).await {
-        Ok(Ok(tx)) => tx,
+    record("started")
+        .await
+        .inspect_err(|error| trace.failed(error))?;
+    let rolled_back = |error: String| format!("{error} 전체 변경을 롤백했습니다.");
+    let attempted = timeout(TIME_LIMIT, async {
+        let tx = write_transaction(client, &trace).await?;
+        let result = write(&tx, &plan, rows, &trace).await;
+        check_write(tx, result, &trace, rolled_back).await
+    })
+    .await;
+    let tx = match attempted {
+        Ok(Ok((tx, ()))) => tx,
         failure => {
-            let _ = record("failed").await;
             let error = match failure {
                 Ok(Err(error)) => error,
                 _ => "행 변경 시간이 초과되었습니다. 다시 조회하세요.".into(),
             };
-            return Err(format!("{error} 전체 변경을 롤백했습니다."));
+            trace.failed(&error);
+            let _ = record("failed").await;
+            return Err(error);
         }
     };
-    match commit(tx).await {
+    match commit_edit(tx, &trace, affected_rows).await {
         Ok(true) => Ok(PostgresGridEditOutcome::Applied {
             affected_rows,
             affected_cells,
@@ -319,19 +339,20 @@ pub(in crate::postgres) async fn apply(
         }
         Err(error) => {
             let _ = record("failed").await;
-            Err(format!("{error} 전체 변경을 롤백했습니다."))
+            Err(rolled_back(error))
         }
     }
 }
 
-async fn write<'a>(
-    client: &'a mut Client,
+async fn write(
+    tx: &Transaction<'_>,
     plan: &Plan,
     rows: &[RowChange],
-) -> Result<Transaction<'a>> {
-    let tx = write_transaction(client, &plan.target).await?;
-    let table = recheck(&tx, &plan.target).await?;
+    trace: &EditTrace,
+) -> Result<()> {
+    let table = lock_update_target(tx, &plan.target).await?;
     for row in rows {
+        trace.row(row.row + 1);
         if !row.cells.iter().all(|cell| {
             plan.columns
                 .get(&cell.column)
@@ -339,9 +360,16 @@ async fn write<'a>(
         }) {
             return Err("테이블 구조가 변경되었습니다. 다시 조회하세요.".into());
         }
-        update_cells(&tx, &plan.target, &plan.stamps[row.row], &row.cells)
-            .await
-            .map_err(|error| row_error(row.row, error))?;
+        update_cells(
+            tx,
+            &plan.target,
+            &plan.stamps[row.row],
+            &row.cells,
+            trace,
+            row.row + 1,
+        )
+        .await
+        .map_err(|error| row_error(row.row, error))?;
     }
-    Ok(tx)
+    Ok(())
 }
