@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindTerminalHistory, historyPromptReady } from "../src/terminalHistoryCapture.ts";
 
-function fixture(shell = "ssh") {
+function fixture(shell = "ssh", beginCommand) {
   const handlers = new Map();
   const listen = event => callback => {
     handlers.set(event, callback);
@@ -28,7 +28,7 @@ function fixture(shell = "ssh") {
     },
   };
   const capture = bindTerminalHistory(terminal, {
-    shell, active: () => true, enabled: () => enabled, record: (...values) => records.push(values),
+    shell, beginCommand, active: () => true, enabled: () => enabled, record: (...values) => records.push(values),
   });
   return {
     buffer, terminal, records, emit, capture, marker: () => marker,
@@ -45,6 +45,31 @@ function fixture(shell = "ssh") {
     next() { buffer.cursorY++; emit("feed"); emit("parsed"); },
   };
 }
+
+test("event review is independent of history and waits for a displayed command, never a login response", () => {
+  const reviewed = [];
+  const f = fixture("ssh", () => (command, sensitive) => reviewed.push([command, sensitive]));
+  f.enable(false);
+  f.write(0, "Password: ");
+  f.enter();
+  f.next();
+  f.write(1, "$ ");
+  f.enter();
+  f.enable(true);
+  f.write(1, "$ echo late");
+  f.next();
+  f.write(2, "$ echo draft");
+  f.capture.markSensitive();
+  f.enter();
+  f.capture.cancelHistory();
+  f.next();
+  f.write(3, "$ echo hidden", false, true);
+  f.enter();
+  f.next();
+  assert.deepEqual(reviewed, [["echo late", false], ["echo draft", true]]);
+  assert.deepEqual(f.records, []);
+  f.capture.dispose();
+});
 
 test("only an echoed line after Enter at a matching prompt can create a history entry", () => {
   for (const [shell, prompt] of [

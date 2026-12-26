@@ -175,6 +175,75 @@ test("concealed, wrapped private block headers keep subsequent visible details o
   assert.equal(log.getSnapshot().masked, 3);
 });
 
+test("session events are opt-in, independent from output and confined to one interval and tab", async t => {
+  const { log, write, lines } = fixture(t);
+  const other = fixture(t);
+  other.log.start();
+  assert.equal(other.log.beginCommand(), undefined);
+  other.log.control("clear");
+  assert.equal(log.beginCommand(), undefined);
+  const preferences = { commands: true, controls: true };
+  log.start(preferences);
+  preferences.controls = false;
+  log.beginCommand()("echo visible", false);
+  log.beginCommand()("secret=omit", false);
+  log.beginCommand()("echo hidden", true);
+  log.beginCommand()("echo a@example.org", false);
+  log.beginCommand()(" echo prefixed", false);
+  log.beginCommand()("select * from x where id = 12", false);
+  log.noteInput("\x0c");
+  log.control("clear");
+  await write("after clear\r\n");
+  const late = log.beginCommand();
+  log.stop();
+  log.control("interrupt");
+  assert.equal(log.beginCommand(), undefined);
+  log.start({ commands: false, controls: false });
+  late("echo old", false);
+  log.control("interrupt");
+  await write("\x1b[?1049h");
+  assert.equal(log.beginCommand(), undefined);
+  log.control("clear");
+  await write("\x1b[?1049l");
+  log.stop();
+  const raw = log.inputText();
+  assert.equal(log.getSnapshot().eventBytes, Buffer.byteLength(raw));
+  assert.equal(log.getSnapshot().eventCount, 3);
+  assert.deepEqual(raw.split("\r\n").slice(0, -1).map(line => {
+    const event = JSON.parse(line);
+    assert.equal(event.at, new Date(event.at).toISOString());
+    assert.deepEqual(Object.keys(event), ["at", "type"]);
+    return event.type;
+  }), ["command", "clear", "interrupt"]);
+  assert.match(log.inputText(false), /명령 제출\r\n.*Ctrl\+L\r\n.*Ctrl\+C\r\n$/);
+  assert.deepEqual(lines(), ["after clear"]);
+  assert.equal(other.log.inputText(), "");
+  log.clear();
+  assert.equal(log.getSnapshot(), emptyTimeLogSnapshot);
+  assert.equal(log.inputText(), "");
+  log.start();
+  assert.equal(log.beginCommand(), undefined);
+});
+
+test("event choices can be enabled separately and the event cap also stops output", async t => {
+  const { log, write } = fixture(t);
+  log.start({ commands: true, controls: false });
+  log.control("clear");
+  log.beginCommand()("echo visible", false);
+  assert.equal(log.getSnapshot().eventCount, 1);
+  assert.equal(log.getSnapshot().count, 0);
+  log.clear();
+  log.start({ commands: false, controls: true });
+  assert.equal(log.beginCommand(), undefined);
+  for (let i = 0; i < 20_001; i++) log.control("interrupt");
+  assert.equal(log.getSnapshot().eventCount, 20_000);
+  assert.equal(log.getSnapshot().status, "full");
+  await write("not recorded\r\n");
+  assert.equal(log.text(), "");
+  log.dispose();
+  assert.equal(log.inputText(), "");
+});
+
 test("stop at the UTF-8 byte cap before appending a partial line", async t => {
   const { log, write } = fixture(t, 300);
   log.start();

@@ -1,11 +1,15 @@
 import type { IBuffer, IMarker, Terminal } from "@xterm/xterm";
 
 type HistoryShell = "cmd" | "powershell" | "ssh" | "git-bash" | "wsl" | "custom";
+type ReviewCommand = (command: string, sensitive: boolean) => void;
 type HistoryCapture = {
   shell: HistoryShell;
   active: () => boolean;
   enabled: () => boolean;
-  record: (command: string, sensitive: boolean) => void;
+  record: ReviewCommand;
+  // An optional, independent observer for opt-in session events. Take a new
+  // observer on Enter only, not when a delayed shell echo finally arrives.
+  beginCommand?: () => ReviewCommand | undefined;
 };
 
 // Require a recognizable shell prompt. Do not parse login questions, program
@@ -67,7 +71,10 @@ export function historyPromptReady(terminal: Terminal, shell: HistoryShell): boo
 // terminal input stream. Wait for the shell's echo to finish the displayed line.
 // In particular, a slow SSH echo can still be missing at the time of Enter.
 export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture) {
-  let pending: { marker: IMarker; prefix: string; pasteVersion: number } | null = null;
+  let pending: {
+    marker: IMarker; prefix: string; pasteVersion: number;
+    forHistory: boolean; review?: ReviewCommand;
+  } | null = null;
   // A second Enter, resize or delayed echo must not drop a sensitive-paste flag.
   // Keep counters only, and acknowledge a paste once its displayed line is read.
   let sensitivePastes = 0;
@@ -82,9 +89,9 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
 
   function submitted() {
     if (!pending) return;
-    const { marker, prefix, pasteVersion } = pending;
+    const { marker, prefix, pasteVersion, forHistory, review } = pending;
     const buffer = terminal.buffer.active;
-    if (marker.isDisposed || buffer.type !== "normal" || !options.enabled()) { cancel(); return; }
+    if (marker.isDisposed || buffer.type !== "normal" || (!review && !options.enabled())) { cancel(); return; }
     const start = marker.line;
     const cursor = buffer.baseY + buffer.cursorY;
     if (cursor <= start) return;
@@ -100,7 +107,9 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
       if (!line?.startsWith(prefix) || prompt(line, options.shell) !== prefix) return;
       const command = line.slice(prefix.length).replace(/ +$/, "");
       if (command) {
-        options.record(command, sensitivePastes !== acknowledged);
+        const sensitive = sensitivePastes !== acknowledged;
+        if (forHistory && options.enabled()) options.record(command, sensitive);
+        review?.(command, sensitive);
         acknowledged = pasteVersion;
       }
     } finally {
@@ -113,8 +122,11 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
     if (domEvent.key !== "Enter" || key !== "\r" || domEvent.isComposing || domEvent.repeat) return;
     cancel();
     const buffer = terminal.buffer.active;
-    if (!options.enabled() || !options.active() || buffer.type !== "normal" ||
+    if (!options.active() || buffer.type !== "normal" ||
         terminal.modes.mouseTrackingMode !== "none") return;
+    const forHistory = options.enabled();
+    const review = options.beginCommand?.();
+    if (!forHistory && !review) return;
     const start = startOfLine(buffer);
     if (start < 0) return;
     const cursor = buffer.baseY + buffer.cursorY;
@@ -125,7 +137,7 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
       // Strings returned by a regular expression can share the underlying line.
       const marker = terminal.registerMarker(start - cursor);
       if (!marker || marker.isDisposed) return;
-      pending = { marker, prefix: Array.from(prefix).join(""), pasteVersion: sensitivePastes };
+      pending = { marker, prefix: Array.from(prefix).join(""), pasteVersion: sensitivePastes, forHistory, review };
       timer = setTimeout(cancel, 5000);
     } finally {
       /(?:)/.test("");
@@ -137,6 +149,10 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
   const screen = terminal.buffer.onBufferChange(cancel);
   return {
     cancel,
+    cancelHistory() {
+      if (pending?.review) pending.forHistory = false;
+      else cancel();
+    },
     markSensitive() {
       const version = ++sensitivePastes;
       // A rejected atomic write sent nothing. It cannot invalidate a previous

@@ -3,19 +3,28 @@ import { readTerminalBufferLine } from "./terminalBufferLine";
 import { isTerminalReport } from "./terminalInputQueue";
 import { createTerminalLogMask } from "./terminalLogMask";
 
+export type RecordingOptions = Readonly<{ commands: boolean; controls: boolean }>;
+type InputEventKind = "command" | "interrupt" | "clear";
+const eventLabels = { command: "명령 제출", interrupt: "Ctrl+C", clear: "Ctrl+L" };
 export type TimeLogSnapshot = Readonly<{
   status: "empty" | "recording" | "stopped" | "full";
   count: number;
   bytes: number;
   masked: number;
+  options: RecordingOptions;
+  eventCount: number;
+  eventBytes: number;
 }>;
 
 export const emptyTimeLogSnapshot: TimeLogSnapshot = Object.freeze({
   status: "empty", count: 0, bytes: 0, masked: 0,
+  options: Object.freeze({ commands: false, controls: false }),
+  eventCount: 0, eventBytes: 0,
 });
 export type TerminalTimeLog = ReturnType<typeof createTerminalTimeLog>;
 
 const maxBytes = 8 * 1024 * 1024;
+const maxEventBytes = 2 * 1024 * 1024;
 const maxLines = 20_000;
 const utf8 = new TextEncoder();
 
@@ -23,6 +32,7 @@ const utf8 = new TextEncoder();
 // written to storage by this object, including when the shell exits.
 export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
   const entries: string[] = [];
+  const events: { at: string; type: InputEventKind }[] = [];
   const listeners = new Set<() => void>();
   let snapshot = emptyTimeLogSnapshot;
   let disposed = false;
@@ -34,6 +44,7 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
   let editing = false;
   let submitted = 0;
   let mask = createTerminalLogMask();
+  let commandMask = createTerminalLogMask();
 
   function notify() {
     notification = false;
@@ -49,6 +60,14 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
     notify();
   }
 
+  function scheduleNotification() {
+    // A single xterm write can finish thousands of rows. Let React update once.
+    if (!notification && listeners.size) {
+      notification = true;
+      queueMicrotask(() => { if (notification) notify(); });
+    }
+  }
+
   function append(text: string | null) {
     if (text === null) {
       snapshot = Object.freeze({ ...snapshot, masked: snapshot.masked + 1 });
@@ -60,17 +79,46 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
       snapshot = Object.freeze({ ...snapshot, count: entries.length, bytes });
       if (entries.length >= maxLines || bytes === maxBytes) return finish("full");
     }
-    // A single xterm write can finish thousands of rows. Let React update once.
-    if (!notification && listeners.size) {
-      notification = true;
-      queueMicrotask(() => { if (notification) notify(); });
-    }
+    scheduleNotification();
+  }
+
+  function appendEvent(at: string, type: InputEventKind) {
+    const entry = { at, type };
+    // Both fields are ASCII literals, plus CRLF. No command text or raw bytes.
+    const eventBytes = snapshot.eventBytes + JSON.stringify(entry).length + 2;
+    if (eventBytes > maxEventBytes) return finish("full");
+    events.push(entry);
+    snapshot = Object.freeze({ ...snapshot, eventCount: events.length, eventBytes });
+    if (events.length >= maxLines || eventBytes === maxEventBytes) return finish("full");
+    scheduleNotification();
+  }
+
+  // Arm on Enter at a shell prompt, then validate the final displayed echo.
+  // A delayed SSH echo must belong to the very same recording interval.
+  function beginCommand() {
+    if (!feed || !snapshot.options.commands || terminal.buffer.active.type !== "normal") return;
+    const interval = feed;
+    const at = new Date().toISOString();
+    return (command: string, sensitive: boolean) => {
+      if (feed !== interval || terminal.buffer.active.type !== "normal") return;
+      if (commandMask(command) && !sensitive && command.trimStart() === command) appendEvent(at, "command");
+    };
+  }
+
+  function control(type: "interrupt" | "clear") {
+    if (!feed || !snapshot.options.controls || terminal.buffer.active.type !== "normal") return;
+    appendEvent(new Date().toISOString(), type);
+  }
+
+  function inputText(raw = true) {
+    return events.map(event => (raw ? JSON.stringify(event)
+      : "[" + event.at + "] " + eventLabels[event.type]) + "\r\n").join("");
   }
 
   // Observe the common write path (keyboard, paste, macro and broadcast).
   // Remember only whether a line is being edited and how many echoes to omit.
   function noteInput(value: string) {
-    if (!feed || terminal.buffer.active.type !== "normal" || !value || isTerminalReport(value)) return;
+    if (!feed || terminal.buffer.active.type !== "normal" || !value || value === "\x0c" || isTerminalReport(value)) return;
     const start = value.startsWith("\x1b[200~") ? 6 : 0;
     const end = value.endsWith("\x1b[201~") ? value.length - 6 : value.length;
     for (let i = start; i < end; i++) {
@@ -133,7 +181,7 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
     append(echo ? null : safe);
   }
 
-  function start() {
+  function start(options: RecordingOptions = snapshot.options) {
     if (disposed || feed || snapshot.status === "full") return;
     const buffer = terminal.buffer.normal;
     // The cursor can be above existing output, for example after CSI A.
@@ -158,7 +206,9 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
       return false;
     }) : undefined;
     feed = { dispose() { lineFeed.dispose(); position?.dispose(); } };
-    snapshot = Object.freeze({ ...snapshot, status: "recording" });
+    const policy = snapshot.count || snapshot.eventCount ? snapshot.options
+      : Object.freeze({ commands: options.commands, controls: options.controls });
+    snapshot = Object.freeze({ ...snapshot, options: policy, status: "recording" });
     notify();
   }
 
@@ -168,13 +218,15 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
     marker?.dispose();
     marker = undefined;
     entries.length = 0;
+    events.length = 0;
     mask = createTerminalLogMask();
+    commandMask = createTerminalLogMask();
     snapshot = emptyTimeLogSnapshot;
     notify();
   }
 
   return {
-    start, clear, noteInput,
+    start, clear, noteInput, beginCommand, control, inputText,
     stop() { if (feed) finish("stopped"); },
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
