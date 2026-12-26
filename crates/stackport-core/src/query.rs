@@ -1,6 +1,7 @@
 //! Cancellable, bounded read-only SQLite queries.
 
 mod column_statistics;
+mod value_search;
 pub use column_statistics::SqliteColumnStatistics;
 mod file;
 pub use file::{SqliteSqlFileInput, SqliteSqlFileProgress, SqliteSqlFileReport};

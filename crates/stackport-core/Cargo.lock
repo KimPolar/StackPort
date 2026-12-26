@@ -4057,6 +4057,7 @@ dependencies = [
  "portable-pty",
  "postgres-native-tls",
  "rcgen",
+ "regex",
  "reqwest",
  "rusqlite",
  "russh",

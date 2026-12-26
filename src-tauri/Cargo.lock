@@ -6089,6 +6089,7 @@ dependencies = [
  "oracledb",
  "portable-pty",
  "postgres-native-tls",
+ "regex",
  "reqwest",
  "rusqlite",
  "russh",

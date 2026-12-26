@@ -11,6 +11,7 @@ flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 portable-pty = "=0.8.1"
+regex = "1.13"
 russh = { version = "0.65.3", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = { version = "4.0.0", features = ["raw-string"] }
 rusqlite = { version = "0.32.1", features = ["backup", "bundled", "hooks", "limits"] }
