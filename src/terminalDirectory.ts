@@ -1,4 +1,6 @@
-import type { SshProfile } from "./ssh-profile-types";
+import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
+
+export type TerminalOpenRequest = SshOpenRequest | { localDirectory: string; sequence: number };
 
 export type TerminalDirectory =
   | { kind: "local"; path: string }

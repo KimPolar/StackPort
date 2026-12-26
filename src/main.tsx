@@ -8,7 +8,7 @@ import {
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
-import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
+import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
 import type { ConnectionDeleteTarget } from "./ConnectionDeleteDialog";
@@ -81,7 +81,7 @@ import { MysqlProfileDialog, type MysqlProfile, type MysqlProfileAction } from "
 import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
 import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
-import type { TerminalDirectory, TerminalFileTabs } from "./terminalDirectory";
+import type { TerminalDirectory, TerminalFileTabs, TerminalOpenRequest } from "./terminalDirectory";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { SqlRecoveryDialog } from "./SqlRecoveryDialog";
@@ -357,7 +357,7 @@ function App() {
   const [sshProfiles, setSshProfiles] = useState<SshProfile[]>([]);
   const [sshProfileDialog, setSshProfileDialog] = useState<{ mode: SshProfileMode; profile?: SshProfile; initial?: SshProfileDraft } | null>(null);
   const [sshExchange, setSshExchange] = useState<ProfileExchangeRequest<string> | null>(null);
-  const [sshOpenRequest, setSshOpenRequest] = useState<SshOpenRequest | null>(null);
+  const [terminalRequest, setTerminalRequest] = useState<TerminalOpenRequest | null>(null);
   const [terminalDirectory, setTerminalDirectory] = useState<TerminalDirectory | null>(null);
   const directoryInputRef = useRef<((terminalId: string, path: string) => boolean) | null>(null);
   const [terminalFileTabs, setTerminalFileTabs] = useState<TerminalFileTabs>(() => ({ active: null, liveIds: new Set() }));
@@ -480,7 +480,7 @@ function App() {
   const terminalCount = useRef(0);
   const rdpCount = useRef(0);
   const tunnelCount = useRef(0);
-  const sshRequestSequence = useRef(0);
+  const terminalRequestSequence = useRef(0);
   const selectedProject = useRef(projectId);
   selectedProject.current = projectId;
   const closeApproved = useRef(false);
@@ -511,8 +511,8 @@ function App() {
     tunnelCount.current = count;
     setSshTunnelCount(count);
   }, []);
-  const consumeSshRequest = useCallback((sequence: number) => {
-    setSshOpenRequest(current => current?.sequence === sequence ? null : current);
+  const consumeTerminalRequest = useCallback((sequence: number) => {
+    setTerminalRequest(current => current?.sequence === sequence ? null : current);
   }, []);
   const consumeRdpTarget = useCallback(() => { setRdpTarget(null); }, []);
   const consumeSftpTarget = useCallback(() => { setSftpTarget(null); }, []);
@@ -1085,7 +1085,7 @@ function App() {
     }
     const sshIds = new Set(targets.filter(target => target.kind === "ssh").map(target => target.id));
     if (sshIds.size) {
-      setSshOpenRequest(current => current && "profile" in current && sshIds.has(current.profile.id) ? null : current);
+      setTerminalRequest(current => current && "profile" in current && sshIds.has(current.profile.id) ? null : current);
       void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
     }
     void refreshFavorites();
@@ -1887,7 +1887,7 @@ function App() {
   }
 
   function openSavedSsh(item: SshProfile) {
-    setSshOpenRequest({ profile: item, sequence: ++sshRequestSequence.current });
+    setTerminalRequest({ profile: item, sequence: ++terminalRequestSequence.current });
     showTool("terminal");
   }
 
@@ -1895,7 +1895,7 @@ function App() {
     const selected = new Set(ids);
     const profiles = sshProfiles.filter(item => item.project_id === projectId && selected.has(item.id));
     if (profiles.length < 2) return;
-    setSshOpenRequest({ group: { projectId, profiles }, sequence: ++sshRequestSequence.current });
+    setTerminalRequest({ group: { projectId, profiles }, sequence: ++terminalRequestSequence.current });
     showTool("terminal");
   }
 
@@ -1969,7 +1969,7 @@ function App() {
     if (target.kind === "ssh") {
       if (saveSsh) setSshProfileDialog({ mode: "create", initial: target });
       else {
-        setSshOpenRequest({ target, sequence: ++sshRequestSequence.current });
+        setTerminalRequest({ target, sequence: ++terminalRequestSequence.current });
         showTool("terminal");
       }
     } else if (target.kind === "sftp") {
@@ -2713,11 +2713,14 @@ function App() {
     </React.Suspense>,
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
-        <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
+        <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={terminalRequest} sshProfiles={sshProfiles} projectId={projectId}
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
           projectName={project?.name ?? ""} snippetsOpen={snippetsOpen} onSnippetsOpen={setSnippetsOpen}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
-          onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
+          onRequestHandled={consumeTerminalRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
+          onReturnToFiles={() => {
+            if (!toolVisible("files")) changePaneTool("terminal", "files");
+          }}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} directoryInputRef={directoryInputRef} />
       </React.Suspense>
     </div>,
@@ -2731,6 +2734,10 @@ function App() {
     </div>,
     files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
+        onOpenLocalTerminal={localDirectory => {
+          setTerminalRequest({ localDirectory, sequence: ++terminalRequestSequence.current });
+          if (!toolVisible("terminal")) changePaneTool("files", "terminal");
+        }}
         onDirectoryInput={toolVisible("terminal") && toolVisible("files")
           ? (id, path) => directoryInputRef.current?.(id, path) ?? false : undefined}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}

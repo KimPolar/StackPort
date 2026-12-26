@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, History, ListFilter, Pin, Plug, Plus, RadioTower, Search, Settings, SlidersHorizontal, SquareCode, SquarePlay, TerminalSquare, X } from "lucide-react";
-import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
+import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import { TerminalOutputDialog, type TerminalOutputFormat } from "./TerminalOutputDialog";
@@ -16,7 +16,7 @@ import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs } from "./terminalDirectory";
+import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
 import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
@@ -177,7 +177,7 @@ function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink, theme };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles, onReturnToFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
   appearance: TerminalAppearance;
@@ -186,7 +186,8 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   onCountChange: (count: number, live: number) => void;
   initialResume: ResumeTerminalSelection | null;
   onResumeChange: (selection: ResumeTerminalSelection | null) => void;
-  request: SshOpenRequest | null;
+  request: TerminalOpenRequest | null;
+  onReturnToFiles: () => void;
   sshProfiles: SshProfile[];
   projectId: string;
   projectName: string;
@@ -327,9 +328,12 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
       : current);
   }, [visible, activeId]);
   useEffect(() => {
-    if (!request || sshDialog || groupProfile || sshOpening) return;
+    if (!request || sshDialog || groupProfile || sshOpening || localDialog || opening) return;
     sshRequestGeneration.current++;
-    if ("group" in request) {
+    if ("localDirectory" in request) {
+      setLocalError("");
+      setLocalDialog({ initial: { ...emptyLocalOptions("powershell"), directory: request.localDirectory } });
+    } else if ("group" in request) {
       if (request.group.projectId === projectId) {
         const saved = readSshGroupPlan(projectId, request.group.profiles);
         setGroup({ ...request.group, sequence: request.sequence, outcomes: [], remembered: Boolean(saved),
@@ -339,7 +343,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
       if (request.profile.project_id === projectId) setSshDialog({ profile: request.profile });
     } else setSshDialog({ profile: null, target: request.target });
     onRequestHandled(request.sequence);
-  }, [request, sshDialog, groupProfile, sshOpening, projectId, onRequestHandled]);
+  }, [request, sshDialog, groupProfile, sshOpening, localDialog, opening, projectId, onRequestHandled]);
 
   useEffect(() => {
     if (!group || !groupProfile || groupProfileCurrent || sshOpening) return;
@@ -679,7 +683,10 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     </div>}
     {macros.dialog}
     {localDialog && visible && <LocalTerminalDialog initial={localDialog.initial} busy={opening} error={localError}
-      onClose={() => setLocalDialog(null)} onOpen={launchLocal} />}
+      onClose={() => {
+        setLocalDialog(null);
+        if (localDialog.initial?.directory) onReturnToFiles();
+      }} onOpen={launchLocal} />}
     {startup && visible && <TerminalStartupDialog initialShell={startup} busy={opening} error={startupError}
       onClose={() => setStartup(null)} onLaunch={launchStartup} />}
     {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups}

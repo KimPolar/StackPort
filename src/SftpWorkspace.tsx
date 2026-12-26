@@ -72,7 +72,7 @@ function FileAction({ icon: Icon, label, onClick, disabled, dialog, count }: {
 }
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName, onDirectoryInput,
-  quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
+  quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen, onOpenLocalTerminal }: {
   projectName: string;
   profiles: SshProfile[];
   onExitGuard: (guard: (() => void) | null) => void;
@@ -80,6 +80,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   terminalDirectory: TerminalDirectory | null;
   terminalFiles: TerminalFiles | null;
   onDirectoryInput?: (terminalId: string, path: string) => boolean;
+  onOpenLocalTerminal: (directory: string) => void;
   liveTerminalIds: ReadonlySet<string>;
   terminalProjectName: string;
   quickTarget: SftpOpenRequest | null;
@@ -926,6 +927,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </div>
     <div className="files-panes">
       <DirectoryPane id="local-files" active={activePane === "local"} title="로컬 파일"
+        onOpenTerminal={directory => onOpenLocalTerminal(displayFilePath(directory.path))}
         load={path => invoke("browse_local_directory", { path: path.value })} chooseFolder
         terminalPath={terminalDirectory?.kind === "local" ? terminalDirectory.path : null} followPaused={followPaused || Boolean(activeDrop)}
         onFolder={directory => setLocalFolder(directoryLocation(directory))} refresh={localRefresh}
@@ -1425,7 +1427,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
         터미널 경로 따라가기</label>
       {onOpenTerminal && directory && <button type="button" className="files-terminal-input"
         aria-haspopup="dialog" disabled={busy} onClick={() => onOpenTerminal(directory)}>
-        <TerminalSquare size={14} aria-hidden /> 터미널에 경로 입력
+        <TerminalSquare size={14} aria-hidden /> {chooseFolder ? "이 폴더에서 터미널 열기" : "터미널에 경로 입력"}
       </button>}
       {following && !terminalPath && <span role="status">{chooseFolder ? "활성 PowerShell의 폴더 경로를 기다리는 중" : "같은 SSH 연결의 활성 터미널 경로를 기다리는 중"}</span>}
     </div>}
