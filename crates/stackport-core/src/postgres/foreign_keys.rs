@@ -17,13 +17,14 @@ use tokio_postgres::{Client, GenericClient, Row, Transaction};
 const REFERENCES: &str = r#"
     SELECT k.oid, dst.oid, sn.nspname::text, src.relname::text,
            dn.nspname::text, dst.relname::text, dst.relkind = 'p',
-           pair.sources, pair.targets, pair.source_types, pair.target_types
+           pair.sources, pair.targets, pair.source_types, pair.target_types,
+           src.oid, src.relkind = 'p'
     FROM pg_catalog.pg_constraint k
     JOIN pg_catalog.pg_class src ON src.oid = k.conrelid
     JOIN pg_catalog.pg_class dst ON dst.oid = k.confrelid
     JOIN pg_catalog.pg_namespace sn ON sn.oid = src.relnamespace
     JOIN pg_catalog.pg_namespace dn ON dn.oid = dst.relnamespace
-    JOIN pg_catalog.pg_am sa ON sa.oid = src.relam
+    LEFT JOIN pg_catalog.pg_am sa ON sa.oid = src.relam
     LEFT JOIN pg_catalog.pg_am da ON da.oid = dst.relam
     CROSS JOIN LATERAL (
         SELECT pg_catalog.array_agg(a.attname::text ORDER BY cols.position) AS sources,
@@ -37,11 +38,18 @@ const REFERENCES: &str = r#"
         JOIN pg_catalog.pg_attribute b ON b.attrelid = dst.oid AND b.attnum = cols.target
              AND NOT b.attisdropped AND b.attgenerated = ''
     ) pair
-    WHERE k.contype = 'f' AND k.conparentid = 0 AND k.conrelid = $1
+    WHERE k.contype = 'f' AND k.conparentid = 0
+      AND (($4::boolean AND k.confrelid = $1) OR (NOT $4 AND k.conrelid = $1))
       AND ($2::oid IS NULL OR k.oid = $2)
       AND pg_catalog.cardinality(k.conkey) BETWEEN 1 AND $3::integer
       AND pg_catalog.cardinality(pair.sources) = pg_catalog.cardinality(k.conkey)
-      AND src.relkind = 'r' AND sa.amname = 'heap'
+      AND ((src.relkind = 'r' AND sa.amname = 'heap')
+        OR (src.relkind = 'p' AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_partition_tree(src.oid) t
+            JOIN pg_catalog.pg_class part ON part.oid = t.relid
+            LEFT JOIN pg_catalog.pg_am am ON am.oid = part.relam
+            WHERE part.relkind <> 'p' AND (part.relkind <> 'r' OR am.amname IS DISTINCT FROM 'heap')
+        )))
       AND ((dst.relkind = 'r' AND da.amname = 'heap')
         OR (dst.relkind = 'p' AND NOT EXISTS (
             SELECT 1 FROM pg_catalog.pg_partition_tree(dst.oid) t
@@ -49,6 +57,7 @@ const REFERENCES: &str = r#"
             LEFT JOIN pg_catalog.pg_am am ON am.oid = part.relam
             WHERE part.relkind <> 'p' AND (part.relkind <> 'r' OR am.amname IS DISTINCT FROM 'heap')
         )))
+      AND NOT src.relrowsecurity AND NOT src.relhasrules
       AND NOT dst.relrowsecurity AND NOT dst.relhasrules
       AND sn.nspname !~ '^pg_' AND sn.nspname <> 'information_schema'
       AND dn.nspname !~ '^pg_' AND dn.nspname <> 'information_schema'
@@ -59,11 +68,12 @@ const REFERENCES: &str = r#"
     ORDER BY k.oid"#;
 
 #[derive(PartialEq, Eq)]
-struct Target {
-    reference: ForeignKeyReference,
-    parent: u32,
+pub(super) struct Target {
+    pub(super) reference: ForeignKeyReference,
+    pub(super) object: u32,
+    pub(super) source_types: Vec<u32>,
     source: String,
-    partitioned: bool,
+    pub(super) partitioned: bool,
 }
 
 fn supported_keys(sources: &[u32], targets: &[u32]) -> bool {
@@ -76,7 +86,7 @@ fn supported_keys(sources: &[u32], targets: &[u32]) -> bool {
 }
 
 impl Target {
-    fn qualified(&self) -> String {
+    pub(super) fn qualified(&self) -> String {
         format!(
             "{}.{}",
             quote(&self.reference.schema),
@@ -85,43 +95,57 @@ impl Target {
     }
 }
 
-async fn targets(
+pub(super) async fn targets(
     client: &impl GenericClient,
     object: i64,
     constraint: Option<u32>,
+    reverse: bool,
 ) -> Result<Vec<Target>> {
     let oid = u32::try_from(object).map_err(|_| "PostgreSQL 테이블 ID를 확인하세요.")?;
     let mut targets = Vec::new();
     for row in client
-        .query(REFERENCES, &[&oid, &constraint, &(MAX_PARTS as i32)])
+        .query(
+            REFERENCES,
+            &[&oid, &constraint, &(MAX_PARTS as i32), &reverse],
+        )
         .await
         .map_err(pg_error)?
     {
-        if !supported_keys(&field::<Vec<u32>>(&row, 9)?, &field::<Vec<u32>>(&row, 10)?) {
+        let child_types = field::<Vec<u32>>(&row, 9)?;
+        let parent_types = field::<Vec<u32>>(&row, 10)?;
+        if !supported_keys(&child_types, &parent_types) {
             continue;
         }
+        // Swap both column vectors together. The referring and referenced
+        // tables can coincide, so the requested direction must be explicit.
+        let (source, destination, columns, keys, object, partitioned) = if reverse {
+            (4, 2, 8, 7, 11, 12)
+        } else {
+            (2, 4, 7, 8, 1, 6)
+        };
         targets.push(Target {
             reference: ForeignKeyReference {
                 id: field::<u32>(&row, 0)?.to_string(),
-                schema: field(&row, 4)?,
-                table: field(&row, 5)?,
-                columns: field(&row, 7)?,
-                target_columns: field(&row, 8)?,
+                schema: field(&row, destination)?,
+                table: field(&row, destination + 1)?,
+                columns: field(&row, columns)?,
+                target_columns: field(&row, keys)?,
             },
-            parent: field(&row, 1)?,
+            object: field(&row, object)?,
+            source_types: if reverse { parent_types } else { child_types },
             source: format!(
                 "{}.{}",
-                quote(&field::<String>(&row, 2)?),
-                quote(&field::<String>(&row, 3)?)
+                quote(&field::<String>(&row, source)?),
+                quote(&field::<String>(&row, source + 1)?)
             ),
-            partitioned: field(&row, 6)?,
+            partitioned: field(&row, partitioned)?,
         });
     }
     Ok(targets)
 }
 
 pub(super) async fn list(client: &Client, object: i64) -> Result<Vec<ForeignKeyReference>> {
-    Ok(targets(client, object, None)
+    Ok(targets(client, object, None, false)
         .await?
         .into_iter()
         .map(|t| t.reference)
@@ -213,17 +237,19 @@ fn decode(row: &Row, key_count: usize) -> Result<Option<ForeignKeyRow>> {
     Ok(Some(ForeignKeyRow { values, labels }))
 }
 
-pub(super) async fn page(
+pub(super) async fn locked_target(
     tx: &Transaction<'_>,
     object: i64,
-    input: &ForeignKeyInput,
-) -> Result<ForeignKeyPage> {
-    const STALE: &str = "외래 키 정보나 조회 권한이 바뀌었습니다. 편집 창을 다시 여세요.";
-    let constraint: u32 = input.reference.id.parse().map_err(|_| STALE)?;
-    let target = targets(tx, object, Some(constraint))
+    id: &str,
+    reverse: bool,
+    matches: impl Fn(&Target) -> bool,
+) -> Result<Target> {
+    const STALE: &str = "외래 키 정보나 조회 권한이 바뀌었습니다. 테이블을 다시 여세요.";
+    let constraint: u32 = id.parse().map_err(|_| STALE)?;
+    let target = targets(tx, object, Some(constraint), reverse)
         .await?
         .into_iter()
-        .find(|item| item.reference == input.reference)
+        .find(matches)
         .ok_or(STALE)?;
     tx.batch_execute(&format!(
         "LOCK TABLE ONLY {}, ONLY {} IN ACCESS SHARE MODE NOWAIT",
@@ -234,18 +260,30 @@ pub(super) async fn page(
     .map_err(pg_error)?;
     // Re-read both identities, permissions and key mapping under lock in the
     // READ COMMITTED transaction before deriving any projection.
-    if !targets(tx, object, Some(constraint))
+    if !targets(tx, object, Some(constraint), reverse)
         .await?
         .contains(&target)
     {
         return Err(STALE.into());
     }
+    Ok(target)
+}
+
+pub(super) async fn page(
+    tx: &Transaction<'_>,
+    object: i64,
+    input: &ForeignKeyInput,
+) -> Result<ForeignKeyPage> {
+    let target = locked_target(tx, object, &input.reference.id, false, |item| {
+        item.reference == input.reference
+    })
+    .await?;
     let names = tx
         .query(
             "SELECT attname::text FROM pg_catalog.pg_attribute
          WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped AND attgenerated = ''
            AND atttypid IN (25,1042,1043) ORDER BY attnum",
-            &[&target.parent],
+            &[&target.object],
         )
         .await
         .map_err(pg_error)?
@@ -308,7 +346,8 @@ mod tests {
     #[test]
     fn quotes_both_parts_and_bounds_whole_keys_and_text_snippets() {
         let mut target = Target {
-            parent: 100,
+            object: 100,
+            source_types: vec![20, 25],
             source: "child".into(),
             partitioned: false,
             reference: ForeignKeyReference {

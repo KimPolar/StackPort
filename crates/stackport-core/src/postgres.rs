@@ -11,6 +11,7 @@ mod model_sync;
 mod parameters;
 mod plan;
 pub(crate) mod profiles;
+mod relations;
 mod restore;
 mod search;
 mod schedule;

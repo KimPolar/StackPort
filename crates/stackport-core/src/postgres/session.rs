@@ -27,6 +27,7 @@ use crate::{
     edit::{RowChangePreview, RowChangeSession, RowPastePreview},
     foreign_key_picker::{ForeignKeyInput, ForeignKeyPage, ForeignKeyReference},
     insert_audit, quote_identifier,
+    relations::{RelatedPage, Relation, RelationInput},
     ssh_tunnel::DatabaseTunnel,
     table_query::bounded_filter_text,
     AuditRecord, LocalTunnelEndpoint, ModelDdlChange, ModelDefinition, Result, SshTunnelManager, Store, TableQueryClauses,
@@ -734,6 +735,30 @@ impl PostgresManager {
         input.validate()?;
         self.search_request(id, request, async |tx| {
             super::foreign_keys::page(tx, object, &input).await
+        })
+        .await
+    }
+
+    pub async fn relations(&self, id: &str, object: i64) -> Result<Vec<Relation>> {
+        let session = self.session(id)?;
+        timeout(QUERY_TIMEOUT, async {
+            let client = session.client.lock().await;
+            super::relations::list(&client, object).await
+        })
+        .await
+        .map_err(|_| "PostgreSQL 참조 관계 조회 시간이 초과되었습니다.")?
+    }
+
+    pub async fn related_page(
+        &self,
+        id: &str,
+        object: i64,
+        request: &str,
+        input: RelationInput,
+    ) -> Result<RelatedPage> {
+        input.validate()?;
+        self.search_request(id, request, async |tx| {
+            super::relations::page(tx, object, &input).await
         })
         .await
     }
