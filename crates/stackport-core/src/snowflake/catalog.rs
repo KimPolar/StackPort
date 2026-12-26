@@ -417,6 +417,17 @@ fn preview_query(
     clauses: &TableQueryClauses,
 ) -> Result<(String, Vec<String>)> {
     let table = [database, schema, name].map(quote).join(".");
+    let projection = preview_projection(columns);
+    let (suffix, parameters) = data_suffix(columns, clauses)?;
+    Ok((
+        format!(
+            "SELECT {projection}\nFROM {table} AS sp_source{suffix}\nLIMIT {DATA_ROWS}"
+        ),
+        parameters,
+    ))
+}
+
+pub(super) fn preview_projection(columns: &[Column]) -> String {
     let mut projection = Vec::with_capacity(columns.len() * 2);
     for column in columns {
         let expression = column.value_expression();
@@ -427,14 +438,7 @@ fn preview_query(
         });
         projection.push(format!("OCTET_LENGTH({expression})"));
     }
-    let (suffix, parameters) = data_suffix(columns, clauses)?;
-    Ok((
-        format!(
-            "SELECT {}\nFROM {table} AS sp_source{suffix}\nLIMIT {DATA_ROWS}",
-            projection.join(", ")
-        ),
-        parameters,
-    ))
+    projection.join(", ")
 }
 
 pub(super) fn data_suffix(
@@ -490,7 +494,7 @@ pub(super) fn sortable(native: &str) -> bool {
     )
 }
 
-fn filter_binding(
+pub(super) fn filter_binding(
     native: &str,
     value: &FilterValue,
     operation: FilterOperand,
@@ -544,6 +548,26 @@ fn filter_binding(
     };
     parameters.push(bound);
     Ok(expression)
+}
+
+pub(super) fn related_row(row: Row, columns: &[Column]) -> Result<Vec<crate::Cell>> {
+    Ok(parse_preview_row(row, columns)?
+        .into_iter()
+        .map(|cell| match cell {
+            Some(cell) => crate::Cell {
+                kind: if cell.encoding == "hex" { "blob" } else { "text" },
+                display: cell.text,
+                truncated: cell.truncated,
+                lossy_text: false,
+            },
+            None => crate::Cell {
+                kind: "null",
+                display: String::new(),
+                truncated: false,
+                lossy_text: false,
+            },
+        })
+        .collect())
 }
 
 fn parse_preview_row(row: Row, columns: &[Column]) -> Result<Vec<Option<Cell>>> {

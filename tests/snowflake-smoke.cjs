@@ -64,6 +64,9 @@ async function verify(page) {
     });
     const preview = detail.getByRole('table', { name: 'Snowflake 데이터 미리보기' });
     await preview.locator('tbody tr').first().waitFor();
+    // Opt in with a schema.table whose key the first preview row references.
+    const parent = process.env.STACKPORT_SNOWFLAKE_TEST_PARENT;
+    if (parent) await verifyRelations(page, preview, parent);
     if (testExport) await verifyExport(page, detail);
     await detail.getByRole('button', { name: '열 구조', exact: true }).click();
     await detail.getByRole('table', { name: 'Snowflake 열 구조' }).getByRole('rowheader').first().waitFor();
@@ -98,6 +101,20 @@ async function verify(page) {
   } finally {
     await workspace.getByRole('button', { name: 'Snowflake 연결 끊기', exact: true }).click();
   }
+}
+
+async function verifyRelations(page, preview, parent) {
+  const child = schema + '.' + object;
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const dialog = page.getByRole('dialog', { name: '참조 탐색', exact: true });
+  const target = name => dialog.getByRole('table', { name: name + ' 관련 행', exact: true });
+  await button(preview, '1행 참조 탐색').click();
+  await button(dialog, '부모 ' + parent + ' 열기').click();
+  await button(target(parent), '1행 참조 탐색').click();
+  await button(dialog, '자식 ' + child + ' 열기').click();
+  await button(target(child), '1행 참조 탐색').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
 }
 
 async function verifyExport(page, detail) {

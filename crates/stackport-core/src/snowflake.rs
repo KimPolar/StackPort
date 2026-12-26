@@ -5,6 +5,7 @@ mod dictionary;
 mod export;
 mod profiles;
 mod query;
+mod relations;
 
 pub use crate::result_export::{
     ResultFileOptions as ExportOptions, ResultFileOutcome as ExportOutcome,

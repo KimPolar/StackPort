@@ -21,12 +21,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const SQL_LIMIT: usize = 256 * 1024;
+pub(super) const SQL_LIMIT: usize = 256 * 1024;
 const MAX_ROWS: usize = 100;
 const MAX_COLUMNS: usize = 128;
 const MAX_CELL_BYTES: usize = 2048;
 const PREVIEW_BYTES: usize = 1024 * 1024;
-const DEADLINE: Duration = Duration::from_secs(45);
+pub(super) const DEADLINE: Duration = Duration::from_secs(45);
 const STATE_ERROR: &str = "Snowflake SQL 실행 상태를 읽을 수 없습니다.";
 
 #[derive(Deserialize)]
@@ -150,10 +150,10 @@ pub(super) struct ActiveQuery {
     stop: CancellationToken,
 }
 
-struct Registration<'a>(&'a Session);
+pub(super) struct Registration<'a>(&'a Session);
 
 impl<'a> Registration<'a> {
-    fn claim(session: &'a Session, id: Uuid) -> Result<(Self, CancellationToken)> {
+    pub(super) fn claim(session: &'a Session, id: Uuid) -> Result<(Self, CancellationToken)> {
         let stop = session.api.operation_token();
         let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
         if stop.is_cancelled() {
@@ -248,7 +248,7 @@ impl Manager {
     }
 }
 
-fn query_id(value: &str) -> Result<Uuid> {
+pub(super) fn query_id(value: &str) -> Result<Uuid> {
     Uuid::parse_str(value).map_err(|_| "유효한 Snowflake SQL 실행 ID를 지정하세요.".into())
 }
 

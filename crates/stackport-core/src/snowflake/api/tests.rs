@@ -20,6 +20,7 @@ use tokio_rustls::{server::TlsStream, TlsAcceptor};
 mod sql_editor;
 mod model_sync;
 mod value_search;
+mod relations;
 
 const HOST: &str = "snowflake.test";
 const PATH: &str = "/api/v2/statements";
