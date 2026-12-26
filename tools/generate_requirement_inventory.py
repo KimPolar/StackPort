@@ -162,7 +162,7 @@ PARTIAL = {
     "SP-DT-015": "표시된 열의 값 유형·문자열 패턴, 중복과 빈도, 이상치 후보와 선택한 두 열의 대응 관계. 현재 페이지 또는 선택 행 기준",
     "SP-DT-016": "관계형 7개 엔진의 테이블 행에서 외래 키로 연결된 부모·자식 행을 별도 읽기 전용 탭으로 탐색. 복합 키·연속 탐색·페이지 이동·중단과 원본 필터 유지. 일부 타입·테이블 제외. SQL Server·Oracle·Snowflake 실서버 검증 필요",
     "SP-DT-017": "관계형 7개 엔진의 읽기 전용 행 보기에서 첫·이전·다음·마지막 행 이동, 행 번호 점프와 필터·정렬별 북마크 저장 및 미리보기 대조. 페이지 이동 불가 객체는 미리보기 범위로 제한. SQL Server·Oracle·Snowflake 실서버 검증 필요",
-    "SP-DT-018": "SQLite 편집 셀의 문자열·정수·실수·NULL 형식별 입력",
+    "SP-DT-018": "SQLite·PostgreSQL·MySQL·MariaDB 행 편집의 텍스트·JSON 검사/서식과 날짜·시간 선택. SQLite·PostgreSQL 단일 행 추가에서도 JSON·날짜 지원. SQLite 행 편집과 단일 행 추가에서 8KiB 이하 BLOB의 HEX 편집·파일 읽기와 정적 PNG 미리보기. 다른 엔진과 이미지 형식은 제외",
     "SP-DT-019": "SQLite·PostgreSQL의 표시 열과 선택 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고 TSV·CSV·JSON을 열 매핑·검토 후 추가. 잘린 값과 크기만 표시되는 SQLite BLOB은 복사 제외",
     "SP-DT-020": "SQLite·PostgreSQL의 셀 변경과 PostgreSQL 다중 셀 행 변경의 시작·성공·실패 감사 기록, MySQL 계열 다중 셀 적용 시작·성공·실패·결과 미확정 기록",
     "SP-DT-021": "SQLite 행 전체 지문과 PostgreSQL 행 버전을 이용한 동시 수정 감지, MySQL 계열 조회 가능 열 지문과 구조 재확인",
@@ -368,6 +368,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/GridFindBar.tsx; src/gridFindBar.css; src/gridSearch.ts; src/gridSearchCore.ts; src/gridSearch.worker.ts; src/GridDraftReplace.tsx; src/gridDraftReplace.css; src/gridReplace.ts; src/gridEditDialog.css; src/DatabasePreviewGrid.tsx; src/SqliteEditDialog.tsx; src/PostgresEditDialog.tsx; tests/grid-search.test.mjs; tests/grid-replace.test.mjs; tests/grid-search-smoke.cjs; tests/grid-clipboard-smoke.cjs; src/DatabaseValueSearch.tsx; src/databaseValueSearch.css; src-tauri/src/main.rs; crates/stackport-core/src/data_search.rs; crates/stackport-core/src/query/value_search.rs; crates/stackport-core/src/postgres/value_search.rs; crates/stackport-core/src/mysql/value_search.rs; crates/stackport-core/tests/sqlite_value_search.rs; tests/database-value-search-smoke.cjs; tests/mysql-smoke.cjs; src/RelationalWorkspace.tsx; crates/stackport-core/src/sql_server/query/value_search.rs; crates/stackport-core/src/oracle/query/value_search.rs; crates/stackport-core/src/snowflake/query/value_search.rs; crates/stackport-core/src/snowflake/api/tests/value_search.rs; tests/relational-value-search.cjs; tests/relational-value-search-smoke.cjs; tests/sql-server-smoke.cjs; tests/oracle-smoke.cjs; tests/snowflake-smoke.cjs"
             elif requirement_id == "SP-DT-013":
                 evidence = "src/GridColumnLayout.ts; src/GridColumnLayoutDialog.tsx; src/gridValuePresentation.ts; crates/stackport-core/src/postgres/grid_layout.rs; tests/grid-value-presentation.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs"
+            elif requirement_id == "SP-DT-018":
+                evidence = "src/CellTextEditor.tsx; src/cellTextEditor.css; src/cellCalendar.ts; src/cellJson.ts; src/BlobCellEditor.tsx; src/blobCell.ts; src/blobCellEditor.css; src/SqliteEditDialog.tsx; src/PostgresEditDialog.tsx; src/MysqlGridEditDialog.tsx; src/RowChangeDialog.tsx; crates/stackport-core/src/edit.rs; crates/stackport-core/tests/edit.rs; tests/cell-json.test.mjs; tests/cell-calendar.test.mjs; tests/blob-cell.test.mjs; tests/cell-editor.cjs; tests/grid-clipboard-smoke.cjs; tests/mysql-smoke.cjs"
+                evidence += "; src/gridEditDialog.css; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/row.rs"
             elif requirement_id == "SP-DT-019":
                 evidence = "src/GridRowSelection.tsx; src/gridClipboard.ts; src/GridPasteDialog.tsx; src/structuredFilePreview.ts; src/main.tsx; src/PostgresWorkspace.tsx; src/PostgresSqlWorkspace.tsx; crates/stackport-core/src/json_import.rs; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src-tauri/src/main.rs; crates/stackport-core/tests/json_import.rs; crates/stackport-core/tests/json_paste.rs; tests/structured-preview.test.mjs; tests/grid-clipboard.test.mjs; tests/grid-clipboard-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DT-016":
@@ -749,7 +752,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; src/GridPasteDialog.tsx; crates/stackport-core/src/postgres/edit/row/paste.rs; tests/structured-preview.test.mjs; tests/postgres-smoke.cjs"
             if requirement_id in {"SP-DT-003", "SP-DT-006"}:
                 evidence += "; src/GridRowSelection.tsx; src/structuredFilePreview.ts"
-            if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-018", "SP-DT-022", "SP-AT-010"}:
+            if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-022", "SP-AT-010"}:
                 evidence += "; crates/stackport-core/src/edit.rs; src/SqliteEditDialog.tsx"
             if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-022", "SP-AT-010"}:
                 evidence += "; crates/stackport-core/src/postgres/edit/grid.rs; src/PostgresEditDialog.tsx"
