@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { verifyRecordForm } = require('./record-form.cjs');
 const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
 const button = (scope, name) => role(scope, 'button', name);
 const field = (scope, name) => scope.getByLabel(name, { exact: true });
@@ -80,6 +81,12 @@ async function verify(page, fixture, root, password) {
     );
     ALTER TABLE report.fk_read_policy ENABLE ROW LEVEL SECURITY;
     GRANT SELECT ON report.fk_read_parent, report.fk_read_child, report.fk_read_policy TO fixture_reader;
+    CREATE VIEW report.record_count_wait AS SELECT 1 AS id FROM pg_catalog.pg_sleep(4);
+    GRANT SELECT ON report.record_count_wait TO fixture_reader;
+    CREATE TABLE report.record_navigation (id bigint PRIMARY KEY, label text NOT NULL);
+    INSERT INTO report.record_navigation
+      SELECT 9007199254740992::bigint + n, '보관 항목 ' || n FROM generate_series(1,103) n;
+    GRANT SELECT ON report.record_navigation TO fixture_reader;
   `, { flag: 'wx' });
   fixture.runScript(references);
   const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
@@ -289,6 +296,9 @@ async function verify(page, fixture, root, password) {
     async function readPostgresRelations() {
       const { id } = await invoke('open_postgres', { profile, password, confirmation: 'PROD', gridEdit: false });
       const resolve = name => invoke('resolve_postgres_catalog_object', { id, profileId: profile.id, schema: 'report', name });
+      const count = (object, query = {}, request = randomUUID()) => invoke('postgres_record_count', {
+        id, object, request, clauses: { filters: [], conjunction: 'all', sort: [], ...query },
+      });
       const list = object => invoke('postgres_relations', { id, object });
       const read = (object, relation, values, page = 0) => invoke('postgres_related_page', {
         id, object, request: randomUUID(),
@@ -297,6 +307,32 @@ async function verify(page, fixture, root, password) {
       try {
         const child = await resolve('fk_read_child');
         const parent = await resolve('fk_read_parent');
+        assert.equal(await count(child.id), '53');
+        assert.equal(await count((await resolve('scan_policy')).id), '0', 'Row security also applies to counts');
+        const quoted = await resolve('fk "catalog"');
+        const from = { kind: 'integer', value: '9007199254741026' };
+        const to = { kind: 'integer', value: '9007199254741027' };
+        const query = {
+          filters: [
+            { column: 'serial_no', condition: { kind: 'between', from, to } },
+            { column: 'title', condition: { kind: 'contains', value: "O'Brien %_" } },
+          ],
+          sort: [{ column: 'branch', direction: 'desc', nulls: 'last' }],
+        };
+        assert.equal(await count(quoted.id, query), '1');
+        assert.equal(await count(quoted.id, { ...query, conjunction: 'any' }), '2');
+        await assert.rejects(count(child.id, query), /정렬|필터/);
+        const slow = await resolve('record_count_wait');
+        const request = randomUUID();
+        const pending = assert.rejects(count(slow.id, {}, request), /취소/);
+        let cancelled = false;
+        for (let i = 0; i < 20 && !cancelled; i++) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          cancelled = await invoke('cancel_postgres_sql', { id, request });
+        }
+        await pending;
+        assert.ok(cancelled);
+        assert.equal(await count(parent.id), '1', 'Cancellation releases the connection for the next read');
         const [up] = await list(child.id);
         assert.equal(up.direction, 'parent');
         assert.equal(up.object, parent.id);
@@ -336,9 +372,11 @@ async function verify(page, fixture, root, password) {
         fs.writeFileSync(restore, 'GRANT SELECT ON report.fk_read_child TO fixture_reader;', { flag: 'wx' });
         fixture.runScript(revoke);
         try {
+          await assert.rejects(count(child.id), /SELECT 권한/);
           await assert.rejects(read(parent.id, down, fromParent), /조회 권한/);
           assert.deepEqual(await list(parent.id), []);
         } finally { fixture.runScript(restore); }
+        assert.equal(await count(child.id), '53');
         assert.deepEqual(await list(parent.id), relations);
       } finally { await invoke('close_postgres', { id }); }
     }
@@ -672,6 +710,12 @@ async function verify(page, fixture, root, password) {
     await choosePostgresReference(catalog, data);
     await browsePostgresRelations(data);
     await previewPostgresReferences(catalog, data);
+    await button(catalog, 'record_navigation 테이블').click();
+    await data.getByText('보관 항목 100', { exact: true }).waitFor();
+    await verifyRecordForm(page, page, data, {
+      root, engine: 'PostgreSQL', size: 100,
+      values: n => [String(9007199254740992n + BigInt(n)), '보관 항목 ' + n],
+    });
     await button(page, 'PostgreSQL 연결 끊기').click();
     await button(explorer, '재고 DEV').click();
     await button(explorer, 'json_replay').click();

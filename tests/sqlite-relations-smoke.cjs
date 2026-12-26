@@ -193,6 +193,70 @@ async function verify(page, invoke) {
   await button(page, '이전 페이지').click();
   await first.getByText('주문 011', { exact: true }).waitFor();
   assert.equal(await filterValue.inputValue(), '92');
+  await checkRecordForm(page, file);
+  await first.getByText('주문 011', { exact: true }).waitFor();
+  assert.equal(await filterValue.inputValue(), '92');
+}
+
+async function checkRecordForm(page, file) {
+  const trigger = button(page, '행 보기');
+  const dialog = role(page, 'dialog', '행 보기');
+  const action = name => button(dialog, name);
+  const jump = dialog.getByLabel('이동할 행 번호', { exact: true });
+  const field = name => dialog.locator('.record-fields').getByText(name, { exact: true });
+  const position = number => dialog.locator('.record-position').filter({ hasText: new RegExp('^' + number + '행') }).waitFor();
+  await trigger.click();
+  await field('주문 011').waitFor();
+  await jump.fill('0');
+  await jump.press('Enter');
+  await dialog.getByRole('alert').filter({ hasText: '1 이상의 행 번호' }).waitFor();
+  await action('마지막 행').click();
+  await position(117);
+  await field('긴 키 주문').waitFor();
+  assert.ok(await action('다음 행').isDisabled());
+  await action('이전 행').click();
+  await field('NULL').waitFor();
+  await jump.fill('101');
+  await jump.press('Enter');
+  await field('주문 111').waitFor();
+  await field('9007199254740993').waitFor();
+  await action('북마크 추가').click();
+  await action('101행 북마크로 이동').waitFor();
+  await dialog.screenshot({ path: path.join(root, 'record-form.png') });
+  const stored = await page.evaluate(() => localStorage.getItem('stackport.record-bookmarks.v1'));
+  assert.doesNotMatch(stored, /주문|참조|orders|9007199254740993/);
+  await action('이전 행').click();
+  await field('주문 110').waitFor();
+  await page.keyboard.press('Control+Home');
+  await field('주문 011').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await trigger.click();
+  await action('101행 북마크로 이동').click();
+  await field('주문 111').waitFor();
+  await page.setViewportSize({ width: 460, height: 565 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+  await dialog.screenshot({ path: path.join(root, 'record-form-narrow.png') });
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1));
+  const filter = dialog.getByLabel('열 이름으로 찾기', { exact: true });
+  await filter.fill('TITLE');
+  assert.equal(await dialog.locator('.record-fields dd').count(), 1);
+  await field('주문 111').waitFor();
+  await filter.fill('');
+  await action('첫 행').click();
+  await position(1);
+  const db = new DatabaseSync(file);
+  try { db.exec("UPDATE orders SET title='다른 내용' WHERE id=111"); } finally { db.close(); }
+  await action('101행 북마크로 이동').click();
+  await dialog.getByRole('alert').filter({ hasText: '저장한 행과 현재 위치의 값이 다릅니다' }).waitFor();
+  await field('주문 011').waitFor();
+  await action('101행 북마크 삭제').click();
+  await action('101행 북마크로 이동').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1500, height: 940 });
+  await page.emulateMedia({ colorScheme: 'light' });
 }
 
 async function main() {

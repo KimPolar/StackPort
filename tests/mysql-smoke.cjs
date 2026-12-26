@@ -12,6 +12,7 @@ const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwrigh
 const { startGateway } = require('./ssh-forward-fixture.cjs');
 const { chooseDatabase } = require('./database-picker.cjs');
 const { withSecondDesktopInstance } = require('./desktop-instance.cjs');
+const { verifyRecordForm } = require('./record-form.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const binary = process.env.STACKPORT_MYSQL_BIN;
@@ -1733,8 +1734,6 @@ async function verifyMysqlRelations(page, workspace, command, projectId, profile
     await page.screenshot({ path: path.join(root, 'mysql-relation-failure.png') });
     throw error;
   }
-  await button(workspace, 'MySQL 연결 끊기').click();
-
   // Add a neighbouring key that would collide if compared via double, and
   // enough matching children to exercise page boundaries and primary ordering.
   const neighbour = '18446744073709551614';
@@ -1744,6 +1743,13 @@ async function verifyMysqlRelations(page, workspace, command, projectId, profile
       ${Array.from({ length: 50 }, (_, i) => `(${200 + i},${large},7)`).join(',')};
     GRANT SELECT ON visible_db.fk_picker TO 'column_reader'@'%';
     GRANT SELECT (tenant,sku,name,code) ON linked_db.fk_lookup TO 'column_reader'@'%';`);
+  await button(workspace, '새로 고침').click();
+  await grid.getByText('246', { exact: true }).waitFor();
+  await verifyRecordForm(page, workspace, grid, {
+    root, engine, size: 50,
+    values: n => [String(n <= 3 ? 100 + n : 196 + n), n === 2 ? neighbour : large],
+  });
+  await button(workspace, 'MySQL 연결 끊기').click();
   const reader = await command('create_mysql_profile', { projectId, input: {
     ...profile.settings, name: '조회 전용 참조 탐색', username: 'column_reader',
   } });
@@ -1755,7 +1761,19 @@ async function verifyMysqlRelations(page, workspace, command, projectId, profile
   const fetchRows = (source, relation, page = 0, request = randomUUID()) => command('mysql_related_page', {
     id, ...source, request, input: { relation, page, values: [text('7'), text(large)] },
   });
+  const count = (source, filters = [], request = randomUUID()) => command('mysql_record_count', {
+    id, ...source, request, clauses: { filters, sort: [], conjunction: 'all' },
+  });
   try {
+    const matches = [{ column: 'ref_item', condition: { kind: 'eq', value: text(large) } }];
+    assert.equal(await count(child), '53');
+    assert.equal(await count(child, matches), '51', 'COUNT must not merge adjacent unsigned keys or stop at the grid page size');
+    assert.equal(await count(child, [{ column: 'ref_item', condition: { kind: 'is_null' } }]), '1');
+    await assert.rejects(count(parent, [{ column: 'private_note', condition: { kind: 'is_null' } }]), /표시되는 열|조회 권한/);
+    const allowed = [{ column: 'code', condition: { kind: 'eq', value: text('choose-me') } }];
+    assert.equal(await count(parent, allowed), '1');
+    await verifyForeignKeyCancellation(port, command, id, request => count(parent, allowed, request));
+    assert.equal(await count(child, matches), '51');
     const parents = await relations(child);
     const children = await relations(parent);
     assert.equal(parents.length, 1);
@@ -2344,6 +2362,9 @@ async function verifyExports(command, id, profile) {
 
 async function verifyDataGrid(command, id, profile) {
   const read = (table, grid) => command('mysql_table', { id, database: 'visible_db', table, includeRows: true, grid });
+  const count = (clauses, table = 'grid_filter') => command('mysql_record_count', {
+    id, database: 'visible_db', table, clauses, request: randomUUID(),
+  });
   const clauses = (filters = [], sort = [], conjunction = 'all') => ({ filters, sort, conjunction });
   const atom = (value, kind = 'text') => ({ kind, value });
   const equal = (column, value) => ({ column, condition: { kind: 'eq', value: atom(value) } });
@@ -2358,6 +2379,7 @@ async function verifyDataGrid(command, id, profile) {
   assert.match(initial.query_sql, /ORDER BY sp_source\.\x60part\x60 ASC, sp_source\.\x60id\x60 ASC/);
   const second = await result(clauses(), 'sample_limit', 1);
   assert.equal(second.more_rows, false);
+  assert.equal(await count(clauses(), 'sample_limit'), '65');
   assert.deepEqual(ids(second), Array.from({ length: 15 }, (_, index) => String(index + 50)));
   assert.equal((await result(clauses(), 'order_view')).stable_order, false);
 
@@ -2372,6 +2394,10 @@ async function verifyDataGrid(command, id, profile) {
   const expectedQuery = clauses([literal, range], [order('tag`text', 'desc', 'first')], 'any');
   const filtered = await result(expectedQuery);
   assert.deepEqual(ids(filtered), [last, previous]);
+  assert.equal(await count(expectedQuery), String(filtered.rows.length));
+  assert.equal(await count(clauses([literal, range])), '1');
+  assert.equal(await count(clauses([equal('id', '0')])), '0');
+  await assert.rejects(count(clauses([], [order('removed_column')])), /정렬/);
   assert.match(filtered.query_sql, /LOCATE\(\?, sp_source\.\x60tag\x60\x60text\x60\)/);
   assert.doesNotMatch(filtered.query_sql, /need'le|2024-03-01/);
   assert.deepEqual(ids(await result(clauses([literal, range]))), [previous]);
@@ -3182,7 +3208,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_FK_ONLY === '1') {
       await verify(page, server, 'fk');
-      console.log(engine + ' Windows foreign-key picker and read-only relationship tabs passed (permissions, cancellation, paging, exact composite keys, PROD apply and stale mappings).');
+      console.log(engine + ' Windows foreign-key picker, relationship tabs and record form passed (permissions, cancellation, paging, bookmarks, exact composite keys, PROD apply and stale mappings).');
       return;
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {

@@ -22,6 +22,10 @@ async function createSession(page, prefix, engine) {
   await assert.rejects(native('search_' + prefix + '_values', { id, request: crypto.randomUUID(), input }), /닫혔습니다/);
   await assert.rejects(native('search_' + prefix + '_values', { id, request: crypto.randomUUID(), input: { ...input, term: '' } }), /128/);
   const source = prefix === 'snowflake' ? { schema: 'SALES', table: 'orders' } : { object: 102 };
+  await assert.rejects(native(prefix + '_record_count', {
+    id, request: crypto.randomUUID(), object: prefix === 'snowflake' ? JSON.stringify(['SALES', 'orders']) : 102,
+    clauses: { conjunction: 'all', filters: [], sort: [] },
+  }), /닫혔습니다/);
   const relation = { id: '42', schema: 'SALES', table: 'customers', object: prefix === 'snowflake' ? null : 103,
     direction: 'parent', columns: ['customer'], target_columns: ['id'] };
   const pageInput = { relation, values: [{ kind: 'text', value: '1' }], page: 0 };
@@ -43,7 +47,7 @@ async function createSession(page, prefix, engine) {
       name, data_type: name === 'LABEL' ? 'VARCHAR' : 'NUMBER', nullable: false, identity: false,
     }));
     const record = (value, label) => ['1', value, label].map(text => ({ text, encoding: 'utf8', bytes: null, truncated: false }));
-    const fixture = window.searchProbe = { requests: [], reads: [], stops: [], errors: [], relations: [], pages: [] };
+    const fixture = window.searchProbe = { requests: [], reads: [], stops: [], errors: [], relations: [], pages: [], counts: [] };
     const pending = new Map();
     const parents = {
       id: 'fk:parent', schema: 'ORG.정보', table: '회사 "목록"', object: snow ? null : 501,
@@ -88,8 +92,20 @@ async function createSession(page, prefix, engine) {
         if (parentSource(args) && args.input.relation.id === children.id) return childPage;
         throw new Error('Wrong target');
       },
+      [prefix + '_record_count']: args => {
+        if (!args.request || args.id !== session.id || args.object !== item('ARCHIVE').id ||
+          args.clauses.filters.length !== (snow ? 0 : 2)) throw new Error('Wrong count target or filters');
+        fixture.counts.push(args);
+        if (fixture.counts.length === 1) return new Promise(resolve => pending.set(args.request, resolve));
+        return '51';
+      },
       [prefix + '_data']: ({ id, page, object, clauses }) => {
         fixture.reads.push({ id, object, page, clauses });
+        if (object === item('ARCHIVE').id) {
+          const rows = page === 0 ? Array.from({ length: 50 }, (_, i) => record(first, '지점 ' + (i + 1)))
+            : page === 1 ? [record(first, '마지막 지점')] : [];
+          return { columns, rows, has_next: !page, more_columns: false, stable_order: true, query_sql: '' };
+        }
         const all = [record(first, '부산'), record(second, '서울')];
         const selected = clauses.filters.length ? all.filter(row => clauses.filters.every(filter =>
           filter.condition.kind === 'eq' && filter.condition.value.value === row[columns.findIndex(c => c.name === filter.column)].text)) : all;
@@ -212,6 +228,27 @@ async function verify(page, prefix, engine) {
   assert.equal(new Set(state.requests.map(item => item.request)).size, state.requests.length);
   assert.deepEqual(state.errors, []);
   await browseRelations(page, workspace, engine, prefix);
+  await button(workspace, '행 보기').click();
+  const form = role(page, 'dialog', '행 보기');
+  const last = button(form, '마지막 행');
+  await form.getByText('지점 1', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.searchProbe.counts.length), 0);
+  await last.click();
+  await page.waitForFunction(() => window.searchProbe.counts.length === 1);
+  await button(form, '중단').click();
+  await form.getByText('행 수 조회를 중단했습니다.', { exact: true }).waitFor();
+  await form.getByText('지점 1', { exact: true }).waitFor();
+  await last.click();
+  await form.getByText('마지막 지점', { exact: true }).waitFor();
+  const after = await page.evaluate(() => window.searchProbe);
+  assert.deepEqual(after.errors, []);
+  assert.equal(after.counts.length, 2);
+  assert.equal(after.stops.at(-1), after.counts[0].request);
+  assert.notEqual(after.counts[0].request, after.counts[1].request);
+  assert.equal(after.reads.at(-1).page, 1);
+  assert.deepEqual(after.reads.at(-1).clauses, after.counts[1].clauses);
+  await page.keyboard.press('Escape');
+  await form.waitFor({ state: 'hidden' });
 }
 
 async function browseRelations(page, workspace, engine, prefix) {
