@@ -747,14 +747,9 @@ fn preview_is_read_only_apply_is_single_use_and_prod_requires_confirmation() {
             .unwrap()
             .editable
     );
-    assert!(
-        !session
-            .fields
-            .iter()
-            .find(|field| field.name == "payload")
-            .unwrap()
-            .editable
-    );
+    let payload = session.fields.iter().find(|field| field.name == "payload").unwrap();
+    assert!(payload.editable && payload.blob_allowed);
+    assert_eq!(payload.current.display, "00FF");
     assert!(store.apply_cell_edit(&session.token, "PROD").is_err());
     assert!(store
         .preview_cell_edit(&session.token, "unique_name", input("text", "not allowed"))
@@ -779,6 +774,205 @@ fn preview_is_read_only_apply_is_single_use_and_prod_requires_confirmation() {
     assert_eq!(events[0].object_name.as_deref(), Some("records · note"));
     let serialized = serde_json::to_string(&events).unwrap();
     assert!(!serialized.contains("before") && !serialized.contains("after"));
+}
+
+#[test]
+fn blob_edits_validate_complete_hex_and_require_a_fresh_prod_approval() {
+    let (dir, store, profile) = setup("PROD");
+    let file = dir.path().join("data.sqlite");
+    let edit = store.begin_cell_edit(&profile, "records", key()).unwrap();
+    let preview = |hex: &str| {
+        store.preview_row_edit(
+            &edit.token,
+            vec![EditCellChange {
+                column: "payload".into(),
+                input: input("blob", hex),
+            }],
+        )
+    };
+    let token = preview("fFa0123b").unwrap().approval;
+    for invalid in [
+        "0",
+        "00 FF",
+        "0xFF",
+        "a고",
+        "G0",
+        "01\n",
+        "𝘢",
+        &"ab".repeat(8193),
+    ] {
+        assert!(preview(invalid).is_err());
+    }
+    assert!(store.apply_row_edit(&edit.token, &token, "PROD").is_err());
+    assert!(preview("00ff").is_err(), "Equivalent bytes must be a no-op");
+    let plan = preview("fFa0123b").unwrap();
+    assert_eq!(plan.changes[0].before.display, "00FF");
+    assert_eq!(plan.changes[0].after.kind, "blob");
+    assert_eq!(plan.changes[0].after.display, "FFA0123B");
+    assert!(!plan.changes[0].after.truncated);
+    assert!(store
+        .apply_row_edit(&edit.token, &plan.approval, "")
+        .is_err());
+    assert_eq!(value(&file, "hex(payload)"), "00FF");
+    let report = store
+        .apply_row_edit(&edit.token, &plan.approval, "PROD")
+        .unwrap();
+    assert_eq!(report.cells[0].actual.display, "FFA0123B");
+    assert_eq!(value(&file, "typeof(payload)"), "blob");
+    assert_eq!(value(&file, "hex(payload)"), "FFA0123B");
+    assert!(store
+        .apply_row_edit(&edit.token, &plan.approval, "PROD")
+        .is_err());
+    let events = serde_json::to_string(&store.list_audit_events(None).unwrap().events).unwrap();
+    assert!(!events.to_uppercase().contains("FFA0123B"));
+}
+
+#[test]
+fn blob_cells_distinguish_null_empty_and_maximum_size_without_changing_grid_or_insert() {
+    let (dir, store, profile) = setup("DEV");
+    let file = dir.path().join("data.sqlite");
+    let db = Connection::open(&file).unwrap();
+    let open = || store.begin_cell_edit(&profile, "records", key()).unwrap();
+    for (kind, source) in [("null", ""), ("blob", ""), ("blob", &"a1".repeat(8192))] {
+        let session = open();
+        let preview = store
+            .preview_cell_edit(&session.token, "payload", input(kind, source))
+            .unwrap();
+        let actual = store.apply_cell_edit(&session.token, "").unwrap().actual;
+        assert_eq!(actual.kind, kind);
+        assert_eq!(actual.display, preview.after.display);
+        assert_eq!(value(&file, "typeof(payload)"), kind);
+        if kind == "blob" {
+            assert_eq!(actual.display, source.to_ascii_uppercase());
+            assert_eq!(value(&file, "hex(payload)"), actual.display);
+        }
+    }
+    let session = open();
+    let field = session.fields.iter().find(|f| f.name == "payload").unwrap();
+    assert_eq!(field.current.display, "A1".repeat(8192));
+    assert!(field.editable && field.blob_allowed);
+    let page = store
+        .query(&profile, "SELECT payload FROM records", 0)
+        .unwrap();
+    assert_eq!(page.rows[0][0].display, "[BLOB · 8192 bytes]");
+    let insert = store
+        .begin_row_change(&profile, "records", RowChange::Insert)
+        .unwrap();
+    let fields = [("note", "text", "x"), ("payload", "blob", "41")]
+        .into_iter()
+        .map(|(column, kind, text)| RowInsertField {
+            column: column.into(),
+            input: input(kind, text),
+        })
+        .collect();
+    assert!(store.preview_row_insert(&insert.token, fields).is_err());
+    db.execute("UPDATE records SET payload=zeroblob(8193)", [])
+        .unwrap();
+    let over = open();
+    let field = over.fields.iter().find(|f| f.name == "payload").unwrap();
+    assert!(!field.editable && !field.blob_allowed);
+    assert_eq!(field.current.display, "[BLOB · 8193 bytes]");
+    assert!(store
+        .preview_cell_edit(&over.token, "payload", input("blob", "01"))
+        .is_err());
+}
+
+#[test]
+fn blob_keys_and_foreign_columns_are_protected_even_when_null() {
+    let (dir, store, profile) = setup("DEV");
+    let db = Connection::open(dir.path().join("data.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE parent (id BLOB PRIMARY KEY, label TEXT);
+         INSERT INTO parent VALUES (x'01', 'test');
+         CREATE TABLE child (id INTEGER PRIMARY KEY, label TEXT, code BLOB UNIQUE,
+             parent_id BLOB, unset_id BLOB, FOREIGN KEY(PARENT_ID) REFERENCES parent,
+             FOREIGN KEY(unset_id) REFERENCES parent);
+         INSERT INTO child VALUES(1, 'test', x'03', x'01', NULL);",
+    )
+    .unwrap();
+    let mut bad_key = key();
+    bad_key[0].kind = "blob".into();
+    bad_key[0].value = "01".into();
+    assert!(store.begin_cell_edit(&profile, "parent", bad_key).is_err());
+    let edit = store.begin_cell_edit(&profile, "child", key()).unwrap();
+    for name in ["id", "code", "parent_id", "unset_id"] {
+        let field = edit.fields.iter().find(|f| f.name == name).unwrap();
+        assert!(!field.blob_allowed);
+        assert_eq!(field.editable, name == "unset_id");
+        assert!(store
+            .preview_cell_edit(&edit.token, name, input("blob", "02"))
+            .is_err());
+    }
+}
+
+#[test]
+fn blob_grid_staging_detects_conflicts_and_rolls_back_prior_rows() {
+    let (dir, store, profile) = setup("DEV");
+    let file = dir.path().join("data.sqlite");
+    let db = Connection::open(&file).unwrap();
+    db.execute(
+        "INSERT INTO records(id,note,payload) VALUES (2,'other',x'BB')",
+        [],
+    )
+    .unwrap();
+    let start = || {
+        let mut second = key();
+        second[0].value = "2".into();
+        store
+            .begin_grid_edit(&profile, "records", vec![key(), second])
+            .unwrap()
+    };
+    let preview = |token: &str| {
+        let rows = ["AABB", "00CC"]
+            .into_iter()
+            .enumerate()
+            .map(|(row, hex)| EditGridChange {
+                row,
+                cells: vec![EditCellChange {
+                    column: "payload".into(),
+                    input: input("blob", hex),
+                }],
+            })
+            .collect();
+        store.preview_grid_edit(token, rows).unwrap()
+    };
+    let stale = start();
+    let plan = preview(&stale.token);
+    db.execute("UPDATE records SET payload=x'BC' WHERE id=2", [])
+        .unwrap();
+    assert!(store
+        .apply_grid_edit(&stale.token, &plan.approval, "")
+        .is_err());
+    assert_eq!(value(&file, "hex(payload)"), "00FF");
+    let fresh = start();
+    let plan = preview(&fresh.token);
+    assert_eq!(plan.rows[1].changes[0].before.display, "BC");
+    let result = store
+        .apply_grid_edit(&fresh.token, &plan.approval, "")
+        .unwrap();
+    assert_eq!(result.rows[0].cells[0].actual.display, "AABB");
+    assert_eq!(result.rows[1].cells[0].actual.display, "00CC");
+}
+
+#[test]
+fn grid_snapshot_budget_counts_hex_display_bytes() {
+    let (dir, store, profile) = setup("DEV");
+    let db = Connection::open(dir.path().join("data.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE images (id INTEGER PRIMARY KEY, a BLOB, b BLOB, c BLOB);
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<90)
+         INSERT INTO images SELECT i, zeroblob(8192), zeroblob(8192), zeroblob(8192) FROM n;",
+    )
+    .unwrap();
+    let rows = (1..=90)
+        .map(|id| {
+            let mut keys = key();
+            keys[0].value = id.to_string();
+            keys
+        })
+        .collect();
+    let reason = store.begin_grid_edit(&profile, "images", rows).unwrap_err();
+    assert!(reason.contains("편집할 행 수"), "{reason}");
 }
 
 #[test]

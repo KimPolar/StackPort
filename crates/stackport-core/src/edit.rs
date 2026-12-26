@@ -1,7 +1,7 @@
 //! Short-lived, preview-before-apply SQLite grid edit sessions.
 //!
 //! Only ordinary tables with stable non-NULL primary keys and without triggers
-//! or generated columns are editable. Key/unique columns and large/BLOB values
+//! or generated columns are editable. Key/unique columns and large values
 //! remain read-only. These restrictions avoid hidden cascading changes until a
 //! full impact planner exists.
 
@@ -94,6 +94,7 @@ const SESSION_LIFETIME: Duration = Duration::from_secs(300);
 const MAX_CHANGES: usize = 16;
 const MAX_GRID_CHANGES: usize = 256;
 const MAX_GRID_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EDIT_BLOB_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditKey {
@@ -114,6 +115,7 @@ pub struct EditField {
     pub declared_type: String,
     pub current: Cell,
     pub editable: bool,
+    pub blob_allowed: bool,
     pub reason: Option<String>,
 }
 
@@ -217,6 +219,7 @@ struct FieldValue {
     name: String,
     value: Option<Value>,
     editable: bool,
+    blob_allowed: bool,
 }
 
 struct Change {
@@ -742,7 +745,15 @@ fn prepare_edit_row(
     keys: Vec<EditKey>,
 ) -> Result<(EditGridRow, PendingRow)> {
     let parsed = validate_keys(details, &keys)?;
-    let snapshot = read_row(db, table, &parsed, &[])?;
+    let is_reference = |name: &str| {
+        details
+            .foreign_keys
+            .iter()
+            .any(|key| key.from_column.eq_ignore_ascii_case(name))
+    };
+    let snapshot = read_row_with_blobs(db, table, &parsed, &[], |name| {
+        !unique_columns.contains(name) && !is_reference(name)
+    })?;
     let mut fields = Vec::with_capacity(snapshot.fields.len());
     let mut plan_fields = Vec::with_capacity(snapshot.fields.len());
     for field in snapshot.fields {
@@ -755,23 +766,30 @@ fn prepare_edit_row(
             Some("기본 키는 편집할 수 없습니다.")
         } else if unique_columns.contains(column.name.as_str()) {
             Some("고유 키에 속한 열은 편집할 수 없습니다.")
+        } else if field.display.kind == "blob" && is_reference(&field.name) {
+            Some("BLOB 외래 키는 편집할 수 없습니다.")
+        } else if field.display.kind == "blob" && field.value.is_none() {
+            Some("8 KiB를 초과하는 BLOB은 편집할 수 없습니다.")
         } else if field.value.is_none() {
-            Some("BLOB, 유효하지 않은 문자 또는 긴 값은 아직 편집할 수 없습니다.")
+            Some("유효하지 않은 문자 또는 긴 값은 편집할 수 없습니다.")
         } else {
             None
         };
         let editable = reason.is_none();
+        let blob_allowed = editable && !is_reference(&field.name);
         fields.push(EditField {
             name: field.name.clone(),
             declared_type: column.declared_type.clone(),
             current: field.display,
             editable,
+            blob_allowed,
             reason: reason.map(str::to_owned),
         });
         plan_fields.push(FieldValue {
             name: field.name,
             value: field.value,
             editable,
+            blob_allowed,
         });
     }
     let plan = PendingRow {
@@ -812,11 +830,12 @@ fn preview_row_changes(
             .ok_or("선택한 열은 편집할 수 없습니다.")?;
         ensure_column_allowed(details, &column)?;
         let before = field.value.as_ref().ok_or("이 값은 편집할 수 없습니다.")?;
-        let after = parse_input(input).map_err(|error| format!("{column} · {error}"))?;
+        let after = parse_cell_input(input, field.blob_allowed)
+            .map_err(|error| format!("{column} · {error}"))?;
         if values_equal(before, &after) {
             continue;
         }
-        let rendered = display_value(ValueRef::from(&after));
+        let rendered = edit_value(&after);
         if rendered.truncated {
             return Err(format!(
                 "{column} 열의 전체 값을 미리 볼 수 있도록 길이를 줄이세요."
@@ -824,7 +843,7 @@ fn preview_row_changes(
         }
         previews.push(EditPreview {
             column: column.clone(),
-            before: display_value(ValueRef::from(before)),
+            before: edit_value(before),
             after: rendered,
         });
         changes.push(Change { column, after });
@@ -923,7 +942,9 @@ fn apply_row_changes(
     if changed != 1 || db.total_changes() != total_before + 1 {
         return Err("변경 대상이 한 행이 아니어서 적용하지 않았습니다.".into());
     }
-    let after = read_row(db, table, &row.keys, &columns)?;
+    let after = read_row_with_blobs(db, table, &row.keys, &columns, |name| {
+        columns.contains(&name)
+    })?;
     if before.other_fingerprint != after.other_fingerprint {
         return Err("선택한 열 외의 값이 변경되어 롤백했습니다.".into());
     }
@@ -943,7 +964,7 @@ fn apply_row_changes(
         }
         saved.push(SavedEditCell {
             column: change.column.clone(),
-            actual: display_value(ValueRef::from(actual)),
+            actual: edit_value(actual),
         });
     }
     Ok(saved)
@@ -1056,6 +1077,39 @@ fn validate_keys(details: &ObjectDetails, input: &[EditKey]) -> Result<Vec<(Stri
         .collect()
 }
 
+// Only approved cell updates accept this representation. Keys, insert drafts
+// and imports have separate type and size policies.
+fn parse_cell_input(input: EditInput, blob_allowed: bool) -> Result<Value> {
+    if input.kind != "blob" {
+        return parse_input(input);
+    }
+    if !blob_allowed {
+        return Err("이 열에는 BLOB을 입력할 수 없습니다.".into());
+    }
+    if input.value.len() > 2 * MAX_EDIT_BLOB_BYTES {
+        return Err("BLOB은 8 KiB 이하로 입력하세요.".into());
+    }
+    crate::json_import::decode_hex(&input.value).map(Value::Blob)
+}
+
+fn edit_value(value: &Value) -> Cell {
+    let Value::Blob(bytes) = value else {
+        return display_value(ValueRef::from(value));
+    };
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut display = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        display.push(HEX[(byte >> 4) as usize] as char);
+        display.push(HEX[(byte & 15) as usize] as char);
+    }
+    Cell {
+        kind: "blob",
+        display,
+        truncated: false,
+        lossy_text: false,
+    }
+}
+
 fn parse_input(input: EditInput) -> Result<Value> {
     match input.kind.as_str() {
         "null" => Ok(Value::Null),
@@ -1098,6 +1152,16 @@ fn read_row(
     keys: &[(String, Value)],
     exclude: &[&str],
 ) -> Result<RowSnapshot> {
+    read_row_with_blobs(db, table, keys, exclude, |_| false)
+}
+
+fn read_row_with_blobs(
+    db: &Connection,
+    table: &str,
+    keys: &[(String, Value)],
+    exclude: &[&str],
+    include_blob: impl Fn(&str) -> bool,
+) -> Result<RowSnapshot> {
     let (predicate, values) = key_predicate(keys);
     let sql = format!(
         "SELECT * FROM main.{} WHERE {predicate} LIMIT 2",
@@ -1119,14 +1183,27 @@ fn read_row(
     let mut all = Sha256::new();
     let mut others = Sha256::new();
     let mut fields = Vec::with_capacity(names.len());
+    let mut hex_bytes = 0;
     for (index, name) in names.iter().enumerate() {
         let value = row.get_ref(index).map_err(super::db_error)?;
         hash_value(&mut all, name, value);
         if !exclude.contains(&name.as_str()) {
             hash_value(&mut others, name, value);
         }
-        let display = display_value(value);
-        let owned = if display.truncated {
+        let mut display = display_value(value);
+        let owned = if let ValueRef::Blob(bytes) = value {
+            if bytes.len() <= MAX_EDIT_BLOB_BYTES && include_blob(name) {
+                hex_bytes += bytes.len() * 2;
+                if hex_bytes > MAX_GRID_SNAPSHOT_BYTES {
+                    return Err("행의 BLOB 미리보기가 4 MiB를 초과합니다.".into());
+                }
+                let blob = Value::Blob(bytes.to_vec());
+                display = edit_value(&blob);
+                Some(blob)
+            } else {
+                None
+            }
+        } else if display.truncated {
             None
         } else {
             owned_value(value)
