@@ -2,6 +2,15 @@ import type { BroadcastPort } from "./terminalBroadcast";
 
 type Write = (text: string, binary: boolean, rejected?: () => void) => Promise<void>;
 
+// xterm sends device replies on the same onData channel as keyboard input.
+// Match whole replies only. A paste or a key sequence can also start with ESC.
+export function isTerminalReport(value: string) {
+  if (value[0] !== "\x1b" || value.length > 64) return false;
+  return /^\x1b\[(?:[IO]|0n|\??\d+;\d+R|[?>]\d+(?:;\d+){0,2}c|\??\d+;[0-4]\$y|[468];\d+;\d+t)$/.test(value)
+    || /^\x1b\](?:1[012]|4;\d+);rgb:[a-f\d]{4}\/[a-f\d]{4}\/[a-f\d]{4}\x1b\\$/i.test(value)
+    || /^\x1bP(?:0\$r|1\$r\d+(?:;\d+)?[ "mrpq]{1,2})\x1b\\$/.test(value);
+}
+
 // One queue per terminal. A broadcast may start only on an idle queue. Once
 // accepted, typed input must wait behind that write, just like a normal paste.
 export function createTerminalInputQueue(write: Write, unavailable: () => string | null, error: (reason: unknown) => void) {
@@ -19,8 +28,8 @@ export function createTerminalInputQueue(write: Write, unavailable: () => string
     pending++;
     tail = tail.then(async () => {
       // A successful native write may just mean the SSH client queued bytes.
-      // Focus reports and mouse bytes do not normally elicit a shell echo.
-      const wait = !binary && !!value && value !== "\x1b[I" && value !== "\x1b[O";
+      // Terminal reports and mouse bytes do not normally elicit a shell echo.
+      const wait = !binary && !!value && !isTerminalReport(value);
       const previous = awaitingOutput;
       if (wait) awaitingOutput = true;
       try { await write(value, binary, rejected); }

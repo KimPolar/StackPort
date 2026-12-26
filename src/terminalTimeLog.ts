@@ -1,5 +1,6 @@
 import type { IDisposable, IMarker, Terminal } from "@xterm/xterm";
 import { readTerminalBufferLine } from "./terminalBufferLine";
+import { isTerminalReport } from "./terminalInputQueue";
 import { createTerminalLogMask } from "./terminalLogMask";
 
 export type TimeLogSnapshot = Readonly<{
@@ -69,8 +70,7 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
   // Observe the common write path (keyboard, paste, macro and broadcast).
   // Remember only whether a line is being edited and how many echoes to omit.
   function noteInput(value: string) {
-    if (!feed || terminal.buffer.active.type !== "normal" || !value ||
-        value === "\x1b[I" || value === "\x1b[O") return;
+    if (!feed || terminal.buffer.active.type !== "normal" || !value || isTerminalReport(value)) return;
     const start = value.startsWith("\x1b[200~") ? 6 : 0;
     const end = value.endsWith("\x1b[201~") ? value.length - 6 : value.length;
     for (let i = start; i < end; i++) {

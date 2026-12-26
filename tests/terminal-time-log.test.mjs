@@ -134,6 +134,23 @@ test("echoes, edits, bracketed multi-line pastes, concealed cells and alternate 
   assert.equal(log.getSnapshot().masked, 4);
 });
 
+test("automatic xterm reports do not start editing or cancel pending echo suppression", async t => {
+  const { log, write, lines, terminal } = fixture(t);
+  const replies = [];
+  const data = terminal.onData(value => { replies.push(value); log.noteInput(value); });
+  t.after(() => data.dispose());
+  log.start();
+  await write("first\r\n\x1b[6n\x1b[5n\x1b[?6n\x1b[c\x1b[>c\x1b[?25$p\x1bP$qm\x1b\\");
+  assert.ok(replies.includes("\x1b[2;1R") && replies.includes("\x1b[0n") && replies.includes("\x1b[?1;2c"));
+  await write("second\r\nthird\r\n");
+  log.noteInput("typed");
+  await write("\x1b[6n");
+  log.noteInput("\r");
+  await write("typed\r\nfourth\r\n");
+  assert.deepEqual(lines(), ["first", "second", "third", "fourth"]);
+  assert.equal(log.getSnapshot().masked, 1);
+});
+
 test("a suppressed echo can introduce a secret block; pauses do not reset its classifier", async t => {
   const { log, write, lines } = fixture(t, 16);
   const other = fixture(t, 16);

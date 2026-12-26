@@ -24,13 +24,19 @@ test("typed input and binary mouse reports keep their order and block concurrent
   assert.equal(queue.port.check(), null);
 });
 
-test("keyboard focus reports and binary mouse coordinates alone never require an echo", async () => {
+test("focus, device reports and binary mouse coordinates alone never require an echo", async () => {
   const queue = createTerminalInputQueue(async () => {}, () => null, assert.fail);
   queue.enqueue("\x1b[I", false);
   queue.enqueue("\x1b[O", false);
+  queue.enqueue("\x1b[5;2R", false);
+  queue.enqueue("\x1b]11;rgb:0000/0000/0000\x1b\\", false);
+  queue.enqueue("\x1b[8;24;80t", false);
   queue.enqueue("\xfe", true);
   await settle();
   assert.equal(queue.port.check(), null);
+  queue.enqueue("\x1b[5;2Rtyped", false);
+  await settle();
+  assert.match(queue.port.check(), /화면 응답/);
 });
 
 test("a broadcast starts immediately, keeps following keys behind it and waits for a rendered response", async () => {
