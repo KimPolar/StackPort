@@ -341,6 +341,16 @@ PostgreSQL 14 이상에서 시스템 스키마를 제외한 스키마와 테이�
 
 SQLite는 일반 테이블을 지원합니다. PostgreSQL에서는 편집 가능한 일반 힙 테이블에서 읽기 권한이 있는 일반 테이블 또는 지원되는 파티션 테이블을 참조할 수 있습니다. 행 수준 보안이나 규칙이 설정된 참조 테이블은 제외합니다. MySQL·MariaDB는 지원되는 키 타입을 사용하는 InnoDB 테이블에 한합니다. SQL Server·Oracle·Snowflake에는 이 편집 기능을 제공하지 않습니다.
 
+**참조 탐색**(SP-DT-016)은 SQLite·PostgreSQL·MySQL·MariaDB 테이블의 행에서 연결된 데이터를 읽기 전용으로 확인하는 기능입니다. 예를 들어 주문 표에서 거래처를 연 다음, 그 거래처에 속한 주문 전체를 별도 탭에 표시할 수 있습니다. 원본 필터는 관련 행에 적용되지 않습니다.
+
+1. **작업** 열의 **부모·자식 행 탐색** 아이콘을 누릅니다. **관계 목록**에서 현재 행이 참조하는 부모 또는 현재 행을 참조하는 자식 테이블을 고릅니다. 화살표는 원본 열에서 조회할 열을 가리킵니다.
+2. 새 탭에서 실제 키 조건과 해당하는 행을 확인합니다. 관련 행의 번호 옆 아이콘으로 탐색을 이어갈 수 있습니다. **관계 목록**에서 **원본 행**을 누르면 처음 선택한 행으로 돌아갑니다. 창을 닫으면 탭은 사라지고 원본 표의 필터와 페이지는 유지됩니다.
+3. 같은 관계와 키는 이미 열린 탭을 사용합니다. 결과 탭은 최대 8개이며 탭 제목에 포커스를 두고 방향키·Home·End로 전환하거나 Delete로 닫을 수 있습니다. **찾기**는 현재 페이지를 검색합니다. 탭 전환 시 최근 조회 결과가 유지되므로 최신 데이터는 **새로 고침**으로 확인하세요.
+
+한 페이지에 최대 50행과 64열을 표시합니다. 조회할 때마다 DB의 관계 정의를 다시 확인합니다. 복합 키의 일부가 없거나 NULL인 경우, 값이 잘리거나 원문을 잃은 경우, 키 한 부분이 4,096바이트를 넘는 경우에는 탐색할 수 없습니다. 관련 행 미리보기에서는 키 외에 비밀번호·토큰 같은 이름을 가진 열을 제외합니다. 열 이름만으로 민감한 데이터를 모두 식별할 수는 없습니다.
+
+SQLite 일반 테이블, PostgreSQL의 지원되는 힙·파티션 테이블과 MySQL·MariaDB의 InnoDB 테이블을 대상으로 합니다. DB에 선언된 관계와 조회 권한이 필요합니다. PostgreSQL에서 행 수준 보안이나 규칙이 설정된 표, 지원하지 않는 키 형식, SQL 실행 결과와 뷰에서는 사용할 수 없습니다. 페이지마다 별도 읽기 요청을 보내므로 조회 중 데이터가 바뀌면 행 순서와 결과도 달라질 수 있습니다.
+
 **결과 찾기**(SP-DT-012)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표의 **찾기** 버튼 또는 표 안에서 `Ctrl+F`로 엽니다. SQL 편집기 안에서 같은 키를 누르면 SQL 본문을 검색합니다.
 
 - 현재 페이지에서 표시 중인 모든 열 또는 한 열을 고릅니다. 열 이름이 같아도 순서로 구분합니다. SQLite와 PostgreSQL에서는 **선택 행**으로 범위를 좁힐 수 있습니다. 숫자와 날짜는 표시 형식을 적용하기 전의 값, 잘린 값은 불러온 부분만 검색합니다. SQL NULL과 크기만 표시하는 SQLite BLOB은 제외합니다.
@@ -1355,6 +1365,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
 - `tests/grid-search.test.mjs`와 `tests/grid-replace.test.mjs`는 범위 제한, 워커 취소, 유니코드와 치환 결과 크기를 검사합니다. `tests/grid-search-smoke.cjs`는 Windows 앱에서 한글 검색, 선택 행, 행·열 이동, 시간 초과 후 복구와 페이지 전환을 검사합니다. `tests/grid-clipboard-smoke.cjs`는 PostgreSQL 선택 행 검색과 편집 취소, SQLite 저장 전후 실제 값을 비교합니다.
 - `tests/database-search-request.test.mjs`는 조회 등록 전 중단, 재시도 및 지연된 응답 처리를 검사합니다. `tests/sqlite-foreign-key-smoke.cjs`는 Windows에서 복합 외래 키의 정확한 입력, 여러 행 편집, 행 추가와 운영 환경 확인을 검사합니다. PostgreSQL은 `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하고 MySQL·MariaDB는 `STACKPORT_MYSQL_FK_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행합니다. 임시 서버에서 조회 권한을 회수한 경우와 재부여한 경우를 모두 확인합니다.
+- `tests/relation-navigation.test.mjs`는 표시 순서와 무관한 참조 키 매핑과 탭 재사용을, `tests/sqlite-relations-smoke.cjs`는 Windows에서 양방향 탐색·탭 전환·새로 고침과 미적용 필터 보존을 확인합니다. 위 PostgreSQL과 MySQL·MariaDB 실행 범위에는 읽기 전용 연결, 복합 키, 참조 대상 변경과 권한 확인도 포함됩니다.
 - `tests/database-value-search-smoke.cjs`는 SQLite의 페이지 밖 행 이동, 큰 셀 제외, 중단 후 재검색과 좁은 창을 확인합니다. `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하면 PostgreSQL 잠금·행 수준 보안·상속 결과와 기본 키 필터를 확인합니다. `STACKPORT_MYSQL_SEARCH_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행하면 MySQL 또는 MariaDB에서 권한, 복합 키, JSON, 리터럴 검색과 테이블 이동을 확인합니다.
 - `tests/relational-value-search-smoke.cjs`는 격리한 Windows 앱에서 SQL Server·Oracle·Snowflake의 닫힌 연결 거부를 확인합니다. 이어서 로컬 모의 응답으로 검색 중단과 재시도, 같은 테이블의 연속 행 이동, 다른 스키마의 동명 테이블, 좁은 창을 검증합니다. Snowflake Rust 테스트는 로컬 TLS 서버로 요청 바인딩과 취소, 접근 권한 변경 및 메타데이터 페이지 경계를 확인합니다.
 - 실서버 검증에는 `tests/sql-server-smoke.cjs`와 `tests/oracle-smoke.cjs`의 전용 테스트 DB가 필요합니다. `tests/snowflake-smoke.cjs`는 대상 테이블에 있는 열과 값을 `STACKPORT_SNOWFLAKE_TEST_SEARCH_COLUMN`, `STACKPORT_SNOWFLAKE_TEST_SEARCH_VALUE`에 모두 지정한 경우에만 데이터 검색을 실행합니다. 세 엔진의 실서버 검색 검증은 아직 완료하지 않았습니다.

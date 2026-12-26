@@ -160,6 +160,7 @@ PARTIAL = {
     "SP-DT-013": "SQLite·PostgreSQL 연결·객체별 열 표시·왼쪽 고정·순서·폭·타입별 색상·숫자 자릿수·ISO 날짜 형식과 보기 프로필 저장, PostgreSQL 열 페이지에 고정 열 반복",
     "SP-DT-014": "관계형 결과 페이지와 SQLite·PostgreSQL 선택 행의 숫자 집계·NULL·빈 문자열·고유값·빈도와 구간별 분포. SQLite 테이블·뷰에서만 필터 전체 집계 지원",
     "SP-DT-015": "표시된 열의 값 유형·문자열 패턴, 중복과 빈도, 이상치 후보와 선택한 두 열의 대응 관계. 현재 페이지 또는 선택 행 기준",
+    "SP-DT-016": "SQLite·PostgreSQL·MySQL·MariaDB의 테이블 행에서 외래 키 부모·자식 관련 행을 별도 읽기 전용 탭으로 탐색. 복합 키·연속 탐색·페이지 이동·중단과 원본 필터 유지. 다른 엔진 및 일부 타입·테이블은 제외",
     "SP-DT-017": "MySQL·MariaDB 테이블·뷰 데이터의 처음·이전·다음 페이지 이동",
     "SP-DT-018": "SQLite 편집 셀의 문자열·정수·실수·NULL 형식별 입력",
     "SP-DT-019": "SQLite·PostgreSQL의 표시 열과 선택 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고 TSV·CSV·JSON을 열 매핑·검토 후 추가. 잘린 값과 크기만 표시되는 SQLite BLOB은 복사 제외",
@@ -367,6 +368,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/GridColumnLayout.ts; src/GridColumnLayoutDialog.tsx; src/gridValuePresentation.ts; crates/stackport-core/src/postgres/grid_layout.rs; tests/grid-value-presentation.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DT-019":
                 evidence = "src/GridRowSelection.tsx; src/gridClipboard.ts; src/GridPasteDialog.tsx; src/structuredFilePreview.ts; src/main.tsx; src/PostgresWorkspace.tsx; src/PostgresSqlWorkspace.tsx; crates/stackport-core/src/json_import.rs; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src-tauri/src/main.rs; crates/stackport-core/tests/json_import.rs; crates/stackport-core/tests/json_paste.rs; tests/structured-preview.test.mjs; tests/grid-clipboard.test.mjs; tests/grid-clipboard-smoke.cjs; tests/postgres-smoke.cjs"
+            elif requirement_id == "SP-DT-016":
+                evidence = "src/relationNavigation.ts; src/RelationBrowser.tsx; src/relationBrowser.css; src/databaseSearchRequest.ts; src/main.tsx; src/PostgresWorkspace.tsx; src/MysqlWorkspace.tsx; src/DatabasePreviewGrid.tsx; src-tauri/src/main.rs; crates/stackport-core/src/relations.rs; crates/stackport-core/src/query/relations.rs; crates/stackport-core/src/postgres/relations.rs; crates/stackport-core/src/postgres/session.rs; crates/stackport-core/src/mysql/relations.rs; crates/stackport-core/tests/sqlite_relations.rs; tests/relation-navigation.test.mjs; tests/sqlite-relations-smoke.cjs; tests/grid-clipboard-smoke.cjs; tests/mysql-smoke.cjs"
             elif requirement_id in {"SP-DT-014", "SP-DT-015"}:
                 evidence = "src/GridStatisticsDialog.tsx; src/gridStatisticsDialog.css; src/gridStatistics.ts; src/databaseStatCell.ts; src/DatabasePreviewGrid.tsx; src/main.tsx; src/PostgresWorkspace.tsx; src/MysqlWorkspace.tsx; src/RelationalWorkspace.tsx; tests/grid-statistics.test.mjs; tests/database-stat-cell.test.mjs; tests/grid-statistics-smoke.cjs"
                 if requirement_id == "SP-DT-014":
