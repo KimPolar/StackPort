@@ -67,7 +67,7 @@ PARTIAL = {
     "SP-TM-002": "Windows OpenSSH의 대화형 원격 셸과 SSH 경유 PTY의 입출력·크기 변경·종료 코드",
     "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입출력·크기 조절, UTF-8과 내장 SSH의 Windows-949·Windows-1252 입출력",
     "SP-TM-004": "Windows ConPTY에서 Vim 편집·저장, less 검색, nano 탐색과 화면 크기 변경·셸 복귀, 내장 SSH 대체 화면 및 마우스 보고",
-    "SP-TM-005": "새 탭의 메모리 스크롤백 줄 수 설정, 탭별 일반 검색과 정규식 줄 필터, TXT·ANSI 출력 내보내기",
+    "SP-TM-005": "새 탭의 스크롤백 줄 수, 탭별 검색과 정규식 줄 필터, TXT·ANSI 내보내기, 검토한 텍스트 인쇄, 완료된 출력 줄의 UTC 시간 로그와 LOG 저장",
     "SP-TM-006": "터미널 복사·붙여넣기 단축키, 선택 시 복사·우클릭 붙여넣기, 마우스 보고와 Backspace·Delete·Home·End 매핑",
     "SP-TM-007": "PROD·여러 줄·비밀값 의심·제어 문자 붙여넣기 전 대상과 위험 확인, 취소 가능한 입력 지연",
     "SP-TM-008": "글꼴·크기·줄 높이, 연산자 합자, 색상표, 커서 모양·깜박임, 활성 탭의 시각적 벨 표시",
@@ -610,7 +610,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-TM-005", "SP-TM-022"}:
                 evidence = "src/TerminalWorkspace.tsx; src/TerminalFilterDialog.tsx; src/terminalFilter.ts; src/terminalFilter.worker.ts; src/terminalText.ts; tests/terminal-text.test.mjs; tests/terminal-filter.test.mjs; tests/terminal-smoke.cjs"
                 if requirement_id == "SP-TM-005":
-                    evidence += "; crates/stackport-core/tests/terminal_output.rs; src/TerminalOutputDialog.tsx; src/terminalAppearance.ts; tests/terminal-appearance-smoke.cjs"
+                    evidence += "; crates/stackport-core/tests/terminal_output.rs; src/TerminalOutputDialog.tsx; src/terminalOutputDialog.css; src/terminalAppearance.ts; tests/terminal-appearance-smoke.cjs; src/TerminalPrintPreview.tsx; src/terminalPrint.css; src/terminalTimeLog.ts; src/terminalLogMask.ts; tests/terminal-time-log.test.mjs; tests/terminal-log-mask.test.mjs; tests/terminal-output-smoke.cjs; tests/ssh-terminal-settings.cjs"
                 else:
                     evidence += "; src/terminalBufferLine.ts; src/terminalHighlights.ts; src/terminalHighlights.worker.ts; src/TerminalHighlightDialog.tsx; src/terminalHighlightSettings.ts; src/terminalLinks.ts; src/TerminalLinkDialog.tsx; src-tauri/src/terminal_link.rs; tests/terminal-links.test.mjs; tests/terminal-highlight-settings.test.mjs; tests/terminal-highlights.test.mjs; tests/terminal-highlights-smoke.cjs"
             elif requirement_id.startswith("SP-TM-") or requirement_id in {"SP-UI-003", "SP-UI-016", "SP-AT-007"}:
