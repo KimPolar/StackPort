@@ -4,6 +4,7 @@ mod credentials;
 mod diagram;
 mod edit;
 mod export;
+mod foreign_keys;
 mod grid_layout;
 mod monitor;
 mod model_sync;

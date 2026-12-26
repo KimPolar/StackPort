@@ -25,6 +25,7 @@ use super::{
 use crate::{
     data_search::{DataSearchInput, DataSearchReport},
     edit::{RowChangePreview, RowChangeSession, RowPastePreview},
+    foreign_key_picker::{ForeignKeyInput, ForeignKeyPage, ForeignKeyReference},
     insert_audit, quote_identifier,
     ssh_tunnel::DatabaseTunnel,
     table_query::bounded_filter_text,
@@ -706,8 +707,44 @@ impl PostgresManager {
         request: &str,
         input: DataSearchInput,
     ) -> Result<DataSearchReport> {
-        const CANCELLED: &str = "PostgreSQL 데이터 검색을 취소했습니다.";
         input.validate()?;
+        self.search_request(id, request, async |tx| {
+            super::value_search::scan(tx, &input).await
+        })
+        .await
+    }
+
+    pub async fn foreign_keys(&self, id: &str, object: i64) -> Result<Vec<ForeignKeyReference>> {
+        let session = self.session(id)?;
+        timeout(QUERY_TIMEOUT, async {
+            let client = session.client.lock().await;
+            super::foreign_keys::list(&client, object).await
+        })
+        .await
+        .map_err(|_| "PostgreSQL 외래 키 조회 시간이 초과되었습니다.")?
+    }
+
+    pub async fn foreign_key_page(
+        &self,
+        id: &str,
+        object: i64,
+        request: &str,
+        input: ForeignKeyInput,
+    ) -> Result<ForeignKeyPage> {
+        input.validate()?;
+        self.search_request(id, request, async |tx| {
+            super::foreign_keys::page(tx, object, &input).await
+        })
+        .await
+    }
+
+    async fn search_request<T>(
+        &self,
+        id: &str,
+        request: &str,
+        read: impl AsyncFnOnce(&tokio_postgres::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        const CANCELLED: &str = "PostgreSQL 데이터 검색을 취소했습니다.";
         let request = Uuid::parse_str(request).map_err(|_| "데이터 검색 요청 ID를 확인하세요.")?;
         let session = self.session(id)?;
         let (cancel, mut signal) = watch::channel(false);
@@ -730,10 +767,21 @@ impl PostgresManager {
                 .map_err(|_| "PostgreSQL 검색 준비 시간이 초과되었습니다.")?
                 .map_err(pg_error)?,
         };
+        let search = async {
+            tx.batch_execute(
+                "SET LOCAL search_path = pg_catalog;
+                 SET LOCAL statement_timeout = '2s';
+                 SET LOCAL row_security = on;
+                 SET LOCAL extra_float_digits = 3",
+            )
+            .await
+            .map_err(pg_error)?;
+            read(&tx).await
+        };
         let result = tokio::select! {
             biased;
             _ = signal.wait_for(|stop| *stop) => Err(CANCELLED.into()),
-            result = timeout(Duration::from_secs(30), super::value_search::scan(&tx, &input)) =>
+            result = timeout(Duration::from_secs(30), search) =>
                 result.unwrap_or_else(|_| Err("PostgreSQL 검색 시간이 30초를 초과했습니다. 검색 범위를 좁혀 주세요.".into())),
         };
         // The in-flight statement has a 2 s server limit. Drain it and roll back

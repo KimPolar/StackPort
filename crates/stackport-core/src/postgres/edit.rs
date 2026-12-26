@@ -161,28 +161,7 @@ struct Attribute {
 
 impl Attribute {
     fn supported(&self) -> bool {
-        matches!(
-            self.type_oid,
-            16 | 20
-                | 21
-                | 23
-                | 25
-                | 114
-                | 142
-                | 700
-                | 701
-                | 1042
-                | 1043
-                | 1082
-                | 1083
-                | 1114
-                | 1184
-                | 1186
-                | 1266
-                | 1700
-                | 2950
-                | 3802
-        )
+        supported_type(self.type_oid)
     }
 
     fn insertable(&self) -> bool {
@@ -192,6 +171,31 @@ impl Attribute {
     fn required_for_insert(&self) -> bool {
         !self.nullable && self.default_sql.is_none() && self.identity.is_empty()
     }
+}
+
+pub(super) fn supported_type(oid: i64) -> bool {
+    matches!(
+        oid,
+        16 | 20
+            | 21
+            | 23
+            | 25
+            | 114
+            | 142
+            | 700
+            | 701
+            | 1042
+            | 1043
+            | 1082
+            | 1083
+            | 1114
+            | 1184
+            | 1186
+            | 1266
+            | 1700
+            | 2950
+            | 3802
+    )
 }
 
 pub(super) enum Access {

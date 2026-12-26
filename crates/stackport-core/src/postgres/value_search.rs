@@ -363,14 +363,6 @@ pub(super) async fn scan(
     tx: &Transaction<'_>,
     input: &DataSearchInput,
 ) -> Result<DataSearchReport> {
-    tx.batch_execute(
-        "SET LOCAL search_path = pg_catalog;
-        SET LOCAL statement_timeout = '2s';
-        SET LOCAL row_security = on;
-        SET LOCAL extra_float_digits = 3",
-    )
-    .await
-    .map_err(pg_error)?;
     let mut report = DataSearchReport::default();
     let targets = tables(tx, input, &mut report).await?;
     tx.batch_execute("SAVEPOINT sp_search_table")
