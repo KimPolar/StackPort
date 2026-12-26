@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { bindTerminalHistory } from "../src/terminalHistoryCapture.ts";
+
+function fixture(shell = "ssh") {
+  const handlers = new Map();
+  const listen = event => callback => {
+    handlers.set(event, callback);
+    return { dispose() { handlers.delete(event); } };
+  };
+  const emit = (event, value) => handlers.get(event)?.(value);
+  const records = [];
+  const rows = [];
+  let enabled = true;
+  let marker;
+  const buffer = {
+    type: "normal", cursorY: 0, baseY: 0,
+    getLine(i) { return rows[i]; },
+  };
+  const terminal = {
+    cols: 110,
+    modes: { mouseTrackingMode: "none" },
+    buffer: { active: buffer, onBufferChange: listen("buffer") },
+    onKey: listen("key"), onLineFeed: listen("feed"), onResize: listen("resize"), onWriteParsed: listen("parsed"),
+    registerMarker(offset) {
+      marker = { line: buffer.cursorY + offset, isDisposed: false, dispose() { this.isDisposed = true; } };
+      return marker;
+    },
+  };
+  const capture = bindTerminalHistory(terminal, {
+    shell, active: () => true, enabled: () => enabled, record: (...values) => records.push(values),
+  });
+  return {
+    buffer, terminal, records, emit, capture, marker: () => marker,
+    enable(value) { enabled = value; },
+    write(i, text, isWrapped = false, hidden = false) {
+      buffer.cursorY = i;
+      rows[i] = {
+        isWrapped,
+        translateToString: () => text,
+        getCell: () => ({ getCode: () => 45, getWidth: () => 1, isInvisible: () => Number(hidden) }),
+      };
+    },
+    enter(extra = {}) { emit("key", { key: "\r", domEvent: { key: "Enter", ...extra } }); },
+    next() { buffer.cursorY++; emit("feed"); emit("parsed"); },
+  };
+}
+
+test("only an echoed line after Enter at a matching prompt can create a history entry", () => {
+  for (const [shell, prompt] of [
+    ["cmd", "C:\\작업 folder>"], ["powershell", "PS D:\\Project> "],
+    ["ssh", "user@server:~$ "], ["ssh", "[root@my-host ~]# "], ["ssh", "$ "],
+  ]) {
+    const f = fixture(shell);
+    f.write(0, prompt + "echo server output");
+    f.next();
+    f.write(1, prompt + "echo par");
+    f.enter();
+    f.emit("parsed");
+    assert.deepEqual(f.records, []);
+    f.write(1, prompt + "echo partial");
+    f.next();
+    assert.deepEqual(f.records, [["echo partial", false]]);
+    assert.equal(f.marker().isDisposed, true);
+    f.capture.dispose();
+  }
+});
+
+test("a hidden reply, login question, cursor-only prompt or concealed text is never collected", () => {
+  for (const row of ["Password: ", "암호: ", "OTP> ", "Enter passphrase for key", "login: ", "user@host:~$ ", "$ "]) {
+    const f = fixture();
+    f.write(0, row);
+    f.enter();
+    f.next();
+    assert.deepEqual(f.records, []);
+  }
+  const f = fixture();
+  f.write(0, "$ echo visible");
+  f.enter();
+  f.write(0, "$ echo concealed", false, true);
+  f.next();
+  assert.deepEqual(f.records, []);
+});
+
+test("alternate screen, mouse tracking, disabled recording and IME composition do not arm capture", () => {
+  const f = fixture();
+  f.write(0, "$ echo test");
+  f.buffer.type = "alternate";
+  f.enter();
+  f.buffer.type = "normal";
+  f.terminal.modes.mouseTrackingMode = "vt200";
+  f.enter();
+  f.terminal.modes.mouseTrackingMode = "none";
+  f.enable(false);
+  f.enter();
+  f.enable(true);
+  f.enter({ isComposing: true });
+  f.next();
+  assert.equal(f.marker(), undefined);
+  assert.deepEqual(f.records, []);
+});
+
+test("changed prompts, stale markers, screen changes, resize, disposal and disabled history cancel pending rows", () => {
+  for (const cancel of [
+    f => f.write(0, "admin@else:~$ echo different"),
+    f => f.marker().dispose(),
+    f => f.emit("buffer"),
+    f => f.emit("resize"),
+    f => f.capture.dispose(),
+    f => f.enable(false),
+    f => f.capture.cancel(),
+  ]) {
+    const f = fixture();
+    f.write(0, "$ echo test");
+    f.enter();
+    cancel(f);
+    f.next();
+    assert.deepEqual(f.records, []);
+    assert.ok(f.marker().isDisposed);
+  }
+});
+
+test("wraps are reassembled once and a sensitive paste stays marked across editing", () => {
+  const f = fixture();
+  f.write(0, "$ echo hello ");
+  f.write(1, "world", true);
+  f.capture.markSensitive();
+  f.enter();
+  f.emit("parsed");
+  f.write(2, "!", true);
+  f.emit("parsed");
+  assert.deepEqual(f.records, []);
+  f.next();
+  f.write(3, "$ pwd");
+  f.enter();
+  f.next();
+  assert.deepEqual(f.records, [["echo hello world!", true], ["pwd", false]]);
+  assert.equal(RegExp.input, "");
+});
