@@ -97,6 +97,25 @@ test("starting with the cursor above older output cannot introduce those rows in
   assert.deepEqual(lines(), ["new"]);
 });
 
+test("ConPTY forward cursor positioning commits the output before CMD redraws the prompt", async t => {
+  const { log, terminal, write, lines } = fixture(t, 80, true);
+  await write("C:\\>");
+  log.start();
+  log.noteInput("echo SP-FIRST\r");
+  await write("echo SP-FIRST\r\n\x1b[?25lSP-FIRST\x1b[4;1HC:\\>\x1b[?25h");
+  assert.equal(terminal.buffer.normal.cursorY, 3);
+  assert.deepEqual(lines(), ["SP-FIRST"]);
+  await write("\x1b[2;1HSP-FIRST\x1b[4;1H");
+  assert.deepEqual(lines(), ["SP-FIRST"]);
+  log.stop();
+  await write("\x1b[2;1Hpaused\x1b[4;1H");
+  assert.deepEqual(lines(), ["SP-FIRST"]);
+  const ssh = fixture(t);
+  ssh.log.start();
+  await ssh.write("cursor-only\x1b[4;1H");
+  assert.deepEqual(ssh.lines(), []);
+});
+
 test("echoes, edits, bracketed multi-line pastes, concealed cells and alternate screens are excluded", async t => {
   const { log, write, lines } = fixture(t, 18);
   log.start();

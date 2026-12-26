@@ -92,11 +92,12 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
     boundary = row;
   }
 
-  function completed() {
+  function completed(positioned = false) {
     const buffer = terminal.buffer.active;
     if (!feed || buffer.type !== "normal") return;
-    const cursor = buffer.baseY + buffer.cursorY;
-    // xterm fires after the explicit LF, including when it scrolls the buffer.
+    // LF is observed after advancing (and possibly scrolling). A cursor
+    // positioning command is observed before xterm applies the movement.
+    const cursor = buffer.baseY + buffer.cursorY + Number(positioned);
     // Ignore rewrites of earlier lines. Markers follow reflow and scrollback
     // eviction; a ConPTY clear-and-repaint may remove the marker itself.
     if (marker && !marker.isDisposed) boundary = marker.line;
@@ -145,7 +146,18 @@ export function createTerminalTimeLog(terminal: Terminal, conpty: boolean) {
     nextRow(last);
     editing = false;
     submitted = 0;
-    feed = terminal.onLineFeed(completed);
+    const lineFeed = terminal.onLineFeed(() => completed());
+    // CMD can end a short output line with CUP to column 1 of the next
+    // prompt instead of CRLF. Observe only forward moves in the normal
+    // screen, without taking over cursor handling from xterm.
+    const position = conpty ? terminal.parser.registerCsiHandler({ final: "H" }, params => {
+      const buffer = terminal.buffer.active;
+      const [row, col = 1] = params;
+      if (buffer.type === "normal" && typeof row === "number" && typeof col === "number" &&
+          col <= 1 && row > buffer.cursorY + 1 && row <= terminal.rows) completed(true);
+      return false;
+    }) : undefined;
+    feed = { dispose() { lineFeed.dispose(); position?.dispose(); } };
     snapshot = Object.freeze({ ...snapshot, status: "recording" });
     notify();
   }
