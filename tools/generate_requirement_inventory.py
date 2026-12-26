@@ -581,7 +581,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-CN-007", "SP-CN-009", "SP-CN-010", "SP-CN-024", "SP-SEC-008", "SP-AT-001"}:
                 evidence = "crates/stackport-core/src/ssh.rs; tests/ssh-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-TM-005", "SP-TM-022"}:
-                evidence = "src/TerminalWorkspace.tsx; src/TerminalFilterDialog.tsx; src/terminalFilter.ts; src/terminalFilter.worker.ts; tests/terminal-filter.test.mjs; tests/terminal-smoke.cjs"
+                evidence = "src/TerminalWorkspace.tsx; src/TerminalFilterDialog.tsx; src/terminalFilter.ts; src/terminalFilter.worker.ts; src/terminalText.ts; tests/terminal-text.test.mjs; tests/terminal-filter.test.mjs; tests/terminal-smoke.cjs"
                 if requirement_id == "SP-TM-005":
                     evidence += "; crates/stackport-core/tests/terminal_output.rs; src/TerminalOutputDialog.tsx; src/terminalAppearance.ts; tests/terminal-appearance-smoke.cjs"
             elif requirement_id.startswith("SP-TM-") or requirement_id in {"SP-UI-003", "SP-UI-016", "SP-AT-007"}:

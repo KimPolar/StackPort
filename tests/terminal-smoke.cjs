@@ -383,7 +383,14 @@ async function verifyTerminalOutput(page, shellPid) {
     if (!lines.includes(`STACKPORT-PS-${shellPid}`) || !lines.includes('한글출력') || !lines.includes('STACKPORT_COLOR') || !lines.includes('STACKPORT_SCROLLBACK_MARKER')) {
       throw new Error('TXT export lost scrollback, Unicode, or rendered output.');
     }
-    if (!lines.includes(`${'W'.repeat(215)}절${'Q'.repeat(175)}WRAPPED-TAIL`)) throw new Error('TXT export broke a wrapped output line.');
+    if (!lines.includes(`${'W'.repeat(215)}절${'Q'.repeat(175)}WRAPPED-TAIL`)) {
+      const summarize = items => items.filter(item => /W{3}|Q{3}|절/.test(item)).map(item =>
+        item.replace(/[^WQ절 ]/g, '.').replace(/(.)\1*/g, run => run[0] + run.length));
+      const rendered = await page.locator('.terminal-panel:visible .xterm-rows > div').allTextContents();
+      throw new Error('TXT export broke a wrapped output line. ' + JSON.stringify({
+        exported: summarize(lines), rendered: summarize(rendered),
+      }));
+    }
     if (text.includes('\u001b') || lines.includes('26441')) throw new Error('TXT included ANSI controls or another terminal tab.');
 
     await open.click();

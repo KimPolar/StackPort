@@ -8,7 +8,8 @@ import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilte
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
-import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from "./TerminalOutputDialog";
+import { TerminalOutputDialog, type TerminalOutputFormat } from "./TerminalOutputDialog";
+import { terminalText } from "./terminalText";
 import { TerminalFilterDialog } from "./TerminalFilterDialog";
 import { maxFilterTextLength } from "./terminalFilter";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
@@ -820,14 +821,14 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOp
 
   function captureFilterText() {
     const emulator = terminal.current;
-    return emulator ? terminalText(emulator.buffer.active, emulator.cols, maxFilterTextLength) : "";
+    return emulator ? terminalText(emulator.buffer.active, emulator.cols, tab.process_id !== null, maxFilterTextLength) : "";
   }
 
   function captureOutput(format: TerminalOutputFormat) {
     const emulator = terminal.current;
     if (!emulator) return "";
     if (format === "ansi") return serializeAddon.current?.serialize({ excludeAltBuffer: true, excludeModes: true }) ?? "";
-    return terminalText(emulator.buffer.normal, emulator.cols);
+    return terminalText(emulator.buffer.normal, emulator.cols, tab.process_id !== null);
   }
 
   return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!visible}>
