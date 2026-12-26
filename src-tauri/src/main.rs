@@ -7,6 +7,8 @@ mod connection_delete;
 mod connection_rename;
 mod ftp_commands;
 mod pdf_export;
+mod quick_shortcut;
+mod quick_terminal;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -4488,6 +4490,8 @@ fn main() {
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
             app.manage(location);
             window.build()?;
+            quick_terminal::setup(app);
+            quick_shortcut::setup(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -4641,6 +4645,9 @@ fn main() {
             apply_row_paste,
             cancel_row_change,
             open_terminal,
+            quick_terminal::set_quick_terminal,
+            quick_terminal::hide_quick_terminal,
+            quick_shortcut::set_quick_shortcut,
             local_terminal_catalog,
             choose_local_terminal_executable,
             open_local_terminal,
@@ -5169,6 +5176,7 @@ fn main() {
     match run {
         Ok(app) => app.run(|handle, event| {
             if matches!(event, RunEvent::Exit) {
+                quick_shortcut::shutdown(handle);
                 handle.state::<backup_schedule::Scheduler>().stop();
                 handle.state::<stackport_core::ftp::FtpManager>().close_download_queues();
                 handle.state::<SftpManager>().close_download_queues();
