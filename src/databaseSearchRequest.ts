@@ -41,7 +41,10 @@ export function createSearchRequest(engine: SearchEngine, id: string) {
           stop = interrupt();
           if (!await stop) throw new Error("검색 준비를 중단했습니다.");
         }
-        const data = await invoke<T>(command, { ...args, id, request });
+        const tableQuery = engine === "sqlite" && (command === "run_object_query" || command === "sqlite_record_count");
+        const data = await invoke<T>(command, tableQuery
+          ? { ...args, profileId: id, token: request }
+          : { ...args, id, request });
         if (!cancelled) return data;
       } catch (cause) {
         if (!cancelled) throw cause;

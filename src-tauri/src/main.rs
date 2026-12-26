@@ -1203,6 +1203,50 @@ async fn run_object_query(
 }
 
 #[tauri::command]
+async fn sqlite_record_count(
+    store: State<'_, Store>, token: String, profile_id: String, request: TableQuery,
+) -> Result<String, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_record_count(&token, &profile_id, &request)).await
+}
+
+#[tauri::command]
+async fn postgres_record_count(
+    postgres: State<'_, PostgresManager>, id: String, object: i64, request: String, clauses: TableQueryClauses,
+) -> Result<String, String> {
+    postgres.record_count(&id, object, &request, clauses).await
+}
+
+#[tauri::command]
+async fn mysql_record_count(
+    mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String, table: String,
+    request: String, clauses: TableQueryClauses,
+) -> Result<String, String> {
+    mysql.record_count(&id, &database, &table, &request, clauses).await
+}
+
+#[tauri::command]
+async fn sql_server_record_count(
+    manager: State<'_, sql_server::Manager>, id: String, object: i32, request: String, clauses: TableQueryClauses,
+) -> Result<String, String> {
+    manager.record_count(&id, object, &request, clauses).await
+}
+
+#[tauri::command]
+async fn oracle_record_count(
+    manager: State<'_, oracle::Manager>, id: String, object: i64, request: String, clauses: TableQueryClauses,
+) -> Result<String, String> {
+    manager.record_count(&id, object, &request, clauses).await
+}
+
+#[tauri::command]
+async fn snowflake_record_count(
+    manager: State<'_, snowflake::Manager>, id: String, object: String, request: String, clauses: TableQueryClauses,
+) -> Result<String, String> {
+    manager.record_count(&id, object, &request, clauses).await
+}
+
+#[tauri::command]
 async fn sqlite_column_statistics(
     store: State<'_, Store>,
     token: String,
@@ -4928,6 +4972,12 @@ fn main() {
             run_query,
             run_object_query,
             sqlite_column_statistics,
+            sqlite_record_count,
+            postgres_record_count,
+            mysql_record_count,
+            sql_server_record_count,
+            oracle_record_count,
+            snowflake_record_count,
             export_sqlite_csv,
             export_sqlite_json,
             result_export_progress,
