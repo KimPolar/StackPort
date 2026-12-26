@@ -9,6 +9,7 @@ mod model_sync;
 mod monitor;
 mod plan;
 pub(crate) mod profiles;
+mod record_count;
 mod relations;
 mod restore;
 mod schedule;
@@ -808,28 +809,42 @@ async fn table_source(
         && keys
             .iter()
             .all(|key| columns.iter().any(|column| &column.name == key));
+    let (source, parameters) = grid_source(
+        database,
+        name,
+        columns,
+        clauses,
+        keys.iter().filter(|_| stable_order).map(String::as_str),
+    )
+    .map_err(ReadError::InvalidQuery)?;
+    Ok((source, parameters, stable_order))
+}
+
+fn grid_source<'a>(
+    database: &str,
+    name: &str,
+    columns: &'a [MysqlColumn],
+    clauses: &TableQueryClauses,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(String, Vec<Value>)> {
     let by_name: HashMap<_, _> = columns
         .iter()
         .map(|column| (column.name.as_str(), column))
         .collect();
     let mut parameters = Vec::new();
-    let suffix = clauses
-        .suffix(
-            TableQueryDialect::Mysql,
-            "sp_source",
-            by_name.keys().copied(),
-            keys.iter().filter(|_| stable_order).map(String::as_str),
-            |name, value, operand| {
-                grid::filter_binding(by_name[name], value, operand, &mut parameters)
-            },
-        )
-        .map_err(ReadError::InvalidQuery)?;
+    let suffix = clauses.suffix(
+        TableQueryDialect::Mysql,
+        "sp_source",
+        by_name.keys().copied(),
+        keys,
+        |name, value, operand| grid::filter_binding(by_name[name], value, operand, &mut parameters),
+    )?;
     let source = format!(
         "FROM {}.{} AS sp_source{suffix}",
         quoted(database),
         quoted(name)
     );
-    Ok((source, parameters, stable_order))
+    Ok((source, parameters))
 }
 
 async fn primary_columns(

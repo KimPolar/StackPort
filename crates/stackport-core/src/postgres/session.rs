@@ -763,6 +763,34 @@ impl PostgresManager {
         .await
     }
 
+    pub async fn record_count(
+        &self,
+        id: &str,
+        object: i64,
+        request: &str,
+        clauses: TableQueryClauses,
+    ) -> Result<String> {
+        self.search_request(id, request, async |tx| {
+            let target = catalog::relation(tx, object).await?;
+            let names = tx
+                .query(
+                    "SELECT attname::text FROM pg_catalog.pg_attribute
+                     WHERE attrelid::bigint = $1 AND attnum > 0 AND NOT attisdropped",
+                    &[&object],
+                )
+                .await
+                .map_err(pg_error)?
+                .iter()
+                .map(|row| field(row, 0))
+                .collect::<Result<Vec<String>>>()?;
+            let (sql, values) = record_count_sql(&target, &names, clauses)?;
+            let (rows, _) = browse_rows(tx, &sql, &values).await?;
+            let row = rows.first().ok_or("PostgreSQL 행 수를 읽을 수 없습니다.")?;
+            Ok(field::<i64>(row, 0)?.to_string())
+        })
+        .await
+    }
+
     async fn search_request<T>(
         &self,
         id: &str,
@@ -2137,6 +2165,76 @@ async fn server_info(
     })
 }
 
+fn record_count_sql(
+    target: &catalog::Relation,
+    columns: &[String],
+    clauses: TableQueryClauses,
+) -> Result<(String, Vec<Value>)> {
+    clauses.validate_saved(false)?;
+    clauses.validate_sort(|name| columns.iter().any(|column| column == name))?;
+    let (from, values) = browse_source(
+        &target.schema,
+        &target.name,
+        columns,
+        &[],
+        &clauses.without_sort(),
+    )?;
+    Ok((format!("SELECT pg_catalog.count(*){from}"), values))
+}
+
+fn browse_source(
+    schema: &str,
+    name: &str,
+    column_names: &[String],
+    primary_key_columns: &[String],
+    query: &TableQueryClauses,
+) -> Result<(String, Vec<Value>)> {
+    let table = quote_identifier(name);
+    let mut values = Vec::new();
+    let suffix = query.suffix(
+        crate::table_query::TableQueryDialect::Postgres,
+        &table,
+        column_names.iter().map(String::as_str),
+        primary_key_columns.iter().map(String::as_str),
+        |_, value, _| {
+            let value = value.text();
+            bounded_filter_text(value)?;
+            values.push(Value::Text {
+                value: Zeroizing::new(value.to_owned()),
+            });
+            Ok(format!("${}", values.len()))
+        },
+    )?;
+    let from = format!("\nFROM {}.{table}{suffix}", quote_identifier(schema));
+    Ok((from, values))
+}
+
+async fn browse_rows(
+    tx: &tokio_postgres::Transaction<'_>,
+    sql: &str,
+    values: &[Value],
+) -> Result<(Vec<Row>, Vec<u32>)> {
+    let statement =
+        tx.prepare(sql)
+            .await
+            .map_err(|error| match error.code().map(|code| code.code()) {
+                Some("42883" | "42P18" | "42804") => {
+                    "선택한 열에서 해당 필터 또는 정렬을 사용할 수 없습니다.".into()
+                }
+                _ => pg_error(error),
+            })?;
+    let portal = tx
+        .bind_raw(&statement, values.iter())
+        .await
+        .map_err(|error| match error.code().map(|code| code.code()) {
+            Some(code) if code.starts_with("22") => "필터 값의 형식이나 범위를 확인하세요.".into(),
+            _ => pg_error(error),
+        })?;
+    let result = tx.query_portal(&portal, 0).await.map_err(pg_error)?;
+    let parameter_types = statement.params().iter().map(|ty| ty.oid()).collect();
+    Ok((result, parameter_types))
+}
+
 async fn browse(
     session: &Session,
     object: i64,
@@ -2213,22 +2311,7 @@ async fn browse(
         .map(|column| column.name.clone())
         .collect();
     let table = quote_identifier(&name);
-    let mut values = Vec::new();
-    let suffix = query.suffix(
-        crate::table_query::TableQueryDialect::Postgres,
-        &table,
-        column_names.iter().map(String::as_str),
-        primary_key_columns.iter().map(String::as_str),
-        |_, value, _| {
-            let value = value.text();
-            bounded_filter_text(value)?;
-            values.push(Value::Text {
-                value: Zeroizing::new(value.to_owned()),
-            });
-            Ok(format!("${}", values.len()))
-        },
-    )?;
-    let from = format!("\nFROM {}.{table}{suffix}", quote_identifier(&schema));
+    let (from, values) = browse_source(&schema, &name, &column_names, &primary_key_columns, &query)?;
     let column_view = layout.page(&column_names, column_page, COLUMN_SIZE)?;
     let columns: Vec<_> = column_view
         .indices
@@ -2262,24 +2345,7 @@ async fn browse(
     }
     let row_offset = offset(row_page, ROW_SIZE);
     let sql = format!("SELECT {projection}{from}\nLIMIT 101 OFFSET {row_offset}");
-    let statement =
-        tx.prepare(&sql)
-            .await
-            .map_err(|error| match error.code().map(|code| code.code()) {
-                Some("42883" | "42P18" | "42804") => {
-                    "선택한 열에서 해당 필터 또는 정렬을 사용할 수 없습니다.".into()
-                }
-                _ => pg_error(error),
-            })?;
-    let portal = tx
-        .bind_raw(&statement, values.iter())
-        .await
-        .map_err(|error| match error.code().map(|code| code.code()) {
-            Some(code) if code.starts_with("22") => "필터 값의 형식이나 범위를 확인하세요.".into(),
-            _ => pg_error(error),
-        })?;
-    let result = tx.query_portal(&portal, 0).await.map_err(pg_error)?;
-    let parameter_types = statement.params().iter().map(|ty| ty.oid()).collect();
+    let (result, parameter_types) = browse_rows(&tx, &sql, &values).await?;
     let has_next = result.len() > ROW_SIZE;
     let rows = preview_rows(&result, columns.len())?;
     let value_rows = if include_value_rows {
@@ -2412,5 +2478,71 @@ pub(super) fn pg_error(error: tokio_postgres::Error) -> String {
         Some("57014") => "PostgreSQL 조회가 중단되었거나 제한 시간을 초과했습니다.".into(),
         Some(code) => format!("PostgreSQL 조회에 실패했습니다 (SQLSTATE {code})."),
         None => "PostgreSQL 응답을 읽을 수 없습니다. 연결 상태를 확인하세요.".into(),
+    }
+}
+
+#[cfg(test)]
+mod record_count_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn target() -> catalog::Relation {
+        catalog::Relation {
+            schema: "a.b".into(),
+            name: "order\"lines".into(),
+            kind: "table",
+        }
+    }
+
+    #[test]
+    fn record_count_binds_the_browse_filter_without_order_or_page_bounds() {
+        let target = target();
+        let columns = ["id".into(), "고\"객".into()];
+        let clauses = || {
+            serde_json::from_value(json!({
+                "filters": [
+                    {"column": "id", "condition": {"kind": "between",
+                        "from": {"kind": "integer", "value": "9007199254740993"},
+                        "to": {"kind": "integer", "value": "9007199254740997"}}},
+                    {"column": "고\"객", "condition": {"kind": "contains", "value": "O'Brien %_"}}
+                ],
+                "conjunction": "any",
+                "sort": [{"column": "고\"객", "direction": "desc", "nulls": "last"}]
+            }))
+            .unwrap()
+        };
+        let (from, _) =
+            browse_source(&target.schema, &target.name, &columns, &columns, &clauses()).unwrap();
+        let (sql, values) = record_count_sql(&target, &columns, clauses()).unwrap();
+        let (filtered, _) = from.split_once("\nORDER BY ").unwrap();
+        assert_eq!(sql, format!("SELECT pg_catalog.count(*){filtered}"));
+        assert!(sql.contains("FROM \"a.b\".\"order\"\"lines\""));
+        assert!(sql.contains("BETWEEN $1 AND $2 OR pg_catalog.strpos("));
+        assert!(sql.contains("\"고\"\"객\"::pg_catalog.text, $3) > 0"));
+        assert!(!sql.contains("O'Brien"));
+        let bound: Vec<_> = values
+            .iter()
+            .map(|value| match value {
+                Value::Text { value } => value.as_str(),
+                Value::Null => panic!("unexpected null"),
+            })
+            .collect();
+        assert_eq!(
+            bound,
+            ["9007199254740993", "9007199254740997", "O'Brien %_"]
+        );
+    }
+
+    #[test]
+    fn record_count_checks_removed_columns_even_when_not_sorting() {
+        for (filter, sort) in [("missing", "id"), ("id", "missing")] {
+            let clauses = serde_json::from_value(json!({
+                "filters": [{"column": filter, "condition": {"kind": "is_null"}}],
+                "conjunction": "all",
+                "sort": [{"column": sort, "direction": "asc", "nulls": "default"}]
+            }))
+            .unwrap();
+            assert!(record_count_sql(&target(), &["id".into()], clauses).is_err());
+        }
     }
 }
