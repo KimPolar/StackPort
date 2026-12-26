@@ -338,14 +338,18 @@ PostgreSQL 14 이상에서 시스템 스키마를 제외한 스키마와 테이�
 - 대소문자 구분, 셀 전체 일치, 정규식을 조합할 수 있습니다. 검색어는 UTF-16 기준 512자, 범위는 1,000행·65,536셀·8,388,608자까지입니다. 정규식은 별도 워커에서 실행하고 1.5초가 지나면 중단합니다. 현재 페이지에서 찾을 때는 서버로 요청을 보내지 않습니다.
 - SQLite·PostgreSQL에서 **선택한 행 편집 → 변경할 열 → 찾기 및 바꾸기**를 엽니다. 현재 초안에서 대소문자가 같은 문자열을 모두 바꿉니다. 정규식과 치환 기호는 해석하지 않으며 바꿀 문자열을 비우면 일치한 부분을 지웁니다. NULL, 기본값, 읽기 전용 셀은 건너뜁니다. PostgreSQL에서는 문자형 열만 지원합니다. 바뀐 셀 하나라도 4,096자를 넘으면 전체 변경을 보류합니다. **초안에 반영** 후 변경 미리보기와 적용을 거쳐야 저장되며 기존 운영 환경 확인과 동시 수정 검사가 적용됩니다.
 
-**데이터 검색**(SP-DT-012)은 현재 페이지 밖의 값도 찾습니다. SQLite 연결 상단 또는 PostgreSQL·MySQL·MariaDB 객체 탐색기에서 엽니다. SQL Server·Oracle·Snowflake는 현재 페이지 찾기만 지원합니다.
+**데이터 검색**(SP-DT-012)은 현재 페이지 밖의 값도 찾습니다. SQLite는 연결 상단에서, PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake는 객체 탐색기에서 엽니다.
 
-- SQLite는 현재 파일, PostgreSQL은 현재 데이터베이스의 선택한 스키마, MySQL·MariaDB는 선택한 데이터베이스를 대상으로 합니다. 검색 범위에서 연결에 있는 모든 스키마 또는 데이터베이스를 선택할 수 있습니다.
+- SQLite는 현재 파일을 검색합니다. MySQL·MariaDB는 선택한 데이터베이스 또는 연결에서 볼 수 있는 모든 데이터베이스를 검색합니다. 나머지 엔진은 현재 데이터베이스의 선택한 스키마 또는 모든 스키마에서 검색합니다.
 - 찾을 값은 1~128자입니다. 대소문자 구분과 셀 전체 일치를 선택할 수 있습니다. `%`와 `_`도 문자 그대로 찾습니다. 테이블 이름과 열 이름은 대소문자 구분 없이 일부만 입력해도 됩니다.
 - **검색**을 누르면 일반 테이블만 읽습니다. 큰 테이블은 읽기 부하가 높을 수 있습니다. **검색 중단**을 누르거나 창을 닫으면 중단을 요청합니다. 최대 256개 테이블, 테이블당 128개 열, 일치한 셀 200개까지 표시합니다. 한 셀에서 여러 번 일치해도 결과는 한 건입니다.
 - 뷰, 시스템 테이블, 생성 열, NULL, 바이너리 값은 제외합니다. **행 열기**는 최대 16개로 구성된 기본 키 전체를 필터로 다시 조회합니다. 키 값이 128자를 넘거나 일부 키를 사용할 수 없으면 **테이블 열기**로 표시합니다. 원래 목록은 **필터 및 정렬 → 초기화**로 돌아갑니다.
 - SQLite는 10초 안에 검색합니다. 텍스트 한 셀은 최대 1 MiB이며 기본 키를 포함한 조회 열 수로 16 MiB를 나눈 크기가 더 작으면 그 값을 적용합니다. 한도를 넘은 텍스트는 제외 개수를 표시하고 같은 행의 다른 셀을 계속 검색합니다.
 - PostgreSQL은 읽기 권한이 있는 일반 힙 테이블을 대상으로 검색합니다. 행 수준 보안 또는 규칙이 적용되거나 잠금을 즉시 얻지 못한 테이블은 제외합니다. 상속 자식이 있는 부모는 테이블로만 엽니다. 검색 단계에 30초, 각 SQL 문에 2초 제한을 둡니다. MySQL·MariaDB는 별도 읽기 전용 연결에서 검색하고 원격 프록시 테이블과 숨김 열은 제외합니다.
+- SQL Server는 별도 연결에서 30초 동안 검색하고 잠금 대기는 0.5초로 제한합니다. 마스킹·암호화·계산 열과 외부 테이블은 제외합니다. Oracle 검색은 12.2부터 사용할 수 있는 COLLATE 연산자를 사용하며, 읽기 전용 트랜잭션에서 일반 열과 CLOB·NCLOB를 검색합니다. 30초 제한이 있고 실행 중인 드라이버 호출이 끝날 때까지 중단이 지연될 수 있습니다. 두 엔진 모두 기본 키 전체가 그리드의 첫 64개 열에 있고 필터로 표현할 수 있을 때만 **행 열기**를 제공합니다.
+- Snowflake는 현재 웨어하우스에서 최대 8개 테이블을 묶어 조회합니다. 전체 검색 제한은 45초입니다. 동적 테이블과 Iceberg 테이블, 바이너리와 복합 자료형은 제외합니다. 결과에서 **테이블 열기**를 누르면 해당 스키마에 있는 테이블의 첫 페이지로 이동합니다. 찾은 행이 첫 페이지에 없을 수 있습니다.
+
+엔진별 구현은 [SQL Server의 테이블 속성](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql), [Oracle의 테이블 유형](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_TABLES.html), [Oracle 12.2의 COLLATE 연산자](https://docs.oracle.com/en/database/oracle/oracle-database/12.2/nlspg/linguistic-sorting-and-matching.html), [Snowflake의 테이블 속성](https://docs.snowflake.com/en/sql-reference/info-schema/tables)과 [기본 키 적용 범위](https://docs.snowflake.com/en/sql-reference/constraints-overview)를 참고했습니다.
 
 **열 통계**(SP-DT-014, SP-DT-015)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표에서 사용할 수 있습니다. 기본 범위는 **현재 페이지**입니다. SQLite와 PostgreSQL에서 행을 선택했다면 **선택한 행**으로 열리고, 페이지 전체와 전환할 수 있습니다. SQL을 다시 실행하지 않고 불러온 값으로 계산합니다.
 
@@ -1341,6 +1345,8 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
 - `tests/grid-search.test.mjs`와 `tests/grid-replace.test.mjs`는 범위 제한, 워커 취소, 유니코드와 치환 결과 크기를 검사합니다. `tests/grid-search-smoke.cjs`는 Windows 앱에서 한글 검색, 선택 행, 행·열 이동, 시간 초과 후 복구와 페이지 전환을 검사합니다. `tests/grid-clipboard-smoke.cjs`는 PostgreSQL 선택 행 검색과 편집 취소, SQLite 저장 전후 실제 값을 비교합니다.
 - `tests/database-value-search-smoke.cjs`는 SQLite의 페이지 밖 행 이동, 큰 셀 제외, 중단 후 재검색과 좁은 창을 확인합니다. `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하면 PostgreSQL 잠금·행 수준 보안·상속 결과와 기본 키 필터를 확인합니다. `STACKPORT_MYSQL_SEARCH_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행하면 MySQL 또는 MariaDB에서 권한, 복합 키, JSON, 리터럴 검색과 테이블 이동을 확인합니다.
+- `tests/relational-value-search-smoke.cjs`는 격리한 Windows 앱에서 SQL Server·Oracle·Snowflake의 닫힌 연결 거부를 확인합니다. 이어서 로컬 모의 응답으로 검색 중단과 재시도, 같은 테이블의 연속 행 이동, 다른 스키마의 동명 테이블, 좁은 창을 검증합니다. Snowflake Rust 테스트는 로컬 TLS 서버로 요청 바인딩과 취소, 접근 권한 변경 및 메타데이터 페이지 경계를 확인합니다.
+- 실서버 검증에는 `tests/sql-server-smoke.cjs`와 `tests/oracle-smoke.cjs`의 전용 테스트 DB가 필요합니다. `tests/snowflake-smoke.cjs`는 대상 테이블에 있는 열과 값을 `STACKPORT_SNOWFLAKE_TEST_SEARCH_COLUMN`, `STACKPORT_SNOWFLAKE_TEST_SEARCH_VALUE`에 모두 지정한 경우에만 데이터 검색을 실행합니다. 세 엔진의 실서버 검색 검증은 아직 완료하지 않았습니다.
 - `tests/grid-statistics.test.mjs`와 `tests/database-stat-cell.test.mjs`는 원본 타입, 큰 수와 소수, 구간 경계와 열 관계를 검사합니다. `tests/grid-statistics-smoke.cjs`는 격리된 Windows 앱에서 SQLite 150행을 만들고 편집 중인 필터와 적용한 필터, 선택 행과 페이지, 중복 열 이름, 좁은 화면과 다크 모드를 검사합니다. `crates/stackport-core/tests/sqlite_column_statistics.rs`는 조회 중단과 자원 한도, 뷰, 정수와 실수, 바이너리, 잘못된 입력을 검사합니다.
 - `tests/workspace-shortcuts.test.mjs`는 조합 충돌, 예약 키, IME 및 설정 복구를 검사합니다. `tests/keyboard-shortcuts-smoke.cjs`는 Windows에서 단축키 검색·변경·복원과 두 CMD 탭의 전환을 검사합니다. `tests/keyboard-shortcuts-sql.cjs`는 임시 SQLite 연결 두 개로 미저장 SQL 문서를 열고 분할 화면에서 터미널과 편집기의 단축키가 서로 영향을 주지 않는지 검사합니다.
 - `tests/quick-terminal-tray.cjs`는 테스트 폴더에 복사한 실행 파일의 경로와 PID를 `STACKPORT_TEST_APP_EXE`와 `STACKPORT_TEST_WINDOW_PID`에 지정한 뒤 별도 앱에서 실행합니다. `STACKPORT_TEST_REGISTER_SHORTCUT=1`이면 전역 키를 임시 등록하고 해제합니다. 실제 키 입력은 보내지 않습니다. 테스트 창이 숨겨진 상태로 끝나므로 실행한 테스트 프로세스를 정리하세요.
