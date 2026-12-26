@@ -1,6 +1,6 @@
 //! File evidence and explicitly approved retention cleanup for backup plans.
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 use crate::{backup_schedule::unix_now, db_error, insert_audit, AuditRecord, Result, Store};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};

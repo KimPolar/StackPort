@@ -46,7 +46,7 @@ pub(super) fn identity(file: &File) -> Option<String> {
     Some(format!("{:016x}-{id}", info.VolumeSerialNumber))
 }
 
-pub(super) fn open(path: &Path, remove: bool) -> Result<File> {
+pub(crate) fn open(path: &Path, remove: bool) -> Result<File> {
     let mut options = OpenOptions::new();
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     if remove {
@@ -93,7 +93,7 @@ fn final_path(file: &File) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&name[..length as usize])))
 }
 
-pub(super) fn remove(file: File) -> Result<()> {
+pub(crate) fn remove(file: File) -> Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     let ok = unsafe {
         SetFileInformationByHandle(
