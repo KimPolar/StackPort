@@ -33,7 +33,7 @@ export function DatabasePreviewGrid({ find, columns, rows, label, rowAction, sna
     read={(row, col) => rows[row][col]?.text ?? null}>
     <table aria-label={label}>
       <thead><tr>{columns.map((column, index) => <th scope="col" key={index} title={column.data_type}>{column.name || `열 ${index + 1}`}</th>)}
-        {rowAction && <th scope="col">편집</th>}</tr></thead>
+        {rowAction && <th scope="col">작업</th>}</tr></thead>
       <tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, position) => <td key={position}>{cell ? <>
         {cell.encoding === "hex" && <small>HEX </small>}<code>{cell.text || "(빈 값)"}{cell.truncated && "…"}</code>
         {cell.truncated && cell.bytes !== null && <small> {cell.bytes} B</small>}

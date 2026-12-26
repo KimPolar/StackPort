@@ -9,6 +9,8 @@ import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { useGridFind, type GridFindRef } from "./GridFindBar";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
+import { RelationButton } from "./RelationBrowser";
+import type { RelationSource } from "./relationNavigation";
 import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -401,7 +403,10 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
               target={{ engine: "mysql", profile_id: profile.id, revision: profile.revision, schema: database, object: object.name }}
               apply={clauses => { setTableQuery(clauses); setRowPage(0); }} />}
             <ReadNotice loading={rows.loading} error={rows.error} />
-            {rows.data && <RowPage gridFind={gridFind} data={rows.data} page={rowPage} onEdit={row => rows.data && beginEdit(rows.data, row)} />}
+            {rows.data && <RowPage gridFind={gridFind} data={rows.data} page={rowPage}
+              source={database && object.kind === "BASE TABLE" && !rows.loading
+                ? { id: session.id, engine: "mysql", schema: database, table: object.name, object: null } : undefined}
+              onEdit={row => rows.data && beginEdit(rows.data, row)} />}
             <Pager page={rowPage} loading={rows.loading} hasNext={rows.data?.more_rows === true} onPage={setRowPage} rowNavigation />
           </div>
         </>}
@@ -513,7 +518,9 @@ function TableStructure({ data }: { data: Sample }) {
   </>;
 }
 
-function RowPage({ gridFind, data, page, onEdit }: { gridFind: GridFindRef; data: Sample; page: number; onEdit: (row: number) => void }) {
+function RowPage({ gridFind, data, page, source, onEdit }: {
+  gridFind: GridFindRef; data: Sample; page: number; source?: RelationSource; onEdit: (row: number) => void;
+}) {
   const offset = page * 50;
   return <>
     <p className="form-note mysql-table-note" role="status">
@@ -522,8 +529,15 @@ function RowPage({ gridFind, data, page, onEdit }: { gridFind: GridFindRef; data
     </p>
     {!data.stable_order && <p className="form-note mysql-table-note">기본 키가 없는 결과는 페이지를 이동할 때 행 순서가 달라질 수 있습니다.</p>}
     {data.rows.length > 0 && <DatabasePreviewGrid find={gridFind} offset={offset} columns={data.columns} rows={data.rows} label="MySQL 데이터 미리보기"
-      rowAction={data.edit ? row => data.edit?.rows[row] && <button type="button" className="secondary small"
-        aria-label={`${offset + row + 1}행 편집`} onClick={() => onEdit(row)}>편집</button> : undefined} />}
+      rowAction={source || data.edit ? row => <span className="relation-actions">
+        {source && <RelationButton number={offset + row + 1} read={() => ({
+          source, columns: data.columns.map(column => column.name),
+          cells: data.rows[row].map(cell => ({ kind: !cell ? "null" : cell.encoding === "hex" ? "blob" : "text",
+            display: cell?.text ?? "", truncated: cell?.truncated ?? false })),
+        })} />}
+        {data.edit?.rows[row] && <button type="button" className="secondary small"
+          aria-label={`${offset + row + 1}행 편집`} onClick={() => onEdit(row)}>편집</button>}
+      </span> : undefined} />}
     {data.query_sql && <details className="table-query-sql">
       <summary>조회 SQL</summary>
       <p className="form-note">조건 값과 행 위치는 매개변수(?)로 전달합니다.</p>

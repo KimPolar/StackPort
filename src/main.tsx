@@ -75,6 +75,7 @@ import { SqlAliasRenameDialog } from "./SqlAliasRenameDialog";
 import { SchemaDetails, type DatabaseObject, type ObjectDetails } from "./SqlSchemaDetails";
 import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
+import { RelationButton } from "./RelationBrowser";
 import { revealEditorRange } from "./editorSearch";
 import type { EditorHoverInfo } from "./editorHover";
 import { addSqlHistoryEntry, createSqlHistoryEntry, type SqlHistoryEntry, type SqlHistoryLanguage, type SqlHistoryScope, type StartSqlHistory } from "./sqlHistory";
@@ -2378,9 +2379,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const rowSelection = useGridRowSelection(result, result?.rows.length ?? 0);
   const gridFind = useGridFind();
   const rowNumberWidth = rowSelection.active ? 76 : 50;
-  const actionWidth = 96;
+  const relationTable = selectedObject?.kind === "table" ? tableLayoutTarget : null;
+  const actionWidth = (canEditRows ? 96 : 24) + (relationTable ? 36 : 0);
   const sqliteGeometry = tableLayoutTarget && gridGeometry(displayColumns.map(column => column.name), sqliteGrid.layout.active,
-    displayColumns.filter(column => column.pinned).length, rowNumberWidth + (canEditRows ? actionWidth : 0));
+    displayColumns.filter(column => column.pinned).length, rowNumberWidth + (canEditRows || relationTable ? actionWidth : 0));
   function closeSqliteLayout() {
     setSqliteLayoutDialog(null);
     requestAnimationFrame(() => sqliteLayoutButton.current?.focus());
@@ -2763,11 +2765,11 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           style={sqliteGeometry ? { tableLayout: "fixed", width: sqliteGeometry.total } : undefined}>
           {sqliteGeometry && <colgroup><col style={{ width: rowNumberWidth }} />
             {sqliteGeometry.widths.map((width, index) => <col key={index} style={{ width }} />)}
-            {canEditRows && <col style={{ width: actionWidth }} />}</colgroup>}
+            {(canEditRows || relationTable) && <col style={{ width: actionWidth }} />}</colgroup>}
           <thead><tr><th scope="col" className="row-number">{rowSelection.active && <GridSelectPage selection={rowSelection} disabled={querying} />}#</th>
             {displayColumns.map((column, position) => <th scope="col" key={column.index} title={column.name}
               className={column.pinned ? "grid-sticky-column" : undefined} style={{ insetInlineStart: sqliteGeometry?.pins[position] }}>{column.name}</th>)}
-            {canEditRows && <th scope="col">작업</th>}</tr></thead>
+            {(canEditRows || relationTable) && <th scope="col">작업</th>}</tr></thead>
           <tbody>{result.rows.map((row, rowIndex) => {
             const keys = keysForRow(row);
             const rowNumber = result.page * 100 + rowIndex + 1;
@@ -2783,7 +2785,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
                   data-grid-value-type={type} title={cell.truncated ? "표시 길이를 초과하여 일부만 표시됩니다."
                     : display !== cell.display ? `원본 ${cell.display}` : type ? gridTypeLabels[type] : undefined}>{display}{cell.truncated ? "…" : ""}</td>;
               })}
-              {canEditRows && <td>{keys && profile && selectedObject ? <span className="sqlite-row-actions">
+              {(canEditRows || relationTable) && <td><span className="sqlite-row-actions">
+                {relationTable && <RelationButton number={rowNumber} disabled={querying} read={() => ({
+                  source: { engine: "sqlite", id: relationTable.profile, table: relationTable.object, schema: "main", object: null },
+                  columns: result.columns, cells: row,
+                })} />}
+                {canEditRows && (keys && profile && selectedObject ? <>
                 <button className="row-edit" disabled={querying}
                   aria-label={`${rowNumber}행 편집`} onClick={() => {
                     setEditReport(null);
@@ -2793,8 +2800,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
                 {rowChangeTable &&
                   <button type="button" className="icon-button" disabled={querying} aria-label={`${rowNumber}행 삭제`} title="행 삭제"
                     onClick={event => openRowChange({ kind: "delete", keys }, event.currentTarget)}><Trash2 size={14} aria-hidden /></button>}
-                </span>
-                : <span className="subtle" title="편집할 행을 식별하려면 원본 기본 키가 필요합니다.">지원 안 됨</span>}</td>}
+                </>
+                : <span className="subtle" title="편집할 행을 식별하려면 원본 기본 키가 필요합니다.">지원 안 됨</span>)}
+              </span></td>}
             </tr>;
           })}</tbody></table>{result.rows.length === 0 && <p className="result-empty">조회된 행이 없습니다.</p>}</SearchableGrid>
           {!pinned && <div className="pagination"><span>페이지 {result.page + 1}{result.has_more ? " · 다음 페이지 있음" : " · 마지막 페이지"}</span><div><button className="icon-button" disabled={!result.page || querying} onClick={() => { if (executedQuery) void executeQuery(executedQuery, result.page - 1); }} aria-label="이전 페이지"><ArrowLeft size={16} /></button><button className="icon-button" disabled={!result.has_more || querying} onClick={() => { if (executedQuery) void executeQuery(executedQuery, result.page + 1); }} aria-label="다음 페이지"><ArrowRight size={16} /></button></div></div>}</> : <div className="result-placeholder"><Table2 size={24} /><strong>아직 조회 결과가 없습니다</strong><span>테이블을 선택하거나 SQL을 실행해 보세요.</span></div>}

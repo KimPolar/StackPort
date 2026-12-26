@@ -1,0 +1,102 @@
+.relation-actions { display: inline-flex; align-items: center; gap: 5px; }
+.icon-button.relation-trigger { width: 28px; height: 28px; vertical-align: middle; color: var(--text-accent); }
+.postgres-data td.postgres-row-actions { white-space: nowrap; padding-inline: 7px; }
+.dialog.relation-browser {
+  --gutter: 20px;
+  width: min(940px, calc(100vw - 28px)); max-height: calc(100dvh - 28px);
+  overflow: auto; font-size: 13px; overflow-wrap: anywhere; word-break: keep-all;
+}
+.dialog.relation-browser:has(.relation-tabs > div:only-child) { width: min(610px, calc(100vw - 28px)); }
+.dialog.relation-browser[open] { display: flex; flex-direction: column; }
+.dialog.relation-browser .dialog-heading { flex: none; padding: 12px var(--gutter) 10px; }
+.relation-browser svg { flex: none; }
+.relation-body, .relation-panel { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.relation-body { flex: 1 0 auto; max-height: max(260px, calc(100dvh - 86px)); }
+.relation-panel { flex: 1 1 auto; }
+.relation-tabs, .relation-tabs > div, .relation-tabs [role="tab"],
+.relation-toolbar, .relation-location, .relation-filter, .relation-choice, .relation-pairs,
+.relation-pairs > span, .relation-paging, .relation-paging > div, .relation-hop {
+  display: flex; align-items: center;
+}
+.relation-tabs {
+  flex: none; overflow-x: auto; scrollbar-width: thin; background: var(--surface-inset);
+  border-block: 1px solid var(--border);
+}
+.relation-tabs > div {
+  flex: none; gap: 2px; padding-inline: 5px; border-right: 1px solid var(--border);
+}
+.relation-tabs > div:has([aria-selected="true"]) {
+  background: var(--surface); box-shadow: inset 0 -2px var(--focus);
+}
+.relation-tabs [role="tab"] {
+  padding: 0 8px; height: 38px; gap: 7px; background: transparent; border: none;
+  font-size: 12px; color: var(--text-muted);
+}
+.relation-tabs [role="tab"][aria-selected="true"] { color: var(--text-accent); font-weight: 650; }
+.relation-tabs [role="tab"] span { max-width: min(32vw, 200px); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.relation-tabs [role="tab"]:focus-visible { outline-offset: -4px; }
+.relation-tabs .icon-button { width: 23px; height: 23px; }
+.relation-tabs > div:hover { background: var(--surface-hover); }
+.relation-toolbar {
+  flex: none; padding: 10px var(--gutter); gap: 6px 10px; flex-wrap: wrap; font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.relation-location { flex: 1 1 auto; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--text-muted); }
+.relation-location strong { font-size: 13px; color: var(--text-strong); }
+.relation-filter {
+  gap: 6px; height: 30px; min-width: 0; padding: 0 9px; border: 1px solid var(--control-border);
+  border-radius: 5px; color: var(--text-muted);
+}
+.relation-filter:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.relation-filter input[type=search] { min-width: 0; border: none; background: none; color: var(--text); outline: none; }
+.relation-note { flex: none; margin: 0; padding: 22px var(--gutter); color: var(--text-muted); }
+.relation-note[role="alert"] { color: var(--danger-text); }
+.relation-list { overflow: auto; max-height: 53dvh; padding: 4px var(--gutter) 16px; }
+.relation-list h3 { font-size: 12px; margin: 16px 0 6px; color: var(--text-subtle); }
+.relation-list h3 span { font-weight: 400; color: var(--text-muted); margin-left: 4px; }
+.relation-choice {
+  width: 100%; text-align: left; padding: 10px 12px; gap: 12px; line-height: 1.45;
+  border: 1px solid var(--border); color: var(--text-accent); background: var(--surface); border-radius: 5px;
+}
+.relation-choice + .relation-choice { margin-top: 5px; }
+.relation-choice:enabled:hover { background: var(--surface-hover); border-color: var(--border-accent); }
+.relation-choice:disabled { opacity: 1; color: var(--text-muted); background: var(--surface-inset); }
+.relation-choice > span { flex: 1; min-width: 0; color: var(--text); }
+.relation-choice small { font-size: 12px; color: var(--warning-text); }
+.relation-pairs { flex-wrap: wrap; gap: 3px 16px; color: var(--text-muted); font-size: 12px; margin-top: 3px; }
+.relation-pairs > span { gap: 6px; }
+.relation-condition {
+  display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 9px var(--gutter); max-height: 15dvh; overflow-y: auto;
+  color: var(--text-muted); background: var(--surface-inset); font-size: 12px; border-bottom: 1px solid var(--border);
+}
+.relation-condition code { color: var(--text); white-space: pre-wrap; }
+.relation-grid { min-height: min(98px, 25dvh); max-height: 51dvh; overflow: auto; }
+.relation-grid table {
+  width: 100%; border-spacing: 0; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;
+}
+.relation-grid :is(th, td) {
+  border-right: 1px solid var(--divider); border-bottom: 1px solid var(--divider);
+  white-space: pre; padding: 6px 12px; max-width: min(460px, 65vw); overflow: auto;
+}
+.relation-grid th { position: sticky; top: 0; z-index: 2; color: var(--text-subtle); background: var(--surface-inset); }
+.relation-grid tr > :first-child { position: sticky; left: 0; width: 1%; padding: 4px 9px; text-align: center; }
+.relation-grid th:first-child { z-index: 3; }
+.relation-grid td:first-child { z-index: 1; background: var(--surface); }
+.relation-grid tr:hover > td { background: var(--surface-hover); }
+.relation-hop {
+  border: 0; color: var(--text-accent); background: transparent; border-radius: 4px;
+  gap: 8px; padding: 0 6px; min-height: 26px; width: 100%; justify-content: flex-end;
+}
+.relation-hop:hover { background: var(--surface-selected); }
+.relation-paging {
+  flex: none; flex-wrap: wrap; justify-content: space-between; gap: 6px;
+  padding: 8px var(--gutter); font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--border);
+}
+.relation-paging > div { gap: 6px; margin-left: auto; }
+@media (max-width: 620px) {
+  .dialog.relation-browser { --gutter: 14px; }
+  .relation-location { flex-basis: 60%; }
+  .relation-list { padding-bottom: 12px; }
+  .relation-grid :is(th, td) { padding-inline: 9px; }
+  .relation-tabs [role="tab"] { padding-inline: 6px; }
+}

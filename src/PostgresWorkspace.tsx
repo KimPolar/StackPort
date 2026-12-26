@@ -14,6 +14,7 @@ import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type Postg
   type PostgresStructureSection } from "./PostgresObjectStructure";
 import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDialog";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
+import { RelationButton } from "./RelationBrowser";
 import type { PostgresDiagramTable } from "./postgresDiagram";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
@@ -62,7 +63,6 @@ type Page = { schema: string; name: string; kind: ObjectKind; columns: { name: s
 type GridEditTarget = { object: number; trigger: HTMLButtonElement } &
   ({ stamp: PostgresRowStamp; column: string; rows?: never } | { rows: PostgresGridEditRow[] });
 type PostgresRowChangeRequest = Extract<RowChangeRequest, { engine: "postgres" }>;
-const rowActionWidth = 56;
 type Route = { id: string; name: string; port: number };
 type RouteChoice = Pick<Route, "id" | "name">;
 const endpoint = (host: string, port: number) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
@@ -414,8 +414,10 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
     : [];
   const canEditSelection = selectedRowsForEdit.length >= 2 && selectedRowsForEdit.length === rowSelection.rows.size;
   const selectedWidth = rowSelection.active ? selectionColumnWidth : 0;
+  const referenceObject = result && object && (result.kind === "table" || result.kind === "partitioned") ? object.id : null;
+  const rowActionWidth = referenceObject && result?.row_delete ? 88 : 56;
   const geometry = result && gridGeometry(result.columns.map(column => column.name), grid.layout.active, result.pinned_columns,
-    (result.row_delete ? rowActionWidth : 0) + selectedWidth);
+    (result.row_delete || referenceObject ? rowActionWidth : 0) + selectedWidth);
   const displayFormats = useMemo(() => new Map(grid.layout.active.map(column => [column.name, column.format])), [grid.layout.active]);
   const hasQuery = tableQuery.filters.length > 0 || tableQuery.sort.length > 0;
   const source = page.data?.source ?? (object && schema && !hasQuery
@@ -780,13 +782,14 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             <table aria-label="PostgreSQL 데이터" style={geometry ? { tableLayout: "fixed", width: geometry.total } : undefined}>
               {geometry && <colgroup>{rowSelection.active && <col style={{ width: selectionColumnWidth }} />}
                 {geometry.widths.map((width, index) => <col key={index} style={{ width }} />)}
-                {result.row_delete && <col style={{ width: rowActionWidth }} />}</colgroup>}
+                {(result.row_delete || referenceObject !== null) && <col style={{ width: rowActionWidth }} />}</colgroup>}
               <thead><tr>{rowSelection.active && <th scope="col" className="grid-row-select"><GridSelectPage selection={rowSelection} disabled={page.loading} /></th>}
                 {result.columns.map((column, index) => <th key={column.name} scope="col"
                 className={index < result.pinned_columns ? "grid-sticky-column" : undefined}
                 style={{ insetInlineStart: index < result.pinned_columns && geometry ? geometry.pins[index] + selectedWidth : undefined }}>
               {column.name}<small>{column.data_type}{column.primary_key_position !== null && ` · PK ${column.primary_key_position}`}{column.not_null && " · NOT NULL"}</small>
-            </th>)}{result.row_delete && <th scope="col" className="postgres-row-actions">작업</th>}</tr></thead>
+            </th>)}{(result.row_delete || referenceObject !== null) &&
+              <th scope="col" className="postgres-row-actions" style={{ width: rowActionWidth }}>작업</th>}</tr></thead>
               <tbody>{result.rows.map((row, index) => <tr key={index} data-grid-selected={rowSelection.rows.has(index) || undefined}>
                 {rowSelection.active && <td className="grid-row-select"><GridSelectRow selection={rowSelection} index={index} rowNumber={rowPage * 100 + index + 1} disabled={page.loading} /></td>}
                 {row.map((cell, column) => {
@@ -818,7 +821,15 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
                       setEdit({ object: object.id, stamp, column: field.name, trigger: event.currentTarget });
                     }}><Pencil size={14} aria-hidden /></button>}
                 </div> : <PostgresValue cell={cell} display={display} />}</td>;
-              })}{result.row_delete && <td className="postgres-row-actions">{result.row_stamps?.[index] &&
+              })}{(result.row_delete || referenceObject !== null) && <td className="postgres-row-actions" style={{ width: rowActionWidth }}>
+                {referenceObject !== null && <RelationButton number={rowPage * 100 + index + 1}
+                  disabled={page.loading || Boolean(unavailable)} read={() => ({
+                    source: { engine: "postgres", id, object: referenceObject, schema: result.schema, table: result.name },
+                    columns: result.columns.map(column => column.name),
+                    cells: row.map(cell => ({ kind: cell.value === null ? "null" : "text",
+                      display: cell.value ?? "", truncated: cell.truncated })),
+                  })} />}
+                {result.row_delete && result.row_stamps?.[index] &&
                 <button type="button" className="icon-button" title="행 삭제" aria-label={`${rowPage * 100 + index + 1}행 삭제`}
                   disabled={page.loading || Boolean(unavailable)} onClick={event => {
                     const stamp = result.row_stamps?.[index];
