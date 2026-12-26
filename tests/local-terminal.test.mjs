@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { historyScopeKey } from "../src/terminalHistory.ts";
 import { historyPromptReady } from "../src/terminalHistoryCapture.ts";
+import { selectedTools, suggestedToolId, checksumMatches } from "../src/terminalTools.ts";
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
@@ -14,6 +15,37 @@ const hooks = registerHooks({
 });
 const { convertDrivePath, emptyLocalOptions, validateLocalOptions } = await import("../src/localTerminal.ts");
 hooks.deregister();
+
+test("local tool previews preserve order, include dependencies and invalidate stale selections", () => {
+  const revision = "a".repeat(64);
+  const installed = { revision, catalog: { active: [
+    { id: "helper", dependencies: [] },
+    { id: "client", dependencies: [{ id: "helper" }] },
+    { id: "viewer", dependencies: [{ id: "client" }, { id: "helper" }] },
+  ] } };
+  const tools = { revision, ids: ["viewer"] };
+  assert.deepEqual(selectedTools(installed, tools), ["viewer", "client", "helper"]);
+  assert.deepEqual(selectedTools(installed, { revision: "stale", ids: tools.ids }), []);
+  assert.deepEqual(selectedTools(installed, { revision, ids: ["unknown"] }), []);
+  const checked = validateLocalOptions({ ...emptyLocalOptions("cmd"), tools });
+  tools.ids.push("helper");
+  assert.deepEqual(checked.tools.ids, ["viewer"]);
+  for (const shell of ["wsl", "custom"]) assert.throws(() => validateLocalOptions({
+    ...emptyLocalOptions(shell), tools, ...(shell === "wsl" ? { distribution: "Debian" } : { executable: "D:\\shell.exe" }),
+  }), /도구 패키지/);
+  for (const ids of [[], ["../other"], ["dup", "dup"]]) {
+    assert.throws(() => validateLocalOptions({ ...emptyLocalOptions("powershell"), tools: { revision, ids } }));
+  }
+});
+
+test("the tool form only suggests simple names and compares the complete publisher checksum", () => {
+  assert.equal(suggestedToolId("D:\\Downloads\\SP-Tool.exe"), "sp-tool");
+  assert.equal(suggestedToolId("D:\\Downloads\\도구 이름.exe"), "");
+  const candidate = { sha256: "ab".repeat(32) };
+  assert.equal(checksumMatches(candidate, "  " + "AB".repeat(32)), true);
+  assert.equal(checksumMatches(candidate, "AB".repeat(31)), false);
+  assert.equal(checksumMatches(candidate, "c".repeat(64)), false);
+});
 
 test("Windows drive paths map both ways with the appropriate Git Bash or WSL mount", () => {
   for (const [windows, git, wsl] of [

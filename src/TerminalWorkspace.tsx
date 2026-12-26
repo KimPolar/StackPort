@@ -422,8 +422,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     setError("");
     setLocalError("");
     try {
-      const options = validateLocalOptions(input);
-      const terminal = await call<TerminalInfo>("open_local_terminal", { options, rows: 24, cols: 80 });
+      const { tools, ...options } = validateLocalOptions(input);
+      const terminal = await call<TerminalInfo>("open_local_terminal", { options, tools: tools ?? null, rows: 24, cols: 80 });
       const localName = options.shell === "custom" ? options.executable?.split("\\").pop()
         : options.distribution ?? undefined;
       // Never put the full options in a tab, a history key, or a resume record.

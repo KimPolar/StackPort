@@ -1,5 +1,6 @@
 import { redactHistoryCommand } from "./terminalHistory";
 
+export type ToolSelection = { revision: string; ids: string[] };
 export type LocalOptions = {
   shell: "cmd" | "powershell" | "git-bash" | "wsl" | "custom";
   executable: string | null;
@@ -7,6 +8,7 @@ export type LocalOptions = {
   directory: string | null;
   pathEntries: string[];
   environment: { name: string; value: string }[];
+  tools?: ToolSelection;
 };
 export type LocalCatalog = { gitBash: string | null; wslDistributions: string[] };
 export type ConfiguredLaunch = { kind: "configured"; shell: LocalOptions["shell"] };
@@ -96,7 +98,17 @@ export function validateLocalOptions(input: LocalOptions): LocalOptions {
       names.add(key);
       return { name, value };
     });
-    return { shell, executable, distribution: distribution || null, directory, environment: variables, pathEntries: pathList };
+    const checked: LocalOptions = { shell, executable, distribution: distribution || null, directory, environment: variables, pathEntries: pathList };
+    if (input.tools) {
+      const { revision, ids } = input.tools;
+      if (shell === "wsl" || shell === "custom" || !/^[a-f0-9]{64}$/.test(revision) ||
+          !Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+          ids.some(id => typeof id !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(id))) {
+        throw new Error("이 탭에서 사용할 도구 패키지를 다시 선택하세요.");
+      }
+      checked.tools = { revision, ids: [...ids] };
+    }
+    return checked;
   } finally {
     /(?:)/.test("");
   }

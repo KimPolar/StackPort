@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeftRight, ChevronDown, Copy, FolderOpen, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, ChevronRight, Copy, FolderOpen, Package, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { TerminalToolsDialog } from "./TerminalToolsDialog";
 import {
   convertDrivePath, emptyLocalOptions, localShellNames, validateLocalOptions, type LocalCatalog, type LocalOptions,
 } from "./localTerminal";
@@ -89,6 +90,7 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
   }));
   const [expanded, setExpanded] = useState(!!initial?.environment.length || !!initial?.pathEntries.length);
   const [converter, setConverter] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [approved, setApproved] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [problem, setProblem] = useState("");
@@ -131,7 +133,7 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
 
   function changeShell(next: LocalOptions["shell"]) {
     if (!catalog || next === shell) return;
-    update({ ...emptyLocalOptions(next), directory, executable: next === "git-bash" ? catalog.gitBash : null });
+    update({ ...emptyLocalOptions(next), directory, executable: next === "git-bash" ? catalog.gitBash : null, tools: undefined });
     setExpanded(false);
     setConverter(false);
   }
@@ -170,7 +172,7 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
     } catch (reason) { setProblem(message(reason)); }
   }
 
-  return <Dialog title="로컬 터미널" className="local-terminal" busy={blocked} interceptEscape onClose={onClose}>
+  return <><Dialog title="로컬 터미널" className="local-terminal" busy={blocked} interceptEscape onClose={onClose}>
     <div className="local-terminal-body" onPaste={guardLine} onDrop={guardLine}>
       {!catalog ? <p role="status">설치된 셸을 확인하는 중…</p> : <fieldset disabled={blocked}>
         <div className="local-shell">
@@ -264,6 +266,12 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
             })}
           </div>}
         </>}
+        {shell !== "wsl" && shell !== "custom" && <button type="button" className="local-section" aria-haspopup="dialog"
+          aria-label="도구 패키지" onClick={() => setToolsOpen(true)}>
+          <Package size={15} aria-hidden />도구 패키지
+          <span>{options.tools ? options.tools.ids.length + "개 선택" : "설치 및 관리"}</span>
+          <ChevronRight size={15} aria-hidden />
+        </button>}
         <button type="button" className="local-section" aria-expanded={converter} onClick={() => setConverter(!converter)}>
           <ChevronDown size={15} aria-hidden />경로 변환
         </button>
@@ -273,8 +281,12 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
     </div>
     {failure && <p role="alert" className="local-problem">{failure}</p>}
     <div className="local-terminal-footer">
-      <span>입력한 설정은 저장하지 않습니다.</span>
+      <span>셸 설정과 도구 선택은 이 탭에만 적용됩니다.</span>
       <button type="button" className="primary" disabled={blocked || !ready} onClick={open}>터미널 열기</button>
     </div>
-  </Dialog>;
+  </Dialog>
+  {toolsOpen && <TerminalToolsDialog selection={options.tools}
+    onApply={tools => { update({ tools }); setToolsOpen(false); }}
+    onClose={() => setToolsOpen(false)} />}
+  </>;
 }
