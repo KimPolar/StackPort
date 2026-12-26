@@ -115,6 +115,10 @@
 .appearance-checks label { display: inline-flex; align-items: center; gap: 7px; min-height: 24px; cursor: pointer; }
 .appearance-checks input { margin: 0; }
 .appearance-dialog .appearance-history { grid-template-columns: minmax(0, 1fr) calc((100% - 24px) / 3); padding-top: 12px; border-top: 1px solid var(--divider); }
+.appearance-output-directory { grid-template-columns: minmax(0, 1fr); }
+.appearance-output-directory > div { display: flex; gap: 6px; }
+.appearance-output-directory input { flex: 1; min-width: 0; }
+.appearance-output-directory button { flex: none; }
 
 .appearance-footer {
   flex: none;
@@ -138,6 +142,8 @@
   .appearance-footer button { margin-inline-start: auto; }
 }
 @media (max-width: 390px) {
+  .appearance-output-directory > div { flex-wrap: wrap; }
+  .appearance-output-directory input { flex-basis: 100%; }
   .appearance-tabs button { padding-inline: 8px; }
   .appearance-pickers { grid-template-columns: minmax(0, 1fr); }
   .appearance-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

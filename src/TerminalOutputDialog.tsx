@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Clock3, FileDown, FolderOpen, Play, Printer, Square, SquareTerminal, Trash2 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { TerminalPrintPreview } from "./TerminalPrintPreview";
 import { emptyTimeLogSnapshot, type TerminalTimeLog } from "./terminalTimeLog";
+import { readTerminalOutputDirectory, terminalOutputPath } from "./terminalOutputPath";
 import "./terminalOutputDialog.css";
 
 export type TerminalOutputFormat = "txt" | "ansi";
@@ -19,6 +20,7 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
   onSaved: (path: string, bytes: number) => void;
 }) {
   const pending = useRef(false);
+  const pathField = useRef<HTMLInputElement>(null);
   const printTrigger = useRef<HTMLButtonElement>(null);
   const { status, count, bytes, masked, options, eventCount, eventBytes } = useSyncExternalStore(log.subscribe, log.getSnapshot);
   const [choices, setChoices] = useState(options);
@@ -26,8 +28,10 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
   const [raw, setRaw] = useState(false);
   const [logging, setLogging] = useState(status !== "empty");
   const [format, setFormat] = useState<TerminalOutputFormat>("txt");
-  const [destination, setDestination] = useState("");
-  const [logPath, setLogPath] = useState("");
+  const [directory] = useState(readTerminalOutputDirectory);
+  const [openedAt] = useState(() => new Date());
+  const [destination, setDestination] = useState<string | null>(null);
+  const [logPath, setLogPath] = useState<string | null>(null);
   const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,9 +45,15 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
   const input = useMemo(() => !recording && eventCount ? log.inputText() : "", [log, recording, eventCount]);
   const review = useMemo(() => !viewingEvents ? reviewedLog : raw ? input : !recording ? log.inputText(false) : "",
     [viewingEvents, reviewedLog, raw, input, recording, log]);
-  const path = logging ? logPath : destination;
-  const setPath = logging ? setLogPath : setDestination;
   const extension = session ? "zip" : logging ? "log" : format;
+  const path = (logging ? logPath : destination) ?? terminalOutputPath(directory, extension, openedAt);
+  const setPath = logging ? setLogPath : setDestination;
+
+  // Keep the generated name and extension in view without moving the caret during edits.
+  useEffect(() => {
+    const field = pathField.current;
+    if (field && field !== document.activeElement) field.scrollLeft = field.scrollWidth;
+  }, [path, ready, preview, busy]);
 
   async function run(action: () => Promise<void>) {
     if (pending.current) return;
@@ -59,8 +69,9 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
     void run(async () => {
       const folder = await invoke<string | null>("choose_result_export_directory");
       if (!folder) return;
-      const separator = /[\\/]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
-      setPath(folder + separator + (session ? "stackport-session.zip" : "stackport-terminal." + extension));
+      const suggestion = terminalOutputPath(folder, extension, openedAt);
+      if (!suggestion) throw new Error("선택한 폴더 경로를 사용할 수 없습니다.");
+      setPath(suggestion);
     });
   }
 
@@ -141,7 +152,7 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
             <button type="button" className="secondary small" disabled={busy}
               onClick={() => {
                 if (hasData && !window.confirm(session ? "이 탭의 출력 로그와 입력 이벤트를 모두 지우시겠습니까?" : "이 탭에 남아 있는 시간 로그를 지우시겠습니까?")) return;
-                log.clear(); setLogPath(""); setError("");
+                log.clear(); setLogPath(null); setError("");
                 setChoices(emptyTimeLogSnapshot.options); setShowEvents(null); setRaw(false);
               }}><Trash2 size={14} aria-hidden /> {onlyExcluded ? "로그 초기화" : "로그 지우기"}</button>
             {ready && canRecord && status !== "full" && <button type="button" className="secondary small"
@@ -157,7 +168,7 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
           <select disabled={busy} value={format} onChange={e => {
             const next = e.target.value as TerminalOutputFormat;
             setFormat(next);
-            setDestination(current => current.replace(/\.(txt|ansi)$/i, "." + next));
+            setDestination(current => current?.replace(/\.(txt|ansi)$/i, "." + next) ?? null);
             setError("");
           }}>
             <option value="txt">TXT · 일반 텍스트</option>
@@ -166,7 +177,7 @@ export function TerminalOutputDialog({ tab, capture, log, canRecord, allowEvents
         </label>}
         {ready && <>
           <label className="field">새 출력 파일 경로<span className="file-input">
-            <input required disabled={busy} value={path} spellCheck={false} placeholder={"새 ." + extension + " 파일의 절대 경로"}
+            <input ref={pathField} required disabled={busy} value={path} title={path} spellCheck={false} placeholder={"새 ." + extension + " 파일의 절대 경로"}
               onChange={e => { setPath(e.target.value); setError(""); }} />
             <button type="button" className="secondary small" disabled={busy} onClick={chooseFolder}>
               <FolderOpen size={14} aria-hidden /> 폴더 선택

@@ -1,9 +1,11 @@
-import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { Keyboard, RotateCcw, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { FolderOpen, Keyboard, RotateCcw, SlidersHorizontal, SquareTerminal } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { ColorScheme, ThemePreference, WorkspaceDensity } from "./appearance";
 import { defaultTerminalAppearance, terminalFontFamily, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
 import { defaultTerminalInput, type TerminalInputSettings } from "./terminalInput";
+import { readTerminalOutputDirectory, saveTerminalOutputDirectory } from "./terminalOutputPath";
 import "./appearanceDialog.css";
 
 const sections = [
@@ -33,6 +35,15 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
   const [densityError, setDensityError] = useState(false);
   const [terminalError, setTerminalError] = useState(false);
   const [inputError, setInputError] = useState(false);
+  const [directory, setDirectory] = useState(readTerminalOutputDirectory);
+  const [choosing, setChoosing] = useState(false);
+  const [directoryError, setDirectoryError] = useState("");
+  const folderField = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const field = folderField.current;
+    if (field && section === "terminal") field.scrollLeft = field.scrollWidth;
+  }, [directory, section]);
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -62,7 +73,29 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
     setInputError(!onInputSettings({ ...inputSettings, ...values }));
   }
 
-  return <Dialog title="화면 설정" className="appearance-dialog" initialFocus={initialTab} busy={false} onClose={onClose}>
+  function changeDirectory(folder: string) {
+    if (!saveTerminalOutputDirectory(folder)) {
+      setDirectoryError("기본 폴더를 변경하지 못했습니다. 이전 설정을 유지합니다.");
+      return;
+    }
+    setDirectory(folder);
+    setDirectoryError("");
+  }
+
+  async function chooseDirectory() {
+    setDirectoryError("");
+    setChoosing(true);
+    try {
+      const folder = await invoke<string | null>("choose_result_export_directory");
+      if (folder) changeDirectory(folder);
+    } catch {
+      setDirectoryError("폴더 선택 창을 열 수 없습니다. 다시 시도하세요.");
+    } finally {
+      setChoosing(false);
+    }
+  }
+
+  return <Dialog title="화면 설정" className="appearance-dialog" initialFocus={initialTab} busy={choosing} onClose={onClose}>
     {onTerminal && <div className="appearance-tabs" role="tablist" aria-label="화면 설정 항목" onKeyDown={moveTab}>
       {sections.map(({ key, name, Icon }) => <button key={key} type="button" role="tab" id={id + "-tab-" + key}
         ref={key === initialSection ? initialTab : undefined} aria-controls={id + "-" + key} aria-selected={section === key}
@@ -135,6 +168,20 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
       </div>
       <NumericSetting label="스크롤백 줄 수" hint="새 터미널 탭에만 적용됩니다." min={100} max={100000}
         value={terminal.scrollback} onChange={scrollback => change({ scrollback })} />
+      <div className="field appearance-output-directory">
+        <label htmlFor={id + "-output-directory"}>출력 파일 기본 폴더</label>
+        <div>
+          <input ref={folderField} id={id + "-output-directory"} value={directory} title={directory} readOnly
+            placeholder="저장할 때마다 선택" aria-describedby={id + "-directory-hint"} />
+          <button type="button" className="secondary small" disabled={choosing} onClick={() => void chooseDirectory()}>
+            <FolderOpen size={14} aria-hidden />폴더 선택
+          </button>
+          {directory && <button type="button" className="secondary small" disabled={choosing}
+            onClick={() => changeDirectory("")}>해제</button>}
+        </div>
+        <p id={id + "-directory-hint"}>출력과 로그를 저장할 때 이 폴더를 제안합니다. 자동으로 저장하지 않습니다.</p>
+        {directoryError && <p className="form-error" role="alert">{directoryError}</p>}
+      </div>
     </div>}
     {onTerminal && <div className="appearance-panel appearance-input" role="tabpanel" id={id + "-input"}
       aria-labelledby={id + "-tab-input"} hidden={section !== "input"}>
@@ -181,7 +228,8 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
       {terminalError
         ? <p className="form-error" role="alert">터미널 설정을 저장할 수 없어 현재 창에만 적용됩니다.</p>
         : <p>변경한 설정은 바로 저장됩니다.</p>}
-      <button type="button" className="secondary small" onClick={() => change(defaultTerminalAppearance)}>
+      <button type="button" className="secondary small" disabled={choosing}
+        onClick={() => { change(defaultTerminalAppearance); changeDirectory(""); }}>
         <RotateCcw size={13} aria-hidden />터미널 기본값 복원
       </button>
     </div>}
