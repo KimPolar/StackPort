@@ -288,12 +288,14 @@ impl Locked {
     }
 
     fn cleanup(mut self) -> Result<Snapshot> {
-        let before = self.index.retired.len();
+        // The catalog has already been committed. A failed second save must
+        // not report a failed installation or a stale revision to the caller.
+        let published = self.index.retired.clone();
         self.index
             .retired
             .retain(|entry| retire(&self.root, entry).is_err());
-        if before != self.index.retired.len() {
-            self.save()?;
+        if published.len() != self.index.retired.len() && self.save().is_err() {
+            self.index.retired = published;
         }
         self.snapshot()
     }
@@ -399,6 +401,10 @@ pub fn install(data: &Path, candidate: &Candidate, request: Install) -> Result<S
         let _ = fs::remove_dir(&folder);
         SAVE_ERROR
     })?;
+    #[cfg(windows)]
+    let created = crate::backup_artifact::file_identity(&copy);
+    #[cfg(not(windows))]
+    let created = copy.try_clone().and_then(same_file::Handle::from_file).ok();
     let result = (|| -> Result<()> {
         io::copy(&mut file.take(MAX_BYTES + 1), &mut copy).map_err(|_| SAVE_ERROR)?;
         copy.sync_all().map_err(|_| SAVE_ERROR)?;
@@ -407,7 +413,18 @@ pub fn install(data: &Path, candidate: &Candidate, request: Install) -> Result<S
         state.save()
     })();
     if let Err(error) = result {
-        let _ = fs::remove_file(path);
+        // Delete only the staged file we created. A replaced path must not
+        // cause us to delete an unrelated file if validation failed.
+        if let (Some(created), Ok(file)) = (created, checked_file(&path, true)) {
+            #[cfg(windows)]
+            if crate::backup_artifact::file_identity(&file) == Some(created) {
+                let _ = crate::backup_artifact::windows::remove(file);
+            }
+            #[cfg(not(windows))]
+            if same_file::Handle::from_file(file).ok() == Some(created) {
+                let _ = fs::remove_file(path);
+            }
+        }
         let _ = fs::remove_dir(folder);
         return Err(error);
     }
