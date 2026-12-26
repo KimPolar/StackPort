@@ -89,7 +89,7 @@ mod connection_rename;
 pub use connection_rename::{ConnectionName, ConnectionRename};
 pub use project_lifecycle::ArchivedProject;
 mod query;
-pub use query::{QueryOutcome, SqlParameterValue};
+pub use query::{QueryOutcome, SqliteColumnStatistics, SqlParameterValue};
 mod rdp;
 pub use rdp::{RdpAvailability, RdpManager, RdpRequest, RdpSession};
 mod restore;

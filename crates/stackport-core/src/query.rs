@@ -1,5 +1,7 @@
 //! Cancellable, bounded read-only SQLite queries.
 
+mod column_statistics;
+pub use column_statistics::SqliteColumnStatistics;
 mod file;
 pub use file::{SqliteSqlFileInput, SqliteSqlFileProgress, SqliteSqlFileReport};
 pub(crate) use file::MAX_STATEMENT as MAX_SQL_FILE_STATEMENT;

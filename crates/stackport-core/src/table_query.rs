@@ -140,6 +140,35 @@ impl TableQueryDialect {
 }
 
 impl TableQuery {
+    /// Use the browser's validated filter, without sorting or paging the scan.
+    pub(crate) fn statistics_sql(
+        &self,
+        db: &Connection,
+        column: &str,
+    ) -> Result<(String, Vec<Value>)> {
+        let object = Store::read_object(db, &self.object)?;
+        let columns = Store::object_columns(db, &object.name)?;
+        let names: HashSet<_> = columns
+            .iter()
+            .filter(|item| item.hidden != 1)
+            .map(|item| item.name.as_str())
+            .collect();
+        if !names.contains(column) {
+            return Err("테이블 또는 뷰에 표시되는 열을 선택하세요.".into());
+        }
+        self.clauses.validate_saved(true)?;
+        self.clauses.validate_sort(|name| names.contains(name))?;
+        let (predicate, params) = self.clauses.sqlite_predicate(names)?;
+        Ok((
+            format!(
+                "SELECT sp_source.{} FROM main.{} AS sp_source WHERE {predicate}",
+                quote_identifier(column),
+                quote_identifier(&object.name),
+            ),
+            params,
+        ))
+    }
+
     pub(crate) fn sql(&self, db: &Connection) -> Result<(String, Vec<Value>)> {
         let object = Store::read_object(db, &self.object)?;
         let columns = Store::object_columns(db, &object.name)?;
@@ -318,7 +347,10 @@ impl TableQueryClauses {
         if !self.sort.is_empty() {
             return Err("동기화 범위에는 필터만 지정할 수 있습니다.".into());
         }
-        let columns: HashSet<_> = columns.into_iter().collect();
+        self.sqlite_predicate(columns.into_iter().collect())
+    }
+
+    fn sqlite_predicate(&self, columns: HashSet<&str>) -> Result<(String, Vec<Value>)> {
         let mut params = Vec::new();
         let predicate = self.predicate(
             &TableQueryDialect::Sqlite,

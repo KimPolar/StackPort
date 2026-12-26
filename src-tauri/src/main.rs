@@ -998,6 +998,18 @@ async fn run_object_query(
 }
 
 #[tauri::command]
+async fn sqlite_column_statistics(
+    store: State<'_, Store>,
+    token: String,
+    profile_id: String,
+    request: TableQuery,
+    column: String,
+) -> Result<stackport_core::SqliteColumnStatistics, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_column_statistics(&token, &profile_id, &request, &column)).await
+}
+
+#[tauri::command]
 async fn export_sqlite_csv(
     store: State<'_, Store>,
     token: String,
@@ -4670,6 +4682,7 @@ fn main() {
             cancel_query,
             run_query,
             run_object_query,
+            sqlite_column_statistics,
             export_sqlite_csv,
             export_sqlite_json,
             result_export_progress,
