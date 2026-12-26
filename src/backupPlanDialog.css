@@ -1,0 +1,12 @@
+.sqlite-backup-plan :is(.confirm-copy, .form-note, .edit-current) {
+  overflow-wrap: anywhere;
+}
+
+.sqlite-backup-plan .edit-current p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.sqlite-backup-plan .edit-current p + p {
+  margin-top: 6px;
+}

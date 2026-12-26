@@ -8,6 +8,7 @@ import type { OracleProfile } from "./OracleProfileDialog";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import type { RedisProfile } from "./RedisProfileDialog";
 import type { SqlServerProfile } from "./SqlServerProfileDialog";
+import "./backupPlanDialog.css";
 
 type Profile = { id: string; name: string; path: string; environment: string };
 type TunnelChoice = { id: string; name: string };

@@ -23,6 +23,8 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const command = (name, args) => page.evaluate(({ name, args }) => window.__TAURI_INTERNALS__.invoke(name, args), { name, args });
+    const runtime = await command('get_runtime_info');
+    assert.equal(path.relative(fs.realpathSync.native(data), fs.realpathSync.native(runtime.data_directory)), '');
     const define = async (name, environment, retryLimit = 0, project = null) => {
       project ??= await command('create_project', { name: `${name} 프로젝트` });
       const file = path.join(root, `${name}.sqlite`);
@@ -518,10 +520,30 @@ async function verifyBackupFavorites(page, command, define) {
   const preview = library.getByRole('region', { name: '템플릿 미리보기', exact: true });
   const closeLibrary = library.getByRole('button', { name: '닫기', exact: true });
   const applyTemplate = library.getByRole('button', { name: '배치에 불러오기', exact: true });
-  await openLibrary.click();
+  // Exercise a real failed catalog query with one incomplete fixture entry.
+  // Keep the dialog open while repairing that entry so retry cannot rely on remount.
+  const retry = library.getByRole('button', { name: '목록 다시 불러오기', exact: true });
+  const broken = require('node:crypto').randomUUID();
+  const metadata = new DatabaseSync(path.join(data, 'workspace.sqlite'));
+  try {
+    metadata.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON');
+    metadata.prepare('INSERT INTO backup_batch_templates(id, revision) VALUES (?,1)').run(broken);
+    try {
+      metadata.prepare("INSERT INTO backup_batch_template_versions(template_id, revision, recorded_at, reviewed, definition) VALUES (?,1,1,0,'{}')").run(broken);
+      await openLibrary.click();
+      await library.getByRole('alert').waitFor();
+      await retry.waitFor();
+      assert.equal(await library.getByRole('status').count(), 0);
+    } finally {
+      metadata.prepare('DELETE FROM backup_batch_templates WHERE id=?').run(broken);
+    }
+  } finally { metadata.close(); }
+  await retry.click();
   const emptyState = library.getByRole('region', { name: '저장된 템플릿이 없습니다', exact: true });
   const empty = emptyState.getByRole('heading');
   await empty.waitFor();
+  assert.equal(await retry.count(), 0);
+  assert.equal(await library.getByRole('alert').count(), 0);
   const importTemplate = library.getByRole('button', { name: 'JSON 가져오기', exact: true });
   const emptyCopy = emptyState.getByText('배치를 만든 뒤 ‘템플릿으로 저장’을 선택하세요.', { exact: true });
   const createBatch = library.getByRole('button', { name: '새 배치 만들기', exact: true });
@@ -772,8 +794,43 @@ async function verifyBackupFavorites(page, command, define) {
   await explorer.getByRole('button', { name: '개인 즐겨찾기 주간 백업 배치 열기', exact: true }).click();
   await revision.waitFor();
   assert.equal(await revision.inputValue(), String(template.revision));
+  const replace = page.getByRole('alertdialog', { name: '편집 중인 배치를 바꿀까요?', exact: true });
+  const keep = replace.getByRole('button', { name: '현재 배치 유지', exact: true });
+  await applyTemplate.click();
+  await keep.and(page.locator(':focus')).waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await replace.screenshot({ path: path.join(root, 'backup-template-replace.png') });
+  }
+  await keep.press('Enter');
+  await applyTemplate.and(page.locator(':focus')).waitFor();
   await closeLibrary.click();
   assert.equal(await batchName.inputValue(), '즐겨찾기 확인 전 초안');
+  await batchName.fill('');
+  const parallel = batchEditor.getByLabel('배치 동시 실행 한도');
+  await parallel.selectOption('2');
+  await openLibrary.click();
+  await weekly.click();
+  await applyTemplate.click();
+  await keep.press('Escape');
+  await applyTemplate.and(page.locator(':focus')).waitFor();
+  await closeLibrary.click();
+  assert.equal(await parallel.inputValue(), '2');
+  await openLibrary.click();
+  await weekly.click();
+  await applyTemplate.click();
+  await replace.getByRole('button', { name: '변경 사항 버리고 불러오기', exact: true }).click();
+  await batchName.and(page.locator(':focus')).waitFor();
+  assert.equal(await batchName.inputValue(), template.definition.name);
+  assert.equal(await parallel.inputValue(), '1');
+  await batchEditor.getByRole('checkbox', { name: /^즐겨찾기 계획/, checked: true }).waitFor();
+  // A reverted edit is no longer a draft that needs replacement approval.
+  await batchName.fill('수정 후 원래대로');
+  await batchName.fill(template.definition.name);
+  await openLibrary.click();
+  await catalog.getByRole('button', { name: /^개발 백업 배치 / }).click();
+  await applyTemplate.click();
+  await batchName.and(page.locator(':focus')).waitFor();
+  assert.equal(await batchName.inputValue(), developmentTemplate.definition.name);
   await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
 
   const changed = await save('교차 프로젝트 배치', [first, outside], [template.id, template.revision]);

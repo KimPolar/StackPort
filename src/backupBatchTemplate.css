@@ -353,6 +353,16 @@
   min-height: 32px;
 }
 
+.backup-template-replace .confirm-copy {
+  margin: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.backup-template-replace .dialog-actions {
+  flex-wrap: wrap;
+}
+
 @media (max-width: 480px) {
   .backup-template-footer .secondary {
     margin-inline-end: 0;

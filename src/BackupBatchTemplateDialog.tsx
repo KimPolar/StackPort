@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, ArrowRight, CircleAlert, Copy, Download, Plus, Upload } from "lucide-react";
+import { Archive, ArrowRight, CircleAlert, Copy, Download, Plus, RefreshCw, Upload } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
 import { Dialog } from "./Dialog";
 import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
@@ -39,12 +39,19 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   const [versions, setVersions] = useState<Summary[]>([]);
   const [preview, setPreview] = useState<BackupBatchTemplate | null>(null);
   const [busy, setBusy] = useState(true);
+  const [reload, setReload] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
     let live = true;
     async function load() {
+      setBusy(true);
+      setCatalog(null);
+      setPreview(null);
+      setVersions([]);
+      setError("");
+      setNotice("");
       try {
         const list = await invoke<Summary[]>("list_backup_batch_templates");
         if (!live) return;
@@ -64,12 +71,13 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     }
     void load();
     return () => { live = false; };
-  }, [initialTemplate]);
+  }, [initialTemplate, reload]);
 
   async function act(operation: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
-    setError("");
+    // Cancelling the native import picker must leave a failed catalog retryable.
+    if (catalog) setError("");
     setNotice("");
     try { await operation(); }
     catch (cause) { setError(String(cause)); }
@@ -87,6 +95,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
       const imported = await invoke<BackupBatchTemplate | null>("import_backup_batch_template");
       if (!imported) return;
       setCatalog(await invoke<Summary[]>("list_backup_batch_templates"));
+      setError("");
       await read(imported.id, imported.revision);
       setNotice("가져온 템플릿을 검토 대기로 저장했습니다.");
     });
@@ -117,7 +126,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         {error && <p className="form-error" role="alert">{error}</p>}
         {notice && <p className="form-note" role="status">{notice}</p>}
       </div>}
-      {!catalog && !error && <p className="backup-template-loading" role="status">템플릿을 불러오는 중…</p>}
+      {!catalog && busy && !error && <p className="backup-template-loading" role="status">템플릿을 불러오는 중…</p>}
       {empty && <section className="backup-template-empty" aria-labelledby="batch-template-empty-title">
         <span className="backup-template-empty-icon"><Archive size={20} aria-hidden /></span>
         <div>
@@ -209,10 +218,14 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
           </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
         </section>
       </div>}
-      {(empty || hasTemplates || error) && <footer className="backup-template-footer">
+      {(catalog || error || !busy) && <footer className="backup-template-footer">
         <button type="button" className="secondary small" disabled={busy} onClick={importFile}>
           <Upload size={14} aria-hidden /> JSON 가져오기
         </button>
+        {!catalog && <button type="button" className="primary small" disabled={busy}
+          onClick={() => setReload(value => value + 1)}>
+          <RefreshCw size={14} aria-hidden /> 목록 다시 불러오기
+        </button>}
         {empty && <button type="button" className="primary small" disabled={busy} onClick={onEditBatch}>
           {editingBatch ? <>배치 편집으로 돌아가기 <ArrowRight size={14} aria-hidden /></>
             : <><Plus size={14} aria-hidden /> 새 배치 만들기</>}

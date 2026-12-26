@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
@@ -10,6 +10,7 @@ import { BackupEmailDialog } from "./BackupEmailDialog";
 import { BackupBatchPreviewPanel, type BackupBatchPreview } from "./BackupBatchPreview";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
+import { Dialog } from "./Dialog";
 
 type Plan = {
   profile_id: string; revision: number; project_id: string; project_name: string; profile_name: string;
@@ -49,6 +50,21 @@ const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delive
 const limit = 32;
 const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 
+type BatchDraft = {
+  name?: string; max_parallelism?: number; retry_failed_steps?: boolean; variables?: BackupVariables;
+  items: { profile_id: string; depends_on?: string[]; on_failure_of?: string[]; prefix?: BatchPrefix }[];
+};
+
+// Plan order matters. The order in which conditions and variables were edited does not.
+function draftSignature(draft: BatchDraft) {
+  return JSON.stringify([
+    draft.name?.trim() ?? "", draft.max_parallelism ?? 1, draft.retry_failed_steps ?? false,
+    Object.entries(draft.variables ?? {}).sort(),
+    draft.items.map(item => [item.profile_id, [...item.depends_on ?? []].sort(),
+      [...item.on_failure_of ?? []].sort(), Object.entries(item.prefix ?? {}).sort()]),
+  ]);
+}
+
 export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
   active: boolean; onFileBusy: (busy: boolean) => void; start?: BackupBatchStart;
   onShow: () => void; ref: Ref<BackupBatchHandle>;
@@ -68,6 +84,11 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
   const [confirmation, setConfirmation] = useState("");
   const [creating, setCreating] = useState(Boolean(source));
   const batchNameInput = useRef<HTMLInputElement>(null);
+  const preparation = useRef(0);
+  const [savedDraft, setSavedDraft] = useState(() => draftSignature({ items: [] }));
+  const [replacement, setReplacement] = useState<BackupBatchTemplate | null>(null);
+  const keepDraft = useRef<HTMLButtonElement>(null);
+  const replacementDescription = useId();
   const [reviewResume, setReviewResume] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -134,7 +155,10 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
       const matches = source.connections.flatMap(connection => byConnection.get(`${engineLabels[connection.engine]}:${connection.id}`) ?? []);
       const ready = matches.filter(plan => !plan.requires_review);
       setPlans(matches);
-      if (ready.length <= limit) setSelection(ready.map(plan => plan.profile_id));
+      if (ready.length <= limit) {
+        setSelection(ready.map(plan => plan.profile_id));
+        setSavedDraft(draftSignature({ items: ready }));
+      }
     }).catch(cause => { if (live) setFormError(String(cause)); });
     return () => { live = false; };
   }, [source]);
@@ -176,6 +200,7 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
   }, [active, selectedId, refresh, detailPending]);
 
   async function prepare(loaded: BackupBatchTemplate | null = null) {
+    const request = ++preparation.current;
     setSource(undefined);
     setReviewResume(false);
     setCreating(true);
@@ -186,6 +211,7 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
     setTemplate(loaded);
     setUnavailablePlans([]);
     setSelection([]);
+    setSavedDraft(draftSignature({ ...loaded?.definition, items: [] }));
     setDependencies(Object.fromEntries(loaded?.definition.items.map(item => [item.profile_id, Object.fromEntries([
       ...(item.depends_on ?? []).map(id => [id, "succeeded"] as const),
       ...(item.on_failure_of ?? []).map(id => [id, "failed"] as const),
@@ -198,22 +224,33 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
     setRetryFailedSteps(loaded?.definition.retry_failed_steps ?? false);
     try {
       const current = await invoke<Plan[]>("list_batch_backup_plans");
+      if (request !== preparation.current) return;
       if (loaded) {
         const ready = new Map(current.filter(plan => !plan.requires_review).map(plan => [plan.profile_id, plan.revision]));
         const valid = loaded.definition.items.filter(plan => ready.get(plan.profile_id) === plan.revision);
         setSelection(valid.map(plan => plan.profile_id));
+        setSavedDraft(draftSignature({ ...loaded.definition, items: valid }));
         setUnavailablePlans(loaded.definition.items.filter(plan => ready.get(plan.profile_id) !== plan.revision)
           .map(plan => `${plan.project_name} / ${plan.profile_name}`));
       }
       setPlans(current);
     }
-    catch (cause) { setFormError(String(cause)); }
+    catch (cause) { if (request === preparation.current) setFormError(String(cause)); }
   }
 
-  function editBatchFromLibrary() {
+  function editBatchFromLibrary(loaded?: BackupBatchTemplate) {
+    if (submitting) return;
+    setReplacement(null);
     setTemplateLibrary(false);
-    if (!creating) void prepare();
+    if (loaded || !creating) void prepare(loaded);
     window.requestAnimationFrame(() => batchNameInput.current?.focus());
+  }
+
+  function applyTemplate(loaded: BackupBatchTemplate) {
+    if (submitting) return;
+    if (creating && (variableDraft.error || draftSignature(batchInput()) !== savedDraft)) {
+      setReplacement(loaded);
+    } else editBatchFromLibrary(loaded);
   }
 
   function batchInput() {
@@ -256,10 +293,12 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
     setFormError("");
     setFormNotice("");
     try {
+      const input = batchInput();
       const saved = await invoke<BackupBatchTemplate>("save_backup_batch_template", {
-        previous: template ? [template.id, template.current_revision] : null, input: batchInput(),
+        previous: template ? [template.id, template.current_revision] : null, input,
       });
       setTemplate(saved);
+      setSavedDraft(draftSignature(input));
       setUnavailablePlans([]);
       setFormNotice(`템플릿 저장 완료 · v${saved.revision}`);
     } catch (cause) { setFormError(String(cause)); }
@@ -564,10 +603,19 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
       </div>
     </form>}
     {templateLibrary !== false && <BackupBatchTemplateDialog initialTemplate={templateLibrary ?? undefined}
-      editingBatch={creating} onEditBatch={editBatchFromLibrary} onClose={() => setTemplateLibrary(false)} onApply={loaded => {
-      setTemplateLibrary(false);
-      void prepare(loaded);
-    }} />}
+      editingBatch={creating} onEditBatch={() => editBatchFromLibrary()} onClose={() => setTemplateLibrary(false)} onApply={applyTemplate} />}
+    {replacement && <Dialog title="편집 중인 배치를 바꿀까요?" role="alertdialog" className="backup-template-replace"
+      initialFocus={keepDraft} describedBy={replacementDescription} busy={submitting} onClose={() => setReplacement(null)}>
+      <form method="dialog">
+        <p className="confirm-copy" id={replacementDescription}>‘<bdi>{replacement.definition.name}</bdi>’ 템플릿을 불러오면
+          현재 배치에서 저장하지 않은 변경 사항이 사라집니다.</p>
+        <div className="dialog-actions">
+          <button type="submit" className="secondary small" ref={keepDraft} disabled={submitting}>현재 배치 유지</button>
+          <button type="button" className="danger small" disabled={submitting}
+            onClick={() => editBatchFromLibrary(replacement)}>변경 사항 버리고 불러오기</button>
+        </div>
+      </form>
+    </Dialog>}
     {workspaceVariablesOpen && <BackupWorkspaceVariablesDialog onClose={() => setWorkspaceVariablesOpen(false)} />}
     {webhookOpen && <BackupWebhookDialog onClose={() => setWebhookOpen(false)} />}
     {emailOpen && <BackupEmailDialog onClose={() => setEmailOpen(false)} />}
