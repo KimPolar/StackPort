@@ -16,9 +16,10 @@ const outcomes = {
 };
 const isAdmin = (target: BroadcastTarget) => target.privileged || privilegedEndpoint(target.endpoint);
 
-export function TerminalBroadcastDialog({ targets, groups, ports, onClose }: {
+export function TerminalBroadcastDialog({ targets, groups, panes, ports, onClose }: {
   targets: readonly BroadcastTarget[];
   groups: readonly { id: string; name: string; ids: string[] }[];
+  panes: readonly string[];
   ports: ReadonlyMap<string, BroadcastPort>;
   onClose: () => void;
 }) {
@@ -47,6 +48,9 @@ export function TerminalBroadcastDialog({ targets, groups, ports, onClose }: {
     if (runId) void invoke("cancel_ssh_batch", { runId }).catch(() => {});
   }, []);
   const eligible = batch ? targets.filter(target => target.nativeSsh) : targets;
+  // Never substitute a hidden sibling or silently omit a disconnected pane.
+  const visibleTargets = eligible.filter(target => panes.includes(target.id) && target.available);
+  const completeSplit = visibleTargets.length === panes.length;
   const shortcuts = batch ? groups.filter(group => group.ids.every(id => eligible.some(t => t.id === id))) : groups;
   // Keep closed tabs visible until explicitly deselected. Never silently shrink a reviewed set.
   const missing = selection.filter(item => !eligible.some(target => target.id === item.id));
@@ -173,6 +177,10 @@ export function TerminalBroadcastDialog({ targets, groups, ports, onClose }: {
         {!plan && selected.length < 2 && <span>2개 이상 선택</span>}
         {production && <strong className="broadcast-prod">운영 환경 포함</strong>}
         {privileged && <strong className="broadcast-admin">관리자 계정 추정</strong>}
+        {!plan && panes.length > 1 && <button type="button" className="secondary small broadcast-visible"
+          disabled={!completeSplit} onClick={() => choose(visibleTargets)}>
+          분할 영역 {panes.length}개 선택
+        </button>}
         {!plan && shortcuts.length > 0 && <select aria-label="가상 그룹 선택" value={groupId}
           onChange={event => {
             const group = shortcuts.find(item => item.id === event.currentTarget.value);
@@ -182,6 +190,7 @@ export function TerminalBroadcastDialog({ targets, groups, ports, onClose }: {
           {shortcuts.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
         </select>}
       </div>
+      {!plan && panes.length > 1 && !completeSplit && <p>현재 분할에 {batch ? "일괄 실행" : "입력"}할 수 없는 탭이 있습니다. 대상을 직접 선택하세요.</p>}
       <p><ShieldAlert size={14} aria-hidden />{batch ? "계정과 권한을 확인하세요. 현재 셸의 작업 폴더와 임시 환경변수는 이어지지 않습니다."
         : "실제 권한은 확인할 수 없습니다. 각 터미널의 계정과 프롬프트를 확인하세요."}</p>
       {batch && !plan && eligible.length !== targets.length && <p>파일 탐색을 함께 열거나 프로필 암호 또는 경유 연결로 연 SSH 탭만 사용할 수 있습니다.</p>}

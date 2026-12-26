@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, Columns2, Grid2X2, Rows2, Square } from "lucide-react";
+import type { GridRatios } from "./terminalLayout";
 import "./terminalGrid.css";
 
 const layouts = {
@@ -34,14 +35,14 @@ const minimumPercent = (size: number, minimum: number) =>
 const clamp = (value: number, min: number) => Math.max(min, Math.min(100 - min, Math.round(value)));
 const tracks = (value: number) => `minmax(0, ${value}fr) ${gap}px minmax(0, ${100 - value}fr)`;
 
-export function TerminalGrid({ mode, count, children }: {
+export function TerminalGrid({ mode, count, ratios, onResize, children }: {
   mode: GridMode;
   count: number;
+  ratios: GridRatios;
+  onResize: (ratios: GridRatios) => void;
   children: ReactNode;
 }) {
   const surface = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(50);
-  const [height, setHeight] = useState(50);
   const [limits, setLimits] = useState({ x: 20, y: 20 });
   const columns = mode === "side" || mode === "grid";
   const rows = mode === "stack" || mode === "grid";
@@ -61,8 +62,10 @@ export function TerminalGrid({ mode, count, children }: {
     return () => observer.disconnect();
   }, [mode]);
 
-  const x = clamp(width, limits.x);
-  const y = clamp(height, limits.y);
+  const x = clamp(ratios.width, limits.x);
+  const y = clamp(ratios.height, limits.y);
+  const setWidth = (width: number) => onResize({ ...ratios, width });
+  const setHeight = (height: number) => onResize({ ...ratios, height });
   return <div className="terminal-grid" data-layout={mode} data-count={count}>
     <div className="terminal-grid-surface" ref={surface} style={{
       minWidth: columns ? 2 * minimumWidth + gap : 0,

@@ -3,7 +3,9 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { SshRecoveryNotice, SshRecoveryOption, progressUpdate, type SshRecovery, type SshProgress } from "./SshRecovery";
 import { Highlighter, Maximize2, Minimize2, PanelTopOpen } from "lucide-react";
 import { TerminalGrid, TerminalGridControls } from "./TerminalGrid";
-import { activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal } from "./terminalLayout";
+import {
+  activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal, restoreTerminalGrid, saveTerminalGrid,
+} from "./terminalLayout";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
@@ -224,8 +226,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const [settings, setSettings] = useState<{ target: SettingsTarget; initial: SshTerminalOverrides } | null>(null);
   const [tabs, setTabs] = useState<Tab[]>(() => initialResume?.tabs.map(restoreTab) ?? []);
   const [highlights, setHighlights] = useState(readTerminalHighlights);
-  const [layout, setLayout] = useState(() => arrangeTerminals("single", tabs.map(tab => tab.id),
-    initialResume?.active_number ? restoredId(initialResume.active_number) : ""));
+  const [layout, setLayout] = useState(() => restoreTerminalGrid(tabs, initialResume?.active_number, initialResume?.grid));
+  const [ratios, setRatios] = useState(() => ({
+    width: initialResume?.grid?.width ?? 50, height: initialResume?.grid?.height ?? 50,
+  }));
   const [recentTabs, setRecentTabs] = useState<ClosedTab[]>([]);
   const [tabDialogOpen, setTabDialogOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState("");
@@ -276,10 +280,31 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     if (!visible || !activeId) return;
     const cell = workspace.current?.querySelector<HTMLElement>('.terminal-cell[data-active="true"]');
     const viewport = cell?.closest(".terminal-grid");
-    if (cell && viewport && (viewport.scrollWidth > viewport.clientWidth || viewport.scrollHeight > viewport.clientHeight)) {
-      cell.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  }, [visible, activeId, grid]);
+    const tab = workspace.current?.querySelector<HTMLElement>(".terminal-tab.selected");
+    const strip = tab?.parentElement;
+    if (!cell || !viewport || !tab || !strip) return;
+    // The workspace itself may have scrollable ancestors. Reveal only the
+    // active pane and tab, without moving the file panel or focusing xterm.
+    const reveal = () => {
+      const bounds = strip.getBoundingClientRect();
+      const label = tab.getBoundingClientRect();
+      if (label.left < bounds.left || label.width > bounds.width) strip.scrollLeft += label.left - bounds.left;
+      else if (label.right > bounds.right) strip.scrollLeft += label.right - bounds.right;
+      const pane = cell.getBoundingClientRect();
+      const area = viewport.getBoundingClientRect();
+      const right = area.left + viewport.clientWidth;
+      const bottom = area.top + viewport.clientHeight;
+      if (pane.left < area.left) viewport.scrollLeft += pane.left - area.left;
+      else if (pane.right > right) viewport.scrollLeft += pane.right - right;
+      if (pane.top < area.top) viewport.scrollTop += pane.top - area.top;
+      else if (pane.bottom > bottom) viewport.scrollTop += pane.bottom - bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [visible, activeId, activeIndex, grid]);
   useEffect(() => {
     if (!popupFocus) return;
     const frame = requestAnimationFrame(() => {
@@ -368,9 +393,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     [tabs.length, pendingCount, liveCount, logCount, onCountChange]);
   useEffect(() => {
     const saved = tabs.flatMap(saveTerminalTab);
-    const active = saved.find(tab => tab.number === activeTab?.number) ?? saved.at(-1);
-    onResumeChange(saved.length ? { active_number: active?.number ?? null, tabs: saved } : null);
-  }, [activeTab?.number, tabs, onResumeChange]);
+    const numbers = new Set(saved.map(tab => tab.number));
+    const selection = saveTerminalGrid(grid, tabs.filter(tab => numbers.has(tab.number)), ratios);
+    onResumeChange(saved.length ? { ...selection, tabs: saved } : null);
+  }, [grid, ratios, tabs, onResumeChange]);
   useEffect(() => {
     onFilesChange({
       active: activeFiles ?? null,
@@ -851,7 +877,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         <button type="button" className="icon-button terminal-tab-menu" aria-label="터미널 탭 관리" aria-haspopup="dialog"
           title="터미널 탭 관리" disabled={!activeTab} onClick={() => setTabDialogOpen(true)}><Ellipsis size={17} aria-hidden /></button>
       </div>
-      <TerminalGrid mode={grid.zoomed ? "single" : grid.mode} count={shown.length}>
+      <TerminalGrid mode={grid.zoomed ? "single" : grid.mode} count={shown.length} ratios={ratios} onResize={setRatios}>
         {tabs.map(tab => {
           const slot = shown.indexOf(tab.id);
           const displayed = visible && slot >= 0;
@@ -892,7 +918,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
       }} onOpen={launchLocal} />}
     {startup && visible && <TerminalStartupDialog initialShell={startup} busy={opening} error={startupError}
       onClose={() => setStartup(null)} onLaunch={launchStartup} />}
-    {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups}
+    {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups} panes={shown}
       ports={broadcastPorts} onClose={() => setBroadcastOpen(false)} />}
     {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
       canMoveLeft={Boolean(activeTab && tabs[activeIndex - 1]?.pinned === activeTab.pinned)}
@@ -1436,7 +1462,8 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
     style={{ "--terminal-background": colors.background, "--terminal-foreground": colors.foreground,
       "--terminal-cursor": colors.cursor, "--terminal-selection": colors.selectionBackground } as CSSProperties}>
     {tab.target && <div className={`terminal-remote ${tab.environment === "PROD" ? "prod" : ""}`}><strong>SSH · {tab.target} · {tab.environment ?? "환경 미지정"}</strong>
-      <span>{tab.launch.kind === "routed_ssh" ? `경유 ${tab.launch.hops.map(hop => hop.name).join(" → ")}` : "이 터미널의 명령은 원격 서버에서 실행됩니다."}</span>
+      {tab.launch.kind === "routed_ssh" ? <span>경유 {tab.launch.hops.map(hop => hop.name).join(" → ")}</span>
+        : <span className="terminal-remote-hint">이 터미널의 명령은 원격 서버에서 실행됩니다.</span>}
       {!tab.exit && !!tab.reconnect_attempts && <button className="ssh-retry-disable" type="button"
         aria-label="자동 재연결 끄기" title="이 세션의 자동 재연결 끄기" onClick={onStopRecovery}>
         자동 재연결 {tab.reconnect_attempts}회 <X size={12} aria-hidden /></button>}

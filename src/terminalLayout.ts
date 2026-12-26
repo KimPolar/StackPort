@@ -7,6 +7,37 @@ export type TerminalLayout = {
   zoomed: boolean;
 };
 
+export type GridRatios = { width: number; height: number };
+export type ResumeTerminalGrid = GridRatios & {
+  mode: Exclude<GridMode, "single">;
+  slots: number[];
+};
+type Numbered = { id: string; number: number };
+
+// Only tabs already admitted by the session persistence policy have durable
+// numbers here. Do not persist terminal IDs, labels, zoom or inactive shells' data.
+export function saveTerminalGrid(layout: TerminalLayout, tabs: readonly Numbered[], ratios: GridRatios) {
+  const byId = new Map(tabs.map(tab => [tab.id, tab.number]));
+  const slots = layout.slots.flatMap(id => byId.get(id) ?? []);
+  const active_number = byId.get(layout.activeId) ?? slots.at(-1) ?? tabs.at(-1)?.number ?? null;
+  if (layout.mode === "single" || slots.length < 2) return { active_number };
+  const grid: ResumeTerminalGrid = {
+    mode: slots.length === 2 && layout.mode === "grid" ? "side" : layout.mode, slots,
+    width: ratios.width, height: ratios.height,
+  };
+  return { active_number, grid };
+}
+
+export function restoreTerminalGrid(tabs: readonly Numbered[], active: number | null | undefined, grid?: ResumeTerminalGrid) {
+  const ids = tabs.map(tab => tab.id);
+  const byNumber = new Map(tabs.map(tab => [tab.number, tab.id]));
+  const activeId = (active ? byNumber.get(active) : undefined) ?? ids.at(-1) ?? "";
+  if (!grid) return arrangeTerminals("single", ids, activeId);
+  const slots = grid.slots.flatMap(number => byNumber.get(number) ?? []);
+  if (new Set(slots).size !== slots.length || !slots.includes(activeId)) return arrangeTerminals("single", ids, activeId);
+  return reconcileTerminals({ mode: grid.mode, slots, activeId, zoomed: false }, ids);
+}
+
 function limit(mode: GridMode) {
   return mode === "grid" ? 4 : mode === "single" ? 1 : 2;
 }
@@ -26,7 +57,9 @@ export function reconcileTerminals(layout: TerminalLayout, ids: readonly string[
   const mode = ids.length < 2 ? "single" : ids.length < 3 && layout.mode === "grid" ? "side" : layout.mode;
   const count = Math.min(ids.length, limit(mode));
   const available = new Set(ids);
-  if (layout.mode === mode && layout.slots.length === count &&
+  // A saved four-way layout may have lost a private session. Keep the
+  // three surviving panes until a fourth session is explicitly selected.
+  if (layout.mode === mode && (layout.slots.length === count || (mode === "grid" && layout.slots.length === 3)) &&
       layout.slots.every(id => available.has(id)) &&
       (count ? layout.slots.includes(layout.activeId) : !layout.activeId)) return layout;
 

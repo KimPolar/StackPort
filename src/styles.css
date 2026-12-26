@@ -1101,6 +1101,14 @@ dialog.database-exchange-dialog { width: min(640px, calc(100vw - 32px)); }
   .main-content, .terminal-workspace, .network-workspace { padding: 18px; }
 }
 @media (max-width: 800px) { .palette-trigger kbd { display: none; } }
+@media (max-width: 719px) {
+  body { min-width: 600px; }
+  .topbar { padding-inline: 10px; gap: 6px; }
+  .topbar .workspace-context { display: none; }
+  .topbar .top-right { gap: 3px; }
+  .topbar .history-button { padding-inline: 5px; gap: 4px; }
+  .workspace-toolbar { padding-inline: 8px; }
+}
 .workspace-panes[data-split] :is(.main-content, .terminal-workspace, .network-workspace) { padding: 14px; }
 .workspace-panes[data-split] .terminal-card { min-height: 200px; }
 .workspace-panes[data-split] .terminal-empty { min-height: 140px; }

@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal } from "../src/terminalLayout.ts";
+import { activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal, restoreTerminalGrid, saveTerminalGrid } from "../src/terminalLayout.ts";
 
 const ids = ["one", "two", "three", "four", "five"];
+
+test("restart keeps the pane order and ratios, never runtime IDs, zoom or a filtered SSH session", () => {
+  const ratios = { width: 65, height: 40 };
+  const tabs = ids.map((id, i) => ({ id, number: i + 1 }));
+  const grid = replaceTerminal(arrangeTerminals("grid", ids, "one"), "one", "three");
+  const allowed = tabs.filter(({ id }) => id !== "two");
+  const saved = saveTerminalGrid({ ...grid, zoomed: true }, allowed, ratios);
+  assert.deepEqual(saved, { active_number: 3, grid: { mode: "grid", slots: [3, 1, 4], ...ratios } });
+  const restored = restoreTerminalGrid(allowed.map(({ number }) => ({ number, id: "new-" + number })), saved.active_number, saved.grid);
+  assert.deepEqual(restored, { slots: ["new-3", "new-1", "new-4"], activeId: "new-3", mode: "grid", zoomed: false });
+  assert.deepEqual(activateTerminal(restored, "new-5").slots, ["new-3", "new-1", "new-4", "new-5"]);
+  assert.deepEqual(saveTerminalGrid(grid, [tabs[0], tabs[1], tabs[4]], ratios),
+    { active_number: 1, grid: { mode: "side", slots: [2, 1], ...ratios } });
+  assert.deepEqual(saveTerminalGrid(grid, [tabs[0]], ratios), { active_number: 1 });
+  assert.deepEqual(saveTerminalGrid(grid, [], ratios), { active_number: null });
+  assert.equal(restoreTerminalGrid(tabs, 3).mode, "single");
+});
 
 test("splits keep the current tab and moving the tab strip does not shift panes", () => {
   const grid = arrangeTerminals("grid", ids, "five");

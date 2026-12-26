@@ -73,6 +73,8 @@
 }
 .broadcast-summary > div > strong:first-child { font-size: 13px; color: var(--text-strong); }
 .broadcast-summary select { width: min(45%, 208px); margin-left: auto; text-overflow: ellipsis; }
+.broadcast-summary .broadcast-visible { margin-left: auto; min-height: 28px; padding-block: 4px; }
+.broadcast-summary .broadcast-visible + select { margin-left: 0; }
 .broadcast-summary > p, .broadcast-footer label, .broadcast-status {
   display: flex;
   align-items: center;

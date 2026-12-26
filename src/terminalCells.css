@@ -28,14 +28,19 @@
 .terminal-tools:has(.terminal-pane-controls) .terminal-tool-button { white-space: nowrap; flex: none; padding: 5px; }
 .terminal-tools:has(.terminal-pane-controls) .terminal-search-trigger span:last-child { display: none; }
 .terminal-grid:not([data-layout="single"]) .terminal-panel { overflow: auto; }
-.terminal-grid:not([data-layout="single"]) .terminal-screen { padding: 6px 8px; min-height: 44px; }
+/* xterm handles its own scrollback. The offscreen input helper must not
+   extend the panel's scroll area while FitAddon updates a resized grid. */
+.terminal-grid:not([data-layout="single"]) .terminal-screen { padding: 6px 8px; min-height: 44px; overflow: clip; }
 .terminal-grid:not([data-layout="single"]) .terminal-remote { padding: 4px 8px; font-size: 11px; }
 .terminal-grid:not([data-layout="single"]) .terminal-remote strong { overflow-wrap: anywhere; }
-.terminal-grid:not([data-layout="single"]) .terminal-remote:not(.prod) span { display: none; }
+.terminal-grid:not([data-layout="single"]) .terminal-remote:not(.prod) .terminal-remote-hint { display: none; }
 .terminal-grid:not([data-layout="single"]) .terminal-resume { overflow: auto; }
 
 @container terminal (max-width: 540px) {
   .terminal-tools:has(.terminal-pane-controls) .terminal-tool-button span { display: none; }
+}
+@container terminal (max-width: 470px) {
+  .terminal-tools:not(:has(.terminal-pane-controls)) :is(.terminal-output-trigger, .terminal-search-trigger) span:first-of-type { display: inline; }
 }
 @container terminal (max-width: 300px) {
   .terminal-card .terminal-tools:has(.terminal-pane-controls) { gap: 0; padding-inline: 2px; }
