@@ -335,7 +335,8 @@ function App() {
   const modelSnowflakeConnections = useMemo(() => snowflakeProfiles.flatMap(profile => {
     const connection = catalogSources[profile.id];
     if (profile.project_id !== projectId || connection?.engine !== "snowflake" || profile.revision !== connection.revision) return [];
-    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment, database: profile.settings.database }];
+    return [{ id: connection.id, name: profile.settings.name, environment: profile.settings.environment,
+      database: profile.settings.database, refreshCatalog: connection.refreshCatalog }];
   }), [catalogSources, snowflakeProfiles, projectId]);
   const [snowflakeAction, setSnowflakeAction] = useState<SnowflakeProfileAction | null>(null);
   const snowflakeId = networkProfile?.engine === "snowflake" ? networkProfile.id : "";

@@ -197,9 +197,12 @@ function snowflakeType(value: string) {
   if (/^(?:NUMBER|DECIMAL|NUMERIC|FIXED|INT|INTEGER|BIGINT|SMALLINT|TINYINT|BYTEINT)$/.test(name)) {
     return `NUMBER(${Number(size ?? 38)},${Number(scale ?? 0)})`;
   }
-  const canonical = /^(?:TEXT|STRING|VARCHAR|CHARACTER VARYING|CHAR VARYING|NVARCHAR|NVARCHAR2)$/.test(name) ? "VARCHAR"
+  const character = /^(?:CHAR|CHARACTER|NCHAR)$/.test(name);
+  const canonical = character || /^(?:TEXT|STRING|VARCHAR|CHARACTER VARYING|CHAR VARYING|NVARCHAR|NVARCHAR2)$/.test(name) ? "VARCHAR"
     : name === "VARBINARY" ? "BINARY" : name === "BOOL" ? "BOOLEAN"
     : /^(?:FLOAT4|FLOAT8|DOUBLE|DOUBLE PRECISION|REAL)$/.test(name) ? "FLOAT" : name;
+  if (size === undefined && canonical === "VARCHAR") return character ? "VARCHAR(1)" : "VARCHAR(16777216)";
+  if (size === undefined && canonical === "BINARY") return "BINARY(8388608)";
   return size === undefined ? canonical : `${canonical}(${[size, scale].filter(part => part !== undefined).map(Number).join(",")})`;
 }
 

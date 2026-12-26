@@ -7,7 +7,7 @@ import { mergeSchemaModel } from "./modelMerge";
 import { mysqlDiagramTables, mysqlIdentifierKey, type MysqlDiagramTable } from "./mysqlDiagram";
 import { MysqlModelSyncReview, type MysqlModelSyncPreview, type MysqlModelSyncReport } from "./MysqlModelSyncReview";
 import { ObjectDefinitionPanel } from "./ObjectDefinitionPanel";
-import { OracleModelSyncReview, type OracleModelSyncPreview, type OracleModelSyncReport } from "./OracleModelSyncReview";
+import { StatementModelSyncReview, StatementModelSyncResult, type StatementReview, type StatementModelSyncPreview, type StatementModelSyncReport } from "./StatementModelSyncReview";
 import { PostgresModelSyncReview, type PostgresModelSyncReport } from "./PostgresModelSyncReview";
 import { postgresDiagramTables, postgresIdentifierKey, type PostgresDiagram } from "./postgresDiagram";
 import { SchemaSyncReviewForm, type SchemaSyncPreview, type SchemaSyncReport } from "./SchemaSyncReviewForm";
@@ -60,7 +60,6 @@ const changeOriginLabels: Record<ChangeOrigin["kind"], string> = {
 const countConflicts = (item: ModelDifference) => item.members.filter(member => member.origin?.kind === "conflict").length;
 const pageSize = 100;
 const mysqlApplyState = { applied: "적용 및 검증 완료", partial: "일부 적용", rejected: "적용 거부", unverified: "확인 필요", skipped: "실행하지 않음" };
-const oracleApplyState = { applied: "확정 및 확인", rejected: "실행 거부", unconfirmed: "확정 여부 확인 필요", skipped: "실행하지 않음" };
 
 function diagramModel(tables: DiagramTable[], engine: ModelEngine) {
   const identifierKey = engine === "postgres" ? postgresIdentifierKey : engine === "sql_server" ? sqlServerIdentifierKey
@@ -125,9 +124,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [review, setReview] = useState<{ plan: SchemaSyncPreview; profile: string; impact: string } | null>(null);
   const [postgresReview, setPostgresReview] = useState<{ plan: SchemaSyncPreview; connection: ModelPostgresConnection; schema: number | null; name?: string; indexImpact: string } | null>(null);
   const [mysqlReview, setMysqlReview] = useState<{ plan: MysqlModelSyncPreview; connection: ModelMysqlConnection; database: string; indexImpact: string } | null>(null);
-  const [oracleReview, setOracleReview] = useState<{
-    plan: OracleModelSyncPreview; connection: ModelOracleConnection; target: NonNullable<Result["oracleSnapshot"]>; impact: string;
-  } | null>(null);
+  const [statementReview, setStatementReview] = useState<StatementReview | null>(null);
   const [sqlServerReview, setSqlServerReview] = useState<{
     plan: SchemaSyncPreview; connection: ModelSqlServerConnection; target: NonNullable<Result["sqlServerSnapshot"]>; indexImpact: string;
   } | null>(null);
@@ -135,7 +132,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const [backup, setBackup] = useState("");
   const [applied, setApplied] = useState<SchemaSyncReport | null>(null);
   const [mysqlApplied, setMysqlApplied] = useState<MysqlModelSyncReport | null>(null);
-  const [oracleApplied, setOracleApplied] = useState<OracleModelSyncReport | null>(null);
+  const [statementApplied, setStatementApplied] = useState<(StatementModelSyncReport & { engine: StatementReview["engine"] }) | null>(null);
   const [sqlServerUnconfirmed, setSqlServerUnconfirmed] = useState<SqlServerModelSyncReport | null>(null);
   const pending = useRef(false);
   const field = useId();
@@ -180,8 +177,6 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
   const postgresReviewToken = postgresReview?.plan.token;
   const mysqlReviewId = mysqlReview?.connection.id;
   const mysqlReviewToken = mysqlReview?.plan.token;
-  const oracleReviewId = oracleReview?.connection.id;
-  const oracleReviewToken = oracleReview?.plan.token;
   const sqlServerReviewId = sqlServerReview?.connection.id;
   const sqlServerReviewToken = sqlServerReview?.plan.token;
   const versionModel = source === "model" ? model : id;
@@ -209,8 +204,10 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     if (mysqlReviewId && mysqlReviewToken) void invoke("cancel_mysql_model_sync", { id: mysqlReviewId, token: mysqlReviewToken }).catch(() => {});
   }, [mysqlReviewId, mysqlReviewToken]);
   useEffect(() => () => {
-    if (oracleReviewId && oracleReviewToken) void invoke("cancel_oracle_model_sync", { id: oracleReviewId, token: oracleReviewToken }).catch(() => {});
-  }, [oracleReviewId, oracleReviewToken]);
+    if (!statementReview) return;
+    const command = statementReview.engine === "oracle" ? "cancel_oracle_model_sync" : "cancel_snowflake_model_sync";
+    void invoke(command, { id: statementReview.connection.id, token: statementReview.plan.token }).catch(() => {});
+  }, [statementReview]);
   useEffect(() => () => {
     if (sqlServerReviewId && sqlServerReviewToken) void invoke("cancel_sql_server_model_sync", { id: sqlServerReviewId, token: sqlServerReviewToken }).catch(() => {});
   }, [sqlServerReviewId, sqlServerReviewToken]);
@@ -336,7 +333,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     setMergePreview(null);
     setApplied(null);
     setMysqlApplied(null);
-    setOracleApplied(null);
+    setStatementApplied(null);
     setSqlServerUnconfirmed(null);
     setError("");
   }
@@ -590,12 +587,25 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
     await run(async () => setResult(await readMysqlComparison(connectionId, database, checkpoint)));
   }
 
-  async function reportOracleApplied(report: OracleModelSyncReport, target: NonNullable<Result["oracleSnapshot"]>) {
+  async function reportStatements(review: StatementReview, outcome: StatementModelSyncReport | { error: string }) {
     const checkpoint = result?.checkpoint;
+    const { connection, schema, engine } = review;
     clear();
-    setOracleReview(null);
-    setOracleApplied(report);
-    await run(async () => setResult(await readOracleComparison(target.id, target.schema, checkpoint)));
+    setStatementReview(null);
+    if (!("error" in outcome)) setStatementApplied({ ...outcome, engine });
+    await run(async () => {
+      const failure = "error" in outcome ? `${outcome.error} 다시 실행하기 전에 최신 스키마에서 적용 여부를 확인하세요.` : "";
+      try {
+        const compared = engine === "snowflake"
+          ? await readSnowflakeComparison(connection.id, schema, checkpoint)
+          : await readOracleComparison(connection.id, schema, checkpoint);
+        setResult(compared);
+        if (failure) setError(failure);
+      } catch (cause) {
+        setError([failure, `변경 후 스키마를 다시 비교할 수 없습니다. ${String(cause)}`].filter(Boolean).join(" "));
+      }
+    });
+    if (engine === "snowflake") connection.refreshCatalog?.();
   }
 
   async function reportSqlServerApplied(report: SqlServerModelSyncReport, target: NonNullable<Result["sqlServerSnapshot"]>, backupPath: string) {
@@ -844,20 +854,7 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         SQL Server의 변경 확정 응답을 받지 못했습니다. 최신 구조와 비교해 적용 여부를 확인하세요.
         {sqlServerUnconfirmed.audit_warning && " 완료 작업 기록을 저장하지 못했습니다."}
       </p>}
-      {oracleApplied && <section className="model-compare-export" aria-label="Oracle 변경 적용 결과">
-        <h3>Oracle 변경 적용 결과</h3>
-        <p role="status">{Object.entries(oracleApplyState).flatMap(([status, label]) => {
-          const count = oracleApplied.statements.filter(step => step.status === status).length;
-          return count ? [`${label} ${count}문`] : [];
-        }).join(" · ")}</p>
-        <details open={oracleApplied.statements.some(step => step.status !== "applied")}>
-          <summary>문장별 결과</summary>
-          <ol>{oracleApplied.statements.map(step => <li key={step.position}>
-            <strong>{step.table} · {step.operation}</strong> · {oracleApplyState[step.status]}{step.detail && ` · ${step.detail}`}
-          </li>)}</ol>
-        </details>
-        {oracleApplied.audit_warning && <p className="form-note" role="status">일부 적용 기록을 저장하지 못했습니다.</p>}
-      </section>}
+      {statementApplied && <StatementModelSyncResult report={statementApplied} />}
       {result && <>
         <p className="form-note model-compare-summary" role="status">
           <span>차이 {result.differences.length}개 · 같은 엔터티 {result.unchanged}개
@@ -1004,14 +1001,28 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
                     const target = result.oracleSnapshot;
                     if (!target) return;
                     const { id, schema, fingerprint } = target;
-                    const plan = await invoke<OracleModelSyncPreview>("review_oracle_model_changes", {
+                    const plan = await invoke<StatementModelSyncPreview>("review_oracle_model_changes", {
                       id, projectId, schema, fingerprint, document, changes: selectedSqlChanges,
                     });
                     const defaultImpact = selectedSqlChanges.some(change => change.operation === "change_default") ? "기본값 변경은 이후 입력에 적용됩니다." : "";
-                    setOracleReview({ plan, connection: oracle, target, impact: [schemaChangeImpact(selectedSqlChanges), defaultImpact].filter(Boolean).join(" ") });
+                    setStatementReview({ engine: "oracle", plan, connection: oracle, schema,
+                      impact: [schemaChangeImpact(selectedSqlChanges), defaultImpact].filter(Boolean).join(" ") });
                   })}>Oracle 적용 검토</button>}
+                {snowflake && result.snowflakeSnapshot?.canExport && <button type="button" className="secondary small"
+                  disabled={busy || !selectedChanges.size || selectedChanges.size > 32}
+                  onClick={() => void run(async () => {
+                    const target = result.snowflakeSnapshot;
+                    if (!target) return;
+                    const { id, schema, database, fingerprint } = target;
+                    const plan = await invoke<StatementModelSyncPreview>("review_snowflake_model_changes", {
+                      id, projectId, schema, fingerprint, document, changes: selectedSqlChanges,
+                    });
+                    setStatementReview({ engine: "snowflake", plan, connection: { ...snowflake, database }, schema,
+                      impact: schemaChangeImpact(selectedSqlChanges) });
+                  })}>Snowflake 적용 검토</button>}
               </div>
-              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot?.canExport) && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
+              {(sqliteToken || canReviewPostgres || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot?.canExport || result.snowflakeSnapshot?.canExport)
+                && selectedChanges.size > 32 && <p className="form-note">한 번에 최대 32개 변경을 적용할 수 있습니다.</p>}
               {result.mysqlSnapshot && unsupportedMysqlSelection && <p className="form-note">직접 적용할 변경은 InnoDB 일반 테이블에서 선택하세요.</p>}
               {result.postgresToken && unsupportedPostgresSelection && <p className="form-note">기존 열을 변경하려면 일반 테이블의 소유 권한이 필요합니다.</p>}
               {sql && <ObjectDefinitionPanel text={sql} target={document.name} engine={modelEngines[engine]} title="변경 SQL" />}
@@ -1041,10 +1052,11 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       indexImpact={sqlServerReview.indexImpact} unavailable={!sqlServerConnections.some(item => item.id === sqlServerReview.connection.id)}
       onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setSqlServerReview(null)}
       onApplied={(report, backupPath) => reportSqlServerApplied(report, sqlServerReview.target, backupPath)} />}
-    {oracleReview && <OracleModelSyncReview review={oracleReview.plan} connection={oracleReview.connection} schema={oracleReview.target.schema}
-      impact={oracleReview.impact} unavailable={!oracleConnections.some(item => item.id === oracleReview.connection.id)}
-      onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setOracleReview(null)}
-      onApplied={report => reportOracleApplied(report, oracleReview.target)} />}
+    {statementReview && <StatementModelSyncReview review={statementReview}
+      unavailable={!(statementReview.engine === "snowflake" ? snowflakeConnections : oracleConnections)
+        .some(item => item.id === statementReview.connection.id)}
+      onBusy={value => { setReviewBusy(value); onSchemaBusy(value); }} onClose={() => setStatementReview(null)}
+      onFinished={outcome => reportStatements(statementReview, outcome)} />}
   </Dialog>;
 }
 

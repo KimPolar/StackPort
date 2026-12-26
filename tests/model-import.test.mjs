@@ -140,7 +140,8 @@ test("prepares Snowflake changes only for confirmed tables, with exact scope and
   assert.equal(result[2].create, undefined);
   assert.ok(compare({ occupiedNames: undefined }).every(item => !item.create && item.members.every(member => !member.change)));
   assert.ok(compare({ completeDefinitions: new Set() })[0].members.every(member => !member.change));
-  for (const [original, alias] of [["FLOAT", "FLOAT8"], ["VARCHAR(20)", "NVARCHAR2(20)"]]) {
+  for (const [original, alias] of [["FLOAT", "FLOAT8"], ["VARCHAR(20)", "NVARCHAR2(20)"],
+    ["TEXT(16777216)", "VARCHAR"], ["BINARY(8388608)", "VARBINARY"], ["TEXT(1)", "CHAR"], ["TEXT(16)", "CHAR(16)"]]) {
     baseline.entities[0].columns[1].data_type = original;
     target.columns[1].data_type = alias;
     assert.equal(compare()[0].members.find(member => member.name === "LABEL").change?.operation, "change_comment");

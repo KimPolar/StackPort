@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, BookOpen, Database, Download, Network, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
@@ -73,8 +73,11 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
   const endpoint = settings.port === undefined ? settings.host : networkAddressText({ host: settings.host, port: settings.port });
   const [offlineSql, setOfflineSql] = useState(false);
   useSqlScriptReveal(session ? undefined : editor.revealRequest, sqlDocumentEditorId(editor.tabs.activeId), () => setOfflineSql(true));
-  const source = useMemo<CatalogSource | null>(() => session && ({ id: session.id, engine: prefix, profileId: profile.id, revision: profile.revision }),
-    [session, prefix, profile.id, profile.revision]);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const refreshCatalog = useCallback(() => setCatalogRevision(current => current + 1), []);
+  const source = useMemo<CatalogSource | null>(() => session && ({
+    id: session.id, engine: prefix, profileId: profile.id, revision: profile.revision, refreshCatalog,
+  }), [session, prefix, profile.id, profile.revision, refreshCatalog]);
   useCatalogSource(source, publishCatalogSource);
   const catalogObject = session && catalogObjectRequest?.sessionId === session.id && catalogObjectRequest.object.engine === "relational"
     ? catalogObjectRequest.object.item : null;
@@ -159,6 +162,7 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
     {session?.credential_warning && <p className="form-note" role="status">{session.credential_warning}</p>}
     {!session && offlineSql && <OfflineSqlWorkspace editor={editor} language={prefix === "sql_server" ? "tsql" : prefix} />}
     {session && <RelationalViews key={session.id} session={session} profile={profile} editor={editor} engine={engine} prefix={prefix}
+      revision={catalogRevision} refresh={refreshCatalog}
       endpoint={endpoint} onFileBusy={onFileBusy} catalogObject={catalogObject} favoriteRequest={favoriteRequest} initialSqlVisible={offlineSql}
       onFavoriteHandled={onFavoriteHandled} favoriteScope={favoriteScope} favorites={favorites} />}
     {session && prefix === "sql_server" && backupTool === "backup" && <SqlServerBackupDialog id={session.id}
@@ -191,6 +195,7 @@ export function RelationalWorkspace({ profile, editor, initialLogin = false, eng
 
 function RelationalViews(props: {
   session: Session; profile: Profile; editor: SqlEditorState; endpoint: string; onFileBusy?: (busy: boolean) => void;
+  revision: number; refresh: () => void;
   catalogObject: ServerObject | null;
   initialSqlVisible: boolean;
 } & Adapter & Favorites) {
@@ -200,8 +205,6 @@ function RelationalViews(props: {
     setSqlOpened(true); setSqlVisible(true);
   });
   const [fileRun, setFileRun] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const refresh = () => setRevision(current => current + 1);
   const { name, environment } = props.profile.settings;
   useEffect(() => { if (props.catalogObject || props.favoriteRequest) setSqlVisible(false); }, [props.catalogObject, props.favoriteRequest]);
   return <>
@@ -209,7 +212,7 @@ function RelationalViews(props: {
       <button type="button" className="secondary small" aria-pressed={!sqlVisible} onClick={() => setSqlVisible(false)}>객체 탐색</button>
       <button type="button" className="secondary small" aria-pressed={sqlVisible} onClick={() => { setSqlOpened(true); setSqlVisible(true); }}>SQL 편집기</button>
     </div>
-    <div hidden={sqlVisible}><Browse {...props} visible={!sqlVisible} revision={revision} refresh={refresh} /></div>
+    <div hidden={sqlVisible}><Browse {...props} visible={!sqlVisible} /></div>
     {sqlOpened && <div hidden={!sqlVisible}>
       <SqlWorkspaceTabs editor={props.editor} render={tab => props.prefix === "sql_server"
         ? <SqlServerSqlWorkspace id={props.session.id} projectId={props.profile.project_id} database={props.session.database}
@@ -219,7 +222,7 @@ function RelationalViews(props: {
     </div>}
     {fileRun && props.prefix === "sql_server" && <SqlFileExecutionDialog target={{ engine: "sql_server", id: props.session.id,
       server: props.endpoint, database: props.session.database, name, environment }}
-      unavailable="" onBusy={props.onFileBusy} onApplied={refresh} onClose={() => setFileRun(false)} />}
+      unavailable="" onBusy={props.onFileBusy} onApplied={props.refresh} onClose={() => setFileRun(false)} />}
   </>;
 }
 

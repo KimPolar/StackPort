@@ -166,6 +166,14 @@ Snowflake 물리 모델의 **모델 비교 → Snowflake 연결**에서 같은 �
 
 현재 역할에 보이는 테이블과 뷰의 이름이 중복되거나 4,096개를 초과하면 비교와 모델 병합만 제공합니다. 권한에 따라 보이지 않는 객체가 있을 수 있으므로 새 테이블은 일반 `CREATE` 문으로 작성합니다. 기존 테이블 변경은 정의를 확인할 수 있고 모델과 테이블 종류가 같은 경우에 지원합니다. [Snowflake TABLES 뷰](https://docs.snowflake.com/en/sql-reference/info-schema/tables)
 
+**Snowflake 적용 검토**에서 대상 연결·데이터베이스·스키마와 SQL을 확인합니다. 먼저 Snowflake에서 필요한 백업을 준비하고 복구 방법을 확인하세요. 직접 적용은 한 번에 변경 32개, SQL 64문까지 지원합니다. 순환 참조는 테이블 생성 후 별도 외래 키 추가 문장으로 처리합니다. 검토 결과는 해당 연결에서 5분간 한 번만 사용할 수 있으며 다시 검토하거나 검토 창을 닫으면 이전 승인은 폐기됩니다. 운영 연결은 확인란 선택 후 `PROD`를 입력해야 합니다.
+
+적용을 시작하면 저장된 연결과 프로젝트 상태를 확인하고 스키마를 다시 읽습니다. 대소문자에 따라 다른 객체에 적용될 수 있어 `QUOTED_IDENTIFIERS_IGNORE_CASE`가 `FALSE`인 경우에만 실행합니다. 같은 연결의 다른 작업이 끝나야 적용할 수 있습니다. 다른 클라이언트가 동시에 구조를 바꿀 수 있으므로 적용하는 동안에는 별도 변경을 피하세요. [Snowflake 식별자 규칙](https://docs.snowflake.com/en/sql-reference/identifiers-syntax)
+
+각 문장을 따로 전송하고 실행 직후 카탈로그에서 변경한 정의와 주변 테이블을 대조합니다. 이미 확정된 DDL은 이후 문장이 실패해도 유지됩니다. 서버가 실행을 거부하거나, 응답을 잃거나, 예상한 결과를 확인하지 못하면 다음 문장을 보내지 않습니다. 아직 생성 중인 보조 인덱스, 카탈로그에 표시되지 않는 시간 정밀도, 서버가 다시 작성한 기본값·CHECK 표현식은 확인이 필요할 수 있습니다. 문장별 결과와 자동 재비교 화면을 확인하고 남은 변경만 다시 선택하세요. [Snowflake 트랜잭션](https://docs.snowflake.com/en/sql-reference/transactions) · [SQL API 응답](https://docs.snowflake.com/en/developer-guide/sql-api/handling-responses)
+
+적용 시작을 기록하지 못하면 실행하지 않습니다. 문장별 기록에 실패하면 후속 문장을 중단합니다. 작업 기록에는 연결, 환경, 대상 테이블, 실행 결과와 확인한 문장 수를 남기며 SQL 본문, 승인 토큰, 서버 오류 원문은 저장하지 않습니다. 로컬 HTTPS 테스트는 승인·취소, 동시 변경, 감사 기록 실패, 일부 적용과 응답 유실을 검사합니다. Windows 화면 검증은 모의 카탈로그와 적용 결과를 사용합니다.
+
 Snowflake **SQL 편집기**는 전체 문서, 현재 문장, 선택 영역을 실행합니다. 세미콜론으로 문장을 나누고 인용 문자열·인용 식별자·주석의 구분 문자를 보존합니다. 익명 Snowflake Scripting 블록은 `EXECUTE IMMEDIATE $$…$$`로 감쌉니다. 한 번에 최대 100개 SQL 문장을 하나의 SQL API 요청에 담으므로 명시적 트랜잭션과 세션 문맥을 그 요청 안에서 이어서 사용할 수 있습니다. [Snowflake 다중 문장 요청](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-multiple-statements)
 
 **매개변수 실행**은 현재 문장이나 선택한 문장의 `?`에 값을 등장 순서대로 연결합니다. Snowflake SQL API는 매개변수가 있는 요청을 한 문장으로 제한합니다. 문자열, 64비트 정수, 최대 38자리 `DECFLOAT`, 실수, 불리언, 16진수 바이너리, `NULL` 값을 요청의 `bindings`에 담습니다. 숨긴 값이 있으면 입력란, 서버 오류 상세, 경고를 가립니다. 쿼리에서 직접 반환한 값은 결과 표에 표시됩니다. SQL과 입력값은 감사 기록에 남기지 않습니다. [Snowflake SQL API의 바인딩](https://docs.snowflake.com/en/developer-guide/sql-api/submitting-requests)

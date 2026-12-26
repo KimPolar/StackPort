@@ -223,6 +223,101 @@
 .model-compare-export .mysql-inspection-expression { max-height: 24dvh; }
 .model-compare-modes { margin: 0 0 12px; }
 .model-compare-modes button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--surface-selected); color: var(--text-accent); }
+.model-sync-review, .model-sync-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.model-sync-review p, .model-sync-result p { margin: 0; }
+.model-sync-target {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+}
+.model-sync-target dt { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--text-muted); font-size: 11px; }
+.model-sync-target .environment { padding: 1px 5px; }
+.model-sync-target dd { margin: 3px 0 0; font-weight: 600; white-space: pre-wrap; }
+.model-sync-tables { max-height: 5.5em; overflow: auto; }
+.model-sync-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.model-sync-heading h3 { margin: 0; color: var(--text); font-size: 13px; }
+.model-sync-impact { margin-inline-start: auto; }
+.model-sync-review pre { margin: 7px 0 0; font-family: Consolas, "Malgun Gothic", monospace; }
+.model-sync-warning {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warning-border);
+  border-radius: 6px;
+  color: var(--warning-text);
+  background: var(--warning-surface);
+  word-break: keep-all;
+}
+.model-sync-warning > svg { flex: none; margin-top: 2px; }
+.model-sync-warning > :is(p, div) { flex: 1 1 min(100% - 24px, 360px); min-width: 0; }
+.model-sync-warning p span { display: block; }
+.model-sync-warning > button { margin-inline-start: auto; }
+.model-sync-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.model-sync-confirm .files-check { margin: 0; color: var(--text); }
+.model-sync-confirm .files-check input { margin: 0; flex: none; }
+.model-sync-confirm .field { margin: 0 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; }
+.model-sync-confirm .field input { width: 88px; height: 32px; }
+.model-sync-review .dialog-actions { margin: 0; flex-wrap: wrap; }
+.model-sync-result { padding-block: 10px; border-bottom: 1px solid var(--divider); gap: 7px; }
+.model-sync-result summary { width: fit-content; cursor: pointer; font-weight: 600; color: var(--text-muted); }
+.model-sync-result ol {
+  max-height: min(220px, 24dvh);
+  overflow: auto;
+  margin: 5px 0 0;
+  padding: 0 10px 0 32px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.model-sync-result li::marker { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.model-sync-result li + li { border-top: 1px solid var(--divider); }
+.model-sync-step {
+  display: grid;
+  grid-template-columns: 24% 15% 128px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 6px 0;
+}
+.model-sync-step bdi { white-space: pre-wrap; }
+.model-sync-state {
+  justify-self: start;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.model-sync-state[data-state="applied"] { background: var(--success-surface); color: var(--success-text); }
+.model-sync-state[data-state="unconfirmed"] { background: var(--warning-surface); color: var(--warning-text); }
+.model-sync-state[data-state="rejected"] { background: var(--danger-surface); color: var(--danger-text); }
+.model-sync-result .model-sync-warning > div { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+@media (max-width: 720px) {
+  .model-sync-step { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+  .model-sync-state { grid-area: 1 / 2; justify-self: end; }
+  .model-sync-detail { grid-column: 1 / -1; }
+  .model-sync-target { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-sync-impact { flex-basis: 100%; }
+  .model-sync-confirm .field { margin-inline-start: 0; }
+}
 .model-merge-preview { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 6px; }
 .model-merge-preview ul { margin: 8px 0 12px; padding-inline-start: 18px; max-height: 22dvh; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
 

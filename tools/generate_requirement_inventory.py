@@ -169,7 +169,7 @@ PARTIAL = {
     "SP-MD-006": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 스키마 관계도에서 선택·필터한 테이블의 키·관계·일반 열 기반 인덱스를 담은 편집 가능한 물리 모델 생성, SQLite·PostgreSQL·SQL Server·Oracle·Snowflake의 일반 UNIQUE 제약과 지원 엔진의 인덱스 WHERE 또는 INCLUDE 가져오기",
     "SP-MD-007": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake SQL 파일의 테이블 정의, 자동 증가, 외래 키, UNIQUE·CHECK와 열 기반 인덱스를 분석해 편집 가능한 물리 모델로 저장. MySQL·MariaDB·Snowflake USE, SQL Server GO 배치, Oracle CURRENT_SCHEMA와 문자 길이 단위, Snowflake 하이브리드 보조 인덱스 INCLUDE 및 엔진별 열 주석 보존",
     "SP-MD-008": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 모델의 생성 DDL과 키 참조 미리보기 및 저장, NULL 허용 열 추가와 지원 인덱스 추가·교체·삭제 DDL, PostgreSQL·MySQL·MariaDB·SQL Server·Oracle 기본값 변경, Snowflake 선택 테이블 생성·열 주석 변경·하이브리드 보조 인덱스 생성 및 대상 카탈로그 재확인",
-    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 확인된 변경의 선택 초안 병합. 지원 엔진의 변경 SQL 저장·검토 후 적용·재비교 및 Oracle 문장별 적용·중단 결과",
+    "SP-MD-009": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 라이브 스키마와 저장 버전의 3자 비교, 충돌 검토와 확인된 변경의 선택 초안 병합. 지원 엔진의 변경 SQL 저장·검토 후 적용·재비교 및 Oracle·Snowflake 문장별 적용 검증과 중단 결과",
     "SP-MD-010": "저장 모델·버전과 엔터티·열·기본 키·관계·모델 유형 비교, 선택 병합, 키·관계 의존성 검토와 기존 버전을 보존하는 초안 저장",
     "SP-MD-011": "논리→SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 물리 모델과 지원 엔진 간 변환, 정밀도·문자 길이·시간대 매핑, 자동 증가·기본값·제약·필터 인덱스·INCLUDE 손실 검토와 원본 초안을 보존하는 별도 모델 저장",
     "SP-MD-012": "프로젝트별 테이블·열·키 접두·접미·길이·대소문자 규칙과 SQLite·PostgreSQL 키워드 검사, 키 이름 편집·DDL 가져오기 및 출력",
@@ -518,11 +518,12 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/sql_server/model_sync.rs; src/SqlServerModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/oracle/diagram.rs; tests/oracle-smoke.cjs"
                     evidence += "; crates/stackport-core/src/oracle/diagram/model_changes.rs; crates/stackport-core/src/model_ddl_export/oracle_changes.rs"
-                    evidence += "; crates/stackport-core/src/oracle/diagram/model_changes/apply.rs; crates/stackport-core/src/oracle/diagram/model_changes/verify.rs; src/OracleModelSyncReview.tsx"
+                    evidence += "; crates/stackport-core/src/oracle/diagram/model_changes/apply.rs; crates/stackport-core/src/oracle/diagram/model_changes/verify.rs; src/StatementModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/postgres/diagram.rs; crates/stackport-core/src/postgres/session.rs; src/postgresDiagram.ts; crates/stackport-core/src/schema_sync.rs; crates/stackport-core/tests/schema_sync.rs; src/SchemaSyncReviewForm.tsx; crates/stackport-core/src/postgres/model_sync.rs; src/PostgresModelSyncReview.tsx"
                     evidence += "; crates/stackport-core/src/mysql/model_sync.rs; crates/stackport-core/src/mysql/model_sync/apply.rs; src/mysqlDiagram.ts; src/MysqlModelSyncReview.tsx; tests/mysql-smoke.cjs"
                     evidence += "; crates/stackport-core/src/snowflake/diagram/model_baseline.rs; crates/stackport-core/src/snowflake/api/tests.rs; src/snowflakeDiagram.ts; tests/snowflake-smoke.cjs"
                     evidence += "; crates/stackport-core/src/snowflake/diagram/model_baseline/changes.rs; crates/stackport-core/src/model_ddl_export/snowflake_generation/changes.rs"
+                    evidence += "; crates/stackport-core/src/snowflake/diagram/model_baseline/apply.rs; crates/stackport-core/src/snowflake/diagram/model_baseline/verify.rs; crates/stackport-core/src/snowflake/api/tests/model_sync.rs"
             elif requirement_id == "SP-MD-011":
                 evidence = "crates/stackport-core/src/model_conversion.rs; crates/stackport-core/src/model_conversion/mysql.rs; crates/stackport-core/tests/model_conversion.rs; src/ModelConversionDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/postgres-smoke.cjs; tests/mysql-smoke.cjs"
                 evidence += "; crates/stackport-core/src/model_conversion/sql_server.rs; crates/stackport-core/src/model_conversion/oracle.rs"

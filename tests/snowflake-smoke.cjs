@@ -123,11 +123,18 @@ async function verifyMockDiagram(page) {
   await assert.rejects(page.evaluate(projectId => window.__TAURI_INTERNALS__.invoke('snowflake_model_baseline', {
     id: 'closed-snowflake-fixture', schema: 'SALES', projectId,
   }), project.id), /Snowflake 연결이 닫혔습니다/);
-  await assert.rejects(page.evaluate(projectId => window.__TAURI_INTERNALS__.invoke('preview_snowflake_model_changes', {
-    id: 'closed-snowflake-fixture', schema: 'SALES', projectId, fingerprint: 'a'.repeat(64),
-    document: { format: 2, kind: 'physical', engine: 'snowflake', name: 'fixture', entities: [], relationships: [] },
-    changes: [{ operation: 'change_comment', entity: crypto.randomUUID(), column: crypto.randomUUID() }],
-  }), project.id), /Snowflake 연결이 닫혔습니다/);
+  for (const command of ['preview_snowflake_model_changes', 'review_snowflake_model_changes']) {
+    await assert.rejects(page.evaluate(({ command, projectId }) => window.__TAURI_INTERNALS__.invoke(command, {
+      id: 'closed-snowflake-fixture', schema: 'SALES', projectId, fingerprint: 'a'.repeat(64),
+      document: { format: 2, kind: 'physical', engine: 'snowflake', name: 'fixture', entities: [], relationships: [] },
+      changes: [{ operation: 'change_comment', entity: crypto.randomUUID(), column: crypto.randomUUID() }],
+    }), { command, projectId: project.id }), /Snowflake 연결이 닫혔습니다/);
+  }
+  for (const command of ['apply_snowflake_model_sync', 'cancel_snowflake_model_sync']) {
+    await assert.rejects(page.evaluate(command => window.__TAURI_INTERNALS__.invoke(command, {
+      id: 'closed-snowflake-fixture', token: crypto.randomUUID(), confirmed: true, production: 'PROD',
+    }), command), /Snowflake 연결이 닫혔습니다/);
+  }
   await page.reload();
   await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
   await page.evaluate(projectId => {
@@ -145,6 +152,10 @@ async function verifyMockDiagram(page) {
       id, sequence, from_column, to_column, target_table, name, on_delete: 'NO ACTION', on_update: 'NO ACTION',
     });
     let comparisonReads = 0;
+    let reviews = 0;
+    let pendingReview = null;
+    let applied = false;
+    const target = '"DIAGRAM_DB"."SALES"."Standalone"';
     const commands = {
       snowflake_credential_status: () => ({ supported: true, stored: false, usable: false }),
       open_snowflake: () => ({ id: 'snowflake-fixture', database: 'DIAGRAM_DB', version: 'fixture', context: 'READER / WH' }),
@@ -182,7 +193,7 @@ async function verifyMockDiagram(page) {
         if (selectedProject !== projectId) throw new Error('Wrong Snowflake model project');
         const tables = commands.snowflake_schema_diagram({ id, schema, object: null });
         const modelTable = tables.find(table => table.id === standalone.id);
-        modelTable.columns.find(column => column.name === 'LABEL').comment = 'Snowflake에서 변경';
+        modelTable.columns.find(column => column.name === 'LABEL').comment = applied ? '변경 반영' : 'Snowflake에서 변경';
         modelTable.columns.find(column => column.name === 'ID').snowflake_identity.increment = '9';
         const coverage = table => ({
           table_kind_known: true, primary_key_known: true, unique_keys_known: true, checks_known: true,
@@ -191,7 +202,7 @@ async function verifyMockDiagram(page) {
         });
         return { database: 'DIAGRAM_DB', schema, tables, occupied_names: [orders.name, standalone.name],
           coverage: { [orders.id]: coverage(orders), [standalone.id]: coverage(standalone) },
-          fingerprint: (++comparisonReads === 1 ? 'a' : 'b').repeat(64) };
+          fingerprint: (applied ? 'c' : ++comparisonReads === 1 ? 'a' : 'b').repeat(64) };
       },
       preview_snowflake_model_changes: ({ id, projectId: selectedProject, schema, fingerprint, document, changes }) => {
         const entity = document.entities.find(item => item.name === standalone.name && item.schema === standalone.schema);
@@ -202,6 +213,37 @@ async function verifyMockDiagram(page) {
           throw new Error('Unexpected Snowflake change selection');
         }
         return `ALTER TABLE "DIAGRAM_DB"."SALES"."Standalone" ALTER COLUMN "LABEL" COMMENT '모델에서 편집';\n`;
+      },
+      review_snowflake_model_changes: ({ id, projectId: selectedProject, schema, fingerprint, document, changes }) => {
+        const entity = document.entities.find(item => item.name === standalone.name && item.schema === standalone.schema);
+        const expected = [['LABEL', '변경 반영'], ['STATUS', '운영 상태']];
+        if (id !== 'snowflake-fixture' || selectedProject !== projectId || schema !== 'SALES' || fingerprint !== 'b'.repeat(64) ||
+            document.engine !== 'snowflake' || pendingReview || applied || changes.length !== expected.length ||
+            !expected.every(([name, comment]) => {
+              const column = entity.columns.find(item => item.name === name);
+              return column.comment === comment && changes.some(change => change.operation === 'change_comment' &&
+                change.entity === entity.id && change.column === column.id);
+            })) {
+          throw new Error('Unexpected or uncancelled Snowflake review');
+        }
+        pendingReview = `snowflake-review-${++reviews}`;
+        return { token: pendingReview, objects: [standalone.name], statements: 2, requires_production_confirmation: true,
+          sql: expected.map(([name, comment]) => `ALTER TABLE ${target} ALTER COLUMN "${name}" COMMENT '${comment}';`).join('\n') };
+      },
+      cancel_snowflake_model_sync: ({ id, token }) => {
+        if (id === 'snowflake-fixture' && pendingReview === token) pendingReview = null;
+        return null;
+      },
+      apply_snowflake_model_sync: ({ id, token, confirmed, production }) => {
+        if (id !== 'snowflake-fixture' || !pendingReview || token !== pendingReview || reviews !== 2 || !confirmed || production !== 'PROD' || applied) {
+          throw new Error('Snowflake confirmation or review token missing');
+        }
+        pendingReview = null;
+        applied = true;
+        return { statements: [
+          { position: 1, table: standalone.name, member: 'LABEL', operation: '열 주석 변경', status: 'applied', detail: null },
+          { position: 2, table: standalone.name, member: 'STATUS', operation: '열 주석 변경', status: 'unconfirmed', detail: '변경 요청에 대한 응답이 없습니다.' },
+        ], audit_warning: true };
       },
     };
     const routes = new Map(Object.entries(commands).map(([name, handle]) => [bridge.convertFileSrc(name, 'ipc'), handle]));
@@ -219,12 +261,14 @@ async function verifyMockDiagram(page) {
   await profile.getByLabel('연결 이름').fill('Snowflake 관계도 픽스처');
   await profile.getByLabel('계정 식별자 또는 호스트').fill('test-fixture');
   await profile.getByLabel('데이터베이스 이름').fill('DIAGRAM_DB');
+  await profile.getByLabel('환경').selectOption('PROD');
   await profile.getByRole('button', { name: '저장', exact: true }).click();
   await profile.waitFor({ state: 'detached' });
   const workspace = page.getByRole('region', { name: 'Snowflake 작업 공간', exact: true });
   await workspace.getByRole('button', { name: 'Snowflake 연결', exact: true }).click();
   const login = page.getByRole('dialog', { name: 'Snowflake 연결', exact: true });
   await login.getByLabel('Snowflake 액세스 토큰 (PAT)', { exact: true }).fill('synthetic-local-fixture');
+  await login.getByPlaceholder('PROD', { exact: true }).fill('PROD');
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await login.waitFor({ state: 'detached' });
   await workspace.getByRole('button', { name: 'SALES', exact: true }).click();
@@ -324,18 +368,24 @@ async function verifyMockDiagram(page) {
     const labelColumn = model.getByRole('group', { name: '속성 2', exact: true });
     assert.equal(await labelColumn.getByLabel('속성 이름', { exact: true }).inputValue(), 'LABEL');
     const labelComment = labelColumn.getByLabel(/^열 주석/);
-    await labelComment.fill('모델에서 편집');
-    await model.getByRole('button', { name: '모델 비교', exact: true }).click();
     const comparison = page.getByRole('dialog', { name: '모델 비교', exact: true });
-    await comparison.getByLabel('비교 기준', { exact: true }).selectOption('snowflake');
-    await comparison.getByLabel('기준 스키마', { exact: true }).selectOption('SALES');
-    await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
+    const openComparison = async () => {
+      await model.getByRole('button', { name: '모델 비교', exact: true }).click();
+      await comparison.getByLabel('비교 기준', { exact: true }).selectOption('snowflake');
+      await comparison.getByLabel('기준 스키마', { exact: true }).selectOption('SALES');
+      await comparison.getByLabel('공통 기준 버전', { exact: true }).selectOption('1');
+    };
+    await labelComment.fill('모델에서 편집');
+    await openComparison();
     const compare = comparison.getByRole('button', { name: '비교', exact: true });
-    const review = async (saveChanges) => {
-      await compare.click();
+    const selectTable = async () => {
       await comparison.getByRole('status').getByText(/DIAGRAM_DB\.SALES/).waitFor();
       await comparison.getByText(/일부 정의를 확인할 수 없는 테이블 1개/).waitFor();
       await comparison.getByRole('button', { name: /Standalone/ }).click();
+    };
+    const review = async (saveChanges) => {
+      await compare.click();
+      await selectTable();
       const conflict = comparison.getByRole('row', { name: /열 · LABEL.*충돌/ });
       await conflict.getByText(/Snowflake에서 변경/).waitFor();
       if (saveChanges) {
@@ -364,6 +414,74 @@ async function verifyMockDiagram(page) {
     await comparison.waitFor({ state: 'detached' });
     await model.getByRole('status').filter({ hasText: '선택한 항목을 모델 초안에 병합했습니다.' }).waitFor();
     assert.equal(await labelComment.inputValue(), 'Snowflake에서 변경');
+    await labelComment.fill('변경 반영');
+    await model.getByRole('group', { name: '속성 3', exact: true }).getByLabel(/^열 주석/).fill('운영 상태');
+    await openComparison();
+    await compare.click();
+    await selectTable();
+    const selectLabel = comparison.getByRole('checkbox', { name: /LABEL 변경 SQL에 포함/ });
+    const selectStatus = comparison.getByRole('checkbox', { name: /STATUS 변경 SQL에 포함/ });
+    const startReview = comparison.getByRole('button', { name: 'Snowflake 적용 검토', exact: true });
+    assert.equal(await startReview.isDisabled(), true);
+    await selectLabel.check();
+    await selectStatus.check();
+    await startReview.click();
+    const sync = page.getByRole('dialog', { name: 'Snowflake 모델 변경 적용', exact: true });
+    for (const value of ['PROD', 'Snowflake 관계도 픽스처', 'DIAGRAM_DB', 'SALES', 'Standalone']) {
+      await sync.getByText(value, { exact: true }).waitFor();
+    }
+    await sync.getByText('테이블 1개 · DDL 2문', { exact: true }).waitFor();
+    await sync.getByText(/Snowflake에서 데이터를 백업/).waitFor();
+    await sync.getByText(/중간에 실패해도/).waitFor();
+    assert.match(await sync.getByLabel('적용할 SQL', { exact: true }).textContent(), /"LABEL" COMMENT '변경 반영';\n.*"STATUS" COMMENT '운영 상태';/);
+    await sync.getByRole('button', { name: '비교로 돌아가기', exact: true }).click();
+    await sync.waitFor({ state: 'detached' });
+    await startReview.click();
+    const apply = sync.getByRole('button', { name: '선택한 변경 적용', exact: true });
+    const production = sync.getByLabel('운영 환경 확인', { exact: true });
+    if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+      await sync.screenshot({ path: process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT });
+    }
+    const viewport = await page.context().newCDPSession(page);
+    try {
+      await viewport.send('Emulation.setDeviceMetricsOverride', {
+        width: 400, height: 720, deviceScaleFactor: 1, mobile: false,
+      });
+      await apply.scrollIntoViewIfNeeded();
+      assert.ok(await sync.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+      const [bounds, action] = await Promise.all([sync.boundingBox(), apply.boundingBox()]);
+      assert.ok(bounds && action && bounds.x >= 0 && bounds.x + bounds.width <= 400 &&
+        action.x >= bounds.x && action.x + action.width <= bounds.x + bounds.width &&
+        action.y >= 0 && action.y + action.height <= 720);
+      if (process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT) {
+        await sync.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_MODEL_APPLY_SCREENSHOT), 'review-narrow.png') });
+      }
+    } finally {
+      await viewport.send('Emulation.clearDeviceMetricsOverride');
+      await viewport.detach();
+    }
+    await production.fill('PROD');
+    assert.equal(await apply.isDisabled(), true);
+    await production.fill('prod');
+    await sync.getByRole('checkbox', { name: '대상 스키마와 적용할 SQL을 검토했습니다.', exact: true }).check();
+    assert.equal(await apply.isDisabled(), true);
+    await production.fill('PROD');
+    await apply.click();
+    await sync.waitFor({ state: 'detached' });
+    const report = comparison.getByRole('region', { name: 'Snowflake 변경 적용 결과', exact: true });
+    await report.getByRole('status').filter({ hasText: '확정 및 확인 1문 · 확정 여부 확인 필요 1문' }).waitFor();
+    const steps = report.getByRole('list', { name: '문장별 결과' }).getByRole('listitem');
+    await steps.filter({ hasText: /Standalone › LABEL.*확정 및 확인/ }).waitFor();
+    await steps.filter({ hasText: /Standalone › STATUS.*확정 여부 확인 필요.*응답이 없습니다/ }).waitFor();
+    assert.equal(await report.getByText(/SHOW INDEXES/).count(), 0);
+    await report.getByText('일부 적용 기록을 저장하지 못했습니다.', { exact: true }).waitFor();
+    if (process.env.STACKPORT_TEST_MODEL_COMPARE_SCREENSHOT) {
+      await comparison.screenshot({ path: process.env.STACKPORT_TEST_MODEL_COMPARE_SCREENSHOT });
+    }
+    await selectTable();
+    assert.equal(await selectLabel.count(), 0);
+    assert.equal(await selectStatus.isChecked(), false);
+    assert.equal(await startReview.isDisabled(), true);
   } finally {
     if (fs.existsSync(changesFile)) fs.unlinkSync(changesFile);
     if (fs.existsSync(sqlFile)) fs.unlinkSync(sqlFile);
@@ -381,7 +499,7 @@ async function main() {
     const page = browser.contexts()[0].pages()[0];
     if (mockDiagram) {
       await verifyMockDiagram(page);
-      console.log('Snowflake Windows diagram, SQL round-trip, selected DDL export and draft merge passed with mock catalog responses.');
+      console.log('Snowflake Windows diagram, SQL round-trip, selected DDL export, draft merge and reviewed apply passed with mock responses.');
     } else {
       await verify(page);
       console.log(`Snowflake Windows E2E passed (live login, scoped object search, catalog, preview, columns and SQL execution${testDefinition ? ', object definition' : ''}${testExport ? ', and result export' : ''}).`);
