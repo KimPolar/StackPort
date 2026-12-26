@@ -1175,6 +1175,17 @@ async fn write_terminal(
 }
 
 #[tauri::command]
+async fn write_encoded_terminal(
+    terminals: State<'_, Arc<TerminalManager>>,
+    id: String,
+    text: String,
+    encoding: String,
+) -> Result<(), String> {
+    let terminals = Arc::clone(terminals.inner());
+    worker(move || terminals.write_encoded(&id, &text, &encoding)).await
+}
+
+#[tauri::command]
 async fn resize_terminal(
     terminals: State<'_, Arc<TerminalManager>>,
     id: String,
@@ -4471,6 +4482,7 @@ fn main() {
             open_terminal,
             read_terminal,
             write_terminal,
+            write_encoded_terminal,
             resize_terminal,
             close_terminal,
             inspect_ssh_host,

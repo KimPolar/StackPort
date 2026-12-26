@@ -1,5 +1,6 @@
 //! Terminal sessions. Input and output are never written to workspace storage.
 
+mod encoded_input;
 mod routed;
 
 use crate::Result;
@@ -353,6 +354,22 @@ impl TerminalManager {
             .write_all(data)
             .and_then(|_| writer.flush())
             .map_err(|e| format!("터미널 입력을 보낼 수 없습니다: {e}"))
+    }
+
+    pub fn write_encoded(&self, id: &str, text: &str, encoding: &str) -> Result<()> {
+        let session = self.session(id)?;
+        let remote = session
+            .remote
+            .lock()
+            .map_err(|_| "터미널 입력을 사용할 수 없습니다.")?;
+        if session.closing.load(Ordering::SeqCst) {
+            return Err("이미 종료된 터미널입니다.".into());
+        }
+        // Only native SSH has a raw channel. ConPTY also hosts OpenSSH and expects UTF-8.
+        let remote = remote
+            .as_ref()
+            .ok_or("네이티브 SSH 터미널에서만 입력 인코딩을 변경할 수 있습니다.")?;
+        remote.write_encoded(text, encoding)
     }
 
     pub fn resize(&self, id: &str, rows: u16, cols: u16) -> Result<()> {

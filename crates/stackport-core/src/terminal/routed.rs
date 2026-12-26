@@ -112,6 +112,10 @@ impl RemoteFiles {
 }
 
 impl RemoteControl {
+    pub(super) fn write_encoded(&self, text: &str, encoding: &str) -> Result<()> {
+        super::encoded_input::send(&self.input, text, encoding)
+    }
+
     pub(super) fn write(&self, data: &[u8]) -> Result<()> {
         self.input.try_send(data.to_vec()).map_err(|error| {
             match error {
