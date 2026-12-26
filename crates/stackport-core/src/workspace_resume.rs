@@ -148,6 +148,9 @@ pub enum ResumeTerminalLaunch {
     Local {
         shell: ResumeLocalShell,
     },
+    Configured {
+        shell: ResumeConfiguredShell,
+    },
     Ssh {
         project_id: String,
         profile_id: String,
@@ -162,6 +165,17 @@ pub enum ResumeTerminalLaunch {
 pub enum ResumeLocalShell {
     Powershell,
     Cmd,
+}
+
+// Configured tabs restore a picker, never executable paths or environment data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResumeConfiguredShell {
+    Powershell,
+    Cmd,
+    GitBash,
+    Wsl,
+    Custom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

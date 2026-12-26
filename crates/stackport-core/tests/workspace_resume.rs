@@ -31,6 +31,51 @@ fn state(explorer_open: bool) -> WorkspaceResume {
 }
 
 #[test]
+fn configured_terminal_tabs_restore_only_the_shell_kind() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let mut requested = state(true);
+    let mut tabs = Vec::new();
+    for (i, shell) in ["git-bash", "wsl", "custom", "cmd", "powershell"]
+        .iter()
+        .enumerate()
+    {
+        let value = serde_json::json!({
+            "number": i+1, "pinned": i==0, "launch": {"kind": "configured", "shell": shell},
+        });
+        let tab = serde_json::from_value::<ResumeTerminalTab>(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&tab).unwrap(), value);
+        tabs.push(tab);
+        for extra in [
+            "environment",
+            "pathEntries",
+            "distribution",
+            "executable",
+            "directory",
+        ] {
+            let mut invalid = value.clone();
+            invalid["launch"][extra] = serde_json::json!("PRIVATE");
+            assert!(serde_json::from_value::<ResumeTerminalTab>(invalid).is_err());
+        }
+    }
+    assert!(
+        serde_json::from_str::<ResumeTerminalLaunch>(r#"{"kind":"local","shell":"custom"}"#)
+            .is_err()
+    );
+    requested.terminal_selection = Some(ResumeTerminalSelection {
+        active_number: Some(2),
+        tabs,
+    });
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    let restored = Store::open(&path).unwrap().workspace_resume().unwrap();
+    assert_eq!(
+        restored.state.unwrap().terminal_selection,
+        requested.terminal_selection
+    );
+}
+
+#[test]
 fn remembers_sql_file_order_and_encoding_without_reading_files() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite");

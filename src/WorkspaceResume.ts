@@ -4,10 +4,12 @@ import { type SplitDirection, type ToolPane, type WorkspaceLayout } from "./Work
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import type { DatabaseTabRef } from "./DatabaseConnectionTabs";
 import type { FileEncoding } from "./structuredFilePreview";
+import type { LocalOptions } from "./localTerminal";
 
 type SavedLayout = ToolPane | { kind: "split"; direction: SplitDirection; size: number; first: SavedLayout; second: SavedLayout };
 export type ResumeDatabaseSelection = { active: DatabaseConnectionRef | null; tabs: DatabaseTabRef[] };
 export type ResumeTerminalLaunch = { kind: "local"; shell: "powershell" | "cmd" }
+  | { kind: "configured"; shell: LocalOptions["shell"] }
   | { kind: "ssh"; project_id: string; profile_id: string; name: string; hop_ids: string[]; with_files: boolean };
 export type ResumeTerminalTab = { number: number; pinned: boolean; launch: ResumeTerminalLaunch };
 export type ResumeTerminalSelection = { active_number: number | null; tabs: ResumeTerminalTab[] };
