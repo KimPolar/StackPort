@@ -1,9 +1,9 @@
 use super::{
-    display_value, editable_table, ensure_identity, file_handle, insert_audit, key_predicate,
-    open_edit_db, open_schema_db, parse_input, quote, read_row, schema_version, validate_keys,
-    verify_profile, wipe_value, AuditRecord, Cell, Connection, EditInput, EditKey, Handle,
-    ObjectDetails, Path, Profile, Result, RowBatchSource, Store, TransactionBehavior, Uuid, Value,
-    ValueRef, SESSION_LIFETIME,
+    display_value, edit_value, editable_table, ensure_column_allowed, ensure_identity, file_handle,
+    insert_audit, key_predicate, open_edit_db, open_schema_db, parse_cell_input, parse_input,
+    quote, read_row, schema_version, validate_keys, verify_profile, wipe_value, AuditRecord, Cell,
+    Connection, EditInput, EditKey, Handle, ObjectDetails, Path, Profile, Result, RowBatchSource,
+    Store, TransactionBehavior, Uuid, Value, ValueRef, MAX_GRID_SNAPSHOT_BYTES, SESSION_LIFETIME,
 };
 use crate::{db_error, json_import, CELL_MAX_CHARS};
 use rusqlite::{params_from_iter, OptionalExtension, Transaction};
@@ -51,6 +51,7 @@ pub struct InsertColumn {
     pub auto_key: bool,
     pub default_value: Option<String>,
     pub editable: bool,
+    pub blob_allowed: bool,
 }
 
 #[derive(Serialize)]
@@ -102,17 +103,21 @@ pub struct RowPasteResult {
 struct Values(Vec<(String, Value)>);
 
 impl Values {
-    fn cell(&self, name: &str) -> Option<Cell> {
+    fn get(&self, name: &str) -> Option<&Value> {
         self.0
             .iter()
             .find(|(column, _)| column == name)
-            .map(|(_, value)| {
-                let mut cell = display_value(ValueRef::from(value));
-                if let Value::Blob(bytes) = value {
-                    cell.display = json_import::hex_text(bytes);
-                }
-                cell
-            })
+            .map(|(_, value)| value)
+    }
+
+    fn batch_cell(&self, name: &str) -> Option<Cell> {
+        self.get(name).map(|value| {
+            let mut cell = display_value(ValueRef::from(value));
+            if let Value::Blob(bytes) = value {
+                cell.display = json_import::hex_text(bytes);
+            }
+            cell
+        })
     }
 }
 
@@ -188,7 +193,7 @@ impl Store {
         let (action, columns, preview) = match change {
             RowChange::Insert => (
                 Action::Insert(Values::default()),
-                insert_columns(&details),
+                insert_columns(&details, true),
                 None,
             ),
             RowChange::Paste | RowChange::ImportFile => {
@@ -202,7 +207,7 @@ impl Store {
                         rows: Vec::new(),
                         exact_types: false,
                     },
-                    insert_columns(&details),
+                    insert_columns(&details, false),
                     None,
                 )
             }
@@ -263,12 +268,12 @@ impl Store {
         plan.action = Action::Insert(Values::default());
         let db = open_schema_db(Path::new(&plan.profile.path))?;
         plan.check_target(self, &db)?;
-        let columns = insert_columns(&editable_table(&db, &plan.table)?);
+        let columns = insert_columns(&editable_table(&db, &plan.table)?, true);
         let values = prepare_insert(&columns, fields, false)?;
         let preview = columns
             .into_iter()
             .map(|column| {
-                let value = values.cell(&column.name);
+                let value = values.get(&column.name).map(edit_value);
                 RowChangeField {
                     name: column.name,
                     value: match value {
@@ -359,7 +364,7 @@ impl Store {
         let operation = source.name();
         let db = open_schema_db(Path::new(&plan.profile.path))?;
         plan.check_target(self, &db)?;
-        let table_columns = insert_columns(&editable_table(&db, &plan.table)?);
+        let table_columns = insert_columns(&editable_table(&db, &plan.table)?, false);
         let names: HashSet<_> = columns.iter().map(String::as_str).collect();
         if names.len() != columns.len() {
             return Err("같은 대상 열을 두 번 선택했습니다.".into());
@@ -387,7 +392,7 @@ impl Store {
             let values = prepare_insert(&table_columns, fields, exact_types)
                 .map_err(|error| format!("{operation} {}행 · {error}", index + 1))?;
             if index < preview_rows {
-                previews.push(columns.iter().map(|name| values.cell(name)).collect());
+                previews.push(columns.iter().map(|name| values.batch_cell(name)).collect());
             }
             prepared.push(values);
         }
@@ -532,10 +537,17 @@ fn prepare_insert(
         }
     }
     let mut values = Values::default();
+    let mut hex_bytes = 0;
     for column in columns {
         if let Some(input) = inputs.remove(&column.name) {
             let value = if exact_types {
                 parse_json_input(input)
+            } else if column.blob_allowed && input.kind == "blob" {
+                hex_bytes += input.value.len();
+                if hex_bytes > MAX_GRID_SNAPSHOT_BYTES {
+                    return Err("행의 BLOB 미리보기가 4 MiB를 초과합니다.".into());
+                }
+                parse_cell_input(input, column.blob_allowed)
             } else {
                 parse_input(input)
             }
@@ -572,7 +584,15 @@ fn parse_json_input(input: EditInput) -> Result<Value> {
     }
 }
 
-fn insert_columns(details: &ObjectDetails) -> Vec<InsertColumn> {
+fn insert_blob_allowed(details: &ObjectDetails, name: &str) -> bool {
+    ensure_column_allowed(details, name).is_ok()
+        && !details
+            .foreign_keys
+            .iter()
+            .any(|key| key.from_column.eq_ignore_ascii_case(name))
+}
+
+fn insert_columns(details: &ObjectDetails, single_row: bool) -> Vec<InsertColumn> {
     // SQLite's INTEGER PRIMARY KEY aliases rowid only when it has no separate PK index.
     let rowid_key = !details.indexes.iter().any(|index| index.origin == "pk");
     details
@@ -591,6 +611,7 @@ fn insert_columns(details: &ObjectDetails) -> Vec<InsertColumn> {
                 auto_key,
                 default_value: column.default_value.clone(),
                 editable: true,
+                blob_allowed: single_row && insert_blob_allowed(details, &column.name),
             }
         })
         .collect()
@@ -712,14 +733,19 @@ fn execute_insert(
 ) -> Result<Vec<RowChangeField>> {
     let capture_row = matches!(check, InsertCheck::FullRow);
     let typed = matches!(check, InsertCheck::TypedValues);
-    let submitted: HashMap<_, _> = if typed {
-        values
-            .iter()
-            .map(|(column, value)| (column.as_str(), value))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    // Single inserts retain SQLite affinity for other types. Explicit BLOBs
+    // must round-trip with both their original bytes and their storage class.
+    let mut submitted = HashMap::new();
+    for (column, value) in values {
+        if capture_row && matches!(value, Value::Blob(_)) {
+            if !insert_blob_allowed(details, column) {
+                return Err("이 열에는 BLOB을 입력할 수 없습니다.".into());
+            }
+        } else if !typed {
+            continue;
+        }
+        submitted.insert(column.as_str(), value);
+    }
     let table = quote(&details.object.name);
     let returned: Vec<_> = details
         .columns
@@ -764,7 +790,7 @@ fn execute_insert(
     let mut result = Vec::with_capacity(if capture_row { returned.len() } else { 0 });
     for (index, column) in returned.into_iter().enumerate() {
         let value = row.get_ref(index).map_err(db_error)?;
-        let rendered = display_value(value);
+        let mut rendered = display_value(value);
         if column.primary_key_position > 0
             && (rendered.truncated
                 || matches!(value, ValueRef::Null | ValueRef::Blob(_))
@@ -784,6 +810,9 @@ fn execute_insert(
                     "SQLite에서 {} 열의 값 또는 저장 타입이 달라졌습니다. 열 매핑을 확인하세요.",
                     column.name
                 ));
+            }
+            if capture_row {
+                rendered = edit_value(expected);
             }
         }
         if capture_row {

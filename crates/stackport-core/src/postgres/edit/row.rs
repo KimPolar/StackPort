@@ -164,6 +164,7 @@ pub(in crate::postgres) async fn begin(
                     auto_key: !column.identity.is_empty()
                         || (sqlite_transfer && sqlite_transfer::sequence_default(column)),
                     default_value: default_label(column),
+                    blob_allowed: false,
                     editable: if sqlite_transfer {
                         sqlite_transfer::insertable(column)
                     } else {

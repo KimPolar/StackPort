@@ -828,7 +828,7 @@ fn blob_edits_validate_complete_hex_and_require_a_fresh_prod_approval() {
 }
 
 #[test]
-fn blob_cells_distinguish_null_empty_and_maximum_size_without_changing_grid_or_insert() {
+fn blob_cells_distinguish_null_empty_and_maximum_size_without_changing_grid_or_paste() {
     let (dir, store, profile) = setup("DEV");
     let file = dir.path().join("data.sqlite");
     let db = Connection::open(&file).unwrap();
@@ -855,17 +855,17 @@ fn blob_cells_distinguish_null_empty_and_maximum_size_without_changing_grid_or_i
         .query(&profile, "SELECT payload FROM records", 0)
         .unwrap();
     assert_eq!(page.rows[0][0].display, "[BLOB · 8192 bytes]");
-    let insert = store
-        .begin_row_change(&profile, "records", RowChange::Insert)
+    let paste = store
+        .begin_row_change(&profile, "records", RowChange::Paste)
         .unwrap();
-    let fields = [("note", "text", "x"), ("payload", "blob", "41")]
-        .into_iter()
-        .map(|(column, kind, text)| RowInsertField {
-            column: column.into(),
-            input: input(kind, text),
-        })
-        .collect();
-    assert!(store.preview_row_insert(&insert.token, fields).is_err());
+    assert!(paste.columns.iter().all(|column| !column.blob_allowed));
+    assert!(store
+        .preview_row_paste(
+            &paste.token,
+            vec!["note".into(), "payload".into()],
+            vec![blob_insert_fields("41")]
+        )
+        .is_err());
     db.execute("UPDATE records SET payload=zeroblob(8193)", [])
         .unwrap();
     let over = open();
@@ -875,6 +875,133 @@ fn blob_cells_distinguish_null_empty_and_maximum_size_without_changing_grid_or_i
     assert!(store
         .preview_cell_edit(&over.token, "payload", input("blob", "01"))
         .is_err());
+}
+
+fn blob_insert_fields(hex: &str) -> Vec<RowInsertField> {
+    [("note", "text", "x"), ("payload", "blob", hex)]
+        .into_iter()
+        .map(|(column, kind, text)| RowInsertField {
+            column: column.into(),
+            input: input(kind, text),
+        })
+        .collect()
+}
+
+#[test]
+fn blob_insert_verifies_hex_and_storage_with_fresh_prod_approval() {
+    let (dir, store, profile) = setup("PROD");
+    let db = Connection::open(dir.path().join("data.sqlite")).unwrap();
+    let session = store
+        .begin_row_change(&profile, "records", RowChange::Insert)
+        .unwrap();
+    assert!(session
+        .columns
+        .iter()
+        .any(|c| c.name == "payload" && c.blob_allowed));
+    let preview = |hex: &str| store.preview_row_insert(&session.token, blob_insert_fields(hex));
+    let old = preview("77").unwrap();
+    for invalid in ["0", "XX", "01  23", "0x00", &"aa".repeat(8193)] {
+        assert!(preview(invalid).is_err());
+    }
+    let apply =
+        |approval: &str, confirm: &str| store.apply_row_change(&session.token, approval, confirm);
+    assert!(apply(&old.approval, "PROD").is_err());
+    let plan = preview("abcd00Ff").unwrap();
+    let fields = serde_json::to_value(&plan.fields).unwrap();
+    assert_eq!(fields[5]["name"], "payload");
+    assert_eq!(fields[5]["cell"]["kind"], "blob");
+    assert_eq!(fields[5]["cell"]["display"], "ABCD00FF");
+    assert!(apply(&plan.approval, "prod").is_err());
+    let count = || {
+        db.query_row("SELECT COUNT(*) FROM records", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 1);
+    let report = apply(&plan.approval, "PROD").unwrap();
+    assert_eq!(serde_json::to_value(&report.fields).unwrap()[5], fields[5]);
+    assert!(apply(&plan.approval, "PROD").is_err());
+    assert_eq!(count(), 2);
+    let actual = db
+        .query_row("SELECT payload FROM records WHERE id=2", [], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })
+        .unwrap();
+    assert_eq!(actual, [0xab, 0xcd, 0, 0xff]);
+    let events = serde_json::to_string(&store.list_audit_events(None).unwrap().events).unwrap();
+    assert!(!events.to_uppercase().contains("ABCD00FF"));
+}
+
+#[test]
+fn blob_insert_reports_only_explicit_hex_and_keeps_default_and_delete_markers() {
+    let (dir, store, profile) = setup("DEV");
+    let db = Connection::open(dir.path().join("data.sqlite")).unwrap();
+    db.execute(
+        "ALTER TABLE records ADD COLUMN other_blob BLOB DEFAULT x'AF'",
+        [],
+    )
+    .unwrap();
+    for hex in ["", &"a1".repeat(8192)] {
+        let session = store
+            .begin_row_change(&profile, "records", RowChange::Insert)
+            .unwrap();
+        let plan = store
+            .preview_row_insert(&session.token, blob_insert_fields(hex))
+            .unwrap();
+        let result = store
+            .apply_row_change(&session.token, &plan.approval, "")
+            .unwrap();
+        let fields = serde_json::to_value(&result.fields).unwrap();
+        assert_eq!(fields[5]["cell"]["kind"], "blob");
+        assert_eq!(fields[5]["cell"]["display"], hex.to_ascii_uppercase());
+        assert_eq!(fields[5]["cell"]["truncated"], false);
+        assert_eq!(fields[6]["cell"]["display"], "[BLOB · 1 bytes]");
+    }
+    let deletion = store
+        .begin_row_change(&profile, "records", RowChange::Delete { keys: key() })
+        .unwrap();
+    let fields = serde_json::to_value(deletion.preview.unwrap().fields).unwrap();
+    assert_eq!(fields[5]["cell"]["display"], "[BLOB · 2 bytes]");
+}
+
+#[test]
+fn blob_insert_excludes_keys_and_rolls_back_constraint_violations() {
+    let (dir, store, profile) = setup("DEV");
+    let db = Connection::open(dir.path().join("data.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE parent (id BLOB PRIMARY KEY);
+         CREATE TABLE child (id INTEGER PRIMARY KEY, code BLOB UNIQUE, ref_id BLOB,
+             content BLOB CHECK(length(content) <= 2), FOREIGN KEY(REF_ID) REFERENCES parent);",
+    )
+    .unwrap();
+    let session = store
+        .begin_row_change(&profile, "child", RowChange::Insert)
+        .unwrap();
+    let preview = |name: &str| {
+        store.preview_row_insert(
+            &session.token,
+            vec![RowInsertField {
+                column: name.into(),
+                input: input("blob", "000102"),
+            }],
+        )
+    };
+    for column in &session.columns {
+        assert_eq!(column.blob_allowed, column.name == "content");
+        if !column.blob_allowed {
+            assert!(preview(&column.name).is_err());
+        }
+    }
+    let plan = preview("content").unwrap();
+    assert!(store
+        .apply_row_change(&session.token, &plan.approval, "")
+        .is_err());
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM child", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
