@@ -94,9 +94,16 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
     await tab.waitFor({ state: 'detached' });
   };
   const second = '같은 서버 다른 설정';
-  await command('create_ssh_profile', { projectId: profile.project_id, input: {
+  const projectId = profile.project_id;
+  const secondProfile = await command('create_ssh_profile', { projectId, input: {
     name: second, host: profile.host, port: profile.port, username: profile.username, environment: 'DEV',
   } });
+  await command('write_workspace_group', { projectId, write: { kind: 'create', name: '입력 대상 서버' } });
+  const [group] = await command('list_workspace_groups', { projectId });
+  for (const item of [profile, secondProfile]) {
+    await command('change_workspace_group_memberships', { projectId, target: { kind: 'ssh', profile_id: item.id },
+      addTo: [group.id], removeFrom: [], sessionId: null });
+  }
   await page.reload();
   await page.emulateMedia({ colorScheme: 'light' });
   await page.setViewportSize({ width: 1190, height: 790 });
@@ -196,6 +203,7 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   assert.equal(await pasteDialog.count(), 0);
   await require('./terminal-ssh-input.cjs')({ page, streams, expectBytes, root });
   await require('./terminal-ssh-history.cjs')({ page, streams, expectBytes, root });
+  await require('./terminal-ssh-broadcast.cjs')({ page, streams, expectBytes, root });
   assert.deepEqual(Buffer.concat(streams[0].chunks), korean);
   await button(active, '터미널 화면 설정').click();
   const global = role(page, 'dialog', '화면 설정');
