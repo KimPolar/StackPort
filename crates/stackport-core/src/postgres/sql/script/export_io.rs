@@ -1,7 +1,7 @@
 use super::{Column, WireValue};
 use crate::{
     postgres::export::MAX_ROW_BYTES,
-    result_export::{JsonResultBatch, JsonResultCell, ReadyExport},
+    result_export::{JsonResultBatch, JsonResultCell, ReadyExport, TypedExportColumn},
     Result,
 };
 use std::sync::{
@@ -76,7 +76,18 @@ fn write_batch(
 ) -> Result<Option<(ReadyExport, u64)>> {
     while let Some(message) = receiver.blocking_recv() {
         match message {
-            Message::Start(line, columns) => batch.start(line, &columns)?,
+            Message::Start(line, columns) => {
+                let columns: Vec<_> = columns
+                    .into_iter()
+                    .map(|column| TypedExportColumn {
+                        name: column.name,
+                        data_type: column.data_type,
+                        numeric: false,
+                        encoding: None,
+                    })
+                    .collect();
+                batch.start(line, &columns)?;
+            }
             Message::Text(row) => {
                 let values = (0..row.len())
                     .map(|index| row.try_get(index).map_err(|_| INVALID_ROW.into()))

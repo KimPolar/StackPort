@@ -307,7 +307,10 @@ fn write_rows(
         let cells = values
             .iter()
             .zip(&columns)
-            .map(|(value, column)| match value {
+            .enumerate()
+            .map(|(index, (value, column))| match value {
+                // Keep the row size check, but never decode a masked byte string.
+                _ if file.is_masked(index)? => Ok(TypedExportValue::Null),
                 ResultValue::Null => Ok(TypedExportValue::Null),
                 ResultValue::Text(text) => Ok(TypedExportValue::Text(text)),
                 ResultValue::Bytes(bytes) if column.encoding.is_some() => {

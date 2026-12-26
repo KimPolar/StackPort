@@ -1,6 +1,9 @@
 //! Streaming result files that are only published after completion.
 
-use super::{Result, SqlParameterValue, TableQuery};
+use super::{
+    column_mask::{ColumnMask, MASKED},
+    Result, SqlParameterValue, TableQuery,
+};
 use rusqlite::{types::ValueRef, Row};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -73,6 +76,7 @@ pub struct ExportReport {
     pub rows: u64,
     pub size_bytes: u64,
     pub protected_fields: u64,
+    pub masked_fields: u64,
     pub audit_warning: Option<String>,
 }
 
@@ -110,6 +114,9 @@ pub(crate) struct ExportFile {
     file: BufWriter<NamedTempFile>,
     format: ExportFormat,
     protected_fields: u64,
+    mask: &'static ColumnMask,
+    masked_columns: Vec<bool>,
+    masked_fields: u64,
 }
 
 impl ExportFile {
@@ -119,12 +126,17 @@ impl ExportFile {
         columns: &[String],
     ) -> Result<Self> {
         let mut output = Self::open(destination, format)?;
-        output.write_header(
+        output.sqlite_header(columns)?;
+        Ok(output)
+    }
+
+    fn sqlite_header(&mut self, columns: &[String]) -> Result<()> {
+        self.masked_columns = columns.iter().map(|name| self.mask.matches(name)).collect();
+        self.write_header(
             "stackport.sqlite-results",
             columns,
             columns.iter().map(String::as_str),
-        )?;
-        Ok(output)
+        )
     }
 
     pub(crate) fn create_typed(
@@ -143,11 +155,38 @@ impl ExportFile {
         format_name: &str,
         columns: &[TypedExportColumn],
     ) -> Result<()> {
+        // The document exporter shares the CSV writer, but its keys are BSON paths.
+        let columns = self.result_columns(columns, format_name != "stackport.mongodb-results");
         self.write_header(
             format_name,
-            columns,
+            columns.as_ref(),
             columns.iter().map(|column| column.name.as_str()),
         )
+    }
+
+    fn result_columns<'a>(
+        &mut self,
+        columns: &'a [TypedExportColumn],
+        relational: bool,
+    ) -> Cow<'a, [TypedExportColumn]> {
+        self.masked_columns = columns
+            .iter()
+            .map(|column| relational && self.mask.matches(&column.name))
+            .collect();
+        // Keep the driver's original type information for decoding. JSON readers
+        // must treat a masked cell as text even for binary and numeric columns.
+        let mut output = Cow::Borrowed(columns);
+        if matches!(self.format, ExportFormat::Json) {
+            for (index, &masked) in self.masked_columns.iter().enumerate() {
+                if masked {
+                    let column = &mut output.to_mut()[index];
+                    column.data_type = "text".into();
+                    column.encoding = None;
+                    column.numeric = false;
+                }
+            }
+        }
+        output
     }
 
     pub(crate) fn open(destination: &str, format: ExportFormat) -> Result<Self> {
@@ -193,6 +232,9 @@ impl ExportFile {
             file: BufWriter::with_capacity(64 * 1024, file),
             format,
             protected_fields: 0,
+            mask: ColumnMask::current(),
+            masked_columns: Vec::new(),
+            masked_fields: 0,
         })
     }
 
@@ -236,7 +278,9 @@ impl ExportFile {
     fn write_csv_row(&mut self, row: &Row<'_>) -> Result<()> {
         let format = self.format;
         for index in 0..row.as_ref().column_count() {
-            self.delimiter(index).map_err(|error| format.io(error))?;
+            if self.begin_cell(index)? {
+                continue;
+            }
             let value = row.get_ref(index).map_err(super::db_error)?;
             let written = match value {
                 ValueRef::Null => self.file.write_all(b"\\N"),
@@ -286,7 +330,9 @@ impl ExportFile {
                 }
                 self.file.write_all(b"\n[").map_err(io)?;
                 for (index, value) in row.into_iter().enumerate() {
-                    self.delimiter(index).map_err(io)?;
+                    if self.begin_cell(index)? {
+                        continue;
+                    }
                     match value {
                         TypedExportValue::Null => self.file.write_all(b"null").map_err(io)?,
                         TypedExportValue::Text(value) | TypedExportValue::Number(value) => {
@@ -302,7 +348,9 @@ impl ExportFile {
             }
             ExportFormat::Csv { .. } => {
                 for (index, (value, column)) in row.into_iter().zip(columns).enumerate() {
-                    self.delimiter(index).map_err(io)?;
+                    if self.begin_cell(index)? {
+                        continue;
+                    }
                     match value {
                         TypedExportValue::Null => self.file.write_all(b"\\N"),
                         TypedExportValue::Number(value) if csv_number(value) => self.file.write_all(value.as_bytes()),
@@ -340,7 +388,9 @@ impl ExportFile {
         }
         self.file.write_all(b"\n[").map_err(io)?;
         for index in 0..row.as_ref().column_count() {
-            self.delimiter(index).map_err(io)?;
+            if self.begin_cell(index)? {
+                continue;
+            }
             let written = match row.get_ref(index).map_err(super::db_error)? {
                 ValueRef::Null => self.file.write_all(b"null"),
                 ValueRef::Integer(value) => write!(self.file, "{{\"integer\":\"{value}\"}}"),
@@ -356,6 +406,32 @@ impl ExportFile {
             written.map_err(io)?;
         }
         self.file.write_all(b"]").map_err(io)
+    }
+
+    pub(crate) fn is_masked(&self, index: usize) -> Result<bool> {
+        self.masked_columns
+            .get(index)
+            .copied()
+            .ok_or_else(|| "내보내기 열 정의와 행의 열 수가 다릅니다.".into())
+    }
+
+    // Return true when the entire field has already been written. This check
+    // precedes every value branch, including NULL, binary and invalid UTF-8.
+    fn begin_cell(&mut self, index: usize) -> Result<bool> {
+        let masked = self.is_masked(index)?;
+        self.delimiter(index).map_err(|e| self.format.io(e))?;
+        if masked {
+            match self.format {
+                ExportFormat::Csv { .. } => {
+                    self.write_csv_text(MASKED).map_err(|e| self.format.io(e))?
+                }
+                ExportFormat::Json => {
+                    serde_json::to_writer(&mut self.file, MASKED).map_err(|e| self.format.io(e))?
+                }
+            }
+            self.masked_fields += 1;
+        }
+        Ok(masked)
     }
 
     fn delimiter(&mut self, index: usize) -> io::Result<()> {
@@ -427,6 +503,7 @@ impl ExportFile {
             format,
             size_bytes,
             protected_fields: self.protected_fields,
+            masked_fields: self.masked_fields,
         })
     }
 }
@@ -462,14 +539,15 @@ impl JsonResultBatch {
         Ok(batch)
     }
 
-    pub(crate) fn start(&mut self, line: u32, columns: &(impl Serialize + ?Sized)) -> Result<()> {
+    pub(crate) fn start(&mut self, line: u32, columns: &[TypedExportColumn]) -> Result<()> {
+        let output = self.file.result_columns(columns, true);
         if self.statements > 0 {
             self.write(b",")?;
         }
         self.write(b"\n{\"line\":")?;
         self.json(&line)?;
         self.write(b",\"columns\":")?;
-        self.json(columns)?;
+        self.json(output.as_ref())?;
         self.write(b",\"rows\":[")?;
         self.current_rows = 0;
         Ok(())
@@ -484,9 +562,9 @@ impl JsonResultBatch {
         }
         self.write(b"\n[")?;
         for (index, cell) in values.into_iter().enumerate() {
-            self.file
-                .delimiter(index)
-                .map_err(|error| ExportFormat::Json.io(error))?;
+            if self.file.begin_cell(index)? {
+                continue;
+            }
             match cell? {
                 None => self.write(b"null")?,
                 Some(JsonResultCell::Text(text)) => self.json(text.as_ref())?,
@@ -538,9 +616,10 @@ pub(crate) struct ReadyExport {
     format: ExportFormat,
     size_bytes: u64,
     protected_fields: u64,
+    masked_fields: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct TypedExportColumn {
     pub(crate) name: String,
     pub(crate) data_type: String,
@@ -572,6 +651,7 @@ impl ReadyExport {
             rows,
             size_bytes: self.size_bytes,
             protected_fields: self.protected_fields,
+            masked_fields: self.masked_fields,
             audit_warning: None,
         })
     }
@@ -599,3 +679,6 @@ fn valid_text(value: &[u8], format: ExportFormat) -> Result<&str> {
         )
     })
 }
+
+#[cfg(test)]
+mod masking;
