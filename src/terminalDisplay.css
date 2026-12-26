@@ -1,5 +1,6 @@
 .terminal-card {
   container: terminal / inline-size;
+  --terminal-match: color-mix(in srgb, var(--terminal-foreground) 38%, var(--terminal-background));
 }
 
 .terminal-card .terminal-tab.selected small,
@@ -34,13 +35,98 @@
 .terminal-screen[data-ligatures="false"] .xterm-rows { font-variant-ligatures: none; }
 .terminal-screen[data-ligatures="true"] .xterm-rows { font-variant-ligatures: common-ligatures contextual; }
 
+.terminal-screen .xterm-find-result-decoration {
+  background: color-mix(in srgb, var(--terminal-cursor) 15%, transparent);
+  border-radius: 2px;
+}
+
+.terminal-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  flex: none;
+  padding: 3px 10px 8px;
+  background: var(--toolbar);
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+
+.terminal-search-box {
+  display: flex;
+  flex: 1 0 175px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(360px, 100%);
+  height: 30px;
+  padding-inline: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+}
+
+.terminal-search-box:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.terminal-search-box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+}
+
+.terminal-search-status {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.terminal-search-controls, .terminal-search-case, .terminal-search-controls button {
+  display: inline-flex;
+  align-items: center;
+}
+
+.terminal-search-case { cursor: pointer; gap: 5px; margin-inline-end: 7px; white-space: nowrap; }
+.terminal-search-case input { margin: 0; }
+.terminal-search-controls button {
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-width: 28px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text-subtle);
+  background: transparent;
+}
+
+.terminal-search-controls button:disabled { opacity: .4; }
+.terminal-search-controls .terminal-filter-trigger { margin-inline-end: 4px; color: var(--text-accent); }
+
+@container terminal (max-width: 495px) {
+  .terminal-search-box { max-width: 100%; }
+  .terminal-search-controls { flex: 1 0 100%; }
+  .terminal-search-case { margin-inline-end: auto; }
+}
+
 @container terminal (max-width: 410px) {
   .terminal-tool-button span { display: none; }
   .terminal-bell { font-size: 0; gap: 0; }
+}
+
+@container terminal (max-width: 295px) {
+  .terminal-filter-trigger span { display: none; }
+  .terminal-search { font-size: 11px; padding-inline: 6px; }
 }
 
 @container terminal (max-width: 230px) {
   .terminal-card .terminal-tools { padding-inline: 4px; gap: 0; }
   .terminal-card .terminal-tool-button { padding-inline: 4px; }
   .terminal-bell { display: none; }
+  .terminal-search-controls { flex-wrap: wrap; justify-content: end; }
+  .terminal-search-controls button { min-width: 23px; padding-inline: 2px; }
 }

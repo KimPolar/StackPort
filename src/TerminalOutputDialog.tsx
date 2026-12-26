@@ -5,9 +5,12 @@ import { X } from "lucide-react";
 
 export type TerminalOutputFormat = "txt" | "ansi";
 
-export function terminalText(buffer: IBuffer, columns: number) {
+export function terminalText(buffer: IBuffer, columns: number): string;
+export function terminalText(buffer: IBuffer, columns: number, maxLength: number): string | null;
+export function terminalText(buffer: IBuffer, columns: number, maxLength = Infinity) {
   const lines: string[] = [];
   let logicalLine = "";
+  let length = 0;
   for (let index = 0; index < buffer.length; index++) {
     const line = buffer.getLine(index);
     if (!line) continue;
@@ -18,8 +21,10 @@ export function terminalText(buffer: IBuffer, columns: number) {
       endColumn--;
     }
     logicalLine += line.translateToString(!next?.isWrapped, 0, endColumn);
+    if (length + logicalLine.length > maxLength) return null;
     if (!next?.isWrapped) {
       lines.push(logicalLine);
+      length += logicalLine.length + 2;
       logicalLine = "";
     }
   }

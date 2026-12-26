@@ -1,0 +1,129 @@
+.dialog.terminal-filter-dialog {
+  --filter-inset: 20px;
+  width: min(720px, calc(100vw - 32px));
+  height: min(490px, calc(100dvh - 32px));
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.dialog.terminal-filter-dialog[open] { display: flex; flex-direction: column; }
+.terminal-filter-dialog .dialog-heading {
+  flex: none;
+  padding: 11px var(--filter-inset);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-strong);
+}
+.dialog .terminal-filter-form {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 13px var(--filter-inset);
+}
+.terminal-filter-source {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+}
+.terminal-filter-source svg { flex: none; }
+.terminal-filter-source strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.terminal-filter-source span { flex: none; margin-inline-start: auto; }
+.terminal-filter-query {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 10px;
+}
+.terminal-filter-query label { font-weight: 600; }
+.terminal-filter-query input {
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px Consolas, "Cascadia Code", monospace;
+}
+.terminal-filter-query button { height: 34px; padding: 0 12px; }
+.terminal-filter-options, .terminal-filter-options :is(label, [role="group"]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.terminal-filter-options { flex-wrap: wrap; justify-content: space-between; color: var(--text-muted); }
+.terminal-filter-options .secondary.small { padding: 4px 9px; }
+.terminal-filter-options label { min-height: 26px; cursor: pointer; color: var(--text); }
+.terminal-filter-options input { margin: 0; }
+.terminal-filter-results {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 80px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-inset);
+}
+.terminal-filter-message {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px var(--filter-inset);
+  margin: 0;
+  color: var(--text-muted);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.terminal-filter-message svg { flex: none; }
+.terminal-filter-message.form-error { color: var(--danger-text); }
+.terminal-filter-summary {
+  flex: none;
+  margin: 0;
+  padding: 8px var(--filter-inset);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-muted);
+}
+.terminal-filter-summary strong { color: var(--text-accent); }
+.terminal-filter-results ol {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+}
+.terminal-filter-results ol:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.terminal-filter-results li {
+  display: grid;
+  grid-template-columns: 7ch minmax(0, 1fr);
+  font: 12px/1.6 Consolas, "Cascadia Code", monospace;
+}
+.terminal-filter-results li + li { border-top: 1px solid var(--divider); }
+.terminal-filter-number {
+  padding: 4px 8px 4px 0;
+  border-inline-end: 1px solid var(--divider);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  text-align: end;
+  user-select: none;
+}
+.terminal-filter-results code { padding: 4px 10px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.terminal-filter-results mark { background: var(--selection-strong); color: var(--text-strong); }
+.terminal-filter-results mark:empty { border-inline-start: 2px solid var(--focus); }
+@media (max-width: 480px) {
+  .dialog.terminal-filter-dialog { --filter-inset: 14px; }
+  .terminal-filter-source span { display: none; }
+  .terminal-filter-query { grid-template-columns: minmax(0, 1fr) auto; }
+  .terminal-filter-query label { grid-column: 1 / -1; }
+}
+@media (max-height: 400px) {
+  .terminal-filter-dialog .dialog-heading { padding-block: 5px; }
+  .dialog .terminal-filter-form { padding-block: 7px; gap: 6px; }
+  .terminal-filter-summary { padding-block: 5px; }
+}
+@media (forced-colors: active) {
+  .terminal-filter-results mark { outline: 1px solid Highlight; }
+}

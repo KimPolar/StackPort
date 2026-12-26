@@ -2,13 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
+import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, Pin, Plug, Plus, Search, Settings, TerminalSquare, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, TerminalSquare, X } from "lucide-react";
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import { TerminalOutputDialog, terminalText, type TerminalOutputFormat } from "./TerminalOutputDialog";
+import { TerminalFilterDialog } from "./TerminalFilterDialog";
+import { maxFilterTextLength } from "./terminalFilter";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
@@ -74,6 +76,11 @@ function saveTerminalTab({ number, pinned, launch }: Tab): ResumeTerminalTab[] {
 }
 
 type TerminalColors = ReturnType<typeof terminalPalette>;
+const highlightLimit = 500;
+const searchDecorations = {
+  matchBorder: "var(--terminal-match)", activeMatchBorder: "var(--terminal-cursor)",
+  matchOverviewRuler: "#d59836", activeMatchColorOverviewRuler: "#248569",
+};
 
 function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   const { font, fontSize, lineHeight, cursorStyle, cursorBlink } = appearance;
@@ -463,7 +470,9 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
-  const [searchStatus, setSearchStatus] = useState("");
+  const [matches, setMatches] = useState<ISearchResultChangeEvent | null>(null);
+  const searchActive = useRef(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [outputDialog, setOutputDialog] = useState(false);
   const [savedOutput, setSavedOutput] = useState<{ path: string; bytes: number } | null>(null);
   visibleRef.current = visible;
@@ -508,7 +517,7 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
   }, [appearance, colors]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) { setFilterOpen(false); return; }
     const frame = requestAnimationFrame(() => { fit.current?.(); });
     return () => cancelAnimationFrame(frame);
   }, [visible, appearance.font, appearance.fontSize, appearance.lineHeight]);
@@ -541,10 +550,13 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
         allowProposedApi: true, // Character joiners and search decorations in xterm 6.
       });
       const addon = new FitAddon();
-      const search = new SearchAddon();
+      const search = new SearchAddon({ highlightLimit });
       const serializer = new SerializeAddon();
       emulator.loadAddon(addon);
       emulator.loadAddon(search);
+      const searchResults = search.onDidChangeResults(result => {
+        if (searchActive.current) setMatches(result);
+      });
       emulator.loadAddon(serializer);
       emulator.open(host);
       if (appearance.ligatures) joiner.current = emulator.registerCharacterJoiner(terminalLigatureRanges);
@@ -626,6 +638,7 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
         outputOpen.current = false;
         host.removeEventListener("paste", onPaste, true);
         window.clearTimeout(bellTimeout);
+        searchResults.dispose();
         bell.dispose();
         joiner.current = null;
         observer.disconnect(); input.dispose(); resized.dispose(); directoryUpdates.dispose(); emulator.dispose();
@@ -636,9 +649,10 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
   }, [tab.id]);
 
   function clearSearch() {
+    searchActive.current = false;
     searchAddon.current?.clearDecorations();
     terminal.current?.clearSelection();
-    setSearchStatus("");
+    setMatches(null);
   }
 
   function closeSearch() {
@@ -649,9 +663,15 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
   function find(direction: "next" | "previous") {
     const search = searchAddon.current;
     if (!search || !searchText) return;
-    const options = { caseSensitive };
-    const found = direction === "next" ? search.findNext(searchText, options) : search.findPrevious(searchText, options);
-    setSearchStatus(found ? "일치하는 내용을 선택했습니다." : "일치하는 내용이 없습니다.");
+    searchActive.current = true;
+    const options = { caseSensitive, decorations: searchDecorations };
+    if (direction === "next") search.findNext(searchText, options);
+    else search.findPrevious(searchText, options);
+  }
+
+  function captureFilterText() {
+    const emulator = terminal.current;
+    return emulator ? terminalText(emulator.buffer.active, emulator.cols, maxFilterTextLength) : "";
   }
 
   function captureOutput(format: TerminalOutputFormat) {
@@ -672,12 +692,41 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
         aria-label="터미널 화면 설정" title="터미널 화면 설정"><Settings size={14} aria-hidden /></button>
     </div>
-    {searchOpen && <form className="terminal-search" role="search" aria-label={`${tabName(tab)} 출력 검색`} onSubmit={event => { event.preventDefault(); find("next"); }}>
-      <label className="sr-only" htmlFor={`terminal-search-${tab.id}`}>터미널 출력 검색어</label><input id={`terminal-search-${tab.id}`} ref={searchInput} type="search" maxLength={512} autoComplete="off" spellCheck={false} value={searchText} onChange={event => { setSearchText(event.target.value); clearSearch(); }} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } else if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); find("previous"); } }} placeholder="스크롤백에서 찾기" />
-      <label className="terminal-search-case"><input type="checkbox" checked={caseSensitive} onChange={event => { setCaseSensitive(event.target.checked); clearSearch(); }} /> 대소문자 구분</label>
-      <button type="button" aria-label="이전 결과" disabled={!searchText} onClick={() => find("previous")}><ChevronUp size={16} /></button><button type="submit" aria-label="다음 결과" disabled={!searchText}><ChevronDown size={16} /></button><button type="button" aria-label="검색 닫기" onClick={closeSearch}><X size={16} /></button>
-      <span className="terminal-search-status" role="status">{searchStatus}</span>
+    {searchOpen && <form className="terminal-search" role="search" aria-label={`${tabName(tab)} 출력 검색`}
+      onSubmit={event => { event.preventDefault(); find("next"); }}
+      onKeyDown={event => {
+        if (!event.nativeEvent.isComposing && event.key === "Escape") { event.preventDefault(); closeSearch(); }
+      }}>
+      <div className="terminal-search-box">
+        <Search size={14} aria-hidden />
+        <input aria-label="터미널 출력 검색어" ref={searchInput} type="search" maxLength={512} autoComplete="off"
+          spellCheck={false} value={searchText} onChange={event => { setSearchText(event.target.value); clearSearch(); }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.key !== "Enter") return;
+            event.preventDefault();
+            find(event.shiftKey ? "previous" : "next");
+          }} placeholder="스크롤백에서 찾기" />
+        <span className="terminal-search-status" role="status">
+          {matches && (matches.resultCount > 0 ? <>
+            <span className="sr-only">일치하는 내용을 선택했습니다.</span>
+            <span title={matches.resultCount >= highlightLimit ? `처음 ${highlightLimit}개까지 강조합니다.` : undefined}>
+              {matches.resultIndex >= 0 && `${matches.resultIndex + 1} / `}{matches.resultCount}{matches.resultCount >= highlightLimit ? "+" : ""}
+            </span>
+          </> : <><span className="sr-only">일치하는 내용이 없습니다.</span><span aria-hidden>결과 없음</span></>)}
+        </span>
+      </div>
+      <div className="terminal-search-controls">
+        <label className="terminal-search-case"><input type="checkbox" checked={caseSensitive}
+          onChange={event => { setCaseSensitive(event.target.checked); clearSearch(); }} /> 대소문자 구분</label>
+        <button type="button" className="terminal-filter-trigger" aria-haspopup="dialog" title="정규식 필터"
+          aria-label="정규식 필터" onClick={() => setFilterOpen(true)}><ListFilter size={15} aria-hidden /><span>정규식 필터</span></button>
+        <button type="button" aria-label="이전 결과" title="이전 결과 (Shift+Enter)" disabled={!searchText} onClick={() => find("previous")}><ChevronUp size={16} /></button>
+        <button type="submit" aria-label="다음 결과" title="다음 결과 (Enter)" disabled={!searchText}><ChevronDown size={16} /></button>
+        <button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={closeSearch}><X size={16} /></button>
+      </div>
     </form>}
+    {filterOpen && visible && <TerminalFilterDialog tab={tabName(tab)} capture={captureFilterText} initialPattern={searchText}
+      initialCaseSensitive={caseSensitive} onClose={() => setFilterOpen(false)} />}
     {tab.exit && <div className="terminal-exit" role="status">{tab.exit.error ?? `셸이 종료되었습니다. 종료 코드: ${tab.exit.code ?? "확인 불가"}`}</div>}
     {tab.credential_warning && <div className="terminal-exit" role="status">{tab.credential_warning}</div>}
     {savedOutput && <div className="terminal-exit terminal-output-saved" role="status"><span>출력을 저장했습니다.</span> <span>{savedOutput.path} · {savedOutput.bytes.toLocaleString("ko-KR")} bytes</span></div>}

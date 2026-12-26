@@ -44,6 +44,10 @@ async function main() {
   await page.keyboard.type("')");
   await page.keyboard.press('Enter');
   await rows.locator(':scope > div').filter({ hasText: /^한글출력\s*$/ }).waitFor();
+  await page.keyboard.type("[Console]::Write([char]7)");
+  await page.keyboard.press('Enter');
+  await page.getByRole('status').getByText('터미널 알림', { exact: true }).waitFor({ timeout: 5000 });
+  await page.locator('.terminal-screen[data-bell]').waitFor({ state: 'detached' });
   await page.keyboard.type("[Console]::WriteLine(([char]27 + '[38;2;123;45;67m' + 'STACKPORT_COLOR' + [char]27 + '[0m'))");
   await page.keyboard.press('Enter');
   const colored = rows.locator(':scope > div').filter({ hasText: /^STACKPORT_COLOR\s*$/ }).getByText('STACKPORT_COLOR', { exact: true });
@@ -52,10 +56,22 @@ async function main() {
   await page.keyboard.type("[Console]::WriteLine('STACKPORT_SCROLLBACK_MARKER'); 1..150 | ForEach-Object { [Console]::WriteLine('STACKPORT_LINE_' + $_) }");
   await page.keyboard.press('Enter');
   await rows.getByText('STACKPORT_LINE_150', { exact: false }).waitFor();
+  if (process.platform === 'win32') await verifyTerminalOutputFilter(page);
   if ((await rows.innerText()).includes('STACKPORT_SCROLLBACK_MARKER')) throw new Error('Scrollback marker did not move off screen.');
   await page.getByRole('button', { name: /출력 찾기/ }).click();
   const search = page.getByLabel('터미널 출력 검색어');
+  const status = page.getByRole('search').getByRole('status');
+  await search.fill('STACKPORT_LINE_14');
+  await search.press('Enter');
+  await status.getByText('1 / 11', { exact: true }).waitFor();
+  await page.locator('.terminal-panel:visible .xterm-find-result-decoration').first().waitFor();
+  await search.press('Shift+Enter');
+  await status.getByText('11 / 11', { exact: true }).waitFor();
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await page.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_SCREENSHOT), 'terminal-matches.png') });
+  }
   await search.fill('STACKPORT_SCROLLBACK_MARKER');
+  await page.locator('.terminal-panel:visible .xterm-find-result-decoration').first().waitFor({ state: 'detached' });
   await search.press('Enter');
   await page.getByRole('search').getByRole('status').getByText('일치하는 내용을 선택했습니다.').waitFor();
   await rows.getByText('STACKPORT_SCROLLBACK_MARKER', { exact: false }).first().waitFor();
@@ -282,6 +298,77 @@ async function verifyLocalDirectoryFollow(page) {
   await run(change(root), 'CWD_DISABLED_READY');
   if (!await waitForPath(nested)) throw new Error('The file pane followed PowerShell after being disabled.');
   await terminal.click();
+}
+
+async function verifyTerminalOutputFilter(page) {
+  await page.getByRole('button', { name: /출력 찾기/ }).click();
+  const search = page.locator('[role=tabpanel]:visible').getByRole('search');
+  await search.getByRole('button', { name: '정규식 필터', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '터미널 출력 필터', exact: true });
+  const pattern = dialog.getByRole('textbox', { name: '정규식', exact: true });
+  const apply = dialog.getByRole('button', { name: '필터 적용', exact: true });
+  const lines = dialog.getByRole('region', { name: '필터 결과', exact: true }).getByRole('listitem');
+  const expression = '^STACKPORT_LINE_1[45][0-9]$';
+  await dialog.getByRole('checkbox', { name: '대소문자 구분', exact: true }).check();
+  await pattern.fill(expression.toLowerCase());
+  await apply.click();
+  await dialog.getByRole('status').filter({ hasText: '일치하는 줄이 없습니다.' }).waitFor();
+  if (await lines.count()) throw new Error('The case-sensitive filter matched lowercase text.');
+
+  await pattern.fill(expression);
+  await apply.click();
+  await dialog.getByRole('status').filter({ hasText: /전체 [\d,]+줄 중 11줄 일치/ }).waitFor();
+  const expected = Array.from({ length: 11 }, (_, i) => `STACKPORT_LINE_${140 + i}`);
+  const output = await lines.locator('code').allTextContents();
+  const highlights = await lines.locator('mark').allTextContents();
+  if (await lines.count() !== expected.length || ![output, highlights].every(values =>
+    values.length === expected.length && values.every((value, i) => value === expected[i]))) {
+    throw new Error('The filter must return and highlight exactly lines 140 through 150 in order.');
+  }
+  if (process.env.STACKPORT_TEST_SCREENSHOT) {
+    await dialog.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_SCREENSHOT), 'terminal-filter.png') });
+  }
+
+  await pattern.fill('[');
+  await lines.first().waitFor({ state: 'detached' });
+  await apply.click();
+  await dialog.getByRole('alert').filter({ hasText: '정규식이 올바르지 않습니다.' }).waitFor();
+  if (await lines.count() || await dialog.locator('mark').count()) throw new Error('Invalid regex left stale terminal matches.');
+
+  // Simulate a worker that stops responding without running an expensive regex on the test machine.
+  await page.evaluate(() => {
+    window.originalWorker = window.Worker;
+    window.stoppedFilters = 0;
+    window.Worker = class extends window.originalWorker {
+      postMessage() {}
+      terminate() { window.stoppedFilters++; super.terminate(); }
+    };
+  });
+  try {
+    await dialog.getByRole('button', { name: '경고', exact: true }).click();
+    if (!(await pattern.inputValue()).includes('WARN')) throw new Error('Missing warning preset.');
+    await apply.click();
+    await dialog.getByRole('button', { name: '필터 취소' }).click();
+    await dialog.getByRole('status').filter({ hasText: '필터 적용을 취소했습니다.' }).waitFor();
+    await dialog.getByRole('button', { name: '오류', exact: true }).click();
+    if (!(await pattern.inputValue()).includes('ERROR')) throw new Error('Missing error preset.');
+    await pattern.press('Enter');
+    await dialog.getByRole('alert').filter({ hasText: '1.5초' }).waitFor({ timeout: 5000 });
+    if (await page.evaluate(() => window.stoppedFilters) !== 2) throw new Error('The filter worker was not terminated.');
+  } finally {
+    await page.evaluate(() => {
+      window.Worker = window.originalWorker;
+      delete window.originalWorker;
+      delete window.stoppedFilters;
+    });
+  }
+  await pattern.fill(expression);
+  await pattern.press('Enter');
+  await lines.nth(10).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await search.getByRole('button', { name: '검색 닫기', exact: true }).click();
+  await search.waitFor({ state: 'hidden' });
 }
 
 async function verifyTerminalOutput(page, shellPid) {
