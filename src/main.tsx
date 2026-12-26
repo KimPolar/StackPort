@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChevronDown, ChevronRight,
-  Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
+  Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
 import type { SshOpenRequest, SshProfile } from "./ssh-profile-types";
@@ -27,7 +27,7 @@ import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from 
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
 import { SqliteRestoreDialog, restoreCounts, type RestoreReport } from "./SqliteRestoreDialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
-import type { BackupBatchStart } from "./BackupBatchView";
+import { BackupBatchView, type BackupBatchStart, type TemplateLibrary } from "./BackupBatchView";
 import { loadBackupPlanTarget, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupHistoryView, type BackupHistoryViewProps } from "./BackupHistoryView";
 import { SqliteEditDialog, sqliteEditValue, type EditKey, type SqliteEditRequest, type SqliteEditResult } from "./SqliteEditDialog";
@@ -455,6 +455,7 @@ function App() {
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyPanel = useRef<AuditPanelHandle>(null);
   const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
@@ -2100,6 +2101,10 @@ function App() {
           setSftpRecoveryOpen(true);
         } },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
+        { id: "open:backup-templates", title: "백업 배치 템플릿", group: "작업", keywords: "backup batch templates 가져오기", Icon: LayoutTemplate, run: () => {
+          if (historyPanel.current && toolVisible("workspace")) historyPanel.current.openTemplates();
+          else showHistory(undefined, { kind: "template", location: null });
+        } },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
         { id: "open:archived", title: "보관된 프로젝트", group: "작업", Icon: Archive, run: () => setArchivedProjectsOpen(true) },
@@ -2390,10 +2395,10 @@ function App() {
     })}
     {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>
       <div key={tab.id} id={databasePanelId(tab.id)} role="tabpanel" aria-label={tab.name} hidden />)}
-    {historyOpen ? <AuditPanel key={auditPosition.request} location={auditPosition.location} onBack={() => setHistoryOpen(false)} backup={{
+    {historyOpen ? <AuditPanel key={auditPosition.request} ref={historyPanel} location={auditPosition.location}
+      batchStart={auditPosition.batchStart} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
-      batchStart: auditPosition.batchStart,
     }} /> : !desktop ? <EmptyState title="데스크톱 앱에서 시작하세요" text="브라우저에서 로컬 파일에 직접 연결할 수 없습니다. 브라우저용 게이트웨이는 아직 제공되지 않습니다." /> :
     !project ? <EmptyState title="첫 프로젝트를 만드세요" text="데이터베이스와 SSH 연결을 프로젝트별로 관리할 수 있습니다." action="프로젝트 만들기" onAction={() => openModal("project")} /> :
     !sqliteWorkspace ? null :
@@ -3084,9 +3089,16 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
   </form></Dialog>;
 }
 
-function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps }) {
-  const [view, setView] = useState<"audit" | "backup">(backup.batchStart ? "backup" : "audit");
-  const [batchStart, setBatchStart] = useState(backup.batchStart);
+type AuditPanelHandle = { openTemplates: () => void };
+function AuditPanel({ location, onBack, backup, batchStart, ref }: {
+  location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps;
+  batchStart?: BackupBatchStart; ref: React.Ref<AuditPanelHandle>;
+}) {
+  const [view, setView] = useState<"audit" | "backup" | "batch">(batchStart ? "batch" : "audit");
+  const [templateLibrary, setTemplateLibrary] = useState<TemplateLibrary>(batchStart?.kind === "template" ? batchStart.location : false);
+  React.useImperativeHandle(ref, () => ({
+    openTemplates() { setView("batch"); setTemplateLibrary(null); },
+  }), []);
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -3098,6 +3110,7 @@ function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; on
   const cursor = cursors[cursors.length - 1];
   const selectedId = location && cursor === location.sequence + 1 ? location.id : null;
   useEffect(() => {
+    if (view !== "audit") return;
     let live = true;
     setLoading(true); setError("");
     call<AuditPage>("list_audit_events", { before: cursor })
@@ -3105,7 +3118,7 @@ function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; on
       .catch(e => { if (live) setError(errorText(e)); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [cursor, refresh]);
+  }, [cursor, refresh, view]);
 
   useEffect(() => {
     if (loading || view !== "audit" || focused.current || !selectedSummary.current) return;
@@ -3114,15 +3127,22 @@ function AuditPanel({ location, onBack, backup }: { location?: AuditLocation; on
   }, [loading, page, view]);
 
   return <section className="audit-panel" aria-labelledby="audit-title">
-    <div className="audit-header">
-      <div><button className="back-button" onClick={onBack}><ArrowLeft size={15} /> 작업 공간으로</button><h1 id="audit-title">작업 기록</h1></div>
-      {view === "audit" && <button className="secondary" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /> 새로고침</button>}
-    </div>
-    <div className="audit-view-picker" role="group" aria-label="작업 기록 유형">
-      <button type="button" className="secondary small" aria-pressed={view === "audit"} onClick={() => { setBatchStart(undefined); setView("audit"); }}>감사 기록</button>
-      <button type="button" className="secondary small" aria-pressed={view === "backup"} onClick={() => setView("backup")}>백업 실행</button>
-    </div>
-    {view === "backup" ? <BackupHistoryView {...backup} batchStart={batchStart} /> : <>
+    <header className="audit-header">
+      <div className="audit-title">
+        <button type="button" className="icon-button" aria-label="작업 공간으로" title="작업 공간으로" onClick={onBack}><ArrowLeft size={16} aria-hidden /></button>
+        <h1 id="audit-title">작업 기록</h1>
+      </div>
+      <div className="audit-view-picker" role="group" aria-label="작업 기록 유형">
+        <button type="button" aria-pressed={view === "audit"} onClick={() => setView("audit")}>감사 기록</button>
+        <button type="button" aria-pressed={view === "backup"} onClick={() => setView("backup")}>백업 실행</button>
+        <button type="button" aria-pressed={view === "batch"} onClick={() => setView("batch")}>백업 배치</button>
+      </div>
+      {view === "audit" && <button className="secondary small" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} aria-hidden /> 새로고침</button>}
+    </header>
+    <BackupHistoryView {...backup} active={view === "backup"} />
+    <BackupBatchView active={view === "batch"} start={batchStart} onFileBusy={backup.onFileBusy}
+      templateLibrary={templateLibrary} setTemplateLibrary={setTemplateLibrary} />
+    {view === "audit" && <>
     <p className="audit-note">SQL, 행 데이터, 암호와 파일 경로는 기록하지 않습니다. 실행자는 로컬 사용자로만 표시되며 개인 계정 식별과 변조 방지는 아직 제공되지 않습니다.</p>
     {error && <div className="error-banner" role="alert">기록을 불러오지 못했습니다: {error}</div>}
     {!loading && page && selectedId && !page.events.some(event => event.id === selectedId) &&

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
-import { BackupBatchView, type BackupBatchStart } from "./BackupBatchView";
 import {
   BackupPlanDialog, backupRunStatus, backupRunTrigger, formatBackupSize, formatBackupTime, type BackupRun,
 } from "./BackupPlanDialog";
@@ -20,10 +19,9 @@ export type BackupHistoryViewProps = {
   displayPath: (path: string) => string;
   onFileBusy: (busy: boolean) => void;
   onOpenTunnels: (projectId: string) => void;
-  batchStart?: BackupBatchStart;
 };
 
-export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batchStart }: BackupHistoryViewProps) {
+export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, active }: BackupHistoryViewProps & { active: boolean }) {
   const [project, setProject] = useState("");
   const [status, setStatus] = useState("");
   const [trigger, setTrigger] = useState("");
@@ -36,13 +34,11 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batc
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const [target, setTarget] = useState<BackupPlanTarget | null>(null);
-  const [showBatch, setShowBatch] = useState(Boolean(batchStart));
-  const [start, setStart] = useState(batchStart);
   const [archiveSql, setArchiveSql] = useState<{ run?: { id: string; path: string; engine: BackupSqlEngine } } | null>(null);
   const cursor = cursors[cursors.length - 1];
 
   useEffect(() => {
-    if (showBatch) return;
+    if (!active) return;
     let live = true;
     let pending = false;
     async function load() {
@@ -74,7 +70,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batc
     void load();
     const timer = cursor === null ? window.setInterval(() => void load(), 3000) : undefined;
     return () => { live = false; window.clearInterval(timer); };
-  }, [project, status, trigger, cursor, refresh, showBatch]);
+  }, [project, status, trigger, cursor, refresh, active]);
 
   async function openPlan(entry: HistoryEntry) {
     if (opening || entry.archived) return;
@@ -91,7 +87,7 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batc
     }
   }
 
-  if (showBatch) return <BackupBatchView start={start} onBack={() => { setStart(undefined); setShowBatch(false); }} onFileBusy={onFileBusy} />;
+  if (!active) return null;
 
   return <section aria-label="백업 실행 기록">
     <div className="backup-history-filters">
@@ -110,7 +106,6 @@ export function BackupHistoryView({ displayPath, onFileBusy, onOpenTunnels, batc
       </select></label>
       <button type="button" className="secondary" disabled={loading}
         onClick={() => { setCursors([null]); setRefresh(value => value + 1); }}><RefreshCw size={14} aria-hidden /> 새로고침</button>
-      <button type="button" className="secondary" onClick={() => setShowBatch(true)}>백업 배치</button>
       <button type="button" className="secondary" onClick={() => setArchiveSql({})}>백업 SQL 변환</button>
     </div>
     {(error || openError) && <p className="form-error" role="alert">{openError || error}</p>}

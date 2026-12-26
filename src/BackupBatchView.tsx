@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
+import { ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
 import { BackupBatchTemplateDialog, type BackupBatchTemplate, type BackupBatchTemplateLocation, type BatchPrefix } from "./BackupBatchTemplateDialog";
 import { BackupWorkspaceVariablesDialog, backupVariableName, formatBackupVariables, parseBackupVariables, type BackupVariables } from "./BackupWorkspaceVariablesDialog";
@@ -18,8 +18,9 @@ type Plan = {
 export type BackupBatchConnection = DatabaseConnectionRef & { name: string };
 type BackupBatchSelection = { projectId: string; connections: BackupBatchConnection[] };
 export type BackupBatchStart =
-  | { kind: "template"; location: BackupBatchTemplateLocation }
+  | { kind: "template"; location: BackupBatchTemplateLocation | null }
   | ({ kind: "selection" } & BackupBatchSelection);
+export type TemplateLibrary = BackupBatchTemplateLocation | null | false;
 type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
@@ -48,7 +49,10 @@ const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delive
 const limit = 32;
 const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 
-export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => void; onFileBusy: (busy: boolean) => void; start?: BackupBatchStart }) {
+export function BackupBatchView({ active, onFileBusy, start, templateLibrary, setTemplateLibrary }: {
+  active: boolean; onFileBusy: (busy: boolean) => void; start?: BackupBatchStart;
+  templateLibrary: TemplateLibrary; setTemplateLibrary: (value: TemplateLibrary) => void;
+}) {
   const [source, setSource] = useState<BackupBatchSelection | undefined>(start?.kind === "selection" ? start : undefined);
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
@@ -69,7 +73,7 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
   const [cancelling, setCancelling] = useState(false);
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
-  const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(start?.kind === "template" ? start.location : false);
+  const [settings, setSettings] = useState(false);
   const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
@@ -127,39 +131,40 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
   }, [source]);
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let live = true;
     let loading = false;
     async function load() {
       if (loading) return;
       loading = true;
       try {
         const next = await invoke<Page>("list_backup_batches", { before });
-        if (active) { setPage(next); setHistoryError(""); }
-      } catch (cause) { if (active) setHistoryError(String(cause)); }
+        if (live) { setPage(next); setHistoryError(""); }
+      } catch (cause) { if (live) setHistoryError(String(cause)); }
       finally { loading = false; }
     }
     void load();
     const timer = before === null ? window.setInterval(() => void load(), 1500) : undefined;
-    return () => { active = false; window.clearInterval(timer); };
-  }, [before, refresh]);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [active, before, refresh]);
 
   useEffect(() => {
-    if (!selectedId) return;
-    let active = true;
+    if (!active || !selectedId) return;
+    let live = true;
     let loading = false;
     async function load() {
       if (loading) return;
       loading = true;
       try {
         const next = await invoke<Batch>("backup_batch_status", { id: selectedId });
-        if (active) { setDetail(next); setDetailError(""); }
-      } catch (cause) { if (active) setDetailError(String(cause)); }
+        if (live) { setDetail(next); setDetailError(""); }
+      } catch (cause) { if (live) setDetailError(String(cause)); }
       finally { loading = false; }
     }
     void load();
     const timer = detailPending ? window.setInterval(() => void load(), 1500) : undefined;
-    return () => { active = false; window.clearInterval(timer); };
-  }, [selectedId, refresh, detailPending]);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [active, selectedId, refresh, detailPending]);
 
   async function prepare(loaded: BackupBatchTemplate | null = null) {
     setSource(undefined);
@@ -308,12 +313,14 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
     finally { setCancelling(false); }
   }
 
+  if (!active) return null;
   return <section className="backup-batch-view" aria-label="백업 배치">
     <header className="backup-batch-header">
-      <div className="backup-batch-context">
-        <button type="button" className="backup-batch-back" onClick={onBack}><ArrowLeft size={13} aria-hidden /> 백업 실행 기록</button>
-        <h2>백업 배치</h2>
-      </div>
+      <h2>백업 배치</h2>
+      <button type="button" className="backup-batch-settings-toggle" aria-expanded={settings} aria-controls="backup-batch-settings"
+        onClick={() => setSettings(open => !open)}>
+        <Settings2 size={14} aria-hidden /> 배치 설정 <ChevronDown size={13} aria-hidden />
+      </button>
       <div className="backup-batch-toolbar">
         <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(null)}>
           <LayoutTemplate size={14} aria-hidden /> 배치 템플릿
@@ -323,14 +330,13 @@ export function BackupBatchView({ onBack, onFileBusy, start }: { onBack: () => v
         </button>
       </div>
     </header>
-    <details className="backup-batch-settings">
-      <summary><Settings2 size={14} aria-hidden /> 배치 설정 <ChevronDown size={13} aria-hidden /></summary>
-      <div className="backup-batch-toolbar">
+    <div id="backup-batch-settings" hidden={!settings}>
+      <div className="backup-batch-toolbar" role="group" aria-label="배치 설정">
         <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>
         <button type="button" className="secondary small" onClick={() => setWebhookOpen(true)}>백업 결과 Webhook</button>
         <button type="button" className="secondary small" onClick={() => setEmailOpen(true)}>백업 결과 이메일</button>
       </div>
-    </details>
+    </div>
     {formError && <p className="form-error" role="alert">{formError}</p>}
     {creating && <form className="backup-batch-form" aria-label="새 백업 배치" onSubmit={event => void run(event)}>
       {template && <p className="form-note">{template.definition.name} · 템플릿 v{template.revision}{template.reviewed ? "" : " · 검토 대기"}</p>}

@@ -52,8 +52,7 @@ async function main() {
     const first = await define('운영 백업', 'PROD', 1);
     const second = await define('개발 백업', 'DEV');
     await page.getByRole('button', { name: '작업 기록', exact: true }).click();
-    await page.getByRole('button', { name: '백업 실행', exact: true }).click();
-    await page.getByRole('button', { name: '백업 배치', exact: true }).click();
+    await page.getByRole('group', { name: '작업 기록 유형', exact: true }).getByRole('button', { name: '백업 배치', exact: true }).click();
     const view = page.getByRole('region', { name: '백업 배치', exact: true });
     const settingsToggle = view.getByText('배치 설정', { exact: true });
     const openVariables = view.getByRole('button', { name: '작업 공간 일반 변수', exact: true });
@@ -430,15 +429,68 @@ async function verifyBackupFavorites(page, command, define) {
   await planDialog.getByRole('button', { name: '닫기', exact: true }).click();
 
   await page.getByRole('button', { name: '작업 기록', exact: true }).click();
-  await page.getByRole('button', { name: '백업 실행', exact: true }).click();
-  await page.getByRole('button', { name: '백업 배치', exact: true }).click();
+  const types = page.getByRole('group', { name: '작업 기록 유형', exact: true });
+  const runs = types.getByRole('button', { name: '백업 실행', exact: true });
+  const batches = types.getByRole('button', { name: '백업 배치', exact: true });
+  const verifyActiveType = active => Promise.all(['감사 기록', '백업 실행', '백업 배치'].map(name =>
+    types.getByRole('button', { name, exact: true, pressed: name === active }).waitFor()));
+  await verifyActiveType('감사 기록');
+  await batches.click();
+  await verifyActiveType('백업 배치');
   const view = page.getByRole('region', { name: '백업 배치', exact: true });
   const openLibrary = view.getByRole('button', { name: '배치 템플릿', exact: true });
-  await view.getByRole('heading', { name: '백업 배치', exact: true }).waitFor();
-  await view.getByRole('region', { name: '배치 실행 기록', exact: true }).getByText('새 배치를 시작하면 여기에 실행 기록이 표시됩니다.').waitFor();
+  const newBatch = view.getByRole('button', { name: '새 배치', exact: true });
+  const emptyHistory = view.getByRole('region', { name: '배치 실행 기록', exact: true })
+    .getByText('새 배치를 시작하면 여기에 실행 기록이 표시됩니다.');
+  await view.getByRole('heading', { name: '백업 배치', exact: true, level: 2 }).waitFor();
+  await view.getByText('배치 설정', { exact: true }).waitFor();
+  await emptyHistory.waitFor();
   if (process.env.STACKPORT_TEST_SCREENSHOT) {
     await page.screenshot({ path: path.join(root, 'backup-batch-workspace.png') });
   }
+  const metrics = await page.context().newCDPSession(page);
+  try {
+    await metrics.send('Emulation.setDeviceMetricsOverride', {
+      width: 720, height: 540, deviceScaleFactor: 1, mobile: false,
+    });
+    for (const button of [openLibrary, newBatch]) {
+      assert.ok(await button.evaluate(element => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight &&
+          [left + 4, right - 4].every(x => [top + 4, bottom - 4].every(y => element.contains(document.elementFromPoint(x, y))));
+      }), `${await button.innerText()} must fit the narrow workspace without clipping or overlap.`);
+    }
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await page.screenshot({ path: path.join(root, 'backup-batch-narrow.png') });
+    }
+  } finally {
+    await metrics.send('Emulation.clearDeviceMetricsOverride');
+    await metrics.detach();
+  }
+
+  await runs.click();
+  await verifyActiveType('백업 실행');
+  const history = page.getByRole('region', { name: '백업 실행 기록', exact: true });
+  const filters = [
+    [history.getByRole('combobox', { name: '프로젝트', exact: true }), projectId],
+    [history.getByRole('combobox', { name: '실행 상태', exact: true }), 'failed'],
+    [history.getByRole('combobox', { name: '실행 방식', exact: true }), 'scheduled'],
+  ];
+  for (const [field, value] of filters) await field.selectOption(value);
+  const noRuns = history.getByText('선택한 조건의 백업 기록이 없습니다.', { exact: true });
+  await noRuns.waitFor();
+  assert.equal(await history.getByRole('button', { name: '백업 배치', exact: true }).count(), 0);
+  await batches.click();
+  await verifyActiveType('백업 배치');
+  await emptyHistory.waitFor();
+  await runs.click();
+  await verifyActiveType('백업 실행');
+  await noRuns.waitFor();
+  for (const [field, value] of filters) assert.equal(await field.inputValue(), value);
+  await batches.click();
+  await verifyActiveType('백업 배치');
+  await emptyHistory.waitFor();
+
   const library = page.getByRole('dialog', { name: '백업 배치 템플릿', exact: true });
   const catalog = library.getByRole('region', { name: '템플릿 목록', exact: true });
   const preview = library.getByRole('region', { name: '템플릿 미리보기', exact: true });
@@ -510,14 +562,32 @@ async function verifyBackupFavorites(page, command, define) {
   const batchName = batchEditor.getByRole('textbox', { name: '배치 이름', exact: true });
   await batchName.and(page.locator(':focus')).waitFor();
   await batchName.fill('저장 전 배치');
-  await openLibrary.click();
+  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
+  const search = palette.getByRole('combobox', { name: '명령 검색', exact: true });
+  async function openTemplateCommand() {
+    await page.keyboard.press('Control+Shift+P');
+    await search.fill('백업 배치 템플릿');
+    await palette.getByRole('option', { name: /백업 배치 템플릿/ }).waitFor();
+    await search.press('Enter');
+    await library.waitFor();
+  }
+  await runs.click();
+  await verifyActiveType('백업 실행');
+  await openTemplateCommand();
   const returnToEditor = library.getByRole('button', { name: '배치 편집으로 돌아가기', exact: true });
   await returnToEditor.waitFor();
   await verifyNarrowLibrary(returnToEditor, 'backup-template-editing-narrow.png');
   await returnToEditor.click();
   await batchName.and(page.locator(':focus')).waitFor();
+  await verifyActiveType('백업 배치');
   assert.equal(await batchName.inputValue(), '저장 전 배치');
   await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByRole('button', { name: '작업 공간으로', exact: true }).click();
+  await types.waitFor({ state: 'hidden' });
+  await openTemplateCommand();
+  await createBatch.waitFor();
+  await closeLibrary.click();
+  await verifyActiveType('백업 배치');
 
   const template = await save('주간 백업 배치', [first, second]);
   const task = { kind: 'backup_batch_template', template_id: template.id };
@@ -628,8 +698,6 @@ async function verifyBackupFavorites(page, command, define) {
   assert.doesNotMatch(JSON.stringify(await list()), /fixture-detail-excluded|batch-gui|snapshot-/);
 
   await page.keyboard.press('Control+Shift+P');
-  const palette = page.getByRole('dialog', { name: '명령 팔레트', exact: true });
-  const search = palette.getByRole('combobox', { name: '명령 검색', exact: true });
   await search.fill('주간 백업 배치');
   await palette.getByRole('option', { name: /주간 백업 배치.*(?:개인.*프로젝트|프로젝트.*개인)/ }).waitFor();
   await search.press('Enter');
