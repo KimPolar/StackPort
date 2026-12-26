@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Check, ChevronRight } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { clipboardPasteLimits, clipboardSource, decodeImportFile, fileImportLimits, delimiterNames, fileEncodings, inferSourceColumn,
   parseClipboardRows, parseDelimitedImport, type Delimiter, type FileEncoding } from "./structuredFilePreview";
@@ -95,6 +96,10 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
   const [mapping, setMapping] = useState<Mapping[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirmation, setConfirmation] = useState("");
+  const confirmationField = useRef<HTMLInputElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const errorId = useId();
+  const missingConfirmation = "운영 환경을 확인하려면 PROD를 입력하세요.";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [finished, setFinished] = useState(false);
@@ -111,6 +116,8 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
   const jsonPaste = !importing && pasteFormat === "json";
   const structuredSource = source && "format" in source ? source : null;
   const xmlSource = structuredSource && "matchNames" in structuredSource;
+  const step = preview ? 2 : source ? 1 : 0;
+  useLayoutEffect(() => { content.current?.scrollTo(0, 0); }, [step, discard]);
   const jsonSource = structuredSource && !xmlSource;
   const tableColumns = session?.columns ?? [];
   const editableColumns = tableColumns.filter(column => column.editable);
@@ -241,7 +248,11 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
       await analyzeSource();
       return;
     }
-    if (preview && production && confirmation !== "PROD") { setError("운영 환경을 확인하려면 PROD를 입력하세요."); return; }
+    if (preview && production && confirmation !== "PROD") {
+      setError(missingConfirmation);
+      confirmationField.current?.focus();
+      return;
+    }
     const columns = mapping.flatMap(item => item.column === null ? [] : [item.column]);
     if (!columns.length || new Set(columns).size !== columns.length) {
       setError("대상 열을 하나 이상 선택하고 같은 대상 열을 중복 지정하지 마세요.");
@@ -300,16 +311,18 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
 
   return <Dialog title={`${postgres ? "PostgreSQL" : "SQLite"} ${importing ? "파일 가져오기" : "행 붙여넣기"}`} className="grid-paste-dialog" onClose={requestClose} busy={busy} interceptEscape>
     <form onSubmit={submit} aria-busy={busy}>
+      {!discard && <ol className="paste-steps" aria-label={action + " 단계"}>
+        {[importing ? "파일 선택" : "데이터 입력", "열 매핑", "미리보기"].map((name, i) =>
+          <li key={name} aria-current={i === step ? "step" : undefined}>
+            {i > 0 && <ChevronRight size={14} aria-hidden />}
+            {i < step ? <Check size={14} aria-hidden /> : <span aria-hidden>{i + 1}</span>}{name}
+          </li>)}
+      </ol>}
+      <div ref={content} className="paste-content">
       <p className="confirm-copy"><strong>{request.profileName} · {request.table}</strong>{" "}
         <span className={`environment ${request.environment.toLowerCase()}`}>{request.environment}</span><br />{request.location}</p>
       {unavailable && <p className="form-error" role="alert">{unavailable} 창을 닫고 다시 연결하세요.</p>}
-      {discard ? <>
-        <p role="alert">{importing ? "적용하지 않은 가져오기가 있습니다." : "적용하지 않은 붙여넣기가 있습니다."}</p>
-        <div className="dialog-actions">
-          <button type="button" className="secondary" onClick={() => setDiscard(null)}>계속 편집</button>
-          <button type="button" className="danger" onClick={() => { onExitGuard(null); onClose(); discard.after?.(); }}>변경 버리기</button>
-        </div>
-      </> : <>
+      {discard ? <p role="alert">{importing ? "적용하지 않은 가져오기가 있습니다." : "적용하지 않은 붙여넣기가 있습니다."}</p> : <>
         {!session && busy && <p role="status">테이블 열을 읽는 중…</p>}
         {session && importing && <div hidden={source !== null}>
           <label className="field">가져올 파일<input type="file" accept=".csv,.tsv,.txt,.json,.xml,text/csv,text/tab-separated-values,text/plain,application/json,application/xml,text/xml"
@@ -345,7 +358,8 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
               <option value="csv">CSV · 쉼표 구분</option>
               <option value="json">JSON · 객체 배열 또는 StackPort 결과</option>
             </select></label>
-            <label className="field">붙여넣을 범위<textarea rows={8} value={text} disabled={busy} spellCheck={false} autoFocus
+            <label className="field">붙여넣을 범위<textarea rows={7} value={text} disabled={busy} spellCheck={false} autoFocus
+              placeholder={jsonPaste ? "JSON 객체 배열이나 StackPort 결과를 붙여넣으세요." : "복사한 셀 범위를 붙여넣으세요."}
               onChange={event => { setText(event.target.value); setError(""); }} /></label>
           </>}
           {!structuredFile && !jsonPaste && <><label className="paste-header"><input type="checkbox" checked={header} disabled={busy}
@@ -407,10 +421,21 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
           {omitted.length > 0 && <details className="form-note"><summary>DB에서 채울 열 {omitted.length}개</summary><ul>
             {omitted.map(column => <li key={column.name}>{column.name} · {column.default_value ?? defaultLabel(column, postgres)}</li>)}
           </ul></details>}
-          {production && !finished && <label className="field">운영 환경 확인 · PROD 입력<input value={confirmation}
-            aria-required="true" autoComplete="off" disabled={busy} onChange={event => setConfirmation(event.target.value)} /></label>}
+          {production && !finished && <label className="field paste-confirm">운영 환경 확인 · PROD 입력<input value={confirmation}
+            ref={confirmationField} aria-required="true" aria-invalid={error === missingConfirmation}
+            aria-describedby={error === missingConfirmation ? errorId : undefined} autoComplete="off" disabled={busy}
+            onChange={event => {
+              setConfirmation(event.target.value);
+              if (error === missingConfirmation && event.target.value === "PROD") setError("");
+            }} /></label>}
         </>}
-        {error && <p className="form-error" role="alert">{error}{finished && " 창을 닫은 뒤 대상 테이블을 다시 조회하세요."}</p>}
+      </>}
+      </div>
+      {discard ? <div className="dialog-actions">
+        <button type="button" className="secondary" onClick={() => setDiscard(null)}>계속 편집</button>
+        <button type="button" className="danger" onClick={() => { onExitGuard(null); onClose(); discard.after?.(); }}>변경 버리기</button>
+      </div> : <>
+        {error && <p className="form-error" role="alert" id={errorId}>{error}{finished && " 창을 닫은 뒤 대상 테이블을 다시 조회하세요."}</p>}
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={requestClose} disabled={busy}>닫기</button>
           {source && !finished && <button type="button" className="secondary" disabled={busy} onClick={() => {
