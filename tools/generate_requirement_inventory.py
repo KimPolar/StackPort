@@ -82,6 +82,7 @@ PARTIAL = {
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-018": "Git for Windows의 로그인 셸에서 설치된 Unix 도구 사용, 등록된 WSL 배포판 선택, 별도 도구 번들 없음",
     "SP-TM-019": "Windows와 Git Bash·WSL 기본 드라이브 경로 양방향 변환, 파일 탐색에서 현재 폴더 열기, 로컬 탭별 시작 폴더·환경 변수·PATH 지정",
+    "SP-TM-020": "Windows 서명과 SHA-256을 확인한 단일 EXE 설치, SemVer 버전 및 의존성 검증, 변경된 실행 파일 차단, 선택한 로컬 탭에서만 사용",
     "SP-TM-021": "Windows에서 Ctrl+백틱과 선택적 전역 단축키로 현재 세션을 팝업에 표시, 항상 위·트레이 숨김과 복귀·종료 확인, 분할 배치와 SSH 파일 패널 유지",
     "SP-TM-022": "탭별 검색·정규식 줄 필터, 일반 화면의 오류·경고와 사용자 정규식 강조 설정, HTTP(S)·OSC 8 웹 주소 인식과 확인 후 복사·Windows 기본 브라우저 열기",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
@@ -245,6 +246,7 @@ PARTIAL = {
     "SP-NS-017": "접속 때 Redis 호환 주·부 버전과 Cluster 여부 확인, JSON.GET·JSON.SET 확인과 권한으로 명령 정보를 읽을 수 없는 상태 처리, 서버 지원 여부에 따른 JSON 필터·편집 UI",
     "SP-NS-018": "Redis 개별 키 또는 선택한 최대 50개 키의 미리보기와 동시 변경 차단, MongoDB 단일 문서·인덱스·일반 컬렉션 삭제 검토, 인덱스 영향 또는 전체 문서·인덱스·의존 뷰 표시, 컬렉션 UUID와 검토 정보 재확인, DELETE·DROP 및 PROD 승인",
     "SP-ST-006": "프로젝트·연결 정의·즐겨찾기·열린 DB 연결 탭과 SQL 파일 탭·작업 공간 배치 저장, 이전 배치 스냅샷 복원, 메타데이터 이관 전 검증 백업",
+    "SP-ST-009": "로컬 독립 실행형 도구의 설치·업데이트·직전 버전 전환·삭제·정리 재시도, 기존 PATH 우선 및 탭별 선택",
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
     "SP-ST-011": "Windows 휴대형·표준·지정 데이터 경로 및 새 폴더로 검증 복사",
     "SP-ST-001": "화면 설정의 테마·밀도, 터미널 표시·스크롤백·시각적 알림 설정과 재시작 뒤 선택 유지",
@@ -399,6 +401,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id == "SP-TM-010":
                 evidence = "src/terminalHistory.ts; src/terminalHistoryCapture.ts; src/TerminalHistoryDialog.tsx; src/TerminalWorkspace.tsx; tests/terminal-history.test.mjs; tests/terminal-history-capture.test.mjs; tests/terminal-history-smoke.cjs; tests/terminal-ssh-history.cjs"
+            elif requirement_id in {"SP-TM-020", "SP-ST-009"}:
+                evidence = "src/TerminalToolsDialog.tsx; src/terminalTools.ts; src/LocalTerminalDialog.tsx; src/TerminalWorkspace.tsx; src-tauri/src/tool_packages.rs; src-tauri/src/main.rs; crates/stackport-core/src/tool_packages.rs; crates/stackport-core/src/tool_packages/signature.rs; crates/stackport-core/src/tool_packages/catalog.rs; crates/stackport-core/src/terminal/local.rs; crates/stackport-core/tests/tool_packages.rs; tests/local-terminal.test.mjs; tests/terminal-tool-picker.cjs; tests/terminal-tools-smoke.cjs"
             elif requirement_id in {"SP-TM-001", "SP-TM-018", "SP-TM-019"}:
                 evidence = "src/TerminalWorkspace.tsx; src/LocalTerminalDialog.tsx; src/localTerminal.ts; src/SftpWorkspace.tsx; src-tauri/src/main.rs; crates/stackport-core/src/terminal/local.rs; crates/stackport-core/tests/local_terminal.rs; crates/stackport-core/tests/workspace_resume.rs; tests/local-terminal.test.mjs; tests/local-terminal-smoke.cjs; tests/local-folder-terminal-smoke.cjs"
             elif requirement_id == "SP-TM-015":

@@ -534,6 +534,14 @@ Windows 로컬 터미널은 Windows 10 1809 이상의 ConPTY와 xterm.js를 사�
 
 위 설정으로 연 탭은 복원 정보에 셸 종류만 남깁니다. 탭을 다시 열면 시작 폴더, 환경 변수와 경로를 새로 입력합니다. StackPort의 명령 기록은 설정을 지정해 연 탭마다 분리하고 탭을 닫으면 지웁니다. 사용자 지정 실행 파일에서는 명령 기록·스니펫·매크로·동시 입력을 지원하지 않습니다.
 
+**다른 셸 → 도구 패키지**에서는 CMD, PowerShell, Git Bash에서 함께 쓸 명령줄 도구를 관리합니다(SP-TM-020, SP-ST-009). 설치본은 앱 데이터 폴더의 `terminal-tools/<UUID>/<명령>.exe`에 남습니다. 탭에서 사용할 도구는 새 탭을 열 때마다 직접 선택합니다.
+
+- Windows 파일 선택 창에서 고른 로컬 단일 EXE(최대 512 MiB)를 지원합니다. `choose_terminal_tool`은 파일을 실행하지 않고 크기, SHA-256, Windows 서명과 파일 버전을 확인합니다. `discard_terminal_tool`로 선택을 취소하거나 `install_terminal_tool`로 설치를 시도하면 이 선택은 만료됩니다. 설치할 때 복사본과 사용자가 입력한 배포처의 해시도 확인합니다.
+- 서명은 [WinVerifyTrust](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust)로 검증합니다. [WINTRUST_DATA](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)에 캐시 전용 URL 조회와 인증서 해지 검사를 지정합니다. 로컬 정보로 서명을 확인할 수 없으면 설치와 탭 적용을 중단합니다. 서명이 있는 프로그램도 사용자 권한으로 실행되므로 출처를 확인하세요.
+- 파일 버전은 제안값입니다. 사용자가 지정한 SemVer로 업데이트 순서를 판정하며 `+` 뒤 빌드 번호만 바뀌면 업데이트할 수 없습니다. 의존 도구는 이미 설치한 명령과 버전 조건(예: `^1.0`)으로 지정합니다. 순환, 누락, 버전 충돌을 일으키는 설치·전환·삭제는 거부합니다. 배포본 다운로드, 압축 해제, 추가 DLL 자동 탐색은 지원하지 않습니다.
+- `list_terminal_tools`로 읽은 목록의 리비전이 바뀌면 새 목록에서 다시 선택해야 합니다. `verify_terminal_tools`와 탭을 여는 `open_local_terminal`은 선택한 도구와 의존 도구의 설치 폴더, 파일 크기, 해시와 서명을 확인합니다. 탭의 PATH 순서는 직접 추가한 폴더, 기존 PATH, 패키지 폴더입니다. 이미 열린 셸에서 이후 파일 변경을 감시하지 않습니다. WSL과 사용자 지정 셸에는 패키지를 적용하지 않습니다.
+- `change_terminal_tool`은 현재 버전과 직전 보관 버전을 맞바꾸거나, 두 버전을 함께 삭제하거나, 대기 파일 정리를 재시도합니다. 목록을 먼저 저장한 뒤 앱이 설치한 파일만 확인해 지웁니다. 사용 중이거나 변경된 파일과 다른 파일이 남은 폴더는 보존합니다. 도구 사용을 마친 후 **다시 정리**를 누르세요.
+
 터미널 상단에 PowerShell·CMD 열기와 SSH 연결을 배치합니다. 직접 입력하는 SSH 연결은 별도 창에서 호스트·포트, 사용자·인증 방식을 각각 나란히 보여줍니다. 탐색기에서 저장된 SSH 연결을 열면 해당 서버와 환경을 연결 창에 표시합니다.
 
 **빠른 터미널**은 현재 창을 모니터 작업 영역 상단에 일시적으로 배치합니다. 앱에서 Ctrl과 백틱을 함께 누르거나 명령 팔레트에서 열 수 있습니다. 기존 터미널 탭을 그대로 사용하며 자동으로 새 셸을 시작하지 않습니다. 대화상자가 열려 있거나 한글을 조합 중일 때는 앱 단축키로 전환하지 않습니다. 전체 화면이거나 작업 영역이 최소 크기보다 작으면 위치를 유지합니다. **작업 공간**으로 돌아가면 원래 창 위치·크기·최대화와 항상 위 상태를 복원합니다. 팝업의 임시 분할은 작업 공간 복원 정보에 기록하지 않습니다. SSH와 함께 연결한 파일 패널의 분할 비율과 최근에 접어 둔 세션은 창에서만 기억합니다.
@@ -1520,6 +1528,37 @@ $env:STACKPORT_CDP_URL = 'http://127.0.0.1:9331'
 node tests/local-terminal-smoke.cjs
 # 새 격리 앱을 연 뒤 STACKPORT_TEST_ROOT를 새 경로로 바꾸고 실행
 node tests/local-folder-terminal-smoke.cjs
+```
+
+도구 패키지 검사는 Windows에 포함된 서명된 `tar.exe`의 복사본을 사용합니다. 일반 단위 검사와 서명된 실행 파일을 사용하는 통합 검사를 다음과 같이 실행합니다.
+
+```powershell
+cargo test --locked --offline --manifest-path crates/stackport-core/Cargo.toml --lib tool_packages
+$env:STACKPORT_TEST_SIGNED_EXE = Join-Path $env:SystemRoot 'System32\tar.exe'
+cargo test --locked --offline --manifest-path crates/stackport-core/Cargo.toml --test tool_packages -- --include-ignored
+```
+
+화면 검사는 위 Windows E2E 준비 과정에서 새 테스트 폴더를 만들고 마지막 앱 실행 줄을 아래 명령으로 교체합니다. 복사한 앱의 PID와 실행 경로가 일치할 때만 해당 앱의 **명령줄 도구 선택** 창을 조작합니다. 설치 취소, 해시 불일치, 업데이트, 의존성, 복귀, CMD 실행, 다른 탭과의 분리 및 삭제를 확인합니다.
+
+```powershell
+$env:STACKPORT_TEST_ROOT = $testRoot
+$env:STACKPORT_CDP_URL = 'http://127.0.0.1:9331'
+$env:STACKPORT_TEST_APP_EXE = Join-Path $testRoot 'stackport.exe'
+Copy-Item -LiteralPath '.\src-tauri\target\debug\stackport.exe' -Destination $env:STACKPORT_TEST_APP_EXE
+$testApp = Start-Process -FilePath $env:STACKPORT_TEST_APP_EXE -WindowStyle Hidden -PassThru
+$env:STACKPORT_TEST_WINDOW_PID = $testApp.Id
+try {
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    if ($testApp.HasExited -or (Get-Date) -ge $deadline) { throw '테스트 앱이 준비되지 않았습니다.' }
+    Start-Sleep -Milliseconds 200
+    $pages = try { Invoke-RestMethod "$env:STACKPORT_CDP_URL/json/list" -TimeoutSec 2 } catch { @() }
+  } until ($pages.type -contains 'page')
+  node tests/terminal-tools-smoke.cjs
+  if ($LASTEXITCODE -ne 0) { throw '도구 패키지 검사 실패' }
+} finally {
+  if (!$testApp.HasExited) { Stop-Process -InputObject $testApp }
+}
 ```
 
 시간 로그와 인쇄 검사는 새 격리 앱을 사용합니다. PDF와 로그는 테스트 폴더에만 저장됩니다.
