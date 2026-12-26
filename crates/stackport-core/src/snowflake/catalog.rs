@@ -390,18 +390,22 @@ impl Column {
     }
 
     pub(super) fn value_expression(&self) -> String {
-        let name = format!("sp_source.{}", quote(&self.name));
-        match self.native_type.as_str() {
-            "BINARY" | "VARBINARY" => name,
-            "DATE" => format!("TO_VARCHAR({name}, 'YYYY-MM-DD')"),
-            "TIME" => format!("TO_VARCHAR({name}, 'HH24:MI:SS.FF9')"),
-            "TIMESTAMP_NTZ" => format!("TO_VARCHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')"),
-            "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => {
-                format!("TO_VARCHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM')")
-            }
-            "VECTOR" => format!("TO_VARCHAR({name}::ARRAY)"),
-            _ => format!("TO_VARCHAR({name})"),
+        value_expression(&self.name, &self.native_type)
+    }
+}
+
+pub(super) fn value_expression(column: &str, native_type: &str) -> String {
+    let name = format!("sp_source.{}", quote(column));
+    match native_type {
+        "BINARY" | "VARBINARY" => name,
+        "DATE" => format!("TO_VARCHAR({name}, 'YYYY-MM-DD')"),
+        "TIME" => format!("TO_VARCHAR({name}, 'HH24:MI:SS.FF9')"),
+        "TIMESTAMP_NTZ" => format!("TO_VARCHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')"),
+        "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => {
+            format!("TO_VARCHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM')")
         }
+        "VECTOR" => format!("TO_VARCHAR({name}::ARRAY)"),
+        _ => format!("TO_VARCHAR({name})"),
     }
 }
 

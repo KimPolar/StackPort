@@ -524,6 +524,16 @@ pub(super) async fn read_payload(mut response: Response) -> Result<Payload> {
     serde_json::from_slice(&body).map_err(|_| BAD_RESPONSE.into())
 }
 
+fn query_rejection(state: &str) -> String {
+    format!("Snowflake가 조회를 처리하지 못했습니다 (SQLSTATE {state}).")
+}
+
+pub(super) fn unavailable_object(error: &str) -> bool {
+    // Object/column dropped or access revoked after discovery. Do not treat
+    // generic statement failures or transport errors as absent objects.
+    ["42S02", "42S22", "42501", "42703"].iter().any(|state| error == query_rejection(state))
+}
+
 pub(super) async fn successful(response: Response) -> Result<Response> {
     match response.status() {
         StatusCode::OK => Ok(response),
@@ -538,7 +548,7 @@ pub(super) async fn successful(response: Response) -> Result<Response> {
             });
             Err(state.map_or_else(
                 || "Snowflake가 조회를 처리하지 못했습니다.".into(),
-                |state| format!("Snowflake가 조회를 처리하지 못했습니다 (SQLSTATE {state})."),
+                |state| query_rejection(&state),
             ))
         }
         StatusCode::TOO_MANY_REQUESTS => {

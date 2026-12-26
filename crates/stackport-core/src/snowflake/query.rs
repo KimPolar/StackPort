@@ -1,5 +1,6 @@
 mod parameters;
 mod script;
+mod value_search;
 
 use super::{
     api::{
@@ -151,6 +152,21 @@ pub(super) struct ActiveQuery {
 
 struct Registration<'a>(&'a Session);
 
+impl<'a> Registration<'a> {
+    fn claim(session: &'a Session, id: Uuid) -> Result<(Self, CancellationToken)> {
+        let stop = session.api.operation_token();
+        let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
+        if stop.is_cancelled() {
+            return Err(super::CLOSED.into());
+        }
+        if slot.is_some() {
+            return Err("이 Snowflake 연결에서 이미 SQL을 실행 중입니다.".into());
+        }
+        *slot = Some(ActiveQuery { id, stop: stop.clone() });
+        Ok((Self(session), stop))
+    }
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.0.query.lock() {
@@ -185,21 +201,7 @@ impl Manager {
             review_statements(&statements).require_production_confirmation("PROD", &input.confirmation)?;
         }
         let _permit = session.operation()?;
-        let stop = session.api.operation_token();
-        {
-            let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
-            if stop.is_cancelled() {
-                return Err(super::CLOSED.into());
-            }
-            if slot.is_some() {
-                return Err("이 Snowflake 연결에서 이미 SQL을 실행 중입니다.".into());
-            }
-            *slot = Some(ActiveQuery {
-                id: request_id,
-                stop: stop.clone(),
-            });
-        }
-        let registration = Registration(&session);
+        let (registration, stop) = Registration::claim(&session, request_id)?;
         let start = Instant::now();
         let mut outcome = execute(
             &session.api,
