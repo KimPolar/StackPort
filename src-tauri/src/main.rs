@@ -1176,6 +1176,11 @@ async fn write_terminal(
 }
 
 #[tauri::command]
+fn can_encode_terminal_input(text: String, encoding: String) -> bool {
+    text.len() <= 4096 && TerminalManager::can_encode_input(&text, &encoding)
+}
+
+#[tauri::command]
 async fn write_encoded_terminal(
     terminals: State<'_, Arc<TerminalManager>>,
     id: String,
@@ -4513,6 +4518,7 @@ fn main() {
             open_terminal,
             read_terminal,
             write_terminal,
+            can_encode_terminal_input,
             write_encoded_terminal,
             resize_terminal,
             close_terminal,

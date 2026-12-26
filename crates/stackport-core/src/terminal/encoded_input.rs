@@ -7,7 +7,7 @@ const MAX_UTF8_BYTES: usize = 1024 * 1024;
 const TOO_LARGE: &str = "터미널 입력은 한 번에 UTF-8 기준 1MiB까지 보낼 수 있습니다.";
 const LOSSY: &str = "선택한 인코딩으로 표현할 수 없는 문자가 있어 입력을 보내지 않았습니다.";
 
-fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
+pub(super) fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
     if text.len() > MAX_UTF8_BYTES {
         return Err(TOO_LARGE.into());
     }
@@ -80,6 +80,18 @@ mod tests {
         }
         for encoding in ["utf-8", "euc-kr", "windows-1251", ""] {
             assert!(encode("ascii", encoding).is_err());
+        }
+    }
+
+    #[test]
+    fn broadcast_preflight_uses_the_same_lossless_codec_as_the_writer() {
+        for encoding in ["windows-949", "windows-1252", "unknown"] {
+            for text in ["echo hello\r", "echo 한글", "echo café", "echo 📁"] {
+                assert_eq!(
+                    TerminalManager::can_encode_input(text, encoding),
+                    encode(text, encoding).is_ok()
+                );
+            }
         }
     }
 

@@ -356,6 +356,11 @@ impl TerminalManager {
             .map_err(|e| format!("터미널 입력을 보낼 수 없습니다: {e}"))
     }
 
+    /// Check a legacy SSH encoding without reserving slots or sending any input.
+    pub fn can_encode_input(text: &str, encoding: &str) -> bool {
+        encoded_input::encode(text, encoding).is_ok()
+    }
+
     pub fn write_encoded(&self, id: &str, text: &str, encoding: &str) -> Result<()> {
         let session = self.session(id)?;
         let remote = session
