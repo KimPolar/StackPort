@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { PanelTopOpen } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
@@ -177,8 +178,10 @@ function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink, theme };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles, onReturnToFiles }: {
+export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles, onReturnToFiles }: {
   visible: boolean;
+  popupFocus: number;
+  onQuickOpen: () => void;
   colorScheme: ColorScheme;
   appearance: TerminalAppearance;
   inputSettings: TerminalInputSettings;
@@ -230,6 +233,19 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const activeId = tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? "";
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
+  const workspace = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!popupFocus) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.querySelector("dialog[open]")) return;
+      const panel = workspace.current?.querySelector(".terminal-panel:not([hidden])");
+      const control = panel?.querySelector<HTMLElement>(".xterm-helper-textarea")
+        ?? workspace.current?.querySelector<HTMLElement>(".terminal-resume:not([hidden]) button")
+        ?? workspace.current?.querySelector<HTMLElement>(".terminal-local-actions .primary");
+      control?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [popupFocus]);
   const palette = (!activeTab?.restored && activeTab?.overrides?.palette) || appearance.palette;
   const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
@@ -574,9 +590,13 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     requestAnimationFrame(() => document.getElementById(`terminal-tab-${next}`)?.focus());
   }
 
-  return <section className="terminal-workspace" aria-label="터미널">
+  return <section ref={workspace} className="terminal-workspace" aria-label="터미널">
     <header className="terminal-heading session-heading">
-      <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
+      <div className="terminal-heading-title" hidden={!!popupFocus}>
+        <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
+        <button type="button" className="icon-button quick-terminal-trigger" aria-label="빠른 터미널" title="빠른 터미널 (Ctrl+`)"
+          aria-keyshortcuts="Control+`" onClick={onQuickOpen}><PanelTopOpen size={16} aria-hidden /></button>
+      </div>
       <div className="terminal-actions" role="group" aria-label="터미널 작업">
         {macros.action}
         <button type="button" className="secondary small terminal-snippets-open" aria-haspopup="dialog"
@@ -616,7 +636,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     {error && <div className="error-banner" role="alert">{error}</div>}
     {tabs.length === 0 ? <div className="terminal-empty">
       <TerminalSquare size={30} aria-hidden /><strong>열린 터미널이 없습니다</strong>
-      <span>상단에서 새 터미널을 열거나 탐색기에서 저장된 SSH 연결을 선택하세요.</span>
+      <span>{popupFocus ? "위에서 셸을 선택하거나 SSH로 연결하세요." : "상단에서 새 터미널을 열거나 탐색기에서 저장된 SSH 연결을 선택하세요."}</span>
       {recentTabs.length > 0 && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setTabDialogOpen(true)}>최근 닫은 탭</button>}
     </div> : <div className="terminal-card" style={{
       "--terminal-background": colors.background, "--terminal-foreground": colors.foreground,

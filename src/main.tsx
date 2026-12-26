@@ -109,6 +109,7 @@ import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppear
 import { readTerminalInput, saveTerminalInput } from "./terminalInput";
 import { saveSshTerminalOverrides } from "./sshTerminalSettings";
 import { AppearanceDialog } from "./AppearanceDialog";
+import { QuickTerminalBar, useQuickTerminal } from "./QuickTerminalBar";
 import "./theme.css";
 import "./styles.css";
 
@@ -717,21 +718,6 @@ function App() {
   }, [initializeResume]);
 
   useEffect(() => {
-    function openWorkspaceDialog(event: globalThis.KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
-        || document.querySelector("dialog[open]")) return;
-      const key = event.key.toLowerCase();
-      if (key !== "p" && !(desktop && key === "q")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (key === "q") setQuickConnectOpen(true);
-      else setPaletteOpen(true);
-    }
-    window.addEventListener("keydown", openWorkspaceDialog, true);
-    return () => window.removeEventListener("keydown", openWorkspaceDialog, true);
-  }, []);
-
-  useEffect(() => {
     if (!desktop) return;
     let live = true;
     call<RuntimeInfo>("get_runtime_info").then(info => { if (live) setRuntime(info); }).catch(e => {
@@ -867,6 +853,28 @@ function App() {
     if (notes.length && !globalThis.confirm(`${notes.join("\n")}\n앱을 종료하시겠습니까?`)) return;
     finishAppClose();
   }, [finishAppClose]);
+
+  const popup = useQuickTerminal(desktop && startupLoaded, () => {
+    setLoadedPages(current => current.has("terminal") ? current : new Set([...current, "terminal"]));
+  }, requestAppClose);
+  const showWorkspaceDialog = useEffectEvent(async (key: string) => {
+    if (popup.busy || (popup.layout && !await popup.request("workspace"))) return;
+    if (key === "q") setQuickConnectOpen(true);
+    else setPaletteOpen(true);
+  });
+  useEffect(() => {
+    function openWorkspaceDialog(event: globalThis.KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
+        || document.querySelector("dialog[open]")) return;
+      const key = event.key.toLowerCase();
+      if (key !== "p" && !(desktop && key === "q")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void showWorkspaceDialog(key);
+    }
+    window.addEventListener("keydown", openWorkspaceDialog, true);
+    return () => window.removeEventListener("keydown", openWorkspaceDialog, true);
+  }, []);
 
   useEffect(() => {
     if (!desktop) return;
@@ -1523,6 +1531,10 @@ function App() {
 
   function showTerminalFiles() {
     setLoadedPages(current => current.has("files") ? current : new Set([...current, "files"]));
+    if (popup.layout) {
+      popup.showFiles();
+      return;
+    }
     const id = ++nextSplit.current;
     setLayout(current => {
       const tools = paneTools(current);
@@ -1588,7 +1600,7 @@ function App() {
   }
 
   function toolVisible(tool: WorkspacePage) {
-    return toolsInLayout.includes(tool);
+    return (popup.layout ? paneTools(popup.layout) : toolsInLayout).includes(tool);
   }
 
   function clearQueryPresetRequest() {
@@ -2106,6 +2118,8 @@ function App() {
     });
     if (desktop) {
       commands.push(
+        { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: "Ctrl+`", keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
+          run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
         { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
           showTool("terminal");
@@ -2714,6 +2728,7 @@ function App() {
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={terminalRequest} sshProfiles={sshProfiles} projectId={projectId}
+          popupFocus={popup.layout ? popup.focusRequest : 0} onQuickOpen={() => void popup.request("open")}
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
           projectName={project?.name ?? ""} snippetsOpen={snippetsOpen} onSnippetsOpen={setSnippetsOpen}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
@@ -2751,9 +2766,10 @@ function App() {
   return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><SchemaModelImportContext
     value={desktop && project ? { project, onCreated: target => { setModelRequest(target); showTool("models"); } } : null}><QueryPresetRequestContext
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
-    <div className="app-shell" data-density={density}>
+    <div className="app-shell" data-density={density} data-quick-terminal={popup.layout ? "true" : undefined}>
     <div className="workspace">
-      <header className="topbar">
+      <QuickTerminalBar popup={popup} />
+      <header className="topbar" hidden={!!popup.layout}>
         <div className="workspace-heading">
           <span className="brand-mark" aria-hidden><Layers3 size={17} strokeWidth={2.2} /></span>
           <span className="brand-name">StackPort</span>
@@ -2772,7 +2788,7 @@ function App() {
           <button className="history-button" type="button" aria-haspopup="dialog" onClick={() => setAppearanceSection("general")}><Settings size={15} aria-hidden /> 화면 설정</button>
         </div>
       </header>
-      <div className="workspace-toolbar" id="workspace-toolbar" hidden={focusMode}>
+      <div className="workspace-toolbar" id="workspace-toolbar" hidden={focusMode || !!popup.layout}>
         <button className="icon-button explorer-toggle" type="button" aria-controls="workspace-explorer" aria-expanded={explorerOpen}
           aria-label={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"} title={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"}
           onClick={() => setExplorerOpen(open => !open)}>{explorerOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</button>
@@ -2791,7 +2807,7 @@ function App() {
         <button type="button" className="secondary small" onClick={() => setSqlRecoveryOpen(true)}>SQL 초안 복구 열기</button>
       </div>}
       <div className="body-layout">
-        <WorkspaceExplorer desktop={desktop} hidden={focusMode || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
+        <WorkspaceExplorer desktop={desktop} hidden={focusMode || !!popup.layout || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
@@ -2819,9 +2835,10 @@ function App() {
           oracle={{ profiles: oracleProfiles, activeId: oracleId, open: selectOracleProfile, action: setOracleAction }}
           snowflake={{ profiles: snowflakeProfiles, activeId: snowflakeId, open: selectSnowflakeProfile, action: setSnowflakeAction }}
           ssh={{ profiles: sshProfiles, open: openSavedSsh, action: runExplorerSshAction }} />
-        <WorkspacePanes layout={layout} panels={toolPanes} onResize={(id, size) => setLayout(current => resizePane(current, id, size))} />
+        <WorkspacePanes layout={popup.layout ?? layout} panels={toolPanes}
+          onResize={popup.layout ? popup.resize : (id, size) => setLayout(current => resizePane(current, id, size))} />
       </div>
-      <WorkspaceStatus desktop={desktop} hidden={focusMode} version={runtime?.version}
+      <WorkspaceStatus desktop={desktop} hidden={focusMode || !!popup.layout} version={runtime?.version}
         storage={desktop ? runtime?.data_mode === "portable" ? "휴대형 작업 공간" : runtime?.data_mode === "custom" ? "지정 작업 공간" : "로컬 작업 공간" : "브라우저 · 게이트웨이 미연결"}
         dataPath={runtime ? displayPath(runtime.data_directory) : undefined}
         terminalTabs={terminalTabCount} rdpWindows={rdpClientCount} tunnels={sshTunnelCount}
