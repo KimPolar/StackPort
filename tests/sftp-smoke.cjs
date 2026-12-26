@@ -1009,7 +1009,7 @@ async function main() {
     if (process.env.STACKPORT_SSH_GROUP_ONLY === '1') {
       await verifySshGroup(page, command, server, original, identity);
       assert.deepEqual(errors, []);
-      console.log('Windows SSH group selection, distinct host keys, production approval, terminal and file tabs, skip, and group cancellation passed.');
+      console.log('Windows SSH group selection, host keys, production approval, linked tabs, cancellation, saved order, prerequisite skips and reset passed.');
       return;
     }
     if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1' || process.env.STACKPORT_SFTP_ROUTE_RECOVERY_ONLY === '1') {
@@ -2263,10 +2263,10 @@ async function verifySshGroup(page, command, development, developmentKey, identi
   const production = await startHost(productionKey, identity);
   try {
     const { id: projectId } = await command('create_project', { name: 'SSH 그룹 검증' });
-    const create = (name, server, environment) => command('create_ssh_profile', { projectId, input: {
-      name, host: '127.0.0.1', port: server.port, username: 'stackport', environment,
+    const create = (name, server, environment, host = '127.0.0.1') => command('create_ssh_profile', { projectId, input: {
+      name, host, port: server.port, username: 'stackport', environment,
     } });
-    const skip = await create('01 건너뛸 서버', development, 'DEV');
+    const skip = await create('01 건너뛸 서버', development, 'DEV', 'localhost');
     const dev = await create('02 개발 서버', development, 'DEV');
     const prod = await create('03 운영 서버', production, 'PROD');
     await command('write_workspace_group', { projectId, write: { kind: 'create', name: '서비스 점검' } });
@@ -2289,7 +2289,17 @@ async function verifySshGroup(page, command, development, developmentKey, identi
     const tabList = page.getByRole('tablist', { name: '터미널 목록', exact: true });
     const credential = dialog.getByLabel('SSH 암호', { exact: true });
     const linkedFiles = dialog.getByLabel('파일 탐색 함께 열기', { exact: true });
-    const step = index => dialog.getByText(`SSH 그룹 접속 ${index} / 3`, { exact: true }).waitFor();
+    const plan = page.getByRole('dialog', { name: 'SSH 접속 순서', exact: true });
+    const edit = () => sshButton('접속 순서').click();
+    const planButton = name => plan.getByRole('button', { name, exact: true });
+    const after = profile => plan.getByRole('combobox', { name: `${profile.name} 선행 연결`, exact: true });
+    const remember = plan.getByRole('checkbox', { name: '이 조합의 순서 기억', exact: true });
+    async function step(index, profile) {
+      await dialog.getByText(`SSH 그룹 접속 ${index} / 3`, { exact: true }).waitFor();
+      await dialog.getByText(profile.name, { exact: true }).waitFor();
+      assert.equal(await dialog.getByLabel('호스트 또는 IP', { exact: true }).inputValue(), profile.host);
+      assert.equal(await dialog.getByLabel('포트', { exact: true }).inputValue(), String(profile.port));
+    }
     async function trust(fingerprint) {
       await sshButton('지문 확인').click();
       await dialog.getByText(fingerprint, { exact: true }).waitFor();
@@ -2298,26 +2308,26 @@ async function verifySshGroup(page, command, development, developmentKey, identi
       await credential.waitFor();
     }
 
-    await step(1);
-    await dialog.getByText(skip.name, { exact: true }).waitFor();
+    await step(1, skip);
+    await edit();
+    await after(prod).selectOption(dev.id);
+    assert.ok(await planButton(`${prod.name} 위로 이동`).isDisabled());
+    await planButton('적용').click();
     await sshButton('이 연결 건너뛰기').click();
-    await step(2);
-    await dialog.getByText(dev.name, { exact: true }).waitFor();
+    await step(2, dev);
     assert.equal(development.stats.passwords, 0);
     assert.equal(await linkedFiles.isChecked(), true);
     await trust(developmentKey.fingerprint);
     await credential.fill(password);
     await sshButton('연결').click();
 
-    await step(3);
-    await dialog.getByText(prod.name, { exact: true }).waitFor();
+    await step(3, prod);
     assert.equal(await credential.count(), 0);
     assert.equal(await linkedFiles.isChecked(), true);
     await sshButton('경유 서버 사용').click();
     await page.getByRole('dialog', { name: '경유 서버로 SSH 터미널 연결', exact: true })
       .getByRole('button', { name: '경유 연결 닫기', exact: true }).click();
-    await step(3);
-    await dialog.getByText(prod.name, { exact: true }).waitFor();
+    await step(3, prod);
     await trust(productionKey.fingerprint);
     assert.equal(await credential.inputValue(), '');
     assert.equal(production.stats.passwords, 0);
@@ -2338,11 +2348,75 @@ async function verifySshGroup(page, command, development, developmentKey, identi
     await results.getByText('건너뜀', { exact: true }).waitFor();
     assert.equal(await results.getByText('탭 열림', { exact: true }).count(), 2);
 
-    await action('서비스 점검 SSH 그룹 접속').click();
-    await step(1);
-    await sshButton('그룹 접속 중단').click();
-    await dialog.waitFor({ state: 'detached' });
-    await page.getByText('SSH 그룹 접속 결과 · 3개 중 0개 탭 열림', { exact: true }).waitFor();
+    const noneOpened = page.getByText('SSH 그룹 접속 결과 · 3개 중 0개 탭 열림', { exact: true });
+    async function reopen(first) {
+      await action('서비스 점검 SSH 그룹 접속').click();
+      await step(1, first);
+    }
+    async function stopGroup() {
+      await sshButton('그룹 접속 중단').click();
+      await dialog.waitFor({ state: 'detached' });
+      await noneOpened.waitFor();
+    }
+    await reopen(skip);
+    await stopGroup();
+
+    await reopen(skip);
+    await edit();
+    assert.equal(await after(prod).inputValue(), '');
+    await planButton(`${skip.name} 아래로 이동`).click();
+    await remember.check();
+    await planButton('취소').click();
+    await step(1, skip);
+    await edit();
+    assert.equal(await remember.isChecked(), false);
+    assert.ok(await planButton(`${skip.name} 위로 이동`).isDisabled());
+    for (let i = 0; i < 2; i++) await planButton(`${prod.name} 위로 이동`).click();
+    await after(skip).selectOption(prod.id);
+    assert.ok(await planButton(`${prod.name} 아래로 이동`).isDisabled());
+    await remember.check();
+    await planButton('적용').click();
+    await step(1, prod);
+    await sshButton('이 연결 건너뛰기').click();
+    await step(3, dev);
+    await sshButton('지문 확인').click();
+    await credential.waitFor();
+    await stopGroup();
+
+    await reopen(prod);
+    await edit();
+    assert.ok(await remember.isChecked());
+    assert.equal(await after(skip).inputValue(), prod.id);
+    await after(dev).selectOption(skip.id);
+    const screenshot = process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT;
+    if (screenshot) await plan.screenshot({ path: path.join(path.dirname(screenshot), 'ssh-group-plan.png') });
+    await page.setViewportSize({ width: 365, height: 410 });
+    await after(dev).scrollIntoViewIfNeeded();
+    assert.ok(await plan.evaluate(element => element.scrollWidth <= element.clientWidth &&
+      element.querySelector('ol').scrollWidth <= element.querySelector('ol').clientWidth));
+    assert.ok(await planButton('적용').evaluate(button => button.getBoundingClientRect().bottom <= innerHeight));
+    if (screenshot) await plan.screenshot({ path: path.join(path.dirname(screenshot), 'ssh-group-compact.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await planButton('적용').click();
+    await step(1, prod);
+    await sshButton('이 연결 건너뛰기').click();
+    await noneOpened.click();
+    await results.getByRole('listitem').filter({ hasText: prod.name }).getByText('건너뜀', { exact: true }).waitFor();
+    assert.equal(await results.getByText('선행 연결 건너뜀', { exact: true }).count(), 2);
+
+    await reopen(prod);
+    await edit();
+    await planButton('기본 순서').click();
+    assert.equal(await after(dev).inputValue(), '');
+    await remember.uncheck();
+    await planButton('적용').click();
+    await step(1, skip);
+    await stopGroup();
+    await reopen(skip);
+    assert.equal(await dialog.getByText('저장한 순서', { exact: true }).count(), 0);
+    await sshButton('이 연결 건너뛰기').click();
+    await step(2, dev);
+    await stopGroup();
     assert.equal(await tabList.getByRole('tab').count(), 2);
     assert.equal(development.stats.passwords, 1);
     assert.equal(production.stats.passwords, 1);

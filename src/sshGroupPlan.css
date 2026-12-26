@@ -1,0 +1,96 @@
+.dialog.ssh-group-plan {
+  --plan-inset: 20px;
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.dialog.ssh-group-plan[open] { display: flex; flex-direction: column; }
+.ssh-group-plan .dialog-heading {
+  flex: none;
+  padding: 11px var(--plan-inset);
+  color: var(--text-strong);
+  border-bottom: 1px solid var(--divider);
+}
+.ssh-group-plan p { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.ssh-group-plan-body {
+  min-height: 0;
+  max-height: 480px;
+  overflow: auto;
+  scroll-padding-top: 34px;
+}
+.ssh-group-plan-body > p { padding: 12px var(--plan-inset); color: var(--text-muted); }
+.ssh-group-plan-columns, .ssh-group-plan-body li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) minmax(138px, 34%) 60px;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px var(--plan-inset);
+}
+.ssh-group-plan-columns {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 7px;
+  background: var(--surface-inset);
+  border-block: 1px solid var(--divider);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.ssh-group-plan-columns :is(:first-child, :last-child),
+.ssh-group-plan-number { text-align: center; }
+.ssh-group-plan-number { color: var(--text-muted); }
+.ssh-group-plan-body ol { margin: 0; padding: 0; list-style: none; }
+.ssh-group-plan-body li + li { border-top: 1px solid var(--divider); }
+.ssh-group-plan-body li:focus-within { background: var(--surface-hover); }
+.ssh-group-plan-profile { display: flex; align-items: center; gap: 7px; }
+.ssh-group-plan-profile strong { font-weight: 600; overflow-wrap: anywhere; }
+.ssh-group-plan-profile .environment { flex: none; padding: 2px 5px; }
+.ssh-group-plan-condition > span { display: none; }
+.ssh-group-plan-condition select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+.ssh-group-plan-condition select:disabled { color: var(--text-muted); border-color: var(--border); background: var(--surface-inset); }
+.ssh-group-plan-move { display: flex; }
+.ssh-group-plan-move .icon-button:not(:disabled):hover { background: var(--surface-selected); }
+.ssh-group-plan-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 11px var(--plan-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.ssh-group-plan-footer p { flex-basis: 100%; }
+.ssh-group-plan-footer label { display: flex; align-items: center; gap: 6px; margin-inline-end: auto; cursor: pointer; }
+.ssh-group-plan-footer input { margin: 0; }
+.ssh-group-plan-footer button { min-height: 32px; padding-block: 6px; }
+@media (max-width: 540px) {
+  .dialog.ssh-group-plan { --plan-inset: 14px; }
+  .ssh-group-plan-columns { display: none; }
+  .ssh-group-plan-body { scroll-padding-top: 4px; }
+  .ssh-group-plan-body > p { border-bottom: 1px solid var(--divider); }
+  .ssh-group-plan-body li { grid-template-columns: 20px minmax(0, 1fr) 60px; column-gap: 7px; }
+  .ssh-group-plan-move { grid-area: 1 / 3; }
+  .ssh-group-plan-condition { grid-column: 2 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; }
+  .ssh-group-plan-condition > span { display: block; color: var(--text-muted); }
+}
+@media (max-width: 450px) {
+  .ssh-group-plan-footer label { flex-basis: 100%; }
+  .ssh-group-plan-footer button:first-of-type { margin-inline-end: auto; }
+}
+@media (max-height: 420px) {
+  .ssh-group-plan .dialog-heading, .ssh-group-plan-footer { padding-block: 6px; }
+}

@@ -20,6 +20,8 @@ import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab }
 import type { ColorScheme } from "./appearance";
 import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
 import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
+import { SshGroupPlanDialog } from "./SshGroupPlanDialog";
+import { missingSshPrerequisite, readSshGroupPlan, saveSshGroupPlan, type SshGroupStep } from "./sshGroupPlan";
 import {
   createSshOutputDecoder, effectiveTerminalAppearance, readSshTerminalOverrides, saveSshTerminalOverrides,
   type SshTerminalEncoding, type SshTerminalIdentity, type SshTerminalOverrides,
@@ -65,10 +67,26 @@ type SshDialogRequest = {
   withFiles?: boolean;
   reopen?: ReopenTab;
 };
-const groupOutcome = { opened: "탭 열림", skipped: "건너뜀", stopped: "중단됨", changed: "연결 정의 변경" };
+const groupOutcome = {
+  opened: "탭 열림", skipped: "건너뜀", stopped: "중단됨", changed: "연결 정의 변경", unmet: "선행 연결 건너뜀",
+};
 type GroupOutcome = keyof typeof groupOutcome;
-type SshGroup = { sequence: number; projectId: string; profiles: SshProfile[]; outcomes: GroupOutcome[] };
-type GroupStep = { position: number; total: number; skip: () => void };
+type SshGroup = {
+  sequence: number; projectId: string; profiles: SshProfile[]; outcomes: GroupOutcome[];
+  plan: SshGroupStep[]; remembered: boolean;
+};
+type GroupStep = { position: number; total: number; skip: () => void; edit?: () => void; remembered: boolean };
+
+function advanceGroup(group: SshGroup, outcome: GroupOutcome): SshGroup {
+  const outcomes = [...group.outcomes, outcome];
+  if (outcome === "stopped") {
+    while (outcomes.length < group.plan.length) outcomes.push("stopped");
+  } else {
+    // Resolve a whole chain before mounting another login form.
+    while (missingSshPrerequisite(group.plan, outcomes)) outcomes.push("unmet");
+  }
+  return { ...group, outcomes };
+}
 type SshKey = { algorithm: string; fingerprint: string };
 type SshAuthenticationMode = "automatic" | "key_files" | "password" | "keyboard_interactive" | "profile_password";
 type SshHost = { status: "trusted" | "unknown" | "replacement"; host: string; port: number; token: string | null; keys: SshKey[]; previous: SshKey | null };
@@ -133,6 +151,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   const [opening, setOpening] = useState(false);
   const [sshDialog, setSshDialog] = useState<SshDialogRequest | null>(null);
   const [group, setGroup] = useState<SshGroup | null>(null);
+  const [planning, setPlanning] = useState(false);
   const [sshOpening, setSshOpening] = useState(false);
   const [closing, setClosing] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -150,13 +169,18 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
   const groupIndex = group?.outcomes.length ?? 0;
-  const groupProfile = group?.profiles[groupIndex];
+  const orderedProfiles = useMemo(() => {
+    if (!group) return [];
+    const profiles = new Map(group.profiles.map(profile => [profile.id, profile]));
+    return group.plan.map(step => profiles.get(step.id)!);
+  }, [group?.plan, group?.profiles]);
+  const groupProfile = orderedProfiles[groupIndex];
   const groupProjectCurrent = group?.projectId === projectId;
   const groupProfileCurrent = groupProjectCurrent && groupProfile !== undefined && sshProfiles.some(item =>
     item.project_id === projectId && item.id === groupProfile.id && item.revision === groupProfile.revision);
   const connectionDialog: SshDialogRequest | null = sshDialog ??
     (groupProfile && (groupProfileCurrent || sshOpening) ? { profile: groupProfile } : null);
-  const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}` : "single";
+  const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}:${groupProfile.id}` : "single";
   const connectingProfile = connectionDialog?.profile;
   const connectionSettings = useMemo(() => connectingProfile && readSshTerminalOverrides({
     projectId: connectingProfile.project_id, profileId: connectingProfile.id,
@@ -210,7 +234,11 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
     if (!request || sshDialog || groupProfile || sshOpening) return;
     sshRequestGeneration.current++;
     if ("group" in request) {
-      if (request.group.projectId === projectId) setGroup({ ...request.group, sequence: request.sequence, outcomes: [] });
+      if (request.group.projectId === projectId) {
+        const saved = readSshGroupPlan(projectId, request.group.profiles);
+        setGroup({ ...request.group, sequence: request.sequence, outcomes: [], remembered: Boolean(saved),
+          plan: saved ?? request.group.profiles.map(({ id }) => ({ id })) });
+      }
     } else if ("profile" in request) {
       if (request.profile.project_id === projectId) setSshDialog({ profile: request.profile });
     } else setSshDialog({ profile: null, target: request.target });
@@ -220,19 +248,22 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   useEffect(() => {
     if (!group || !groupProfile || groupProfileCurrent || sshOpening) return;
     setSshDialog(null);
-    setGroup(current => current === group ? { ...group, outcomes: groupProjectCurrent
-      ? [...group.outcomes, "changed"]
-      : [...group.outcomes, ...group.profiles.slice(groupIndex).map(() => "stopped" as const)] } : current);
-  }, [group, groupProfile, groupProfileCurrent, groupProjectCurrent, groupIndex, sshOpening]);
+    setPlanning(false);
+    setGroup(current => current === group ? advanceGroup(group, groupProjectCurrent ? "changed" : "stopped") : current);
+  }, [group, groupProfile, groupProfileCurrent, groupProjectCurrent, sshOpening]);
+
+  function applyGroupPlan(plan: SshGroupStep[], remember: boolean) {
+    if (!group || !groupProfileCurrent || groupIndex || sshOpening) return false;
+    if ((remember || group.remembered) && !saveSshGroupPlan(group.projectId, group.profiles, remember ? plan : null)) return false;
+    if (plan[0].id !== groupProfile.id) setSshDialog(null);
+    setGroup({ ...group, plan, remembered: remember });
+    return true;
+  }
 
   function finishSshStep(outcome: GroupOutcome) {
     setSshDialog(null);
     if (!group || !groupProfile) return;
-    setGroup(current => current?.sequence === group.sequence && current.outcomes.length === groupIndex ? {
-      ...current, outcomes: outcome === "stopped"
-        ? [...current.outcomes, ...current.profiles.slice(groupIndex).map(() => "stopped" as const)]
-        : [...current.outcomes, outcome],
-    } : current);
+    setGroup(current => current === group ? advanceGroup(group, outcome) : current);
   }
 
   function addTerminal(terminal: TerminalInfo, launch: TerminalLaunch, reopened?: ReopenTab, profile?: SshProfile, route: SshProfile[] = []) {
@@ -393,7 +424,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
     {group && !groupProfile && <details className="terminal-group-result">
       <summary>SSH 그룹 접속 결과 · {group.profiles.length}개 중 {group.outcomes.filter(result => result === "opened").length}개 탭 열림</summary>
       <ul aria-label="그룹 연결 결과">
-        {group.profiles.map((profile, index) => <li key={profile.id}><strong>{profile.name}</strong><span>{groupOutcome[group.outcomes[index]]}</span></li>)}
+        {orderedProfiles.map((profile, index) => <li key={profile.id}><strong>{profile.name}</strong><span>{groupOutcome[group.outcomes[index]]}</span></li>)}
       </ul>
     </details>}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -481,11 +512,14 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
       }} /> : connectionDialog && <SshDialog key={groupDialogKey} profile={connectionDialog.profile} target={connectionDialog.target}
       onOpenSettings={openSettings} encoding={connectionSettings?.encoding}
       initialAuthentication={connectionDialog.authentication} initialFiles={connectionDialog.withFiles}
-      groupStep={group && groupProfile ? { position: groupIndex + 1, total: group.profiles.length, skip: () => finishSshStep("skipped") } : undefined}
+      groupStep={group && groupProfile ? { position: groupIndex + 1, total: group.profiles.length, remembered: group.remembered,
+        edit: groupIndex === 0 ? () => setPlanning(true) : undefined, skip: () => finishSshStep("skipped") } : undefined}
       onRoute={connectionDialog.profile && (connectionDialog.profiles ?? sshProfiles).some(item => item.host !== connectionDialog.profile?.host || item.port !== connectionDialog.profile?.port)
         ? withFiles => setSshDialog({ ...connectionDialog, withFiles, route: { ids: [], returnToConnection: true } }) : undefined}
       onClose={() => finishSshStep("stopped")} onOpeningChange={setSshOpening}
       onOpened={(terminal, launch) => { addTerminal(terminal, launch, connectionDialog.reopen, connectionDialog.profile ?? undefined); finishSshStep("opened"); }} />}
+    {planning && group && groupProfileCurrent && <SshGroupPlanDialog profiles={group.profiles} initial={group.plan}
+      remembered={group.remembered} onSave={applyGroupPlan} onClose={() => setPlanning(false)} />}
     {settings && <SshTerminalSettingsDialog profileName={settings.target.name} defaults={appearance} initial={settings.initial}
       colorScheme={colorScheme} onSave={saveSettings} onClose={() => setSettings(null)} />}
   </section>;
@@ -940,7 +974,14 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   return <dialog ref={dialog} className="dialog ssh-dialog" aria-labelledby="ssh-session-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id="ssh-session-title">SSH 연결</h2><button className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></button></div>
     <form onSubmit={inspect} aria-busy={Boolean(busy)}>
-      {groupStep && <p className="form-note ssh-group-progress" role="status">SSH 그룹 접속 {groupStep.position} / {groupStep.total}</p>}
+      {groupStep && <div className="form-note ssh-group-progress">
+        <span role="status">SSH 그룹 접속 {groupStep.position} / {groupStep.total}</span>
+        {groupStep.edit && !info && <>
+          {groupStep.remembered && <span>저장한 순서</span>}
+          <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(busy)}
+            onClick={groupStep.edit}>접속 순서</button>
+        </>}
+      </div>}
       {profile && <p className="ssh-profile-context"><strong>{profile.name}</strong> <span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span>
         <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(busy)}
           onClick={() => onOpenSettings({ projectId: profile.project_id, profileId: profile.id, name: profile.name })}>
