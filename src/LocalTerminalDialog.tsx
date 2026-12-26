@@ -141,6 +141,7 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
     picker.current = true;
     setChoosing(true);
     setProblem("");
+    if (kind === "file") update({ executable: null });
     try {
       const path = await invoke<string | null>(kind === "file" ? "choose_local_terminal_executable" : "choose_local_browse_directory");
       if (path) apply(path);
@@ -161,6 +162,8 @@ export function LocalTerminalDialog({ initial, busy, error, onClose, onOpen }: {
     if (blocked || !ready) return;
     try {
       const checked = validateLocalOptions(options);
+      // Native approval is consumed by the attempt, even when opening the PTY fails.
+      if (checked.shell === "custom") update({ executable: null });
       setProblem("");
       setAttempted(true);
       onOpen(checked);
