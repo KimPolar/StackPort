@@ -13,7 +13,7 @@ use tiberius::{Row, ToSql};
 
 pub(super) const CATALOG_LIMIT: usize = 50;
 const ROW_LIMIT: usize = 50;
-const COLUMN_LIMIT: usize = 64;
+pub(super) const COLUMN_LIMIT: usize = 64;
 const VALUE_LIMIT: usize = 256;
 const USER_OBJECT: &str = "o.is_ms_shipped = 0 AND o.type IN ('U', 'V')";
 pub(super) const KEYS_SQL: &str = "SELECT c.name, ic.is_descending_key FROM sys.indexes AS i
@@ -337,7 +337,7 @@ fn sortable(native: &str) -> bool {
     )
 }
 
-fn filter_binding(
+pub(super) fn filter_binding(
     native: &str,
     value: &FilterValue,
     operation: FilterOperand,
