@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { quickTerminalAction, quickTerminalKey } from "../src/quickTerminal.ts";
+import { quickTerminalAction } from "../src/quickTerminal.ts";
+import { shortcutFor, defaultShortcuts } from "../src/workspaceShortcuts.ts";
 
 test("only unmodified Ctrl+Backquote outside IME composition is a popup shortcut", () => {
   const key = { code: "Backquote", ctrlKey: true };
-  assert.equal(quickTerminalKey(key), true);
+  assert.equal(shortcutFor(key, defaultShortcuts), "quickTerminal");
   for (const change of [{ ctrlKey: false }, { altKey: true }, { shiftKey: true }, { metaKey: true },
     { code: "Quote" }, { isComposing: true }, { defaultPrevented: true }]) {
-    assert.equal(quickTerminalKey({ ...key, ...change }), false);
+    assert.notEqual(shortcutFor({ ...key, ...change }, defaultShortcuts), "quickTerminal");
   }
 });
 

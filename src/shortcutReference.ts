@@ -22,7 +22,8 @@ export const shortcutReference: readonly ShortcutGuide[] = [
   { group: "탭 관리", title: "탭 관리 메뉴 열기", keys: "Shift+F10", context: "DB 연결·터미널 탭에서 메뉴 키로도 열기", keywords: "컨텍스트 우클릭 ContextMenu 고정", desktop: true },
   { group: "탭 관리", title: "탭 닫기", keys: "Delete", context: "초점이 있는 DB 연결 탭 또는 SQL 문서 탭", keywords: "Del", desktop: true },
 
-  { group: "SQL", title: "선택 영역 또는 문서 실행", keys: "Ctrl+Enter", context: "SQLite·PostgreSQL에서 선택 영역이 없으면 문서 전체 실행", keywords: "쿼리 실행 postgres", desktop: true },
+  { group: "SQL", title: "선택 영역 또는 문서 실행", keys: "Ctrl+Enter", context: "SQLite·PostgreSQL 스크립트에서 선택이 없으면 전체 실행", keywords: "쿼리 실행 postgres", desktop: true },
+  { group: "SQL", title: "읽기 전용 쿼리 실행", keys: "Ctrl+Enter", context: "PostgreSQL 읽기 전용 조회에서 한 문장 실행", keywords: "쿼리 실행 postgres", desktop: true },
   { group: "SQL", title: "선택 영역 또는 현재 문장 실행", keys: "Ctrl+Enter", context: "MySQL·MariaDB 스크립트, Oracle·Snowflake 편집기", keywords: "쿼리 실행", desktop: true },
   { group: "SQL", title: "선택 영역 또는 현재 배치 실행", keys: "Ctrl+Enter", context: "SQL Server 편집기", keywords: "mssql 쿼리 실행", desktop: true },
   { group: "SQL", title: "현재 문장 실행", keys: "Ctrl+Shift+Enter", context: "SQLite·PostgreSQL에서 커서가 있는 문장만 실행", keywords: "쿼리 실행 postgres", desktop: true },

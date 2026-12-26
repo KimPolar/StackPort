@@ -15,7 +15,7 @@ const sections = [
 ] as const;
 type Section = typeof sections[number]["key"];
 
-export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose }: {
+export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose, onShortcuts }: {
   initialSection: Section;
   theme: ThemePreference;
   density: WorkspaceDensity;
@@ -27,6 +27,7 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
   onDensity: (value: WorkspaceDensity) => boolean;
   onTerminal?: (value: TerminalAppearance) => boolean;
   onClose: () => void;
+  onShortcuts: () => void;
 }) {
   const id = useId();
   const initialTab = useRef<HTMLButtonElement>(null);
@@ -123,6 +124,12 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
           <option value="compact">컴팩트</option>
         </select>
         {densityError && <p className="form-error" role="alert">화면 밀도를 저장할 수 없어 현재 창에만 적용됩니다.</p>}
+      </div>
+      <div className="field">
+        <div><strong>키보드 단축키</strong><p>기능별 단축키를 찾고 변경합니다.</p></div>
+        <button type="button" className="secondary small" aria-haspopup="dialog" onClick={onShortcuts}>
+          <Keyboard size={15} aria-hidden /> 단축키 설정
+        </button>
       </div>
     </div>
     {onTerminal && <div className="appearance-panel appearance-terminal" role="tabpanel" id={id + "-terminal"}

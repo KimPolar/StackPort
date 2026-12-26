@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FileCode2, FileDown, FolderOpen, History, Plus, X } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
+import { useTabCycle } from "./ShortcutContext";
 import type { EditorLanguage } from "./editorSyntax";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import { fileEncodings, type FileEncoding } from "./structuredFilePreview";
@@ -113,6 +114,18 @@ export function useSqlScriptReveal(request: number | undefined, editorId: string
   }, [request, editorId]);
 }
 
+export function useSqlTabCycle(group: SqlTabSet, select: (id: string) => void, busy: boolean, sqlite = false) {
+  return useTabCycle(group.tabs, group.activeId, (draft, target) => {
+    const editor = target instanceof HTMLTextAreaElement && !draft.awaitingFile;
+    select(draft.id);
+    requestAnimationFrame(() => {
+      if (document.querySelector("dialog[open]")) return;
+      const next = editor ? document.getElementById(sqlite ? "sql-editor" : sqlDocumentEditorId(draft.id)) : null;
+      (next ?? document.getElementById(sqlTabButtonId(draft.id)))?.focus();
+    });
+  }, busy);
+}
+
 export function SqlTabStrip({ group, onSelect, onNew, onClose, closeDisabledFor, busy = false }: {
   group: SqlTabSet;
   onSelect: (id: string) => void;
@@ -179,7 +192,8 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
   }, []);
   const draft = tabs.tabs.find(item => item.id === tabs.activeId);
   const busy = busyTab !== null;
-  return <div className="sql-workspace-documents" onKeyDown={event => {
+  const cycle = useSqlTabCycle(tabs, select, busy);
+  return <div className="sql-workspace-documents" onKeyDownCapture={cycle} onKeyDown={event => {
     if (!draft || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey ||
       !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" ||
       !(event.target instanceof HTMLTextAreaElement) || event.target.id !== sqlDocumentEditorId(draft.id)) return;

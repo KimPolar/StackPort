@@ -69,6 +69,7 @@ export function shortcutKeys(event: Stroke) {
 }
 
 export function shortcutFor(event: Stroke, bindings: ShortcutMap) {
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key !== "F1") return;
   const keys = shortcutKeys(event);
   if (!keys) return;
   const action = actionIds.find(id => bindings[id] === keys);

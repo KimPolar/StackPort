@@ -5,10 +5,15 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { windowToken } from "./terminalMirror";
 import { WindowFullscreen } from "./WindowFullscreen";
+import { ShortcutContext } from "./ShortcutContext";
+import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
+import {
+  readShortcuts, saveShortcuts, shortcutActions, shortcutAria, shortcutFor, shortcutTitle, type ShortcutAction, type ShortcutMap,
+} from "./workspaceShortcuts";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChevronDown, ChevronRight,
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
-  Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
+  Keyboard, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
@@ -46,7 +51,7 @@ import { sqlTemplateDialects, type SqlTemplateDialect, type SqlTemplateSummary }
 import { useNativeRead } from "./usePostgresRead";
 import {
   addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty,
-  restoreSqlTabSets, saveSqlTabSets, SqlFileResumePane, SqlTabStrip,
+  restoreSqlTabSets, saveSqlTabSets, SqlFileResumePane, SqlTabStrip, useSqlTabCycle,
   sqlDocumentEditorId, sqlTabButtonId, sqlTabId, sqlTabPanelId, sqlTabTitle,
   type SqlDocument, type SqlDraft, type SqlEditorState, type SqlTabSet, type SqlTarget,
 } from "./SqlTabs";
@@ -193,7 +198,14 @@ function updateNetworkSlot<T>(slots: Record<string, T>, id: string, value: T | n
   return next;
 }
 
-function App() {
+function WorkspaceRoot() {
+  const [bindings, setBindings] = useState(readShortcuts);
+  return <ShortcutContext value={bindings}><App onShortcuts={setBindings} /></ShortcutContext>;
+}
+
+function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) {
+  const shortcuts = React.useContext(ShortcutContext);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
   const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
@@ -618,6 +630,7 @@ function App() {
     templateLibrary?.profileId === historyTarget?.profileId ? historyTarget : null;
   const historyEnvironment = networkSqlProfile?.settings.environment ?? profile?.environment;
   const sqlTabs = sqlTarget ? sqlTabSets[sqlTarget.profileId] ?? initialSqlTabs(sqlTarget) : emptySqlTabs;
+  const cycleSql = useSqlTabCycle(sqlTabs, selectSqlTab, false, true);
   const sqlDraft = sqlTabs.tabs.find(draft => draft.id === sqlTabs.activeId);
   const sqlView = sqlQueryViews[sqlTabs.activeId] ?? emptySqlQueryView;
   const batch = resultMode === "sql" && sqlView.batch?.profileId === profileId ? sqlView.batch : null;
@@ -876,24 +889,41 @@ function App() {
   const popup = useQuickTerminal(desktop && startupLoaded, () => {
     setLoadedPages(current => current.has("terminal") ? current : new Set([...current, "terminal"]));
   }, requestAppClose, terminalFileTabs);
-  const showWorkspaceDialog = useEffectEvent(async (key: string) => {
+  const runShortcut = useEffectEvent(async (action: ShortcutAction) => {
+    if (action === "quickTerminal") { await popup.request("toggle"); return; }
     if (popup.busy || (popup.layout && !await popup.request("workspace"))) return;
-    if (key === "q") setQuickConnectOpen(true);
-    else setPaletteOpen(true);
+    switch (action) {
+      case "quickConnect": setQuickConnectOpen(true); break;
+      case "palette": setPaletteOpen(true); break;
+      case "shortcuts": setShortcutsOpen(true); break;
+      case "settings": setAppearanceSection("general"); break;
+      case "focus": toggleFocusMode(); break;
+      case "explorer": if (!focusMode) setExplorerOpen(open => !open); break;
+      case "workspace": case "terminal": case "rdp": case "network": case "files": case "models":
+        openPage(action);
+        requestAnimationFrame(() => {
+          if (document.querySelector("dialog[open]")) return;
+          const pane = document.getElementById("workspace-pane-" + action);
+          const control = pane?.querySelector<HTMLElement>(action === "terminal"
+            ? '.terminal-cell[data-active="true"] :is(.terminal-detached-placeholder button, .xterm-helper-textarea, .terminal-resume button)'
+            : '.database-connection-tab [aria-selected="true"]');
+          (control ?? pane?.querySelector<HTMLElement>("button:enabled") ??
+            document.querySelector<HTMLElement>('.tool-tab[aria-current="page"]'))?.focus({ preventScroll: true });
+        });
+    }
   });
   useEffect(() => {
-    function openWorkspaceDialog(event: globalThis.KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
-        || document.querySelector("dialog[open]")) return;
-      const key = event.key.toLowerCase();
-      if (key !== "p" && !(desktop && key === "q")) return;
+    function workspaceKey(event: globalThis.KeyboardEvent) {
+      const action = shortcutFor(event, shortcuts);
+      if (!action || action === "terminalSearch" || action === "previousTab" || action === "nextTab"
+          || (!desktop && "desktop" in shortcutActions[action]) || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
-      void showWorkspaceDialog(key);
+      if (!event.repeat) void runShortcut(action);
     }
-    window.addEventListener("keydown", openWorkspaceDialog, true);
-    return () => window.removeEventListener("keydown", openWorkspaceDialog, true);
-  }, []);
+    window.addEventListener("keydown", workspaceKey, true);
+    return () => window.removeEventListener("keydown", workspaceKey, true);
+  }, [shortcuts]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -2121,30 +2151,34 @@ function App() {
 
   function workspaceCommands(): WorkspaceCommand[] {
     const commands: WorkspaceCommand[] = workspaceTools.filter(tool => desktop || !("native" in tool)).map(tool => ({
-      id: `tool:${tool.id}`, title: tool.label, group: "도구", keywords: tool.keywords, Icon: tool.Icon, run: () => openPage(tool.id),
+      id: `tool:${tool.id}`, title: tool.label, group: "도구", detail: shortcuts[tool.id], keywords: tool.keywords, Icon: tool.Icon, run: () => openPage(tool.id),
     }));
     if (!focusMode) commands.push({
       id: "toggle:explorer", title: explorerOpen ? "탐색기 접기" : "탐색기 펼치기", group: "작업",
-      keywords: "explorer sidebar", Icon: explorerOpen ? PanelLeftClose : PanelLeftOpen, run: () => setExplorerOpen(open => !open),
+      detail: shortcuts.explorer, keywords: "explorer sidebar", Icon: explorerOpen ? PanelLeftClose : PanelLeftOpen, run: () => setExplorerOpen(open => !open),
     });
     commands.push({
       id: "toggle:focus", title: focusMode ? "집중 모드 끄기" : "집중 모드 켜기", group: "작업",
-      keywords: "focus mode", Icon: Focus, run: toggleFocusMode,
+      detail: shortcuts.focus, keywords: "focus mode", Icon: Focus, run: toggleFocusMode,
     });
     commands.push({
       id: "open:appearance", title: "화면 설정", group: "작업", keywords: "테마 라이트 다크 밀도 컴팩트 theme density appearance",
-      Icon: Settings, run: () => setAppearanceSection("general"),
+      detail: shortcuts.settings, Icon: Settings, run: () => setAppearanceSection("general"),
+    });
+    commands.push({
+      id: "open:shortcuts", title: "키보드 단축키", group: "작업", keywords: "도움말 검색 변경 설정 keyboard shortcuts keys help",
+      detail: shortcuts.shortcuts, Icon: Keyboard, run: () => setShortcutsOpen(true),
     });
     if (desktop) {
       commands.push(
-        { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: "Ctrl+`", keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
+        { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: shortcuts.quickTerminal, keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
           run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
         { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
           showTool("terminal");
           setSnippetsOpen(true);
         } },
-        { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
+        { id: "open:quick-connect", title: "빠른 연결", group: "작업", detail: shortcuts.quickConnect, keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
         { id: "open:sftp-recovery", title: "SFTP 초안 복구", group: "작업", keywords: "원격 파일 자동 저장 recovery autosave", Icon: History, run: () => {
           showTool("files");
@@ -2510,7 +2544,7 @@ function App() {
           </button>
           </div>}
         </div>
-        <div id="sql-editor-panel" hidden={!sqlEditorOpen}>
+        <div id="sql-editor-panel" hidden={!sqlEditorOpen} onKeyDownCapture={cycleSql}>
           <SqlTabStrip group={sqlTabs} onSelect={selectSqlTab} onNew={newSqlTab} onClose={requestCloseSqlTab} />
           {sqlTabs.tabs.map(draft => <div key={draft.id} role="tabpanel" id={sqlTabPanelId(draft.id)}
             aria-labelledby={sqlTabButtonId(draft.id)} hidden={draft.id !== sqlTabs.activeId}>
@@ -2796,22 +2830,25 @@ function App() {
           <span className="workspace-context" title={project?.name}><FolderOpen size={14} aria-hidden /><span>{project?.name ?? "프로젝트 없음"}</span></span>
         </div>
         <div className="top-right">
-          {desktop && <button className="history-button quick-connect-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+Q Meta+Shift+Q"
-            title="빠른 연결 (Ctrl+Shift+Q)" onClick={() => setQuickConnectOpen(true)}><Plug size={15} aria-hidden /> 빠른 연결</button>}
-          <button className="history-button palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P Meta+Shift+P"
-            title="명령 팔레트 (Ctrl+Shift+P)" onClick={() => setPaletteOpen(true)}><Search size={15} aria-hidden /> 명령 팔레트 <kbd aria-hidden>Ctrl+Shift+P</kbd></button>
+          {desktop && <button className="history-button quick-connect-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts={shortcutAria(shortcuts.quickConnect)}
+            title={shortcutTitle("빠른 연결", shortcuts.quickConnect)} onClick={() => setQuickConnectOpen(true)}><Plug size={15} aria-hidden /> 빠른 연결</button>}
+          <button className="history-button palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts={shortcutAria(shortcuts.palette)}
+            title={shortcutTitle("명령 팔레트", shortcuts.palette)} onClick={() => setPaletteOpen(true)}><Search size={15} aria-hidden /> 명령 팔레트 {shortcuts.palette && <kbd aria-hidden>{shortcuts.palette}</kbd>}</button>
           <button className="history-button" disabled={!desktop} onClick={() => { if (toolVisible("workspace") && historyOpen) setHistoryOpen(false); else showHistory(); }} aria-pressed={toolVisible("workspace") && historyOpen}><History size={15} /> 작업 기록</button>
           <button ref={focusToggle} className="history-button" type="button" aria-pressed={focusMode}
+            aria-keyshortcuts={shortcutAria(shortcuts.focus)} title={shortcutTitle("집중 모드", shortcuts.focus)}
             aria-controls="workspace-toolbar workspace-explorer workspace-status" onClick={toggleFocusMode}>
             <Focus size={15} aria-hidden /> 집중 모드
           </button>
-          <button className="history-button" type="button" aria-haspopup="dialog" onClick={() => setAppearanceSection("general")}><Settings size={15} aria-hidden /> 화면 설정</button>
+          <button className="history-button" type="button" aria-haspopup="dialog" aria-keyshortcuts={shortcutAria(shortcuts.settings)}
+            title={shortcutTitle("화면 설정", shortcuts.settings)} onClick={() => setAppearanceSection("general")}><Settings size={15} aria-hidden /> 화면 설정</button>
           {desktop && <WindowFullscreen onError={setError} />}
         </div>
       </header>
       <div className="workspace-toolbar" id="workspace-toolbar" hidden={focusMode || !!popup.layout}>
         <button className="icon-button explorer-toggle" type="button" aria-controls="workspace-explorer" aria-expanded={explorerOpen}
-          aria-label={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"} title={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"}
+          aria-keyshortcuts={shortcutAria(shortcuts.explorer)} title={shortcutTitle(explorerOpen ? "탐색기 접기" : "탐색기 펼치기", shortcuts.explorer)}
+          aria-label={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"}
           onClick={() => setExplorerOpen(open => !open)}>{explorerOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</button>
         <WorkspaceNavigation page={page} desktop={desktop} historyOpen={page === "workspace" && historyOpen}
           terminalCount={terminalTabCount} rdpCount={rdpClientCount} onSelect={openPage} />
@@ -2870,7 +2907,15 @@ function App() {
     </div>
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
+    {shortcutsOpen && <KeyboardShortcutsDialog desktop={desktop} bindings={shortcuts} onClose={() => setShortcutsOpen(false)}
+      onSave={value => {
+        if (!saveShortcuts(value)) return false;
+        onShortcuts(value);
+        setShortcutsOpen(false);
+        return true;
+      }} />}
     {appearanceSection && <AppearanceDialog initialSection={appearanceSection} theme={theme} density={density}
+      onShortcuts={() => setShortcutsOpen(true)}
       colorScheme={colorScheme} terminal={terminalAppearance} onClose={() => setAppearanceSection(null)}
       inputSettings={terminalInput} onInputSettings={value => { setTerminalInput(value); return saveTerminalInput(value); }}
       onTheme={value => { setTheme(value); return saveThemePreference(value); }}
@@ -3240,5 +3285,5 @@ if (token && getCurrentWindow().label === "terminal-" + token) {
   // Detached windows must never mount workspace restoration or another PTY reader.
   void import("./DetachedTerminal").then(({ DetachedTerminal }) => root.render(<DetachedTerminal token={token} />));
 } else if (!desktop || getCurrentWindow().label === "main") {
-  root.render(<React.StrictMode><App /></React.StrictMode>);
+  root.render(<React.StrictMode><WorkspaceRoot /></React.StrictMode>);
 }

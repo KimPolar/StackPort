@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { ShortcutContext, useTabCycle } from "./ShortcutContext";
+import { shortcutAria, shortcutFor, shortcutTitle } from "./workspaceShortcuts";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { SshRecoveryNotice, SshRecoveryOption, progressUpdate, type SshRecovery, type SshProgress } from "./SshRecovery";
 import { AppWindow, Highlighter, Maximize2, Minimize2, PanelTopOpen, PanelTopClose, PictureInPicture2 } from "lucide-react";
@@ -272,6 +274,16 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
   const workspace = useRef<HTMLElement>(null);
+  const shortcuts = useContext(ShortcutContext);
+  function focusTerminal(id: string) {
+    setActiveId(id);
+    requestAnimationFrame(() => {
+      if (selectedSession.current !== id || document.querySelector("dialog[open]")) return;
+      document.getElementById(`terminal-panel-${id}`)?.querySelector<HTMLElement>(
+        ".terminal-detached-placeholder button, .xterm-helper-textarea, .terminal-resume button")?.focus();
+    });
+  }
+  const cycle = useTabCycle(tabs.filter(tab => !closing.includes(tab.id)), activeId, tab => focusTerminal(tab.id));
   useLayoutEffect(() => {
     if (!visible || !activeId) return;
     const cell = workspace.current?.querySelector<HTMLElement>('.terminal-cell[data-active="true"]');
@@ -764,12 +776,12 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     </div>;
   }
 
-  return <section ref={workspace} className="terminal-workspace" aria-label="터미널">
+  return <section ref={workspace} className="terminal-workspace" aria-label="터미널" onKeyDownCapture={cycle}>
     <header className="terminal-heading session-heading">
       <div className="terminal-heading-title" hidden={!!popupFocus}>
         <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
-        <button type="button" className="icon-button quick-terminal-trigger" aria-label="빠른 터미널" title="빠른 터미널 (Ctrl+`)"
-          aria-keyshortcuts="Control+`" onClick={onQuickOpen}><PanelTopOpen size={16} aria-hidden /></button>
+        <button type="button" className="icon-button quick-terminal-trigger" aria-label="빠른 터미널" title={shortcutTitle("빠른 터미널", shortcuts.quickTerminal)}
+          aria-keyshortcuts={shortcutAria(shortcuts.quickTerminal)} onClick={onQuickOpen}><PanelTopOpen size={16} aria-hidden /></button>
       </div>
       <div className="terminal-actions" role="group" aria-label="터미널 작업">
         {macros.action}
@@ -824,14 +836,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
               !tab.restored && tab.logStatus && tab.logStatus !== "empty" && `terminal-log-${tab.id}`,
               tab.restored && `terminal-restored-tab-${tab.id}`].filter(Boolean).join(" ") || undefined}
             aria-selected={tab.id === activeId} aria-controls={`terminal-panel-${tab.id}`} tabIndex={tab.id === activeId ? 0 : -1}
-            onKeyDown={event => moveTab(event, index)} onClick={() => {
-              setActiveId(tab.id);
-              requestAnimationFrame(() => {
-                if (selectedSession.current === tab.id && !document.querySelector("dialog[open]")) {
-                  document.getElementById(`terminal-panel-${tab.id}`)?.querySelector<HTMLElement>(".terminal-detached-placeholder button, .xterm-helper-textarea")?.focus();
-                }
-              });
-            }}
+            onKeyDown={event => moveTab(event, index)} onClick={() => focusTerminal(tab.id)}
             onContextMenu={event => { event.preventDefault(); openTabDialog(tab); }}
             draggable={!closing.includes(tab.id)} onDragStart={event => {
               draggedTab.current = tab.id;
@@ -993,6 +998,7 @@ function TerminalPane({ tab, visible: displayed, active: selected, controls, col
   const target = settingsTarget(tab.launch);
   const appearance = useMemo(() => tab.overrides ? effectiveTerminalAppearance(defaults, tab.overrides) : defaults,
     [defaults, tab.overrides]);
+  const shortcuts = useContext(ShortcutContext);
   const colors = useMemo(() => terminalPalette(appearance.palette, colorScheme), [appearance.palette, colorScheme]);
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
@@ -1196,16 +1202,19 @@ function TerminalPane({ tab, visible: displayed, active: selected, controls, col
   useEffect(() => {
     if (!active) return;
     function handleShortcut(event: globalThis.KeyboardEvent) {
-      if (!document.querySelector("dialog[open]") && event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        event.stopPropagation();
+      if (shortcutFor(event, shortcuts) !== "terminalSearch" || document.querySelector("dialog[open]")) return;
+      if (event.target instanceof Element && event.target.closest(".terminal-workspace") !== container.current?.closest(".terminal-workspace")
+          && event.target !== document.body) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
         setSearchOpen(true);
         requestAnimationFrame(() => searchInput.current?.focus());
       }
     }
     window.addEventListener("keydown", handleShortcut, true);
     return () => window.removeEventListener("keydown", handleShortcut, true);
-  }, [active]);
+  }, [active, shortcuts]);
 
   useEffect(() => {
     let stopped = false;
@@ -1528,9 +1537,10 @@ function TerminalPane({ tab, visible: displayed, active: selected, controls, col
         <FileDown size={14} aria-hidden />
         <span>{tab.logStatus === "recording" ? "기록 중" : tab.logStatus === "full" ? "로그 가득 참" : "출력 저장"}</span>
       </button>
-      <button className="terminal-tool-button terminal-search-trigger" aria-expanded={searchOpen} aria-label="출력 찾기 Ctrl+Shift+F"
-        title="출력 찾기 (Ctrl+Shift+F)" onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}>
-        <Search size={14} aria-hidden /><span>출력 찾기</span><span>Ctrl+Shift+F</span>
+      <button className="terminal-tool-button terminal-search-trigger" aria-expanded={searchOpen} aria-label={("출력 찾기 " + shortcuts.terminalSearch).trim()}
+        aria-keyshortcuts={shortcutAria(shortcuts.terminalSearch)} title={shortcutTitle("출력 찾기", shortcuts.terminalSearch)}
+        onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}>
+        <Search size={14} aria-hidden /><span>출력 찾기</span>{shortcuts.terminalSearch && <span>{shortcuts.terminalSearch}</span>}
       </button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
         aria-label="터미널 화면 설정" title="터미널 화면 설정"><Settings size={14} aria-hidden /></button>

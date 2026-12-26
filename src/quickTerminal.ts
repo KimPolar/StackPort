@@ -1,10 +1,3 @@
-type Key = Pick<KeyboardEvent, "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "isComposing" | "defaultPrevented">;
-
-export function quickTerminalKey(event: Key): boolean {
-  return event.code === "Backquote" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
-    && !event.isComposing && !event.defaultPrevented;
-}
-
 export type QuickRequest = "toggle" | "open" | "summon" | "workspace" | "quit";
 
 // A summon from a hidden window should toggle back to the tray. The explicit

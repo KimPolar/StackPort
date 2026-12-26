@@ -14,7 +14,8 @@ export function WindowFullscreen({ onError }: { onError: (message: string) => vo
   }, [onError]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.key !== "F11" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      if (event.key !== "F11" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing
+          || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) void toggle();

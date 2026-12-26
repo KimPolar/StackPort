@@ -2,6 +2,7 @@ import { Ellipsis, Pin, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { backupPlanEngineLabels } from "./backupPlanTarget";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
+import { useTabCycle } from "./ShortcutContext";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
 
 export type DatabaseTabRef = DatabaseConnectionRef & { pinned: boolean };
@@ -33,6 +34,12 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
   const tabList = useRef<HTMLDivElement>(null);
   const managedIndex = tabs.findIndex(item => item.id === (management?.id ?? activeId));
   const managed = tabs[managedIndex];
+  const cycle = useTabCycle(tabs, activeId, item => {
+    onOpen(item);
+    requestAnimationFrame(() => {
+      if (!document.querySelector("dialog[open]")) document.getElementById(tabId(item.id))?.focus();
+    });
+  });
   const unpinned = tabs.filter(item => !item.pinned);
 
   useLayoutEffect(() => {
@@ -81,7 +88,7 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
 
   return <>
     <div className="database-tab-strip">
-      {tabs.length > 0 && <div ref={tabList} className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭">
+      {tabs.length > 0 && <div ref={tabList} className="database-connection-tabs" role="tablist" aria-label="데이터베이스 연결 탭" onKeyDownCapture={cycle}>
         {tabs.map((item, index) => {
           const active = item.id === activeId;
           const label = tabLabel(item);

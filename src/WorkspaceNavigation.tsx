@@ -1,4 +1,6 @@
-import type { KeyboardEvent } from "react";
+import { useContext, type KeyboardEvent } from "react";
+import { ShortcutContext } from "./ShortcutContext";
+import { shortcutAria, shortcutTitle } from "./workspaceShortcuts";
 import { Database, FolderOpen, Monitor, Network, TerminalSquare, Workflow } from "lucide-react";
 
 export type WorkspacePage = "workspace" | "terminal" | "files" | "rdp" | "network" | "models";
@@ -20,6 +22,7 @@ export function WorkspaceNavigation({ page, desktop, historyOpen, terminalCount,
   rdpCount: number;
   onSelect: (page: WorkspacePage) => void;
 }) {
+  const shortcuts = useContext(ShortcutContext);
   function moveFocus(event: KeyboardEvent<HTMLElement>) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -36,6 +39,8 @@ export function WorkspaceNavigation({ page, desktop, historyOpen, terminalCount,
       const current = !historyOpen && page === tool.id;
       const count = tool.id === "terminal" ? terminalCount : tool.id === "rdp" ? rdpCount : 0;
       return <button key={tool.id} type="button" className="tool-tab" aria-current={current ? "page" : undefined}
+        aria-keyshortcuts={shortcutAria(shortcuts[tool.id])}
+        title={shortcuts[tool.id] ? shortcutTitle(tool.label, shortcuts[tool.id]) : undefined}
         disabled={"native" in tool && !desktop}
         aria-description={count > 0 ? `열린 세션 ${count}개` : undefined}
         onClick={() => onSelect(tool.id)}>

@@ -1,9 +1,11 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, Keyboard, PanelTopClose, Pin, TerminalSquare, X } from "lucide-react";
 import { resizePane, splitPane, toolPane, type WorkspaceLayout } from "./WorkspaceLayout";
-import { quickTerminalAction, quickTerminalKey, type QuickRequest } from "./quickTerminal";
+import { quickTerminalAction, type QuickRequest } from "./quickTerminal";
+import { ShortcutContext } from "./ShortcutContext";
+import { shortcutAria, shortcutTitle } from "./workspaceShortcuts";
 import { recoveredTerminalId, type TerminalFileTabs } from "./terminalDirectory";
 import "./quickTerminal.css";
 
@@ -91,20 +93,12 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
   useEffect(() => {
     if (!ready) return;
     let live = true;
-    function keyDown(event: KeyboardEvent) {
-      if (dialogOpen() || !quickTerminalKey(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) handleRequest("toggle");
-    }
-    window.addEventListener("keydown", keyDown, true);
     const subscription = getCurrentWindow().listen<QuickRequest>("quick-terminal-request", event => {
       if (live) handleRequest(event.payload);
     });
     subscription.catch(() => { if (live) setProblem("트레이 메뉴와 전역 단축키를 연결할 수 없습니다."); });
     return () => {
       live = false;
-      window.removeEventListener("keydown", keyDown, true);
       void subscription.then(remove => remove(), () => {});
     };
   }, [ready]);
@@ -139,10 +133,11 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
 type Popup = ReturnType<typeof useQuickTerminal>;
 
 export function QuickTerminalBar({ popup }: { popup: Popup }) {
+  const keys = useContext(ShortcutContext).quickTerminal;
   return <>
     {popup.layout && <section className="quick-terminal-bar" aria-label="빠른 터미널">
       <div className="quick-terminal-title"><TerminalSquare size={17} aria-hidden />
-        <strong>빠른 터미널</strong><kbd>Ctrl + `</kbd>
+        <strong>빠른 터미널</strong>{keys && <kbd>{keys.replaceAll("+", " + ")}</kbd>}
       </div>
       <div className="quick-terminal-controls">
         {popup.layout.kind === "split" && <button type="button" onClick={popup.hideFiles} disabled={popup.busy}>
@@ -156,7 +151,8 @@ export function QuickTerminalBar({ popup }: { popup: Popup }) {
           disabled={popup.busy} onClick={popup.pin}><Pin size={14} aria-hidden /><span>항상 위</span></button>
         <button type="button" aria-label="트레이로 숨기기" title="세션을 유지하고 시스템 트레이로 숨기기"
           disabled={popup.busy} onClick={popup.hide}><PanelTopClose size={15} aria-hidden /><span>트레이로 숨기기</span></button>
-        <button type="button" className="quick-terminal-back" aria-label="작업 공간으로 돌아가기" title="작업 공간으로 돌아가기 (Ctrl+`)"
+        <button type="button" className="quick-terminal-back" aria-label="작업 공간으로 돌아가기"
+          aria-keyshortcuts={shortcutAria(keys)} title={shortcutTitle("작업 공간으로 돌아가기", keys)}
           disabled={popup.busy} onClick={() => void popup.request("workspace")}><ArrowLeft size={15} aria-hidden /><span>작업 공간</span></button>
       </div>
     </section>}
