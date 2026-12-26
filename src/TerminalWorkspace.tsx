@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { SshRecoveryNotice, SshRecoveryOption, progressUpdate, type SshRecovery, type SshProgress } from "./SshRecovery";
-import { Highlighter, PanelTopOpen } from "lucide-react";
+import { Highlighter, Maximize2, Minimize2, PanelTopOpen } from "lucide-react";
+import { TerminalGrid, TerminalGridControls } from "./TerminalGrid";
+import { activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal } from "./terminalLayout";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
@@ -56,6 +58,7 @@ import {
 } from "./sshTerminalSettings";
 import "@xterm/xterm/css/xterm.css";
 import "./terminalDisplay.css";
+import "./terminalCells.css";
 import "./sshConnection.css";
 
 type LocalShell = "powershell" | "cmd";
@@ -221,7 +224,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const [settings, setSettings] = useState<{ target: SettingsTarget; initial: SshTerminalOverrides } | null>(null);
   const [tabs, setTabs] = useState<Tab[]>(() => initialResume?.tabs.map(restoreTab) ?? []);
   const [highlights, setHighlights] = useState(readTerminalHighlights);
-  const [selectedId, setActiveId] = useState(() => initialResume?.active_number ? restoredId(initialResume.active_number) : "");
+  const [layout, setLayout] = useState(() => arrangeTerminals("single", tabs.map(tab => tab.id),
+    initialResume?.active_number ? restoredId(initialResume.active_number) : ""));
   const [recentTabs, setRecentTabs] = useState<ClosedTab[]>([]);
   const [tabDialogOpen, setTabDialogOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState("");
@@ -255,19 +259,34 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const draggedTab = useRef("");
   const nextNumber = useRef(tabs.reduce((next, tab) => Math.max(next, tab.number + 1), 1));
   const sshRequestGeneration = useRef(0);
-  const activeId = tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? "";
+  const ids = useMemo(() => tabs.map(tab => tab.id), [tabs]);
+  const grid = useMemo(() => reconcileTerminals(layout, ids), [layout, ids]);
+  if (grid !== layout) setLayout(grid);
+  const { activeId } = grid;
+  const shown = grid.zoomed ? [activeId] : grid.slots;
+  function setActiveId(id: string) {
+    setLayout(current => activateTerminal(current, id));
+  }
   const selectedSession = useRef(activeId);
   useLayoutEffect(() => { selectedSession.current = activeId; }, [activeId]);
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
   const workspace = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!visible || !activeId) return;
+    const cell = workspace.current?.querySelector<HTMLElement>('.terminal-cell[data-active="true"]');
+    const viewport = cell?.closest(".terminal-grid");
+    if (cell && viewport && (viewport.scrollWidth > viewport.clientWidth || viewport.scrollHeight > viewport.clientHeight)) {
+      cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [visible, activeId, grid]);
   useEffect(() => {
     if (!popupFocus) return;
     const frame = requestAnimationFrame(() => {
       if (document.querySelector("dialog[open]")) return;
-      const panel = workspace.current?.querySelector(".terminal-panel:not([hidden])");
+      const panel = workspace.current?.querySelector('.terminal-cell[data-active="true"]');
       const control = panel?.querySelector<HTMLElement>(".xterm-helper-textarea")
-        ?? workspace.current?.querySelector<HTMLElement>(".terminal-resume:not([hidden]) button")
+        ?? panel?.querySelector<HTMLElement>(".terminal-resume button")
         ?? workspace.current?.querySelector<HTMLElement>(".terminal-local-actions .primary");
       control?.focus({ preventScroll: true });
     });
@@ -434,7 +453,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
       ? current.map(item => item.id === restoredId(number) ? { ...tab, pinned: item.pinned } : item)
       : [...current, tab]);
     if (reopened?.kind === "recent") setRecentTabs(current => current.filter(tab => tab.number !== reopened.number));
-    setActiveId(terminal.id);
+    setLayout(current => activateTerminal(reopened?.kind === "restored"
+      ? replaceTerminal(current, restoredId(number), terminal.id) : current, terminal.id));
     if (files) onShowFiles();
   }
 
@@ -611,7 +631,9 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         const completed = { ...previous, recovery: { failures: previous.recovery?.failures ?? [], opened } };
         return current.flatMap<Tab>(item => item === previous ? [completed, next] : [item]);
       });
-      if (selectedSession.current === id && !document.querySelector("dialog[open]")) setActiveId(terminal.id);
+      if (selectedSession.current !== id || !document.querySelector("dialog[open]")) {
+        setLayout(current => replaceTerminal(current, id, terminal.id));
+      }
     } catch (e) {
       if (recovering.current.has(id)) updateRecovery(id, state => ({ failures: state.failures, stopped: errorText(e) }));
     } finally {
@@ -634,7 +656,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     void call<boolean>("close_finished_startup", { id }).catch(() => false).then(closed => {
       if (closed) {
         setTabs(current => current.filter(item => item.id !== id));
-        setActiveId(current => current === id ? tab.returnTo ?? "" : current);
+        if (tab.returnTo) setLayout(current => current.activeId === id ? activateTerminal(current, tab.returnTo!) : current);
       } else {
         setTabs(current => current.map(item => item.id === id && !item.restored
           ? { ...item, startupNotice: "하위 프로세스의 종료를 확인할 수 없어 탭을 유지합니다." } : item));
@@ -698,6 +720,24 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     requestAnimationFrame(() => document.getElementById(`terminal-tab-${next}`)?.focus());
   }
 
+  function paneControls(tab: Tab, slot: number) {
+    if (grid.mode === "single" || slot < 0) return null;
+    const label = grid.zoomed ? "분할로 복귀" : "이 터미널 확대";
+    return <div className="terminal-pane-controls">
+      <select aria-label={`${slot + 1}번 영역 터미널`} title={tabName(tab)} value={tab.id}
+        onChange={event => {
+          const id = event.currentTarget.value;
+          setLayout(current => replaceTerminal(activateTerminal(current, tab.id), tab.id, id));
+        }}>
+        {tabs.map(item => <option key={item.id} value={item.id} disabled={closing.includes(item.id)}>{tabName(item)}</option>)}
+      </select>
+      <button className="terminal-tool-button" type="button" title={label} aria-label={label}
+        onClick={() => setLayout(current => ({ ...activateTerminal(current, tab.id), zoomed: !current.zoomed }))}>
+        {grid.zoomed ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+      </button>
+    </div>;
+  }
+
   return <section ref={workspace} className="terminal-workspace" aria-label="터미널">
     <header className="terminal-heading session-heading">
       <div className="terminal-heading-title" hidden={!!popupFocus}>
@@ -758,7 +798,14 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
               !tab.restored && tab.logStatus && tab.logStatus !== "empty" && `terminal-log-${tab.id}`,
               tab.restored && `terminal-restored-tab-${tab.id}`].filter(Boolean).join(" ") || undefined}
             aria-selected={tab.id === activeId} aria-controls={`terminal-panel-${tab.id}`} tabIndex={tab.id === activeId ? 0 : -1}
-            onKeyDown={event => moveTab(event, index)} onClick={() => setActiveId(tab.id)}
+            onKeyDown={event => moveTab(event, index)} onClick={() => {
+              setActiveId(tab.id);
+              requestAnimationFrame(() => {
+                if (selectedSession.current === tab.id && !document.querySelector("dialog[open]")) {
+                  document.getElementById(`terminal-panel-${tab.id}`)?.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
+                }
+              });
+            }}
             onContextMenu={event => { event.preventDefault(); openTabDialog(tab); }}
             draggable={!closing.includes(tab.id)} onDragStart={event => {
               draggedTab.current = tab.id;
@@ -794,6 +841,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
           <button type="button" className="terminal-close" aria-label={`${tabName(tab)} 터미널 닫기`}
             disabled={closing.includes(tab.id) || (tab.restored && opening)} onClick={() => void closeTerminal(tab)}><X size={14} aria-hidden /></button>
         </div>)}</div>
+        <TerminalGridControls mode={grid.mode} count={tabs.length}
+          onChange={mode => setLayout(arrangeTerminals(mode, ids, activeId))} />
         <button type="button" className="terminal-tool-button terminal-broadcast-trigger" aria-label="터미널 동시 입력" aria-haspopup="dialog"
           title={broadcastEnabled ? "터미널 동시 입력 및 SSH 일괄 실행" : "터미널을 두 개 이상 열면 동시 입력을 사용할 수 있습니다."}
           disabled={!broadcastEnabled} onClick={() => setBroadcastOpen(true)}>
@@ -802,23 +851,38 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         <button type="button" className="icon-button terminal-tab-menu" aria-label="터미널 탭 관리" aria-haspopup="dialog"
           title="터미널 탭 관리" disabled={!activeTab} onClick={() => setTabDialogOpen(true)}><Ellipsis size={17} aria-hidden /></button>
       </div>
-      {tabs.map(tab => tab.restored ? <div key={tab.id} role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`}
-        className="terminal-empty terminal-resume" hidden={!visible || tab.id !== activeId}>
-        <TerminalSquare size={26} aria-hidden /><strong>{tab.target ?? shellName(tab.shell)}</strong>
-        <button type="button" className="primary small" disabled={opening || closing.includes(tab.id)} aria-haspopup={tab.launch.kind !== "local" ? "dialog" : undefined}
-          onClick={() => void openTerminal(tab.launch, { kind: "restored", number: tab.number })}>
-          {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
-        </button>
-      </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        highlights={highlights} onHighlights={setHighlights}
-        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
-        broadcastPorts={broadcastPorts} macroPorts={macros.ports}
-        visible={visible && tab.id === activeId} onExit={reportExit}
-        onStopRecovery={() => void stopRecovery(tab.id)} onReconnect={() => void openTerminal(tab.launch)}
-        reconnectBlocked={opening || sshOpening || closing.includes(tab.id)}
-        closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
-          && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
-        onActivity={reportActivity} onDirectory={reportDirectory} onLog={reportLog} />)}
+      <TerminalGrid mode={grid.zoomed ? "single" : grid.mode} count={shown.length}>
+        {tabs.map(tab => {
+          const slot = shown.indexOf(tab.id);
+          const displayed = visible && slot >= 0;
+          const active = tab.id === activeId;
+          const select = () => { if (displayed && !active) setActiveId(tab.id); };
+          const controls = paneControls(tab, slot);
+          return <div key={tab.id} className="terminal-cell" data-active={active} data-slot={slot >= 0 ? slot : undefined}
+            hidden={!displayed} onPointerDownCapture={select} onFocusCapture={select}>
+            {tab.restored ? <>
+              {controls && <div className="terminal-tools">{controls}</div>}
+              <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`}
+                className="terminal-empty terminal-resume" hidden={!displayed}>
+                <TerminalSquare size={26} aria-hidden /><strong>{tab.target ?? shellName(tab.shell)}</strong>
+                <button type="button" className="primary small" disabled={opening || closing.includes(tab.id)} aria-haspopup={tab.launch.kind !== "local" ? "dialog" : undefined}
+                  onClick={() => void openTerminal(tab.launch, { kind: "restored", number: tab.number })}>
+                  {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
+                </button>
+              </div>
+            </> : <TerminalPane tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
+              highlights={highlights} onHighlights={setHighlights} controls={controls}
+              onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
+              broadcastPorts={broadcastPorts} macroPorts={macros.ports}
+              visible={displayed} active={displayed && active} onExit={reportExit}
+              onStopRecovery={() => void stopRecovery(tab.id)} onReconnect={() => void openTerminal(tab.launch)}
+              reconnectBlocked={opening || sshOpening || closing.includes(tab.id)}
+              closingRef={closingRef} directoryInputRef={displayed && filesVisible && active && tab.shell === "ssh"
+                && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
+              onActivity={reportActivity} onDirectory={reportDirectory} onLog={reportLog} />}
+          </div>;
+        })}
+      </TerminalGrid>
     </div>}
     {macros.dialog}
     {localDialog && visible && <LocalTerminalDialog initial={localDialog.initial} busy={opening} error={localError}
@@ -870,7 +934,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onStopRecovery, onReconnect, reconnectBlocked, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onStopRecovery, onReconnect, reconnectBlocked, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
   tab: LiveTab;
   onStopRecovery: () => void;
   onReconnect: () => void;
@@ -879,6 +943,8 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   highlights: TerminalHighlightSettings;
   onHighlights: (settings: TerminalHighlightSettings) => void;
   visible: boolean;
+  active: boolean;
+  controls: ReactNode;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
   snippetInput: SnippetInputRef;
@@ -919,6 +985,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   const visualBell = useRef(appearance.visualBell);
   const [ringing, setRinging] = useState(false);
   const visibleRef = useRef(visible);
+  const activeRef = useRef(active);
   const exitCallback = useRef(onExit);
   const activityCallback = useRef(onActivity);
   const directoryCallback = useRef(onDirectory);
@@ -938,12 +1005,13 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   const logRef = useRef<TerminalTimeLog | null>(null);
   const [savedOutput, setSavedOutput] = useState<{ path: string; bytes: number } | null>(null);
   visibleRef.current = visible;
+  activeRef.current = active;
   exitCallback.current = onExit;
   activityCallback.current = onActivity;
   directoryCallback.current = onDirectory;
 
   function acceptingInput() {
-    return visibleRef.current && outputOpen.current && !closingRef.current.has(tab.id)
+    return activeRef.current && outputOpen.current && !closingRef.current.has(tab.id)
       && terminal.current !== null && !terminal.current.options.disableStdin;
   }
 
@@ -1008,13 +1076,13 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   }
 
   useLayoutEffect(() => {
-    if (visible && !tab.exit) return;
+    if (active && !tab.exit) return;
     pendingPaste.current = null;
     setReview(null);
-  }, [visible, tab.exit]);
+  }, [active, tab.exit]);
 
   useLayoutEffect(() => {
-    if (!visible || tab.exit) return;
+    if (!active || tab.exit) return;
     function insert(id: string, command: string, sensitive: boolean, source: SnippetSource) {
       const emulator = terminal.current;
       if (id !== tab.id || !emulator || !acceptingInput() || pendingPaste.current !== null ||
@@ -1027,7 +1095,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
     }
     snippetInput.current = insert;
     return () => { if (snippetInput.current === insert) snippetInput.current = null; };
-  }, [visible, tab.exit, tab.id, snippetInput]);
+  }, [active, tab.exit, tab.id, snippetInput]);
 
   useLayoutEffect(() => {
     if (!directoryInputRef) return;
@@ -1078,7 +1146,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   }, [visible, appearance.font, appearance.fontSize, appearance.lineHeight]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!active) return;
     function handleShortcut(event: globalThis.KeyboardEvent) {
       if (!document.querySelector("dialog[open]") && event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -1089,7 +1157,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
     }
     window.addEventListener("keydown", handleShortcut, true);
     return () => window.removeEventListener("keydown", handleShortcut, true);
-  }, [visible]);
+  }, [active]);
 
   useEffect(() => {
     let stopped = false;
@@ -1232,10 +1300,10 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       const observer = new ResizeObserver(fitNow);
       observer.observe(host);
       const unbindClipboard = bindTerminalClipboard(host, emulator, {
-        settings: () => inputOptions.current, active: () => visibleRef.current, paste: requestPaste, error: setError,
+        settings: () => inputOptions.current, active: () => activeRef.current, paste: requestPaste, error: setError,
       });
       fitNow();
-      if (visibleRef.current) emulator.focus();
+      if (activeRef.current && !document.querySelector("dialog[open]")) emulator.focus();
 
       void (async () => {
         outputOpen.current = true;
@@ -1325,7 +1393,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   function closeHighlights() {
     setHighlightOpen(false);
     requestAnimationFrame(() => {
-      if (!visibleRef.current || document.querySelector("dialog[open]")) return;
+      if (!activeRef.current || document.querySelector("dialog[open]")) return;
       if (searchInput.current) searchInput.current.focus();
       else terminal.current?.focus();
     });
@@ -1348,7 +1416,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   function closeOutput() {
     setOutputDialog(false);
     requestAnimationFrame(() => {
-      if (visibleRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus();
+      if (activeRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus();
     });
   }
 
@@ -1364,7 +1432,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
     return terminalText(emulator.buffer.normal, emulator.cols, tab.process_id !== null);
   }
 
-  return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!visible}>
+  return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!visible}
+    style={{ "--terminal-background": colors.background, "--terminal-foreground": colors.foreground,
+      "--terminal-cursor": colors.cursor, "--terminal-selection": colors.selectionBackground } as CSSProperties}>
     {tab.target && <div className={`terminal-remote ${tab.environment === "PROD" ? "prod" : ""}`}><strong>SSH · {tab.target} · {tab.environment ?? "환경 미지정"}</strong>
       <span>{tab.launch.kind === "routed_ssh" ? `경유 ${tab.launch.hops.map(hop => hop.name).join(" → ")}` : "이 터미널의 명령은 원격 서버에서 실행됩니다."}</span>
       {!tab.exit && !!tab.reconnect_attempts && <button className="ssh-retry-disable" type="button"
@@ -1372,6 +1442,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
         자동 재연결 {tab.reconnect_attempts}회 <X size={12} aria-hidden /></button>}
     </div>}
     <div className="terminal-tools">
+      {controls}
       {target && <button type="button" className="terminal-tool-button ssh-session-settings" aria-haspopup="dialog"
         title={`${target.name} SSH 세션 설정 · ${encodingLabel(tab.encoding)}`}
         aria-label={`${target.name} SSH 세션 설정`} onClick={() => onOpenSettings(target)}>
@@ -1382,11 +1453,15 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
         title={historyEnabled ? "터미널 명령 기록 사용 중" : "터미널 명령 기록"} data-enabled={historyEnabled}
         onClick={() => setHistoryOpen(true)}><History size={14} aria-hidden /><span>명령 기록</span></button>}
       <button className="terminal-tool-button terminal-output-trigger" aria-haspopup="dialog" data-status={tab.logStatus}
+        aria-label={tab.logStatus === "recording" ? "기록 중" : tab.logStatus === "full" ? "로그 가득 참" : "출력 저장"}
         title="출력 저장 · 인쇄 · 시간 로그" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}>
         <FileDown size={14} aria-hidden />
-        {tab.logStatus === "recording" ? "기록 중" : tab.logStatus === "full" ? "로그 가득 참" : "출력 저장"}
+        <span>{tab.logStatus === "recording" ? "기록 중" : tab.logStatus === "full" ? "로그 가득 참" : "출력 저장"}</span>
       </button>
-      <button className="terminal-tool-button" aria-expanded={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}><Search size={14} /> 출력 찾기 <span>Ctrl+Shift+F</span></button>
+      <button className="terminal-tool-button terminal-search-trigger" aria-expanded={searchOpen} aria-label="출력 찾기 Ctrl+Shift+F"
+        title="출력 찾기 (Ctrl+Shift+F)" onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}>
+        <Search size={14} aria-hidden /><span>출력 찾기</span><span>Ctrl+Shift+F</span>
+      </button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
         aria-label="터미널 화면 설정" title="터미널 화면 설정"><Settings size={14} aria-hidden /></button>
     </div>
@@ -1437,7 +1512,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       initialCaseSensitive={caseSensitive} onClose={() => setFilterOpen(false)} />}
     {link && visible && <TerminalLinkDialog url={link} onClose={() => {
       setLink(null);
-      requestAnimationFrame(() => { if (visibleRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus(); });
+      requestAnimationFrame(() => { if (activeRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus(); });
     }} />}
     {highlightOpen && visible && <TerminalHighlightDialog settings={highlights}
       onApply={next => { onHighlights({ ...next }); closeHighlights(); }}
