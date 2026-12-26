@@ -5,6 +5,7 @@ const path = require('node:path');
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const { chooseDatabase } = require('./database-picker.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
+const { openFromValueSearch } = require('./relational-value-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
 const { verifyDictionary } = require('./relational-dictionary.cjs');
 
@@ -43,12 +44,19 @@ async function verify(page) {
   try {
     const schemas = workspace.getByRole('region', { name: 'Snowflake 스키마 목록' });
     await schemas.getByRole('searchbox').fill(schema);
-    await schemas.getByRole('button', { name: '검색' }).click();
+    await schemas.getByRole('button', { name: '검색', exact: true }).click();
     await schemas.getByRole('button', { name: schema, exact: true }).click();
+    // Run only when an explicit fixture column and expected value are supplied.
+    const column = process.env.STACKPORT_SNOWFLAKE_TEST_SEARCH_COLUMN;
+    const term = process.env.STACKPORT_SNOWFLAKE_TEST_SEARCH_VALUE;
+    if (column || term) {
+      assert.ok(column && term, 'Set both Snowflake search fixture fields');
+      await openFromValueSearch(page, workspace, 'Snowflake', { schema, table: object, column, term });
+    }
 
     const objects = workspace.getByRole('region', { name: 'Snowflake 테이블과 뷰 목록' });
     await objects.getByRole('searchbox').fill(object);
-    await objects.getByRole('button', { name: '검색' }).click();
+    await objects.getByRole('button', { name: '검색', exact: true }).click();
     const catalogObject = objects.getByText(object, { exact: true });
     const kind = await catalogObject.locator('..').locator('small').innerText();
     const detail = await openFromObjectSearch(page, workspace, 'Snowflake', {

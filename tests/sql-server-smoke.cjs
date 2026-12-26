@@ -10,6 +10,7 @@ const { saveDefaultSet } = require('./parameter-set-fixture.cjs');
 const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
 const { comparison, range, sort, verifyGridFilter } = require('./relational-grid.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
+const { openFromValueSearch } = require('./relational-value-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
 const { verifyDictionary } = require('./relational-dictionary.cjs');
 
@@ -221,6 +222,11 @@ async function verify(page, hiddenObject, exportFolder) {
   await login.getByLabel('운영 환경 확인').fill('PROD');
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await login.waitFor({ state: 'detached' });
+  await workspace.getByRole('button', { name: 'catalog', exact: true }).click();
+  await openFromValueSearch(page, workspace, 'SQL Server', {
+    schema: 'catalog', table: 'order]daily', column: 'id', term: '9223372036854775747',
+    keys: [['id', '9223372036854775747'], ['seq', '61']],
+  });
   const detail = await openFromObjectSearch(page, workspace, 'SQL Server', {
     schema: 'catalog', name: 'order]daily', kind: '테이블', term: 'logged_at', field: 'column',
   });

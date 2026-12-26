@@ -10,6 +10,7 @@ const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwrigh
 const { chooseDatabase } = require('./database-picker.cjs');
 const { comparison, range, sort, verifyGridFilter } = require('./relational-grid.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
+const { openFromValueSearch } = require('./relational-value-search.cjs');
 const { verifyDefinitionPanel } = require('./relational-definition.cjs');
 const { verifyDictionary } = require('./relational-dictionary.cjs');
 
@@ -216,6 +217,14 @@ async function verify(page, hiddenObject, exportFolder) {
   await login.getByLabel('운영 환경 확인').fill('PROD');
   await login.getByRole('button', { name: '연결', exact: true }).click();
   await login.waitFor({ state: 'detached' });
+  const schemas = workspace.getByRole('region', { name: engine + ' 스키마 목록', exact: true });
+  await schemas.getByRole('searchbox').fill(owner);
+  await schemas.getByRole('button', { name: '검색', exact: true }).click();
+  await schemas.getByRole('button', { name: owner, exact: true }).click();
+  await openFromValueSearch(page, workspace, engine, {
+    schema: owner, table: 'Order Daily', column: 'ID', term: '9223372036854775807',
+    keys: [['TENANT', '1'], ['ID', '9223372036854775807']],
+  });
   const detail = await openFromObjectSearch(page, workspace, engine, {
     schema: owner, name: 'Order Daily', kind: '테이블', term: 'logged_at', field: 'column',
   });
