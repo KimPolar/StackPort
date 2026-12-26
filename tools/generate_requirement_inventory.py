@@ -156,6 +156,8 @@ PARTIAL = {
     "SP-DT-010": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 테이블·뷰의 타입별 비교·기간·포함·NULL 필터, AND/OR, 매개변수 SQL 표시, 연결·객체별 조건 저장과 재적용. Snowflake 실제 계정 검증 대기",
     "SP-DT-011": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 전체 결과를 대상으로 다중 열·방향·NULL 순서 정렬 및 초기화, 저장한 순서 복원. Snowflake 실제 계정 검증 대기",
     "SP-DT-013": "SQLite·PostgreSQL 연결·객체별 열 표시·왼쪽 고정·순서·폭·타입별 색상·숫자 자릿수·ISO 날짜 형식과 보기 프로필 저장, PostgreSQL 열 페이지에 고정 열 반복",
+    "SP-DT-014": "관계형 결과 페이지와 SQLite·PostgreSQL 선택 행의 숫자 집계·NULL·빈 문자열·고유값·빈도와 구간별 분포. SQLite 테이블·뷰에서만 필터 전체 집계 지원",
+    "SP-DT-015": "표시된 열의 값 유형·문자열 패턴, 중복과 빈도, 이상치 후보와 선택한 두 열의 대응 관계. 현재 페이지 또는 선택 행 기준",
     "SP-DT-017": "MySQL·MariaDB 테이블·뷰 데이터의 처음·이전·다음 페이지 이동",
     "SP-DT-018": "SQLite 편집 셀의 문자열·정수·실수·NULL 형식별 입력",
     "SP-DT-020": "SQLite·PostgreSQL의 셀 변경과 PostgreSQL 다중 셀 행 변경의 시작·성공·실패 감사 기록, MySQL 계열 다중 셀 적용 시작·성공·실패·결과 미확정 기록",
@@ -356,6 +358,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/postgres/value.rs; crates/stackport-core/src/local_file.rs; crates/stackport-core/src/png_preview.rs; src/PostgresValueDialog.tsx; src/StructuredPreviewView.tsx; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DT-013":
                 evidence = "src/GridColumnLayout.ts; src/GridColumnLayoutDialog.tsx; src/gridValuePresentation.ts; crates/stackport-core/src/postgres/grid_layout.rs; tests/grid-value-presentation.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs"
+            elif requirement_id in {"SP-DT-014", "SP-DT-015"}:
+                evidence = "src/GridStatisticsDialog.tsx; src/gridStatisticsDialog.css; src/gridStatistics.ts; src/databaseStatCell.ts; src/DatabasePreviewGrid.tsx; src/main.tsx; src/PostgresWorkspace.tsx; src/MysqlWorkspace.tsx; src/RelationalWorkspace.tsx; tests/grid-statistics.test.mjs; tests/database-stat-cell.test.mjs; tests/grid-statistics-smoke.cjs"
+                if requirement_id == "SP-DT-014":
+                    evidence += "; crates/stackport-core/src/query/column_statistics.rs; crates/stackport-core/src/table_query.rs; crates/stackport-core/tests/sqlite_column_statistics.rs; src-tauri/src/main.rs"
             elif requirement_id == "SP-AT-006":
                 evidence = "crates/stackport-core/src/ssh_tunnel/runtime.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresWorkspace.tsx; tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-DB-026", "SP-MG-013"}:
