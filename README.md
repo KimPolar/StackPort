@@ -41,6 +41,7 @@ StackPort는 로컬 우선 원격 접속·데이터베이스 작업 공간을 �
 - SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 표에서 **참조 탐색**으로 주문의 거래처를 찾고 그 거래처의 다른 주문도 별도 탭에서 확인. 원본 표의 필터와 페이지 유지
 - **행 보기**에서 한 행을 세로로 읽고 첫 행·이전 행·다음 행·마지막 행으로 이동. 행 번호로 바로 가거나 현재 필터와 정렬에 맞춰 북마크 저장
 - SQLite·PostgreSQL·MySQL·MariaDB 행 편집에서 **JSON** 검사·들여쓰기와 **날짜** 선택. SQLite의 작은 BLOB은 HEX 수정, 파일 읽기 및 정적 PNG 미리보기 지원
+- **작업 기록 → 행 편집 기록**에서 실행 SQL과 반영 행 수, 실패 위치 및 커밋·롤백 상태 확인. 입력값은 제외하고 현재 앱에서 최근 100건까지 보관
 - 결과 표에서 **열 통계**로 숫자 분포, NULL과 빈 문자열 비율, 자주 나온 값과 열 관계 확인. SQLite 테이블·뷰에서는 적용한 필터 전체를 집계
 - SQLite·PostgreSQL에서 선택한 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고, TSV·CSV·JSON 데이터를 열 매핑과 미리보기 후 붙여넣기
 - 쓰기 가능한 SQL 편집기에서 조건 없는 변경, 대량 작업, 객체 변경과 프로시저 호출을 실행 전에 검토하고 운영 연결은 PROD 확인

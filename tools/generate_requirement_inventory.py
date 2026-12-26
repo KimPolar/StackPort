@@ -164,10 +164,10 @@ PARTIAL = {
     "SP-DT-017": "관계형 7개 엔진의 읽기 전용 행 보기에서 첫·이전·다음·마지막 행 이동, 행 번호 점프와 필터·정렬별 북마크 저장 및 미리보기 대조. 페이지 이동 불가 객체는 미리보기 범위로 제한. SQL Server·Oracle·Snowflake 실서버 검증 필요",
     "SP-DT-018": "SQLite·PostgreSQL·MySQL·MariaDB 행 편집의 텍스트·JSON 검사/서식과 날짜·시간 선택. SQLite·PostgreSQL 단일 행 추가에서도 JSON·날짜 지원. SQLite 행 편집과 단일 행 추가에서 8KiB 이하 BLOB의 HEX 편집·파일 읽기와 정적 PNG 미리보기. 다른 엔진과 이미지 형식은 제외",
     "SP-DT-019": "SQLite·PostgreSQL의 표시 열과 선택 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고 TSV·CSV·JSON을 열 매핑·검토 후 추가. 잘린 값과 크기만 표시되는 SQLite BLOB은 복사 제외",
-    "SP-DT-020": "SQLite·PostgreSQL의 셀 변경과 PostgreSQL 다중 셀 행 변경의 시작·성공·실패 감사 기록, MySQL 계열 다중 셀 적용 시작·성공·실패·결과 미확정 기록",
+    "SP-DT-020": "SQLite·PostgreSQL의 행 변경·추가·삭제·붙여넣기·가져오기 및 MySQL·MariaDB 그리드 변경의 세션 기록. 입력값을 제외한 실행 SQL, 처리 행 수, 실패 범위, 커밋·롤백·결과 미확정 상태를 앱 메모리에 최대 100건 보관. 필터와 선택 범위 삭제 지원",
     "SP-DT-021": "SQLite 행 전체 지문과 PostgreSQL 행 버전을 이용한 동시 수정 감지, MySQL 계열 조회 가능 열 지문과 구조 재확인",
-    "SP-DT-022": "SQLite·PostgreSQL 다중 셀·행 수정의 트랜잭션·전체 롤백·저장 값 검증, 여러 행 붙여넣기 롤백 및 PostgreSQL 커밋 결과 미확정 표시, MySQL 계열 한 행 다중 셀 트랜잭션과 커밋 결과 미확정 표시",
-    "SP-DT-024": "SQLite·PostgreSQL 제약·형식·충돌 실패 시 롤백과 오류 표시, MySQL 계열 제약·길이·경고·충돌 실패 시 롤백",
+    "SP-DT-022": "SQLite·PostgreSQL 다중 셀·행 수정과 붙여넣기, MySQL·MariaDB 한 행 다중 셀 수정의 명시적 트랜잭션. 행 편집 기록에서 자동 커밋 여부, 적용 범위, 커밋·롤백과 응답 미확정 상태 구분",
+    "SP-DT-024": "SQLite·PostgreSQL·MySQL·MariaDB 행 편집의 제약·형식·권한·충돌·교착 등 오류 분류와 롤백 확인. 실패 행 또는 SQL 처리 범위와 재검토 안내. 부분 재실행은 지원하지 않음",
     "SP-SQ-001": "7개 관계형 엔진의 연결별 다중 SQL 탭, 방언별 구문 강조, 줄 번호·커서 위치, 찾기·바꾸기, 재시작 후 파일 탭 복원, 선택형 Windows 암호화 초안 자동 저장과 닫기 확인",
     "SP-SQ-002": "현재 SQLite 연결의 main 스키마, 테이블·뷰·열·기본 함수와 키워드, 쿼리 별칭 및 CTE 이름 후보, Ctrl+Space·점 입력과 되돌리기",
     "SP-SQ-003": "SQLite 준비 단계의 문법·객체·타입·읽기 전용 진단과 문서 범위 이동, PostgreSQL 실행 전 서버 파싱 오류의 문서 위치 이동",
@@ -793,6 +793,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/table_query_presets.rs; src/TableQueryPresetsDialog.tsx"
             if requirement_id in {"SP-DT-002", "SP-DT-017"}:
                 evidence += "; src/RecordForm.tsx; src/recordForm.css; src/recordNavigation.ts; src/recordData.ts; tests/record-navigation.test.mjs"
+            if requirement_id in {"SP-DT-020", "SP-DT-022", "SP-DT-024"}:
+                evidence += "; crates/stackport-core/src/edit_history.rs; crates/stackport-core/tests/edit_history.rs; src-tauri/src/main.rs; src/main.tsx; src/EditHistoryView.tsx; src/editHistory.ts; src/editHistory.css; tests/edit-history.test.mjs; tests/edit-history.cjs; tests/cell-editor.cjs; tests/grid-clipboard-smoke.cjs"
+                evidence += "; crates/stackport-core/src/edit.rs; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/grid.rs; crates/stackport-core/src/postgres/edit/row.rs; crates/stackport-core/src/postgres/edit/row/paste.rs"
+                evidence += "; crates/stackport-core/src/audit_search.rs; src/auditSearch.ts; tests/audit-search-smoke.cjs"
             if requirement_id == "SP-DT-001":
                 evidence += "; crates/stackport-core/src/snowflake/api/tests/record_count.rs"
             if requirement_id in {"SP-DT-001", "SP-DT-010", "SP-DT-011", "SP-DT-017"}:
@@ -946,5 +950,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/redis/console.rs; src/RedisConsoleDialog.tsx"
             if requirement_id in {"SP-NS-013", "SP-AT-018"}:
                 evidence += "; crates/stackport-core/src/redis/pubsub.rs; src/RedisPubSubDialog.tsx"
+        if requirement_id in {"SP-DT-020", "SP-DT-022", "SP-DT-024"}:
+            evidence = "; ".join(dict.fromkeys(p for p in evidence.split("; ") if p not in {"src/", "src-tauri/"}))
         writer.writerow([requirement_id, title, detail, "partial" if subset else "not_started", subset, evidence])
 print(f"{len(items)} requirements written to {OUTPUT}")
