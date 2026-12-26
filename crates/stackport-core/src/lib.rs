@@ -8,6 +8,8 @@ mod result_export;
 pub use result_export::{CsvOptions, ExportQuery, ExportReport};
 pub use result_export::{ExportQuery as CsvQuery, ExportReport as CsvReport};
 mod edit;
+mod edit_history;
+pub use edit_history::EditHistoryEntry;
 mod json_import;
 pub use json_import::{parse_json_import, parse_json_paste, JsonImportTable};
 pub use edit::{EditCellChange, EditField, EditInput, EditKey, EditPreview, EditResult, EditRowPreview, EditRowResult, EditSession, SavedEditCell};
@@ -448,6 +450,7 @@ struct AuditRecord<'a> {
 pub struct Store {
     path: PathBuf,
     edits: Arc<edit::EditManager>,
+    edit_history: Arc<edit_history::EditHistory>,
     queries: Arc<query::QueryManager>,
     restore: Arc<restore::RestoreManager>,
     backup_removal: Arc<backup_artifact::RemovalReview>,
@@ -472,6 +475,7 @@ impl Store {
         let store = Self {
             path: path.to_owned(),
             edits: Arc::new(edit::EditManager::default()),
+            edit_history: Arc::new(edit_history::EditHistory::default()),
             queries: Arc::new(query::QueryManager::default()),
             restore: Arc::new(restore::RestoreManager::default()),
             backup_removal: Arc::new(backup_artifact::RemovalReview::default()),

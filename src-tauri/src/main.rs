@@ -316,6 +316,16 @@ async fn unarchive_project(store: State<'_, Store>, id: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn list_edit_history(store: State<'_, Store>) -> Vec<stackport_core::EditHistoryEntry> {
+    store.list_edit_history()
+}
+
+#[tauri::command]
+fn clear_edit_history(store: State<'_, Store>, ids: Vec<String>) -> Vec<stackport_core::EditHistoryEntry> {
+    store.clear_edit_history(&ids)
+}
+
+#[tauri::command]
 async fn list_audit_events(
     store: State<'_, Store>,
     before: Option<i64>,
@@ -4855,6 +4865,8 @@ fn main() {
             archive_project,
             unarchive_project,
             list_audit_events,
+            list_edit_history,
+            clear_edit_history,
             search_audit_events,
             create_project,
             duplicate_project,
