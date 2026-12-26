@@ -9,6 +9,7 @@ mod ftp_commands;
 mod pdf_export;
 mod quick_shortcut;
 mod quick_terminal;
+mod terminal_link;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -4648,6 +4649,7 @@ fn main() {
             quick_terminal::set_quick_terminal,
             quick_terminal::hide_quick_terminal,
             quick_shortcut::set_quick_shortcut,
+            terminal_link::open_terminal_link,
             local_terminal_catalog,
             choose_local_terminal_executable,
             open_local_terminal,
