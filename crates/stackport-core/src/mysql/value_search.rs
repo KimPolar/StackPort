@@ -41,7 +41,7 @@ impl MysqlManager {
     }
 }
 
-fn system_schema(name: &str) -> bool {
+pub(super) fn system_schema(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "mysql" | "information_schema" | "performance_schema" | "sys" | "ndbinfo"
@@ -142,9 +142,9 @@ struct Projection {
 
 // Fetch no column defaults, expressions or comments. Invisible or generated
 // columns cannot become searchable, even when explicitly named in the filter.
-type Metadata = (String, String, String, String);
+pub(super) type Metadata = (String, String, String, String);
 
-fn readable((name, ty, extra, privileges): &Metadata) -> bool {
+pub(super) fn readable((name, ty, extra, privileges): &Metadata) -> bool {
     valid_identifier(name)
         && privileges
             .split(',')

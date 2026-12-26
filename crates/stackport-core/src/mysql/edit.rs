@@ -407,7 +407,7 @@ fn digest(value: Option<Value>) -> Option<String> {
         .then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn key_kind(kind: &str) -> bool {
+pub(super) fn key_kind(kind: &str) -> bool {
     matches!(
         kind,
         "tinyint"
