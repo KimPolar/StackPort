@@ -4,6 +4,8 @@
 //! queries use read-only connections and an SQLite authorizer. Controlled cell
 //! updates use a separate previewed, audited transaction.
 
+mod column_mask;
+pub use column_mask::ColumnMaskSettings;
 mod result_export;
 pub use result_export::{CsvOptions, ExportQuery, ExportReport};
 pub use result_export::{ExportQuery as CsvQuery, ExportReport as CsvReport};
@@ -260,7 +262,7 @@ pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 78;
+const SCHEMA_VERSION: i64 = 79;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -581,6 +583,7 @@ impl Store {
                 tx.execute_batch(model_glossary::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(terminal_snippets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(terminal_macros::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(column_mask::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {
@@ -663,6 +666,7 @@ impl Store {
                 tx.execute_batch(model_glossary::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(terminal_snippets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(terminal_macros::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(column_mask::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {

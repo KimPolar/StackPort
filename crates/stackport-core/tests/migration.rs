@@ -6,7 +6,30 @@ use stackport_core::{
 };
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 78;
+const CURRENT_WORKSPACE_VERSION: i64 = 79;
+
+#[test]
+fn v78_workspaces_get_an_empty_mask_and_reject_stale_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let first = Store::open(&path).unwrap();
+    let project = first.create_project("기존 작업 공간").unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE column_mask_settings; PRAGMA user_version=78;").unwrap();
+    drop(db);
+    let store = Store::open_existing(&path).unwrap();
+    assert_eq!(store.list_projects().unwrap()[0].id, project.id);
+    let empty = store.column_mask_settings().unwrap();
+    assert!(empty.columns.is_empty());
+    let saved = store.save_column_mask_settings(empty.revision, vec!["mail".into()]).unwrap();
+    assert_eq!(saved.revision, empty.revision + 1);
+    assert!(first.save_column_mask_settings(empty.revision, vec![]).is_err());
+    assert_eq!(Store::open_existing(&path).unwrap().column_mask_settings().unwrap().columns, ["mail"]);
+    assert_eq!(Connection::open(&path).unwrap().pragma_query_value(None, "user_version",
+        |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+    assert!(std::fs::read_dir(directory.path()).unwrap().flatten().any(|entry|
+        entry.file_name().to_string_lossy().starts_with("workspace.sqlite.v78-")));
+}
 
 #[test]
 fn v52_workspaces_keep_projects_when_adding_saved_transfers() {

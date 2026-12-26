@@ -1257,6 +1257,19 @@ async fn snowflake_record_count(
 }
 
 #[tauri::command]
+async fn column_mask_settings(store: State<'_, Store>) -> Result<stackport_core::ColumnMaskSettings, String> {
+    let store = store.inner().clone();
+    worker(move || store.column_mask_settings()).await
+}
+
+#[tauri::command]
+async fn save_column_mask_settings(store: State<'_, Store>, revision: i64, columns: Vec<String>)
+    -> Result<stackport_core::ColumnMaskSettings, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_column_mask_settings(revision, columns)).await
+}
+
+#[tauri::command]
 async fn sqlite_column_statistics(
     store: State<'_, Store>,
     token: String,
@@ -4801,6 +4814,7 @@ fn main() {
             }
             let path = location.directory.join("workspace.sqlite");
             let store = Store::open(path).map_err(std::io::Error::other)?;
+            store.activate_column_mask().map_err(std::io::Error::other)?;
             app.manage(SftpManager::new(store.clone()));
             app.manage(stackport_core::ftp::FtpManager::default());
             app.manage(SshTunnelManager::new(store.clone()));
@@ -4983,6 +4997,8 @@ fn main() {
             cancel_query,
             run_query,
             run_object_query,
+            column_mask_settings,
+            save_column_mask_settings,
             sqlite_column_statistics,
             sqlite_record_count,
             postgres_record_count,
