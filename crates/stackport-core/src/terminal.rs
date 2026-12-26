@@ -3,6 +3,7 @@
 mod batch;
 mod encoded_input;
 mod routed;
+mod startup;
 
 pub use batch::{SshBatchRequest, SshBatchResult, SshBatchTarget};
 
@@ -55,6 +56,7 @@ pub struct TerminalRead {
 
 #[derive(Default)]
 struct TerminalState {
+    startup: bool,
     exit: Mutex<Option<TerminalExit>>,
     output_error: Mutex<Option<String>>,
 }
@@ -139,7 +141,25 @@ impl TerminalManager {
         cols: u16,
         known_hosts: Option<tempfile::TempPath>,
     ) -> Result<TerminalInfo> {
-        let size = terminal_size(rows, cols)?;
+        self.launch_pty(
+            shell,
+            target,
+            command,
+            terminal_size(rows, cols)?,
+            known_hosts,
+            false,
+        )
+    }
+
+    fn launch_pty(
+        &self,
+        shell: &str,
+        target: Option<String>,
+        command: CommandBuilder,
+        size: PtySize,
+        known_hosts: Option<tempfile::TempPath>,
+        startup: bool,
+    ) -> Result<TerminalInfo> {
         let job = ProcessJob::new()?;
         let pair = native_pty_system()
             .openpty(size)
@@ -154,7 +174,10 @@ impl TerminalManager {
             .map_err(|e| format!("터미널 입력을 열 수 없습니다: {e}"))?;
         let (sender, receiver) = mpsc::sync_channel(OUTPUT_CHUNKS);
         let closing = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(TerminalState::default());
+        let state = Arc::new(TerminalState {
+            startup,
+            ..TerminalState::default()
+        });
         let session = Arc::new(Session {
             closing: Arc::clone(&closing),
             state: Arc::clone(&state),

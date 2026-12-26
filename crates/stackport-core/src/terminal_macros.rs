@@ -138,7 +138,7 @@ fn uses_password_switch(text: &str) -> bool {
     false
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     contains_secret(text)
         || uses_password_switch(text)
         || text
