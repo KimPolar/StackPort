@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { encodeClipboardRows, formatStructuredPreview, inferSourceColumn, parseClipboardRows, parseDelimitedImport, structuredFormat } from "../src/structuredFilePreview.ts";
+import { clipboardSource, encodeClipboardRows, formatStructuredPreview, inferSourceColumn, parseClipboardRows, parseDelimitedImport, structuredFormat } from "../src/structuredFilePreview.ts";
 
 test("parses tab-separated clipboard ranges with headers, blanks and quoted cells", () => {
   const source = '\uFEFFname\tnote\tcount\r\n"한\t글"\t"두\r\n줄 ""인용"""\t9007199254740993\r\n둘째\t\t0\r\n';
@@ -41,6 +41,49 @@ test("clipboard protection prefixes formula-like text and headers while preservi
   const exact = encodeClipboardRows(rows, headers, false);
   assert.equal(exact.protectedFields, 0);
   assert.deepEqual(parseClipboardRows(exact.text, true, true).rows[0], values);
+});
+
+test("round trips CSV headers, newlines and exact values with explicit delimiter and NULL policy", () => {
+  const headers = ["주문,번호", "비고", "금액", "누락", "빈 값", "문자"];
+  const values = ["001,002", '탭\t한글\r\n"둘째"', "9007199254740993.125", null, "", "\\N"];
+  const rows = [values.map((value, index) => ({ value, textual: index !== 2 }))];
+  const { text } = encodeClipboardRows(rows, headers, false, ",");
+  assert.equal(text, '"주문,번호",비고,금액,누락,빈 값,문자\n"001,002","탭\t한글\r\n""둘째""",9007199254740993.125,\\N,"","\\N"');
+  const decoded = parseClipboardRows("\uFEFF" + text + "\r\n", true, true, ",");
+  assert.deepEqual(decoded, { headers, rows: [values], columnCount: 6, quotedEmpty: [new Set([4])] });
+  assert.deepEqual(parseClipboardRows(',"",\\N,"\\N"', false, true, ","), {
+    headers: null, rows: [["", "", null, "\\N"]], columnCount: 4, quotedEmpty: [new Set([1])],
+  });
+  assert.equal(parseClipboardRows(text, true, false, ",").rows[0][3], "\\N");
+  assert.deepEqual(parseClipboardRows("a,b\tc", false).rows, [["a,b", "c"]]);
+  assert.deepEqual(parseClipboardRows("a,b\tc", false, false, ",").rows, [["a", "b\tc"]]);
+});
+
+test("protects CSV headers and text before quoting, while retaining numeric minus signs", () => {
+  const encoded = encodeClipboardRows([[{ value: "@x,y", textual: true }, { value: "-42", textual: false }]],
+    ["=a,b", "count"], true, ",");
+  assert.equal(encoded.protectedFields, 2);
+  const parsed = parseClipboardRows(encoded.text, true, true, ",");
+  assert.deepEqual(parsed.headers, ["'=a,b", "count"]);
+  assert.deepEqual(parsed.rows, [["'@x,y", "-42"]]);
+});
+
+test("rejects malformed clipboard CSV and enforces clipboard limits before parsing JSON or rows", () => {
+  const csv = text => parseClipboardRows(text, true, true, ",");
+  assert.match(csv('a,b\n1,"x"y').error, /따옴표/);
+  assert.match(csv("a,b\n1,2\n3").error, /2행/);
+  assert.match(csv("a,b\n1,\0").error, /NUL/);
+  const wide = Array(64).fill("x").join(",") + "\r\n";
+  assert.equal(csv(wide.repeat(101)).rows.length, 100);
+  assert.match(csv(wide.repeat(102)).error, /100행/);
+  assert.match(csv(("x," + wide).repeat(2)).error, /64열/);
+  assert.match(csv("a,b\n1," + "한".repeat(87381)).error, /256 KiB/);
+  const raw = '[{"id":9007199254740993,"id":null,"x":1.00000000000000001}]';
+  assert.equal(clipboardSource("\uFEFF" + raw).text, raw);
+  assert.match(clipboardSource("[\0]").error, /NUL/);
+  const exact = "한".repeat(87381) + "x";
+  assert.equal(clipboardSource(exact).text, exact);
+  assert.match(clipboardSource(exact + "x").error, /256 KiB/);
 });
 
 test("detects BOM and delimiters while keeping quoted newlines, empty text, and NULL markers", () => {

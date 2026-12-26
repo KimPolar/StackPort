@@ -124,7 +124,8 @@ export const fileImportLimits = { rows: 1000, columns: 64, bytes: 4 * 1024 * 102
 export const clipboardNull = "\\N";
 
 export type ClipboardCell = { value: string | null; textual: boolean };
-export type Delimiter = "," | "\t" | ";" | "|";
+export type ClipboardDelimiter = "," | "\t";
+export type Delimiter = ClipboardDelimiter | ";" | "|";
 export type FileEncoding = "utf-8" | "utf-16le" | "utf-16be" | "euc-kr" | "windows-1252";
 type InputTable = { headers: string[] | null; rows: (string | null)[][]; columnCount: number; quotedEmpty?: Set<number>[] };
 
@@ -138,7 +139,8 @@ export const fileEncodings: Record<FileEncoding, string> = {
 
 export const delimiterNames: Record<Delimiter, string> = { ",": "쉼표", "\t": "탭", ";": "세미콜론", "|": "세로줄" };
 
-export function encodeClipboardRows(rows: ClipboardCell[][], headers: string[] | null, spreadsheetSafe: boolean) {
+export function encodeClipboardRows(rows: ClipboardCell[][], headers: string[] | null, spreadsheetSafe: boolean,
+  delimiter: ClipboardDelimiter = "\t") {
   let protectedFields = 0;
   function encode({ value, textual }: ClipboardCell) {
     if (value === null) return clipboardNull;
@@ -146,21 +148,29 @@ export function encodeClipboardRows(rows: ClipboardCell[][], headers: string[] |
       value = "'" + value;
       protectedFields++;
     }
-    const quote = value === "" || value === clipboardNull || value.startsWith("\uFEFF") || /[\t\r\n"]/.test(value);
+    const quote = value === "" || value === clipboardNull || value.startsWith("\uFEFF")
+      || value.includes(delimiter) || /[\t\r\n"]/.test(value);
     return quote ? `"${value.replaceAll('"', '""')}"` : value;
   }
-  const records = rows.map(row => row.map(encode).join("\t"));
-  if (headers) records.unshift(headers.map(value => encode({ value, textual: true })).join("\t"));
+  const records = rows.map(row => row.map(encode).join(delimiter));
+  if (headers) records.unshift(headers.map(value => encode({ value, textual: true })).join(delimiter));
   return { text: records.join("\n"), protectedFields };
 }
 
-export function parseClipboardRows(source: string, header: boolean, preserveBlanks = false): InputTable | { error: string } {
+export function clipboardSource(source: string): { text: string } | { error: string } {
   if (source.length > clipboardPasteLimits.bytes || new TextEncoder().encode(source).length > clipboardPasteLimits.bytes) {
     return { error: "붙여넣을 값의 전체 크기를 256 KiB 이하로 줄이세요." };
   }
   if (source.includes("\0")) return { error: "NUL 문자가 들어 있는 셀을 제거하세요." };
+  return { text: source.replace(/^\uFEFF/, "") };
+}
+
+export function parseClipboardRows(source: string, header: boolean, preserveBlanks = false,
+  delimiter: ClipboardDelimiter = "\t"): InputTable | { error: string } {
+  const checked = clipboardSource(source);
+  if ("error" in checked) return checked;
   const { rows: maximum, columns: width } = clipboardPasteLimits;
-  const parsed = parseDelimitedText(source.replace(/^\uFEFF/, ""), "\t", maximum + Number(header), width, preserveBlanks);
+  const parsed = parseDelimitedText(checked.text, delimiter, maximum + Number(header), width, preserveBlanks);
   if ("invalidRecord" in parsed) return { error: "따옴표로 묶인 셀의 시작과 끝을 확인하세요." };
   if (parsed.rowCount <= Number(header)) return { error: "붙여넣을 데이터 행을 입력하세요." };
   if (parsed.rowCount > maximum + Number(header) || parsed.columnCount > width) {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
-import { clipboardPasteLimits, decodeImportFile, fileImportLimits, delimiterNames, fileEncodings, inferSourceColumn,
+import { clipboardPasteLimits, clipboardSource, decodeImportFile, fileImportLimits, delimiterNames, fileEncodings, inferSourceColumn,
   parseClipboardRows, parseDelimitedImport, type Delimiter, type FileEncoding } from "./structuredFilePreview";
 import type { Cell } from "./sqlResults";
 import { inspectXmlRecordPaths, readXmlRecords, type XmlImportTable, type XmlRecordPath } from "./xmlGridImport";
@@ -82,6 +82,7 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
   const action = importing ? "가져오기" : "붙여넣기";
   const [session, setSession] = useState<Session | null>(null);
   const [text, setText] = useState("");
+  const [pasteFormat, setPasteFormat] = useState<"tsv" | "csv" | "json">("tsv");
   const [file, setFile] = useState<File | null>(null);
   const [format, setFormat] = useState<"auto" | "delimited" | "json" | "xml">("auto");
   const [encoding, setEncoding] = useState<FileEncoding | "auto">("auto");
@@ -107,16 +108,17 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
   const isXmlFile = format === "xml" || (format === "auto" && !isJsonFile
     && (file?.name.toLowerCase().endsWith(".xml") || file?.type === "application/xml" || file?.type === "text/xml"));
   const structuredFile = isJsonFile || isXmlFile;
+  const jsonPaste = !importing && pasteFormat === "json";
   const structuredSource = source && "format" in source ? source : null;
   const xmlSource = structuredSource && "matchNames" in structuredSource;
   const jsonSource = structuredSource && !xmlSource;
   const tableColumns = session?.columns ?? [];
   const editableColumns = tableColumns.filter(column => column.editable);
   const findColumn = (name: string | null) => tableColumns.find(column => column.name === name);
-  const inferred = useMemo(() => importing && source
+  const inferred = useMemo(() => source
     ? Array.from({ length: source.columnCount }, (_, index) => "format" in source
       ? structuredColumnType(source, index) : inferSourceColumn(source.rows, index))
-    : [], [importing, source]);
+    : [], [source]);
 
   useEffect(() => {
     let active = true;
@@ -167,12 +169,26 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
     setSource(parsed);
   }
 
-  async function analyzeFile() {
-    if (!file) return;
-    if (file.size > fileImportLimits.bytes) { setError("4 MiB 이하의 파일을 선택하세요."); return; }
+  async function analyzeSource() {
     pending.current = true;
     setBusy(true);
     try {
+      if (!importing) {
+        if (jsonPaste) {
+          const checked = clipboardSource(text);
+          if ("error" in checked) { setError(checked.error); return; }
+          // Keep numeric tokens, duplicate keys and missing fields intact for the Rust parser.
+          const parsed = await invoke<JsonSource>("inspect_json_paste", { source: checked.text });
+          if (live.current) mapColumns(parsed);
+        } else {
+          const parsed = parseClipboardRows(text, header, preserveBlanks, pasteFormat === "csv" ? "," : "\t");
+          if ("error" in parsed) setError(parsed.error);
+          else mapColumns(parsed);
+        }
+        return;
+      }
+      if (!file) return;
+      if (file.size > fileImportLimits.bytes) { setError("4 MiB 이하의 파일을 선택하세요."); return; }
       if (xmlSelection) {
         const path = xmlSelection.paths[xmlSelection.selected];
         const parsed = readXmlRecords(path);
@@ -222,12 +238,7 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
     if (pending.current || busy || !session || finished || discard || unavailable) return;
     setError("");
     if (!source) {
-      if (importing) await analyzeFile();
-      else {
-        const parsed = parseClipboardRows(text, header, preserveBlanks);
-        if ("error" in parsed) setError(parsed.error);
-        else mapColumns(parsed);
-      }
+      await analyzeSource();
       return;
     }
     if (preview && production && confirmation !== "PROD") { setError("운영 환경을 확인하려면 PROD를 입력하세요."); return; }
@@ -270,8 +281,9 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
           return [{ column, input: { kind: inputKind, value } }];
         }));
         const args = { token, columns, rows };
+        const sqlitePreview = !structured ? "preview_row_paste" : importing ? "preview_sqlite_json_import" : "preview_sqlite_json_paste";
         const result = request.engine === "postgres" ? await invoke<Preview>("preview_postgres_row_paste", { ...args, id: request.id })
-          : await invoke<Preview>(structured ? "preview_sqlite_json_import" : "preview_row_paste", args);
+          : await invoke<Preview>(sqlitePreview, args);
         if (live.current) setPreview(result);
       }
     } catch (reason) {
@@ -326,20 +338,30 @@ export function GridPasteDialog({ request, onClose, onApplied, onBusy, onExitGua
           <p className="form-note">CSV, TSV, TXT, JSON, XML · 최대 {fileImportLimits.rows.toLocaleString("ko-KR")}행, {fileImportLimits.columns}열, 4 MiB</p>
         </div>}
         {session && !source && <>
-          {!importing && <label className="field">붙여넣을 범위<textarea rows={8} value={text} disabled={busy} spellCheck={false} autoFocus
-            onChange={event => { setText(event.target.value); setError(""); }} /></label>}
-          {!structuredFile && <><label className="paste-header"><input type="checkbox" checked={header} disabled={busy}
+          {!importing && <>
+            <label className="field">붙여넣기 형식<select aria-label="붙여넣기 형식" value={pasteFormat} disabled={busy}
+              onChange={event => { setPasteFormat(event.target.value as typeof pasteFormat); setError(""); }}>
+              <option value="tsv">TSV · 탭 구분</option>
+              <option value="csv">CSV · 쉼표 구분</option>
+              <option value="json">JSON · 객체 배열 또는 StackPort 결과</option>
+            </select></label>
+            <label className="field">붙여넣을 범위<textarea rows={8} value={text} disabled={busy} spellCheck={false} autoFocus
+              onChange={event => { setText(event.target.value); setError(""); }} /></label>
+          </>}
+          {!structuredFile && !jsonPaste && <><label className="paste-header"><input type="checkbox" checked={header} disabled={busy}
             onChange={event => { setHeader(event.target.checked); setError(""); }} />첫 행에 열 이름이 있음</label>
           <label className="paste-header"><input type="checkbox" checked={preserveBlanks} disabled={busy}
             onChange={event => { setPreserveBlanks(event.target.checked); setError(""); }} />StackPort의 NULL과 빈 문자열 복원</label></>}
-          {!importing && <p className="form-note">복사한 탭 구분 범위를 붙여넣으세요. 최대 {clipboardPasteLimits.rows}행, {clipboardPasteLimits.columns}열입니다.</p>}
+          {!importing && <p className="form-note">최대 {clipboardPasteLimits.rows}행, {clipboardPasteLimits.columns}열, 256 KiB</p>}
         </>}
         {source && file && fileFormat && <p className="form-note">{file.name} · {fileEncodings[fileFormat.encoding]} · {fileFormat.description}</p>}
+        {source && !importing && <p className="form-note">{structuredSource?.format ?? pasteFormat.toUpperCase()}</p>}
         {source && !preview && <>
           <p className="form-note">{source.rows.length}개 행 · {source.columnCount}개 원본 열. {structuredSource
-            ? "저장할 대상 열을 확인하세요. 파일에서 생략된 값에는 DB 기본값을 사용합니다."
+            ? "저장할 대상 열을 확인하세요. 생략된 값에는 DB 기본값을 사용합니다."
             : "저장할 대상과 빈 셀 처리 방식을 확인하세요."}</p>
-          {jsonSource && !postgres && <p className="form-note">SQLite가 선택한 입력 형식을 바꾸면 가져오기 전체가 롤백됩니다. 정밀도가 필요한 소수는 문자열로 보존하거나 실수 변환을 선택하세요.</p>}
+          {jsonSource && !postgres && <p className="form-note">SQLite가 입력 형식을 바꾸면 {action} 전체가 롤백됩니다. 소수를 정확히 보존하려면 문자열 열에 저장하세요. 실수로 변환하면 반올림될 수 있습니다.</p>}
+          {jsonSource && postgres && <p className="form-note">대상 열의 형식에 따라 숫자가 반올림될 수 있습니다. 미리보기에서 변환된 값을 확인하세요.</p>}
           {xmlSource && <p className="form-note">속성은 @로 표시됩니다. 빈 요소는 빈 문자열, xsi:nil은 NULL로 가져옵니다.</p>}
           <div className="grid-paste-mappings">{mapping.map((item, index) => {
             const column = findColumn(item.column);
