@@ -153,6 +153,8 @@ mod terminal;
 pub use terminal::{TerminalExit, TerminalInfo, TerminalManager, TerminalRead};
 mod terminal_output;
 pub use terminal_output::{save_terminal_output, TerminalOutputFormat};
+mod terminal_snippets;
+pub use terminal_snippets::{TerminalSnippet, TerminalSnippetInput, TerminalSnippetWrite};
 mod download_queue;
 mod local_file;
 mod sql_file;
@@ -241,7 +243,7 @@ pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 76;
+const SCHEMA_VERSION: i64 = 77;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -558,6 +560,7 @@ impl Store {
                 tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(model_naming::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(model_glossary::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(terminal_snippets::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {
@@ -638,6 +641,7 @@ impl Store {
                 tx.execute_batch(schema_model::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(model_naming::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(model_glossary::SCHEMA).map_err(db_error)?;
+                tx.execute_batch(terminal_snippets::SCHEMA).map_err(db_error)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {

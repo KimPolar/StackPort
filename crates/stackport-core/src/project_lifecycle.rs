@@ -93,6 +93,7 @@ impl Store {
         let mut copied_total = db_profiles.len() + ssh_profiles.len() + copy_project_templates(&tx, source, &duplicate.id)?;
         copied_total += crate::workspace_favorites::groups::copy_group_names(&tx, source, &duplicate.id)?;
         copied_total += crate::mongo::copy_project_pipelines(&tx, source, &duplicate.id)?;
+        copied_total += crate::terminal_snippets::copy_project_snippets(&tx, source, &duplicate.id)?;
         copied_total += crate::sql_parameter_sets::copy_project_sets(&tx, source, &duplicate.id)?;
         copied_total += crate::schema_model::copy_project_models(&tx, source, &duplicate.id)?;
         crate::model_naming::copy_rules(&tx, source, &duplicate.id)?;
