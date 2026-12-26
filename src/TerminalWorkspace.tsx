@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -13,7 +13,7 @@ import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import { terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs } from "./terminalDirectory";
+import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs } from "./terminalDirectory";
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
 import "@xterm/xterm/css/xterm.css";
@@ -23,6 +23,7 @@ type Shell = LocalShell | "ssh";
 type TerminalInfo = { id: string; shell: Shell; process_id: number | null; target: string | null; environment: SshProfile["environment"] | null; cwd_authority: string | null; credential_warning?: string };
 type TerminalExit = { code: number | null; error: string | null };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
+type DirectoryInputRef = RefObject<((terminalId: string, path: string) => boolean) | null>;
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "saved_ssh"; projectId: string; profileId: string; name: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
   | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
@@ -90,7 +91,7 @@ function terminalTheme(host: HTMLElement) {
   };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
   onCountChange: (count: number, live: number) => void;
@@ -101,6 +102,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, initial
   projectId: string;
   onRequestHandled: (sequence: number) => void;
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
+  directoryInputRef?: DirectoryInputRef;
   onFilesChange: (files: TerminalFileTabs) => void;
   filesVisible: boolean;
   onShowFiles: () => void;
@@ -197,7 +199,7 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, initial
     const number = reopened?.kind === "restored" ? reopened.number : nextNumber.current++;
     let files: TerminalFiles | undefined;
     if (terminal.target && "withFiles" in launch && launch.withFiles) {
-      const endpoint = { terminalId: terminal.id, endpoint: terminal.target };
+      const endpoint = { terminalId: terminal.id, endpoint: terminal.target, tabNumber: number };
       if (launch.kind === "direct_ssh") files = { ...endpoint, target: launch.target, route: [] };
       else if (profile) files = { ...endpoint, profile, route };
     }
@@ -401,6 +403,8 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, initial
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} visible={visible && tab.id === activeId} onExit={reportExit}
+        closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
+          && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
     {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
@@ -433,16 +437,19 @@ export function TerminalWorkspace({ visible, colorScheme, onCountChange, initial
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirectory }: {
+function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   onExit: (id: string, exit: TerminalExit) => void;
   onActivity: (id: string) => void;
   onDirectory: (id: string, directory: string | null) => void;
+  closingRef: RefObject<ReadonlySet<string>>;
+  directoryInputRef?: DirectoryInputRef;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
+  const outputOpen = useRef(false);
   const searchAddon = useRef<SearchAddon | null>(null);
   const serializeAddon = useRef<SerializeAddon | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -462,6 +469,28 @@ function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirecto
   exitCallback.current = onExit;
   activityCallback.current = onActivity;
   directoryCallback.current = onDirectory;
+
+  useLayoutEffect(() => {
+    if (!directoryInputRef) return;
+    function ready(emulator: Terminal) {
+      return directoryInputRef?.current === send && !closingRef.current.has(tab.id) && outputOpen.current
+        && terminal.current === emulator && !emulator.options.disableStdin && emulator.buffer.active.type === "normal";
+    }
+    function send(terminalId: string, path: string) {
+      const emulator = terminal.current;
+      if (terminalId !== tab.id || !emulator || !ready(emulator)) return false;
+      const command = sshDirectoryCommand(path);
+      if (!command) return false;
+      // xterm emits onData synchronously, preserving the order of typed input without sending Enter.
+      emulator.input(command);
+      requestAnimationFrame(() => {
+        if (ready(emulator) && !document.querySelector("dialog[open]")) emulator.focus();
+      });
+      return true;
+    }
+    directoryInputRef.current = send;
+    return () => { if (directoryInputRef.current === send) directoryInputRef.current = null; };
+  }, [closingRef, directoryInputRef, tab.id]);
 
   useEffect(() => {
     if (!visible) return;
@@ -556,10 +585,12 @@ function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirecto
       if (visibleRef.current) emulator.focus();
 
       void (async () => {
+        outputOpen.current = true;
         try {
           while (!stopped) {
             const output = await call<TerminalRead>("read_terminal", { id: tab.id });
             if (stopped) break;
+            if (output.exit || output.output_closed || output.output_error) outputOpen.current = false;
             if (output.data.length) {
               if (!visibleRef.current) activityCallback.current(tab.id);
               await new Promise<void>(resolve => emulator.write(new Uint8Array(output.data), resolve));
@@ -569,10 +600,13 @@ function TerminalPane({ tab, visible, colorScheme, onExit, onActivity, onDirecto
             if (output.output_closed && output.exit) break;
             if (output.output_closed) await new Promise(resolve => setTimeout(resolve, 250));
           }
-        } catch (e) { if (!stopped) setError(`출력을 읽지 못했습니다: ${errorText(e)}`); }
+        } catch (e) {
+          if (!stopped) { outputOpen.current = false; setError(`출력을 읽지 못했습니다: ${errorText(e)}`); }
+        }
       })();
 
       dispose = () => {
+        outputOpen.current = false;
         host.removeEventListener("paste", onPaste, true);
         observer.disconnect(); input.dispose(); resized.dispose(); directoryUpdates.dispose(); emulator.dispose();
         fit.current = null; terminal.current = null; searchAddon.current = null; serializeAddon.current = null;
