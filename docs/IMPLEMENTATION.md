@@ -335,8 +335,17 @@ PostgreSQL 14 이상에서 시스템 스키마를 제외한 스키마와 테이�
 
 - 현재 페이지에서 표시 중인 모든 열 또는 한 열을 고릅니다. 열 이름이 같아도 순서로 구분합니다. SQLite와 PostgreSQL에서는 **선택 행**으로 범위를 좁힐 수 있습니다. 숫자와 날짜는 표시 형식을 적용하기 전의 값, 잘린 값은 불러온 부분만 검색합니다. SQL NULL과 크기만 표시하는 SQLite BLOB은 제외합니다.
 - 일치하는 셀마다 한 번씩 표시합니다. `Enter`나 `F3`로 다음 셀로 이동하며 `Shift`를 함께 누르면 반대로 이동합니다. `Esc`로 닫으면 표로 돌아갑니다. 페이지가 바뀌거나 결과가 교체되면 검색을 초기화합니다.
-- 대소문자 구분, 셀 전체 일치, 정규식을 조합할 수 있습니다. 검색어는 UTF-16 기준 512자, 범위는 1,000행·65,536셀·8,388,608자까지입니다. 정규식은 별도 워커에서 실행하고 1.5초가 지나면 중단합니다. 검색은 서버로 요청을 보내지 않으며 데이터베이스 전체의 값은 검색하지 않습니다.
+- 대소문자 구분, 셀 전체 일치, 정규식을 조합할 수 있습니다. 검색어는 UTF-16 기준 512자, 범위는 1,000행·65,536셀·8,388,608자까지입니다. 정규식은 별도 워커에서 실행하고 1.5초가 지나면 중단합니다. 현재 페이지에서 찾을 때는 서버로 요청을 보내지 않습니다.
 - SQLite·PostgreSQL에서 **선택한 행 편집 → 변경할 열 → 찾기 및 바꾸기**를 엽니다. 현재 초안에서 대소문자가 같은 문자열을 모두 바꿉니다. 정규식과 치환 기호는 해석하지 않으며 바꿀 문자열을 비우면 일치한 부분을 지웁니다. NULL, 기본값, 읽기 전용 셀은 건너뜁니다. PostgreSQL에서는 문자형 열만 지원합니다. 바뀐 셀 하나라도 4,096자를 넘으면 전체 변경을 보류합니다. **초안에 반영** 후 변경 미리보기와 적용을 거쳐야 저장되며 기존 운영 환경 확인과 동시 수정 검사가 적용됩니다.
+
+**데이터 검색**(SP-DT-012)은 현재 페이지 밖의 값도 찾습니다. SQLite 연결 상단 또는 PostgreSQL·MySQL·MariaDB 객체 탐색기에서 엽니다. SQL Server·Oracle·Snowflake는 현재 페이지 찾기만 지원합니다.
+
+- SQLite는 현재 파일, PostgreSQL은 현재 데이터베이스의 선택한 스키마, MySQL·MariaDB는 선택한 데이터베이스를 대상으로 합니다. 검색 범위에서 연결에 있는 모든 스키마 또는 데이터베이스를 선택할 수 있습니다.
+- 찾을 값은 1~128자입니다. 대소문자 구분과 셀 전체 일치를 선택할 수 있습니다. `%`와 `_`도 문자 그대로 찾습니다. 테이블 이름과 열 이름은 대소문자 구분 없이 일부만 입력해도 됩니다.
+- **검색**을 누르면 일반 테이블만 읽습니다. 큰 테이블은 읽기 부하가 높을 수 있습니다. **검색 중단**을 누르거나 창을 닫으면 중단을 요청합니다. 최대 256개 테이블, 테이블당 128개 열, 일치한 셀 200개까지 표시합니다. 한 셀에서 여러 번 일치해도 결과는 한 건입니다.
+- 뷰, 시스템 테이블, 생성 열, NULL, 바이너리 값은 제외합니다. **행 열기**는 최대 16개로 구성된 기본 키 전체를 필터로 다시 조회합니다. 키 값이 128자를 넘거나 일부 키를 사용할 수 없으면 **테이블 열기**로 표시합니다. 원래 목록은 **필터 및 정렬 → 초기화**로 돌아갑니다.
+- SQLite는 10초 안에 검색합니다. 텍스트 한 셀은 최대 1 MiB이며 기본 키를 포함한 조회 열 수로 16 MiB를 나눈 크기가 더 작으면 그 값을 적용합니다. 한도를 넘은 텍스트는 제외 개수를 표시하고 같은 행의 다른 셀을 계속 검색합니다.
+- PostgreSQL은 읽기 권한이 있는 일반 힙 테이블을 대상으로 검색합니다. 행 수준 보안 또는 규칙이 적용되거나 잠금을 즉시 얻지 못한 테이블은 제외합니다. 상속 자식이 있는 부모는 테이블로만 엽니다. 검색 단계에 30초, 각 SQL 문에 2초 제한을 둡니다. MySQL·MariaDB는 별도 읽기 전용 연결에서 검색하고 원격 프록시 테이블과 숨김 열은 제외합니다.
 
 **열 통계**(SP-DT-014, SP-DT-015)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표에서 사용할 수 있습니다. 기본 범위는 **현재 페이지**입니다. SQLite와 PostgreSQL에서 행을 선택했다면 **선택한 행**으로 열리고, 페이지 전체와 전환할 수 있습니다. SQL을 다시 실행하지 않고 불러온 값으로 계산합니다.
 
@@ -1331,6 +1340,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
 - `tests/grid-search.test.mjs`와 `tests/grid-replace.test.mjs`는 범위 제한, 워커 취소, 유니코드와 치환 결과 크기를 검사합니다. `tests/grid-search-smoke.cjs`는 Windows 앱에서 한글 검색, 선택 행, 행·열 이동, 시간 초과 후 복구와 페이지 전환을 검사합니다. `tests/grid-clipboard-smoke.cjs`는 PostgreSQL 선택 행 검색과 편집 취소, SQLite 저장 전후 실제 값을 비교합니다.
+- `tests/database-value-search-smoke.cjs`는 SQLite의 페이지 밖 행 이동, 큰 셀 제외, 중단 후 재검색과 좁은 창을 확인합니다. `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하면 PostgreSQL 잠금·행 수준 보안·상속 결과와 기본 키 필터를 확인합니다. `STACKPORT_MYSQL_SEARCH_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행하면 MySQL 또는 MariaDB에서 권한, 복합 키, JSON, 리터럴 검색과 테이블 이동을 확인합니다.
 - `tests/grid-statistics.test.mjs`와 `tests/database-stat-cell.test.mjs`는 원본 타입, 큰 수와 소수, 구간 경계와 열 관계를 검사합니다. `tests/grid-statistics-smoke.cjs`는 격리된 Windows 앱에서 SQLite 150행을 만들고 편집 중인 필터와 적용한 필터, 선택 행과 페이지, 중복 열 이름, 좁은 화면과 다크 모드를 검사합니다. `crates/stackport-core/tests/sqlite_column_statistics.rs`는 조회 중단과 자원 한도, 뷰, 정수와 실수, 바이너리, 잘못된 입력을 검사합니다.
 - `tests/workspace-shortcuts.test.mjs`는 조합 충돌, 예약 키, IME 및 설정 복구를 검사합니다. `tests/keyboard-shortcuts-smoke.cjs`는 Windows에서 단축키 검색·변경·복원과 두 CMD 탭의 전환을 검사합니다. `tests/keyboard-shortcuts-sql.cjs`는 임시 SQLite 연결 두 개로 미저장 SQL 문서를 열고 분할 화면에서 터미널과 편집기의 단축키가 서로 영향을 주지 않는지 검사합니다.
 - `tests/quick-terminal-tray.cjs`는 테스트 폴더에 복사한 실행 파일의 경로와 PID를 `STACKPORT_TEST_APP_EXE`와 `STACKPORT_TEST_WINDOW_PID`에 지정한 뒤 별도 앱에서 실행합니다. `STACKPORT_TEST_REGISTER_SHORTCUT=1`이면 전역 키를 임시 등록하고 해제합니다. 실제 키 입력은 보내지 않습니다. 테스트 창이 숨겨진 상태로 끝나므로 실행한 테스트 프로세스를 정리하세요.

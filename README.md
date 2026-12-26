@@ -36,6 +36,7 @@ StackPort는 로컬 우선 원격 접속·데이터베이스 작업 공간을 �
 - SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake에서 연결별 SQL 탭을 열고, UTF-8·UTF-16·Windows-949·Windows-1252 SQL 파일을 열거나 새 파일로 저장
 - 미저장 SQL 탭을 닫거나 앱을 종료할 때 필요한 초안만 파일로 저장
 - 결과 표에 포커스를 두고 **Ctrl+F**로 현재 페이지의 셀 검색. SQLite·PostgreSQL에서는 선택한 행의 한 열에서 문자열을 일괄 변경하고 저장 전 비교
+- SQLite·PostgreSQL·MySQL·MariaDB에서 **데이터 검색**으로 여러 테이블의 값을 찾고 기본 키로 해당 행 열기
 - 결과 표에서 **열 통계**로 숫자 분포, NULL과 빈 문자열 비율, 자주 나온 값과 열 관계 확인. SQLite 테이블·뷰에서는 적용한 필터 전체를 집계
 - SQLite·PostgreSQL에서 선택한 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고, TSV·CSV·JSON 데이터를 열 매핑과 미리보기 후 붙여넣기
 - 쓰기 가능한 SQL 편집기에서 조건 없는 변경, 대량 작업, 객체 변경과 프로시저 호출을 실행 전에 검토하고 운영 연결은 PROD 확인
