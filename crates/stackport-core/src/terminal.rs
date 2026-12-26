@@ -2,10 +2,14 @@
 
 mod batch;
 mod encoded_input;
+mod local;
 mod routed;
 mod startup;
 
 pub use batch::{SshBatchRequest, SshBatchResult, SshBatchTarget};
+pub use local::{
+    local_terminal_catalog, LocalTerminalCatalog, LocalTerminalOptions, LocalTerminalVariable,
+};
 
 use crate::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};

@@ -151,6 +151,7 @@ pub use sftp::{
 };
 mod terminal;
 pub use terminal::{
+    local_terminal_catalog, LocalTerminalCatalog, LocalTerminalOptions, LocalTerminalVariable,
     SshBatchRequest, SshBatchResult, SshBatchTarget, TerminalExit, TerminalInfo, TerminalManager,
     TerminalRead,
 };
