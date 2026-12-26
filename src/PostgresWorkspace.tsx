@@ -15,6 +15,8 @@ import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type Postg
 import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDialog";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import { RelationButton } from "./RelationBrowser";
+import { RecordFormButton } from "./RecordForm";
+import { postgresRecords } from "./recordData";
 import type { PostgresDiagramTable } from "./postgresDiagram";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
@@ -687,6 +689,11 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       {object && schema ? <div className="panel-heading"><strong>{schema.name}.{object.name}</strong>
         <div className="sql-editor-actions">
           {!structureOpen && Boolean(result?.rows.length) && <GridSelectionButton selection={rowSelection} disabled={page.loading} />}
+          {!structureOpen && pageArgs && !!result?.rows.length && <RecordFormButton snapshot={result} selected={rowSelection.rows}
+            disabled={page.loading || Boolean(unavailable)} source={postgresRecords({
+              engine: "postgres", profile: profile.id, revision: profile.revision, schema: result.schema,
+              table: result.name, clauses: tableQuery, projection: result.columns.map(c => c.name),
+            }, result, pageArgs)} />}
           {!structureOpen && result && <DatabaseStatistics find={gridFind} engine="postgres" data={result} selected={rowSelection.rows} disabled={page.loading} />}
           {!structureOpen && result?.row_update && rowSelection.active && <button type="button" className="secondary small"
             disabled={page.loading || Boolean(unavailable) || !canEditSelection} onClick={event => openGridEdit(event.currentTarget)}>선택한 행 편집</button>}

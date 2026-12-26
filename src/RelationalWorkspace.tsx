@@ -16,6 +16,8 @@ import { OracleDataPumpDialog } from "./OracleDataPumpDialog";
 import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { RelationalScriptWorkspace } from "./RelationalScriptWorkspace";
 import { PostgresPager } from "./PostgresPager";
+import { RecordFormButton } from "./RecordForm";
+import { previewRecords } from "./recordData";
 import { ResultFileDialog, ResultFileReport, type ExportDriver, type ExportOutcome, type ExportReport } from "./ResultExportDialog";
 import { SqlServerObjectStructure, type SqlServerRelatedTable } from "./SqlServerObjectStructure";
 import { SqlServerBackupDialog } from "./SqlServerBackupDialog";
@@ -412,6 +414,9 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
         onClick={() => setView("structure")}>키와 인덱스</button>}
       <button type="button" className="secondary small" aria-pressed={view === "definition"}
         onClick={() => setView("definition")}>{definitionTitle}</button>
+      {view === "data" && !!data.data?.rows.length && <RecordFormButton snapshot={data.data} disabled={data.loading}
+        source={previewRecords({ engine: prefix, profile: profile.id, revision: profile.revision,
+          schema: object.schema, table: object.name, clauses }, data.data, id, page, object.id)} />}
       {view === "data" && data.data && <DatabaseStatistics find={gridFind} engine={prefix} data={data.data} disabled={data.loading} />}
       {view === "data" && <button type="button" className="secondary small"
         disabled={!data.data} onClick={() => { setExportReport(null); setExportOpen(true); }}>
@@ -427,6 +432,8 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
     {view === "data" && <>
       <ReadStatus {...data} errorId={dataErrorId} empty={data.data?.rows.length === 0} />
       {data.data && <>
+        {prefix === "snowflake" && data.data.stable_order && <p className="form-note mysql-table-note">
+          선언된 기본 키로 정렬합니다. 키가 중복되거나 데이터가 바뀌면 행 순서가 달라질 수 있습니다.</p>}
         {!data.data.stable_order && <p className="form-note mysql-table-note">{prefix === "snowflake"
           ? "미리보기는 최대 50행을 표시합니다." : "기본 키가 없어 최대 50행을 한 번에 표시합니다."}</p>}
         {data.data.more_columns && <p className="form-note mysql-table-note">앞 64개 열을 표시합니다.</p>}

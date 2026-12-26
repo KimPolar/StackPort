@@ -76,6 +76,8 @@ import { SchemaDetails, type DatabaseObject, type ObjectDetails } from "./SqlSch
 import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import { RelationButton } from "./RelationBrowser";
+import { RecordFormButton } from "./RecordForm";
+import { sqliteRecords } from "./recordData";
 import { revealEditorRange } from "./editorSearch";
 import type { EditorHoverInfo } from "./editorHover";
 import { addSqlHistoryEntry, createSqlHistoryEntry, type SqlHistoryEntry, type SqlHistoryLanguage, type SqlHistoryScope, type StartSqlHistory } from "./sqlHistory";
@@ -2661,6 +2663,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
             onClick={event => openRowBatch(event.currentTarget, "file")}>파일 가져오기</button>}
           {tableLayoutKey && !!result?.columns.length && <button ref={sqliteLayoutButton} type="button" className="secondary small"
             onClick={() => setSqliteLayoutDialog(tableLayoutKey)}>열 설정</button>}
+          {tableLayoutTarget && profile && executedQuery?.kind === "table" && !!result?.rows.length &&
+            <RecordFormButton snapshot={result} disabled={querying} selected={rowSelection.rows}
+              source={sqliteRecords({ engine: "sqlite", profile: profile.id, revision: profile.path,
+                schema: "main", table: tableLayoutTarget.object, clauses: executedQuery.request,
+                projection: displayColumns.map(column => column.name) }, result,
+                new Map(objectDetails?.columns.map(column => [column.name, column.declared_type ?? ""])))} />}
           {!!result?.rows.length && <GridFindButton find={gridFind} disabled={querying} />}
           {result && <GridStatistics snapshot={result} columns={displayColumns.map(item => item.name)}
             rowCount={result.rows.length} selected={rowSelection.rows} disabled={querying}

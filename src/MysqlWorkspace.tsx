@@ -10,6 +10,8 @@ import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as M
 import { useGridFind, type GridFindRef } from "./GridFindBar";
 import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import type { RelationSource } from "./relationNavigation";
+import { RecordFormButton } from "./RecordForm";
+import { previewRecords } from "./recordData";
 import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -377,6 +379,10 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
             {(object.kind.endsWith("VIEW") ? viewViews : tableViews).map(item =>
               <button key={item} type="button" className="secondary small" aria-pressed={view === item}
                 onClick={() => showView(item)}>{objectViewLabels[item]}</button>)}
+            {view === "rows" && database && !!rows.data?.rows.length && <RecordFormButton snapshot={rows.data}
+              disabled={rows.loading} source={previewRecords({
+                engine: "mysql", profile: profile.id, revision: profile.revision, schema: database, table: object.name, clauses: tableQuery,
+              }, rows.data, session.id, rowPage)} />}
             {view === "rows" && rows.data && <DatabaseStatistics find={gridFind} engine="mysql" data={rows.data} disabled={rows.loading} />}
             {view === "rows" && database && <button type="button" className="secondary small" disabled={!rows.data}
               onClick={() => beginExport({ kind: "table", database, table: object.name, clauses: tableQuery })}>
