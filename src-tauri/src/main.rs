@@ -936,6 +936,44 @@ async fn validate_sql_alias_rename(
 }
 
 #[tauri::command]
+async fn sqlite_foreign_keys(store: State<'_, Store>, id: String, table: String)
+    -> Result<Vec<stackport_core::ForeignKeyReference>, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_foreign_keys(&id, &table)).await
+}
+
+#[tauri::command]
+async fn sqlite_foreign_key_page(store: State<'_, Store>, id: String, table: String, request: String,
+    input: stackport_core::ForeignKeyInput) -> Result<stackport_core::ForeignKeyPage, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_foreign_key_page(&id, &table, &request, input)).await
+}
+
+#[tauri::command]
+async fn postgres_foreign_keys(postgres: State<'_, PostgresManager>, id: String, object: i64)
+    -> Result<Vec<stackport_core::ForeignKeyReference>, String> {
+    postgres.foreign_keys(&id, object).await
+}
+
+#[tauri::command]
+async fn postgres_foreign_key_page(postgres: State<'_, PostgresManager>, id: String, object: i64, request: String,
+    input: stackport_core::ForeignKeyInput) -> Result<stackport_core::ForeignKeyPage, String> {
+    postgres.foreign_key_page(&id, object, &request, input).await
+}
+
+#[tauri::command]
+async fn mysql_foreign_keys(mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String, table: String)
+    -> Result<Vec<stackport_core::ForeignKeyReference>, String> {
+    mysql.foreign_keys(&id, &database, &table).await
+}
+
+#[tauri::command]
+async fn mysql_foreign_key_page(mysql: State<'_, stackport_core::MysqlManager>, id: String, database: String,
+    table: String, request: String, input: stackport_core::ForeignKeyInput) -> Result<stackport_core::ForeignKeyPage, String> {
+    mysql.foreign_key_page(&id, &database, &table, &request, input).await
+}
+
+#[tauri::command]
 async fn search_sqlite_values(
     store: State<'_, Store>, id: String, request: String, input: stackport_core::DataSearchInput,
 ) -> Result<stackport_core::DataSearchReport, String> {
@@ -4736,6 +4774,12 @@ fn main() {
             diagnose_sql,
             validate_sql_alias_rename,
             prepare_query,
+            sqlite_foreign_keys,
+            sqlite_foreign_key_page,
+            postgres_foreign_keys,
+            postgres_foreign_key_page,
+            mysql_foreign_keys,
+            mysql_foreign_key_page,
             search_sqlite_values,
             search_postgres_values,
             search_mysql_values,
