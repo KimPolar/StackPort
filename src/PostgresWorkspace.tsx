@@ -24,6 +24,7 @@ import { RowChangeDialog, RowChangeFields, type RowChangeRequest, type RowChange
 import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./GridPasteDialog";
 import type { SavedTransfer, SqlitePostgresTarget, SqlitePostgresTransferResult, TransferScope } from "./SqlitePostgresTransferDialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, selectionColumnWidth, useGridRowSelection } from "./GridRowSelection";
+import { DatabaseStatistics } from "./DatabasePreviewGrid";
 import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValuePresentation";
 import { PostgresPager as Pager } from "./PostgresPager";
 import type { PostgresBindings } from "./PostgresParameterDialog";
@@ -672,6 +673,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       {object && schema ? <div className="panel-heading"><strong>{schema.name}.{object.name}</strong>
         <div className="sql-editor-actions">
           {!structureOpen && Boolean(result?.rows.length) && <GridSelectionButton selection={rowSelection} disabled={page.loading} />}
+          {!structureOpen && result && <DatabaseStatistics engine="postgres" data={result} selected={rowSelection.rows} disabled={page.loading} />}
           {!structureOpen && result?.row_update && rowSelection.active && <button type="button" className="secondary small"
             disabled={page.loading || Boolean(unavailable) || !canEditSelection} onClick={event => openGridEdit(event.currentTarget)}>선택한 행 편집</button>}
           {result?.row_insert && !structureOpen && <button type="button" className="secondary small" disabled={page.loading || Boolean(unavailable)}

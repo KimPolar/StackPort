@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, FileCode2, FileDown, FolderOpen, GitBranch, Hist
 import { CodeTextarea } from "./CodeTextarea";
 import { Dialog } from "./Dialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, useGridRowSelection } from "./GridRowSelection";
+import { DatabaseStatistics } from "./DatabasePreviewGrid";
 import { PostgresParameterDialog, type PostgresBindings, type PostgresParameter } from "./PostgresParameterDialog";
 import { PostgresQueryPlan, type PostgresPlan } from "./PostgresQueryPlan";
 import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport";
@@ -407,6 +408,7 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
     <div className="panel-heading"><strong>마지막 실행 결과</strong>
       <div className="sql-editor-actions"><span className="result-count">{outcome.rows.length}행 · {outcome.elapsed_ms}ms</span>
         {rows.length > 0 && <GridSelectionButton selection={rowSelection} />}
+        <DatabaseStatistics engine="postgres" data={{ columns: outcome.columns, rows }} selected={rowSelection.rows} snapshot={snapshot} />
         {onExport && <button type="button" className="secondary small" onClick={onExport}>결과 내보내기</button>}
       </div></div>
     {(outcome.more_rows || outcome.total_columns > outcome.columns.length) && <p className="form-note postgres-page-note">

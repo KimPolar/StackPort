@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Braces, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
-import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { Dialog } from "./Dialog";
 import { OracleParameterFields, SnowflakeParameterFields, type OracleParameterValue, type SnowflakeParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
@@ -217,7 +217,12 @@ function ScriptResults({ engine, outcome, index, onSelect }: { engine: Engine; o
     return value == null ? [] : [`${label} ${number.format(value)}행`];
   });
   return <section aria-label={engineName[engine] + " 실행 결과"}>
-    <div className="panel-heading"><h3>실행 결과</h3><span>{number.format(outcome.elapsed_ms)} ms</span></div>
+    <div className="panel-heading mysql-catalog-heading"><h3>실행 결과</h3>
+      <div className="sql-editor-actions">
+        <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
+        {data && <DatabaseStatistics engine={engine} data={data} />}
+      </div>
+    </div>
     <p className="form-note mysql-table-note" role="status">{state} · {engine === "snowflake" ? "결과를 받은 문장" : "완료한 문장"} {number.format(outcome.statements.length)}개
       {outcome.server_interrupted === true && <> · 서버가 실행 중단을 확인했습니다.</>}
       {outcome.server_interrupted === false && <> · 서버의 중단 응답을 확인하지 못했습니다.</>}

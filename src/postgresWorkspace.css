@@ -6,7 +6,7 @@
 .postgres-sql-result { min-width: 0; }
 .postgres-sql-result > :is(.results-card, .error-banner, .query-notice) { min-width: 0; margin: 0; }
 .postgres-sql .error-banner button { margin-inline-start: 8px; }
-.postgres-sql .editor-card > .panel-heading, .postgres-plan .panel-heading { min-height: 44px; height: auto; flex-wrap: wrap; gap: 6px; padding: 7px 12px; }
+.postgres-sql .editor-card > .panel-heading, .postgres-sql-result > .results-card > .panel-heading, .postgres-plan .panel-heading { min-height: 44px; height: auto; flex-wrap: wrap; gap: 6px; padding: 7px 12px; }
 .postgres-result-views { display: flex; flex-wrap: wrap; gap: 6px; }
 .postgres-result-views [aria-pressed="true"] { background: var(--surface-selected); border-color: var(--border-accent); }
 .postgres-script-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 12px; }

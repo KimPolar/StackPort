@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 
 type ResultSet = {
   columns: { name: string; data_type: string }[];
@@ -54,6 +54,7 @@ export function MysqlScriptResults({ outcome }: { outcome: MysqlScriptOutcome })
         {statement.sets.length > 1 && <label className="field">결과 집합<select value={setIndex} onChange={event => setSetIndex(Number(event.target.value))}>
           {statement.sets.map((_, index) => <option key={index} value={index}>결과 {index + 1}</option>)}
         </select></label>}
+        {result && <DatabaseStatistics engine="mysql" data={result} />}
       </div>
       <p className="form-note mysql-table-note">{statement.line}행 · {number.format(statement.elapsed_ms)} ms
         {statement.more_sets && " · 일부 결과 집합 표시"}

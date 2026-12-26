@@ -1,6 +1,22 @@
 import type { ReactNode } from "react";
+import { databaseStatCell, type DatabaseStatValue, type StatEngine } from "./databaseStatCell";
+import { GridStatistics } from "./GridStatisticsDialog";
 
 export type DatabasePreviewValue = { text: string; encoding: "utf8" | "hex"; bytes: number | null; truncated: boolean };
+
+export function DatabaseStatistics({ engine, data, selected, disabled, snapshot }: {
+  engine: StatEngine;
+  data: { columns: { name: string; data_type: string }[]; rows: DatabaseStatValue[][] };
+  selected?: ReadonlySet<number>;
+  disabled?: boolean;
+  snapshot?: object;
+}) {
+  const { columns, rows } = data;
+  if (!columns.length) return null;
+  return <GridStatistics columns={columns.map(column => column.name)} rowCount={rows.length} disabled={disabled}
+    selected={selected} snapshot={snapshot ?? rows}
+    readCell={(row, column) => databaseStatCell(engine, columns[column].data_type, rows[row][column])} />;
+}
 
 export function DatabasePreviewGrid({ columns, rows, label, rowAction }: {
   columns: { name: string; data_type: string }[]; rows: (DatabasePreviewValue | null)[][]; label: string;

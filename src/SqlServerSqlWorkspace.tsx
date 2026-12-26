@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Braces, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
-import { DatabasePreviewGrid, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
 import { Dialog } from "./Dialog";
 import { SqlServerParameterFields, type SqlParameter, type SqlServerParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
@@ -194,7 +194,12 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
     </Dialog>}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {outcome && <section aria-label="SQL Server 실행 결과">
-      <div className="panel-heading"><h3>실행 결과</h3><span>{number.format(outcome.elapsed_ms)} ms</span></div>
+      <div className="panel-heading mysql-catalog-heading"><h3>실행 결과</h3>
+        <div className="sql-editor-actions">
+          <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
+          {result && <DatabaseStatistics engine="sql_server" data={result} />}
+        </div>
+      </div>
       <p className="form-note mysql-table-note" role="status">{statusText[outcome.status]} · 완료한 배치 {number.format(outcome.completed_batches)}개
         {outcome.attention && <> · {attentionText[outcome.attention]}</>} {transactionText[outcome.transaction]}</p>
       {outcome.error && <p className="error-banner" role="alert">

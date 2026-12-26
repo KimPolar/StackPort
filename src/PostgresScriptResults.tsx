@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DatabasePreviewGrid } from "./DatabasePreviewGrid";
+import { DatabasePreviewGrid, DatabaseStatistics } from "./DatabasePreviewGrid";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
 import type { ExportReport } from "./ResultExportDialog";
 
@@ -46,7 +46,10 @@ export function PostgresScriptResults({ outcome, jump }: {
 
   return <section className="results-card postgres-script-result" aria-label="PostgreSQL 스크립트 결과">
     <div className="panel-heading"><strong>스크립트 결과</strong>
-      <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
+      <div className="sql-editor-actions">
+        <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
+        {statement && <DatabaseStatistics engine="postgres" data={statement} />}
+      </div>
     </div>
     <p className="form-note postgres-page-note" role="status">
       {statusLabels[outcome.status]} · 결과를 받은 문장 {number.format(outcome.statements.length)}개

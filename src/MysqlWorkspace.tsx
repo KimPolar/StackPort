@@ -6,7 +6,7 @@ import { useCatalogSource, type CatalogObjectRequest, type CatalogSource, type P
 import { Dialog } from "./Dialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
-import { DatabasePreviewGrid, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
+import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -365,6 +365,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
             {(object.kind.endsWith("VIEW") ? viewViews : tableViews).map(item =>
               <button key={item} type="button" className="secondary small" aria-pressed={view === item}
                 onClick={() => showView(item)}>{objectViewLabels[item]}</button>)}
+            {view === "rows" && rows.data && <DatabaseStatistics engine="mysql" data={rows.data} disabled={rows.loading} />}
             {view === "rows" && database && <button type="button" className="secondary small" disabled={!rows.data}
               onClick={() => beginExport({ kind: "table", database, table: object.name, clauses: tableQuery })}>
               <Download size={14} aria-hidden /> 결과 내보내기</button>}
