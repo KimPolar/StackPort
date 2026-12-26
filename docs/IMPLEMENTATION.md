@@ -1331,9 +1331,13 @@ $env:STACKPORT_DATA_DIR = Join-Path $testRoot 'workspace'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $testRoot 'webview'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9331 --disable-background-networking'
 $env:USERPROFILE = Join-Path $testRoot 'profile'
+$env:HOME = $env:USERPROFILE
+$env:HISTFILE = Join-Path $env:HOME 'history'
 $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
 $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
-New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+$env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP | Out-Null
 Write-Output $testRoot
 & '.\src-tauri\target\debug\stackport.exe'
 ```
@@ -1479,6 +1483,16 @@ node tests/ssh-key-smoke.cjs
 ```powershell
 $env:STACKPORT_TEST_ROOT = '<출력된 테스트 폴더>'
 node tests/ssh-profile-exchange-smoke.cjs
+```
+
+로컬 셸과 파일 탐색 연동은 각 검사마다 새 테스트 폴더와 앱을 준비합니다. Git Bash 검사는 Git for Windows를 사용합니다. 테스트 프로필의 임시 폴더가 없으면 Git Bash 시작 시 `/tmp` 경고가 표시될 수 있습니다.
+
+```powershell
+$env:STACKPORT_TEST_ROOT = '<출력된 테스트 폴더>'
+$env:STACKPORT_CDP_URL = 'http://127.0.0.1:9331'
+node tests/local-terminal-smoke.cjs
+# 새 격리 앱을 연 뒤 STACKPORT_TEST_ROOT를 새 경로로 바꾸고 실행
+node tests/local-folder-terminal-smoke.cjs
 ```
 
 같은 격리 앱에서 터미널 검사를 실행하려면 테스트 앱 프로세스가 하나뿐인지 확인하고 PID를 지정합니다. 이 검사는 종료 확인을 검증한 뒤 앱을 닫습니다.
