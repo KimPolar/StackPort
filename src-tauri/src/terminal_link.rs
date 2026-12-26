@@ -9,6 +9,15 @@ fn reviewed_url(value: &str) -> Option<Url> {
     {
         return None;
     }
+    let decoded = percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()?;
+    if decoded.chars().any(|ch| {
+        ch.is_control()
+            || matches!(ch, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fffd}')
+    }) {
+        return None;
+    }
     let url = Url::parse(value).ok()?;
     (matches!(url.scheme(), "http" | "https")
         && url.host().is_some()
@@ -84,6 +93,9 @@ mod tests {
             "http://127.1/",
             "https://example.org/a/../b",
             "https://example.org/\u{202e}",
+            "https://example.org/%0D%0A",
+            "https://example.org/%E2%80%AE",
+            "https://example.org/%FF",
         ] {
             assert!(reviewed_url(raw).is_none(), "{raw:?}");
         }
