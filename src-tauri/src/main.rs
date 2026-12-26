@@ -2460,6 +2460,24 @@ async fn preview_snowflake_model_changes(manager: State<'_, snowflake::Manager>,
 }
 
 #[tauri::command]
+async fn review_snowflake_model_changes(manager: State<'_, snowflake::Manager>, id: String, project_id: String, schema: String,
+    fingerprint: String, document: ModelDefinition, changes: Vec<snowflake::SnowflakeModelChange>)
+    -> Result<snowflake::SnowflakeModelSyncPreview, String> {
+    manager.review_model_changes(&id, &project_id, schema, fingerprint, document, changes).await
+}
+
+#[tauri::command]
+async fn apply_snowflake_model_sync(manager: State<'_, snowflake::Manager>, id: String, token: String, confirmed: bool, production: String)
+    -> Result<snowflake::SnowflakeModelSyncReport, String> {
+    manager.apply_model_sync(&id, &token, confirmed, &production).await
+}
+
+#[tauri::command]
+fn cancel_snowflake_model_sync(manager: State<'_, snowflake::Manager>, id: String, token: String) -> Result<(), String> {
+    manager.cancel_model_sync(&id, &token)
+}
+
+#[tauri::command]
 async fn snowflake_definition(manager: State<'_, snowflake::Manager>, id: String, object: String) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4621,6 +4639,9 @@ fn main() {
             snowflake_schema_diagram,
             snowflake_model_baseline,
             preview_snowflake_model_changes,
+            review_snowflake_model_changes,
+            apply_snowflake_model_sync,
+            cancel_snowflake_model_sync,
             snowflake_definition,
             snowflake_data,
             snowflake_query_review,

@@ -356,13 +356,20 @@ pub(super) fn canonical_type(declared: &str) -> String {
         "TEXT" | "STRING" | "CHARACTER VARYING" | "CHAR VARYING" | "NVARCHAR" | "NVARCHAR2" => {
             "VARCHAR"
         }
+        "CHAR" | "CHARACTER" | "NCHAR" if args.is_empty() => return "VARCHAR(1)".into(),
+        "CHAR" | "CHARACTER" | "NCHAR" => "VARCHAR",
         "VARBINARY" => "BINARY",
         "BOOL" => "BOOLEAN",
         "FLOAT4" | "FLOAT8" | "DOUBLE" | "DOUBLE PRECISION" | "REAL" => "FLOAT",
         _ => &name,
     };
     if args.is_empty() {
-        base.to_owned()
+        // INFORMATION_SCHEMA expands implicit SQL DDL lengths.
+        match base {
+            "VARCHAR" => "VARCHAR(16777216)".into(),
+            "BINARY" => "BINARY(8388608)".into(),
+            _ => base.to_owned(),
+        }
     } else {
         format!("{base}({args})")
     }

@@ -13,7 +13,10 @@ pub use crate::credential_store::CredentialStatus;
 pub use catalog::{CatalogPage, Column, DataPage, Object};
 pub(crate) use catalog::string_literal;
 pub(crate) use profiles::valid_identifier;
-pub use diagram::{SnowflakeDiagramTable, SnowflakeModelBaseline, SnowflakeModelChange};
+pub use diagram::{
+    SnowflakeDiagramTable, SnowflakeModelBaseline, SnowflakeModelChange, SnowflakeModelSyncPreview,
+    SnowflakeModelSyncReport,
+};
 pub use profiles::{Auth, Profile, ProfileSettings};
 pub use query::{QueryInput, QueryOutcome, QuerySource};
 
@@ -29,6 +32,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const CLOSED: &str = "Snowflake 연결이 닫혔습니다. 다시 연결하세요.";
+const OPERATION_SLOTS: u32 = 3;
 
 #[derive(Deserialize)]
 #[serde(transparent)]
@@ -58,6 +62,7 @@ struct Session {
     operations: Semaphore,
     export: Mutex<Option<export::ActiveExport>>,
     query: Mutex<Option<query::ActiveQuery>>,
+    model_sync: Mutex<Option<diagram::Review>>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -180,9 +185,10 @@ impl Manager {
                     api,
                     database: database.clone(),
                     profile,
-                    operations: Semaphore::new(3),
+                    operations: Semaphore::new(OPERATION_SLOTS as usize),
                     export: Mutex::new(None),
                     query: Mutex::new(None),
+                    model_sync: Mutex::new(None),
                     _permit: permit,
                 }),
             );

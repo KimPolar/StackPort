@@ -42,6 +42,11 @@ const CLOSED: &str = "Snowflake 연결이 닫혔습니다. 다시 연결하세�
 
 pub(super) type Row = Vec<Option<String>>;
 
+pub(super) enum DdlResponse {
+    Executed,
+    Rejected(String),
+}
+
 pub(super) struct Api {
     client: Client,
     endpoint: Url,
@@ -274,6 +279,64 @@ impl Api {
         set_bindings(&mut body, bindings.iter().copied());
         self.post(body, request_id, Duration::from_secs(12), pending)
             .await
+    }
+
+    // Only the reviewed plan supplies SQL. One POST per step, even when a response is lost.
+    pub(super) async fn execute_ddl(&self, schema: &str, sql: &str) -> Result<DdlResponse> {
+        let mut pending = None;
+        let operation = async {
+            let body = json!({
+                "statement": sql,
+                "database": self.settings.database,
+                "schema": schema,
+                "timeout": 90,
+                "parameters": { "MULTI_STATEMENT_COUNT": "1" }
+            });
+            let response = self
+                .post(body, Uuid::new_v4(), Duration::from_secs(12), &mut pending)
+                .await?;
+            let status = response.status();
+            if !matches!(status, StatusCode::OK | StatusCode::UNPROCESSABLE_ENTITY) {
+                return Err(format!(
+                    "Snowflake 응답을 확인할 수 없습니다 (HTTP {}).", status.as_u16()
+                ));
+            }
+            let payload = read_payload(response).await?;
+            check_handle(pending, payload.statement_handle)?;
+            if payload.statement_handles.is_some() || payload.statement_handle.is_none() {
+                return Err(BAD_RESPONSE.into());
+            }
+            if status == StatusCode::UNPROCESSABLE_ENTITY {
+                let state = payload.sql_state
+                    .filter(|state| state.len() == 5 && state.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    .ok_or(BAD_RESPONSE)?;
+                // A contradictory success, connection error, or unknown completion
+                // is not proof that no change reached the database.
+                if state.starts_with("00") || state.starts_with("08") || state == "40003" {
+                    return Err(BAD_RESPONSE.into());
+                }
+                pending = None;
+                return Ok(DdlResponse::Rejected(format!(
+                    "Snowflake가 변경을 거절했습니다 (SQLSTATE {state})."
+                )));
+            }
+            if payload.sql_state.as_deref().is_some_and(|state| state != "00000") {
+                return Err(BAD_RESPONSE.into());
+            }
+            pending = None;
+            payload.result_set_meta_data.ok_or(BAD_RESPONSE)?.validate(Some(1))?;
+            Ok(DdlResponse::Executed)
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(CLOSED.into()),
+            result = timeout(Duration::from_secs(105), operation) =>
+                result.unwrap_or_else(|_| Err("Snowflake 변경 응답 시간이 초과되었습니다.".into())),
+        };
+        if outcome.is_err() {
+            self.cancel_pending(pending).await;
+        }
+        outcome
     }
 
     async fn post(

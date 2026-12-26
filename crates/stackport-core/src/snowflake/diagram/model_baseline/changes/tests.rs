@@ -216,3 +216,66 @@ fn collisions_incomplete_metadata_and_invalid_requests_fail_as_a_whole() {
     baseline.occupied_names = None;
     assert!(baseline.change_script(&model, &[create()]).is_err());
 }
+
+#[test]
+fn implicit_string_lengths_match_the_rendered_catalog_types() {
+    for (model, live) in [
+        ("VARCHAR", "TEXT(16777216)"),
+        ("VARBINARY", "BINARY(8388608)"),
+        ("CHAR", "VARCHAR(1)"),
+        ("CHARACTER(16)", "TEXT(16)"),
+    ] {
+        assert_eq!(canonical_type(model), canonical_type(live));
+    }
+    assert_ne!(canonical_type("VARCHAR"), canonical_type("TEXT(134217728)"));
+    assert_ne!(canonical_type("CHAR"), canonical_type("TEXT(10)"));
+}
+
+#[test]
+fn blocks_ddl_if_the_expected_result_no_longer_fits_the_catalog() {
+    let mut baseline = snapshot();
+    let mut document = draft();
+    document.entities[1].name = "Extra".into();
+    let steps = baseline
+        .change_steps(
+            &document,
+            &[CreateTable {
+                entity: document.entities[1].id,
+            }],
+        )
+        .unwrap();
+    let occupied = baseline.occupied_names.as_mut().unwrap();
+    while occupied.len() < super::super::OBJECT_LIMIT {
+        occupied.insert(format!("View{}", occupied.len()));
+    }
+    assert!(baseline.check_capacity(&document, &steps).is_err());
+    baseline.occupied_names.as_mut().unwrap().remove("Summary");
+    assert!(baseline.check_capacity(&document, &steps).is_ok());
+    let add = baseline
+        .change_steps(
+            &document,
+            &[AddColumn {
+                entity: document.entities[0].id,
+                column: document.entities[0].columns[1].id,
+            }],
+        )
+        .unwrap();
+    baseline.tables[0]
+        .table
+        .columns
+        .resize_with(crate::snowflake::diagram::COLUMN_LIMIT, || DiagramColumn {
+            name: "existing".into(),
+            declared_type: "NUMBER".into(),
+            primary_key_position: 0,
+            not_null: false,
+            default_sql: None,
+            comment: None,
+            has_unmodeled_options: None,
+            identity: None,
+            snowflake_identity: None,
+        });
+    assert!(baseline.check_capacity(&document, &add).is_err());
+    assert!(baseline.check_capacity(&document, &steps).is_err());
+    baseline.tables[0].table.columns.pop();
+    assert!(baseline.check_capacity(&document, &add).is_ok());
+}

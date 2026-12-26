@@ -10,7 +10,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod apply;
 mod changes;
+mod verify;
+const OBJECT_LIMIT: usize = 4096;
+pub(in crate::snowflake) use apply::Review;
+pub use apply::{SnowflakeModelSyncPreview, SnowflakeModelSyncReport};
 pub use changes::SnowflakeModelChange;
 
 #[derive(Serialize)]
@@ -53,6 +58,12 @@ impl Manager {
             return Err("비교할 Snowflake 스키마를 선택하세요.".into());
         }
         let session = self.session(id)?;
+        self.validate_model_profile(&session, project_id).await?;
+        let _operation = session.operation()?;
+        read_baseline(&session, id, schema).await
+    }
+
+    async fn validate_model_profile(&self, session: &Session, project_id: &str) -> Result<()> {
         let profile = session.profile.clone();
         if profile.project_id != project_id {
             return Err("같은 프로젝트에 연결된 Snowflake 데이터베이스를 선택하세요.".into());
@@ -69,10 +80,7 @@ impl Manager {
             Ok(())
         })
         .await
-        .map_err(|_| "Snowflake 연결 설정을 확인할 수 없습니다.")??;
-
-        let _operation = session.operation()?;
-        read_baseline(&session, id, schema).await
+        .map_err(|_| "Snowflake 연결 설정을 확인할 수 없습니다.")?
     }
 }
 
@@ -147,13 +155,12 @@ async fn object_inventory(
     schema: &str,
     tables: &[&SnowflakeDiagramTable],
 ) -> Result<Option<BTreeSet<String>>> {
-    const LIMIT: usize = 4096;
     let query = format!(
         "SELECT TABLE_NAME, TABLE_TYPE FROM {}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? LIMIT {}",
-        quote(&session.database), LIMIT + 1
+        quote(&session.database), OBJECT_LIMIT + 1
     );
-    let rows = session.api.query(&query, &[schema], LIMIT + 1).await?;
-    if rows.len() > LIMIT {
+    let rows = session.api.query(&query, &[schema], OBJECT_LIMIT + 1).await?;
+    if rows.len() > OBJECT_LIMIT {
         return Ok(None);
     }
     let mut names = BTreeSet::new();

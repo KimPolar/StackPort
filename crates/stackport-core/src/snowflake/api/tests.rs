@@ -18,6 +18,7 @@ use tokio::{
 use tokio_rustls::{server::TlsStream, TlsAcceptor};
 
 mod sql_editor;
+mod model_sync;
 
 const HOST: &str = "snowflake.test";
 const PATH: &str = "/api/v2/statements";
@@ -1054,9 +1055,10 @@ fn test_session(
             api,
             database: database.into(),
             profile: profile.clone(),
-            operations: tokio::sync::Semaphore::new(3),
+            operations: tokio::sync::Semaphore::new(crate::snowflake::OPERATION_SLOTS as usize),
             export: Mutex::new(None),
             query: Mutex::new(None),
+            model_sync: Mutex::new(None),
             _permit: permit,
         }),
     );
