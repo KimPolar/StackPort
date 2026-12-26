@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sshDirectoryCommand } from "../src/terminalDirectory.ts";
+import { recoveredTerminalId, sshDirectoryCommand } from "../src/terminalDirectory.ts";
+
+test("manual SFTP disconnect and folded panel choices follow only the matching SSH tab", () => {
+  const recoveries = [{ from: "second", to: "last" }, { from: "first", to: "second" },
+    { from: "other", to: "unrelated" }];
+  assert.equal(recoveredTerminalId("first", recoveries), "last");
+  assert.equal(recoveredTerminalId("second", recoveries), "last");
+  assert.equal(recoveredTerminalId("unrelated", recoveries), "unrelated");
+  assert.equal(recoveredTerminalId("other", recoveries), "unrelated");
+  assert.equal(recoveredTerminalId("first", undefined), "first");
+});
 
 test("prepares the exact absolute SFTP path without submitting it", () => {
   for (const path of ["/", "//srv//folder/", "/ 자료/📁/e\u0301 /%2F ", "/a\\b/../c"]) {

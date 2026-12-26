@@ -1,0 +1,58 @@
+.ssh-retry-option {
+  border-top: 1px solid var(--divider);
+  padding-top: 8px;
+  margin-top: 9px;
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+.ssh-retry-option > div,
+.ssh-retry-option label,
+.ssh-retry-notice,
+.ssh-retry-notice strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ssh-retry-option > div,
+.ssh-retry-notice {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ssh-retry-option label { margin: 0; }
+.ssh-retry-option select {
+  height: 28px;
+  border-radius: 5px;
+  padding-inline: 6px;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  color: var(--text);
+}
+.ssh-retry-option p, .ssh-retry-notice p { margin: 5px 0 0; line-height: 1.5; word-break: keep-all; }
+.ssh-retry-option p { color: var(--text-muted); }
+.ssh-retry-notice {
+  flex: none;
+  padding: 7px 12px;
+  color: var(--warning-text);
+  background: var(--warning-surface);
+  max-height: 35%;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ssh-retry-notice svg { flex: none; }
+.ssh-retry-notice button { margin-inline-start: auto; }
+.ssh-retry-notice[data-success=true] { color: var(--success-text); background: var(--success-surface); }
+.terminal-remote .ssh-retry-disable {
+  margin-inline-start: auto;
+  padding: 2px 5px;
+  gap: 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 11px;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+}
+.terminal-remote .ssh-retry-disable:hover { background: var(--surface-hover); }

@@ -81,7 +81,7 @@ import { MysqlProfileDialog, type MysqlProfile, type MysqlProfileAction } from "
 import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
 import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
-import type { TerminalDirectory, TerminalFileTabs, TerminalOpenRequest } from "./terminalDirectory";
+import { recoveredTerminalId, type TerminalDirectory, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { SqlRecoveryDialog } from "./SqlRecoveryDialog";
@@ -363,7 +363,21 @@ function App() {
   const directoryInputRef = useRef<((terminalId: string, path: string) => boolean) | null>(null);
   const [terminalFileTabs, setTerminalFileTabs] = useState<TerminalFileTabs>(() => ({ active: null, liveIds: new Set() }));
   const terminalFiles = terminalFileTabs.active;
+  // A deliberate disconnect also disables native SFTP preparation at the
+  // next retry. Keep the choice while the exited tab is awaiting recovery.
+  const pausedFileTabs = useRef(new Set<string>());
+  const isFilePaused = useCallback((id: string) => pausedFileTabs.current.has(id), []);
+  const setFilePaused = useCallback((id: string, paused: boolean) => {
+    if (paused) pausedFileTabs.current.add(id);
+    else pausedFileTabs.current.delete(id);
+  }, []);
   const updateTerminalFileTabs = useCallback((next: TerminalFileTabs) => {
+    if (pausedFileTabs.current.size) {
+      const retained = next.tabIds ?? next.liveIds;
+      pausedFileTabs.current = new Set([...pausedFileTabs.current]
+        .map(id => recoveredTerminalId(id, next.recoveries))
+        .filter(id => retained.has(id)));
+    }
     setTerminalFileTabs(current => current.active === next.active && current.liveIds.size === next.liveIds.size &&
       [...current.liveIds].every(id => next.liveIds.has(id)) ? current : next);
   }, []);
@@ -859,7 +873,7 @@ function App() {
 
   const popup = useQuickTerminal(desktop && startupLoaded, () => {
     setLoadedPages(current => current.has("terminal") ? current : new Set([...current, "terminal"]));
-  }, requestAppClose, terminalFiles?.terminalId);
+  }, requestAppClose, terminalFileTabs);
   const showWorkspaceDialog = useEffectEvent(async (key: string) => {
     if (popup.busy || (popup.layout && !await popup.request("workspace"))) return;
     if (key === "q") setQuickConnectOpen(true);
@@ -2735,7 +2749,7 @@ function App() {
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
           projectName={project?.name ?? ""} snippetsOpen={snippetsOpen} onSnippetsOpen={setSnippetsOpen}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
-          onRequestHandled={consumeTerminalRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
+          onRequestHandled={consumeTerminalRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs} isFilePaused={isFilePaused}
           onReturnToFiles={() => {
             if (!toolVisible("files")) changePaneTool("terminal", "files");
           }}
@@ -2759,6 +2773,7 @@ function App() {
         onDirectoryInput={toolVisible("terminal") && toolVisible("files")
           ? (id, path) => directoryInputRef.current?.(id, path) ?? false : undefined}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
+        isFilePaused={isFilePaused} setFilePaused={setFilePaused}
         quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget} quickFtp={ftpTarget} onQuickFtpHandled={consumeFtpTarget}
         recoveryOpen={sftpRecoveryOpen} onRecoveryOpen={setSftpRecoveryOpen}
         resume={sftpResume} onResumeChange={setSftpResume} resumeProjectName={projects.find(item => item.id === sftpResume?.project_id)?.name ?? ""}

@@ -71,7 +71,7 @@ function FileAction({ icon: Icon, label, onClick, disabled, dialog, count }: {
   </button>;
 }
 
-export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName, onDirectoryInput,
+export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, isFilePaused, setFilePaused, terminalProjectName, onDirectoryInput,
   quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen, onOpenLocalTerminal }: {
   projectName: string;
   profiles: SshProfile[];
@@ -82,6 +82,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   onDirectoryInput?: (terminalId: string, path: string) => boolean;
   onOpenLocalTerminal: (directory: string) => void;
   liveTerminalIds: ReadonlySet<string>;
+  isFilePaused: (id: string) => boolean;
+  setFilePaused: (id: string, paused: boolean) => void;
   terminalProjectName: string;
   quickTarget: SftpOpenRequest | null;
   onQuickTargetHandled: () => void;
@@ -246,6 +248,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   useEffect(() => {
     if (followFrozen || !terminalFiles || linked || pausedReason !== undefined) return;
     const { terminalId } = terminalFiles;
+    if (isFilePaused(terminalId)) {
+      pauseTerminal(terminalId);
+      return;
+    }
     if (pendingAttachments.current.has(terminalId)) return;
     pendingAttachments.current.add(terminalId);
     setAttachingIds(new Set(pendingAttachments.current));
@@ -270,7 +276,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
     }
     void attach(terminalFiles);
-  }, [terminalFiles, terminalProjectName, pausedReason, linked, followFrozen, closeOwnedSession]);
+  }, [terminalFiles, terminalProjectName, pausedReason, linked, followFrozen, closeOwnedSession, isFilePaused]);
 
   const remoteId = remote?.id;
   useLayoutEffect(() => {
@@ -290,6 +296,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       return;
     }
     ownedSessions.current.add(session.id);
+    setFilePaused(terminal.terminalId, false);
     setLinkedConnections(current => new Map(current).set(terminal.terminalId, {
       ...session, ...terminal, projectName, separate: true,
     }));
@@ -420,6 +427,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function resumeTerminal(id: string) {
+    setFilePaused(id, false);
     setPausedTerminals(current => {
       const next = new Map(current);
       next.delete(id);
@@ -433,6 +441,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setError("");
     try {
       if (remote.terminalId) {
+        setFilePaused(remote.terminalId, true);
         await closeOwnedSession(remote.id);
         const terminalId = remote.terminalId;
         pauseTerminal(terminalId, remote.separate ? pausedTerminals.get(terminalId) : undefined);

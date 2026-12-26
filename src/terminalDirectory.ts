@@ -12,7 +12,24 @@ export type TerminalFiles = { terminalId: string; endpoint: string; tabNumber: n
   | { profile?: never; target: SshEndpoint; route: [] }
 );
 
-export type TerminalFileTabs = { active: TerminalFiles | null; liveIds: ReadonlySet<string> };
+export type TerminalFileTabs = {
+  active: TerminalFiles | null;
+  liveIds: ReadonlySet<string>;
+  tabIds?: ReadonlySet<string>;
+  recoveries?: readonly { from: string; to: string }[];
+};
+
+// Only UI choices follow a new SSH session. File handles, paths and pending
+// operations remain bound to the original terminal and SFTP session.
+export function recoveredTerminalId(id: string, recoveries: TerminalFileTabs["recoveries"]): string {
+  if (!recoveries) return id;
+  for (let i = 0; i < recoveries.length; i++) {
+    const next = recoveries.find(item => item.from === id);
+    if (!next) break;
+    id = next.to;
+  }
+  return id;
+}
 
 // Prepare one POSIX shell argument for an empty prompt. Leave Enter to the user.
 export function sshDirectoryCommand(path: string): string | null {

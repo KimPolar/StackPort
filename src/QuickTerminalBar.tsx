@@ -1,14 +1,15 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, Keyboard, PanelTopClose, Pin, TerminalSquare, X } from "lucide-react";
 import { resizePane, splitPane, toolPane, type WorkspaceLayout } from "./WorkspaceLayout";
 import { quickTerminalAction, quickTerminalKey, type QuickRequest } from "./quickTerminal";
+import { recoveredTerminalId, type TerminalFileTabs } from "./terminalDirectory";
 import "./quickTerminal.css";
 
 const dialogOpen = () => !!document.querySelector("dialog[open]");
 
-export function useQuickTerminal(ready: boolean, loadTerminal: () => void, requestClose: () => void, linkedSession?: string) {
+export function useQuickTerminal(ready: boolean, loadTerminal: () => void, requestClose: () => void, fileTabs: TerminalFileTabs) {
   // Keep the transient view independent of the layout serialized by workspace resume.
   const [layout, setLayout] = useState<WorkspaceLayout | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -21,6 +22,10 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
   const previousFocus = useRef<HTMLElement | null>(null);
   const foldedSession = useRef<string | undefined>(undefined);
   const filesWidth = useRef(36);
+  const linkedSession = fileTabs.active?.terminalId;
+  useLayoutEffect(() => {
+    if (foldedSession.current) foldedSession.current = recoveredTerminalId(foldedSession.current, fileTabs.recoveries);
+  }, [fileTabs.recoveries]);
 
   function linkedLayout() {
     return { ...splitPane(-1, "side", toolPane("files"), toolPane("terminal")), size: filesWidth.current };

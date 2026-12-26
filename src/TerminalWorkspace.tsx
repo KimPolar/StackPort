@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { SshRecoveryNotice, SshRecoveryOption, progressUpdate, type SshRecovery, type SshProgress } from "./SshRecovery";
 import { Highlighter, PanelTopOpen } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -55,11 +56,12 @@ import {
 } from "./sshTerminalSettings";
 import "@xterm/xterm/css/xterm.css";
 import "./terminalDisplay.css";
+import "./sshConnection.css";
 
 type LocalShell = "powershell" | "cmd";
 type Shell = LocalOptions["shell"] | "ssh";
-type TerminalInfo = { id: string; shell: Shell; process_id: number | null; target: string | null; environment: SshProfile["environment"] | null; cwd_authority: string | null; credential_warning?: string };
-type TerminalExit = { code: number | null; error: string | null };
+type TerminalInfo = { id: string; shell: Shell; process_id: number | null; target: string | null; environment: SshProfile["environment"] | null; cwd_authority: string | null; credential_warning?: string; reconnect_attempts?: number };
+type TerminalExit = { code: number | null; error: string | null; transport_lost?: boolean };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
 type DirectoryInputRef = RefObject<((terminalId: string, path: string) => boolean) | null>;
 type SnippetInputRef = RefObject<((terminalId: string, command: string, sensitive: boolean, source: SnippetSource) => boolean) | null>;
@@ -75,6 +77,8 @@ type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
 type ClosedTab = { number: number; name: string; launch: TerminalLaunch | ResumeTerminalLaunch };
 type LiveTab = TerminalInfo & {
+  recovery?: SshRecovery;
+  recoveredFrom?: string;
   logStatus?: TimeLogSnapshot["status"];
   number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean;
   launch: TerminalLaunch; files?: TerminalFiles; restored?: false;
@@ -163,7 +167,9 @@ function restoreTab(tab: ResumeTerminalTab): RestoredTab {
     shell: launch.kind === "ssh" ? "ssh" : launch.shell, target: launch.kind === "ssh" ? launch.name : null };
 }
 
-function saveTerminalTab({ number, pinned, launch }: Tab): ResumeTerminalTab[] {
+function saveTerminalTab(tab: Tab): ResumeTerminalTab[] {
+  if (!tab.restored && tab.recovery?.opened) return [];
+  const { number, pinned, launch } = tab;
   if (launch.kind === "direct_ssh") return [];
   if (launch.kind === "configured") return [{ number, pinned, launch: { kind: "configured", shell: launch.shell } }];
   if (launch.kind === "local" || launch.kind === "ssh") return [{ number, pinned, launch }];
@@ -186,7 +192,7 @@ function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
     theme: { ...theme, selectionForeground: theme.foreground } };
 }
 
-export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles, onReturnToFiles }: {
+export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles }: {
   visible: boolean;
   popupFocus: number;
   onQuickOpen: () => void;
@@ -208,6 +214,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
   directoryInputRef?: DirectoryInputRef;
   onFilesChange: (files: TerminalFileTabs) => void;
+  isFilePaused: (id: string) => boolean;
   filesVisible: boolean;
   onShowFiles: () => void;
 }) {
@@ -235,11 +242,22 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const [closing, setClosing] = useState<string[]>([]);
   const [error, setError] = useState("");
   const closingRef = useRef(new Set<string>());
+  const recovering = useRef(new Set<string>());
+  const stopping = useRef(new Set<string>());
+  useEffect(() => {
+    const pending = recovering.current;
+    return () => {
+      for (const id of pending) void call("stop_ssh_recovery", { id }).catch(() => {});
+      pending.clear();
+    };
+  }, []);
   const openingRef = useRef(false);
   const draggedTab = useRef("");
   const nextNumber = useRef(tabs.reduce((next, tab) => Math.max(next, tab.number + 1), 1));
   const sshRequestGeneration = useRef(0);
   const activeId = tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? "";
+  const selectedSession = useRef(activeId);
+  useLayoutEffect(() => { selectedSession.current = activeId; }, [activeId]);
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
   const workspace = useRef<HTMLElement>(null);
@@ -335,7 +353,12 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     onResumeChange(saved.length ? { active_number: active?.number ?? null, tabs: saved } : null);
   }, [activeTab?.number, tabs, onResumeChange]);
   useEffect(() => {
-    onFilesChange({ active: activeFiles ?? null, liveIds: new Set(tabs.flatMap(tab => tab.files && !tab.exit ? [tab.id] : [])) });
+    onFilesChange({
+      active: activeFiles ?? null,
+      liveIds: new Set(tabs.flatMap(tab => tab.files && !tab.exit ? [tab.id] : [])),
+      tabIds: new Set(tabs.map(tab => tab.id)),
+      recoveries: tabs.flatMap(tab => !tab.restored && tab.recoveredFrom ? [{ from: tab.recoveredFrom, to: tab.id }] : []),
+    });
   }, [activeFiles, tabs, onFilesChange]);
   useEffect(() => {
     if (activeDirectory && (activeLaunch?.kind === "local" || activeLaunch?.kind === "configured")) {
@@ -501,7 +524,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     if (!available.length || (available.some(tab => !tab.restored) && !window.confirm(warning))) return;
     setTabDialogOpen(false);
     setError("");
-    for (const tab of available) closingRef.current.add(tab.id);
+    for (const tab of available) {
+      closingRef.current.add(tab.id);
+      recovering.current.delete(tab.id);
+    }
     setClosing([...closingRef.current]);
     const results = await Promise.allSettled(available.map(tab => tab.restored ? Promise.resolve() : call("close_terminal", { id: tab.id })));
     const closed = available.filter((_, index) => results[index].status === "fulfilled");
@@ -534,9 +560,73 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     return closeTabs(unpinnedTabs, `고정하지 않은 터미널 ${unpinnedTabs.length}개를 닫으면 실행 중인 작업과 하위 프로세스가 종료됩니다.\n\n${names}${remaining}\n\n닫으시겠습니까?`);
   }
 
+  function updateRecovery(id: string, update: (state: SshRecovery) => SshRecovery) {
+    setTabs(current => current.map(tab => !tab.restored && tab.id === id
+      ? { ...tab, recovery: update(tab.recovery ?? { failures: [] }) } : tab));
+  }
+
+  async function stopRecovery(id: string) {
+    if (stopping.current.has(id)) return;
+    stopping.current.add(id);
+    try {
+      await call("stop_ssh_recovery", { id });
+      recovering.current.delete(id);
+      setTabs(current => current.map(tab => !tab.restored && tab.id === id && !tab.recovery?.opened
+        ? { ...tab, reconnect_attempts: undefined, recovery: { failures: tab.recovery?.failures ?? [], stopped: "자동 재연결을 중지했습니다." } }
+        : tab));
+    } catch (e) {
+      if (!closingRef.current.has(id)) setError(errorText(e));
+    } finally { stopping.current.delete(id); }
+  }
+
+  async function recover(tab: LiveTab) {
+    const { id } = tab;
+    if (recovering.current.has(id) || stopping.current.has(id)) return;
+    recovering.current.add(id);
+    updateRecovery(id, () => ({ failures: [] }));
+    const progress = new Channel<SshProgress>(event => {
+      if (!recovering.current.has(id)) return;
+      const now = Date.now();
+      updateRecovery(id, state => progressUpdate(state, event, now));
+    });
+    try {
+      const terminal = await call<TerminalInfo>("recover_ssh_terminal", {
+        id, withFiles: !!tab.files && !isFilePaused(id), progress,
+      });
+      if (!recovering.current.has(id) || stopping.current.has(id) || closingRef.current.has(id)) {
+        await call("close_terminal", { id: terminal.id });
+        return;
+      }
+      // Keep the old xterm and log intact. A new ID prevents stale input,
+      // macro steps, transfer jobs and pending approvals from following it.
+      const number = nextNumber.current++;
+      const files = tab.files && { ...tab.files, terminalId: terminal.id, tabNumber: number };
+      setTabs(current => {
+        const previous = current.find(item => item.id === id);
+        if (!previous || previous.restored) return current;
+        const next: LiveTab = { ...terminal, number, launch: previous.launch, overrides: previous.overrides,
+          encoding: previous.overrides?.encoding, directory: null, exit: null, unreadOutput: false,
+          pinned: previous.pinned, recoveredFrom: id, files };
+        const opened = { id: terminal.id, number };
+        const completed = { ...previous, recovery: { failures: previous.recovery?.failures ?? [], opened } };
+        return current.flatMap<Tab>(item => item === previous ? [completed, next] : [item]);
+      });
+      if (selectedSession.current === id && !document.querySelector("dialog[open]")) setActiveId(terminal.id);
+    } catch (e) {
+      if (recovering.current.has(id)) updateRecovery(id, state => ({ failures: state.failures, stopped: errorText(e) }));
+    } finally {
+      recovering.current.delete(id);
+    }
+  }
+
   function reportExit(id: string, exit: TerminalExit, outputFailed: boolean) {
     setTabs(current => current.map(tab => !tab.restored && tab.id === id ? { ...tab, exit } : tab));
     const tab = tabs.find(item => item.id === id);
+    if (exit.transport_lost && tab && !tab.restored && tab.reconnect_attempts &&
+        !closingRef.current.has(id) && !outputFailed) {
+      void recover(tab);
+      return;
+    }
     if (!tab || tab.restored || closingRef.current.has(id) ||
         !canCloseStartup(tab.startup, tab.pinned, exit, outputFailed)) return;
     closingRef.current.add(id);
@@ -696,7 +786,9 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
                 <span className="sr-only">{tab.logStatus === "recording" ? "시간 로그 기록 중" : "저장하지 않은 시간 로그"}</span>
               </span>}
             {tab.unreadOutput && <small className="terminal-activity" id={`terminal-activity-${tab.id}`}>새 출력</small>}
-            {tab.exit && <small id={`terminal-exit-tab-${tab.id}`}>종료</small>}
+            {tab.exit && <small id={`terminal-exit-tab-${tab.id}`}>{tab.exit.transport_lost
+              ? tab.recovery?.opened ? "이전 세션" : tab.recovery && !tab.recovery.stopped ? "재연결 중" : "끊김"
+              : "종료"}</small>}
             {tab.restored && <small id={`terminal-restored-tab-${tab.id}`}>{tab.shell === "ssh" ? "연결 전" : "시작 전"}</small>}
           </button>
           <button type="button" className="terminal-close" aria-label={`${tabName(tab)} 터미널 닫기`}
@@ -722,6 +814,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
         broadcastPorts={broadcastPorts} macroPorts={macros.ports}
         visible={visible && tab.id === activeId} onExit={reportExit}
+        onStopRecovery={() => void stopRecovery(tab.id)} onReconnect={() => void openTerminal(tab.launch)}
+        reconnectBlocked={opening || sshOpening || closing.includes(tab.id)}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
         onActivity={reportActivity} onDirectory={reportDirectory} onLog={reportLog} />)}
@@ -776,8 +870,11 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onStopRecovery, onReconnect, reconnectBlocked, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
   tab: LiveTab;
+  onStopRecovery: () => void;
+  onReconnect: () => void;
+  reconnectBlocked: boolean;
   onLog: (id: string, status: TimeLogSnapshot["status"]) => void;
   highlights: TerminalHighlightSettings;
   onHighlights: (settings: TerminalHighlightSettings) => void;
@@ -1120,10 +1217,13 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
         previous = next;
       });
       const binaryInput = emulator.onBinary(value => queue.enqueue(value, true));
+      // The previous tab is still a resizable xterm after the remote PTY
+      // exits. Only forward dimensions while its output is open.
+      const canResize = () => !stopped && !reportedExit && outputOpen.current && !closingRef.current.has(tab.id);
       const resized = emulator.onResize(({ rows, cols }) => {
         resizeQueue = resizeQueue.then(async () => {
-          if (!stopped) await call("resize_terminal", { id: tab.id, rows, cols });
-        }).catch(e => { if (!stopped) setError(`크기를 변경하지 못했습니다: ${errorText(e)}`); });
+          if (canResize()) await call("resize_terminal", { id: tab.id, rows, cols });
+        }).catch(e => { if (canResize()) setError(`크기를 변경하지 못했습니다: ${errorText(e)}`); });
       });
       const fitNow = () => {
         if (visibleRef.current && host.clientWidth > 0 && host.clientHeight > 0) addon.fit();
@@ -1162,7 +1262,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
             // ConPTY can leave the output pipe open until the tab closes.
             // Drain queued chunks after shell exit, then stop on the first idle read.
             if (endOfStream || (output.exit && !output.data.length)) log.stop();
-            if (output.exit && !reportedExit) {
+            if (output.exit && !reportedExit && (!output.exit.transport_lost || endOfStream)) {
               reportedExit = true;
               emulator.options.disableStdin = true;
               exitCallback.current(tab.id, output.exit, Boolean(output.output_error));
@@ -1267,6 +1367,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!visible}>
     {tab.target && <div className={`terminal-remote ${tab.environment === "PROD" ? "prod" : ""}`}><strong>SSH · {tab.target} · {tab.environment ?? "환경 미지정"}</strong>
       <span>{tab.launch.kind === "routed_ssh" ? `경유 ${tab.launch.hops.map(hop => hop.name).join(" → ")}` : "이 터미널의 명령은 원격 서버에서 실행됩니다."}</span>
+      {!tab.exit && !!tab.reconnect_attempts && <button className="ssh-retry-disable" type="button"
+        aria-label="자동 재연결 끄기" title="이 세션의 자동 재연결 끄기" onClick={onStopRecovery}>
+        자동 재연결 {tab.reconnect_attempts}회 <X size={12} aria-hidden /></button>}
     </div>}
     <div className="terminal-tools">
       {target && <button type="button" className="terminal-tool-button ssh-session-settings" aria-haspopup="dialog"
@@ -1344,7 +1447,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       <button type="button" className="secondary small" onClick={() => setHighlightOpen(true)}>강조 설정</button>
     </div>}
     {tab.startup && !tab.exit && <div className="terminal-exit" role="status">시작 명령 실행 중 · {tab.startup === "keep" || tab.pinned ? "종료 후 탭 유지" : "성공하면 탭 닫기"}</div>}
-    {tab.exit && <div className="terminal-exit" role="status">{tab.exit.error ?? `셸이 종료되었습니다. 종료 코드: ${tab.exit.code ?? "확인 불가"}`} {tab.startupNotice}</div>}
+    {tab.exit?.transport_lost ? <SshRecoveryNotice recovery={tab.recovery} attempts={tab.reconnect_attempts}
+      onStop={onStopRecovery} onManual={onReconnect} blocked={reconnectBlocked} />
+      : tab.exit && <div className="terminal-exit" role="status">{tab.exit.error ?? `셸이 종료되었습니다. 종료 코드: ${tab.exit.code ?? "확인 불가"}`} {tab.startupNotice}</div>}
     {tab.credential_warning && <div className="terminal-exit" role="status">{tab.credential_warning}</div>}
     {savedOutput && <div className="terminal-exit terminal-output-saved" role="status"><span>출력을 저장했습니다.</span> <span>{savedOutput.path} · {savedOutput.bytes.toLocaleString("ko-KR")} bytes</span></div>}
     {error && <div className="terminal-error" role="alert">{error}</div>}
@@ -1377,6 +1482,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [authentication, setAuthentication] = useState(initialAuthentication);
   const [withFiles, setWithFiles] = useState(initialFiles);
   const [fileMethod, setFileMethod] = useState<"password" | "private_key">("password");
+  const [attempts, setAttempts] = useState(0);
   const [fileSecret, setFileSecret] = useState("");
   const [identityPaths, setIdentityPaths] = useState([""]);
   const [info, setInfo] = useState<SshHost | null>(null);
@@ -1390,6 +1496,9 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const profilePassword = !withFiles && authentication === "profile_password";
   const native = withFiles || profilePassword;
   const passwordMode = profilePassword || fileMethod === "password";
+  const allowRetry = native && passwordMode && info?.status === "trusted" && profile?.environment !== "PROD";
+  const reconnectAttempts = allowRetry && attempts ? attempts : null;
+  useEffect(() => { setAttempts(0); }, [info, withFiles, authentication, fileMethod]);
   const password = useSshPassword(profile && native && passwordMode ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
   const credentialsReady = !native || (passwordMode ? password.useSaved || Boolean(fileSecret) : Boolean(identityPaths[0].trim()));
   const prodReady = profile?.environment !== "PROD" || prodConfirmation === "PROD";
@@ -1472,11 +1581,11 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       let terminal: TerminalInfo;
       if (profile) {
         terminal = await call<TerminalInfo>(native ? "open_saved_native_ssh_terminal" : "open_saved_ssh_terminal", {
-          profile, confirmation: prodConfirmation, ...credentials, rows: 24, cols: 80, ...(native ? { withFiles } : {}),
+          profile, confirmation: prodConfirmation, ...credentials, rows: 24, cols: 80, ...(native ? { withFiles, reconnectAttempts } : {}),
         });
       } else {
         terminal = await call<TerminalInfo>(withFiles ? "open_direct_native_ssh_terminal" : "open_ssh_terminal", {
-          host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80, ...(withFiles ? { withFiles } : {}),
+          host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80, ...(withFiles ? { withFiles, reconnectAttempts } : {}),
         });
       }
       const launch: TerminalLaunch = profile
@@ -1490,6 +1599,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   return <dialog ref={dialog} className="dialog ssh-dialog" aria-labelledby="ssh-session-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id="ssh-session-title">SSH 연결</h2><button className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></button></div>
     <form onSubmit={inspect} aria-busy={Boolean(busy)}>
+      <div className="ssh-connection-body">
       {groupStep && <div className="form-note ssh-group-progress">
         <span role="status">SSH 그룹 접속 {groupStep.position} / {groupStep.total}</span>
         {groupStep.edit && !info && <>
@@ -1510,6 +1620,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       <label className="files-check"><input type="checkbox" checked={withFiles} disabled={Boolean(busy)} onChange={event => {
         setWithFiles(event.target.checked); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
       }} /> 파일 탐색 함께 열기</label>
+      <div className="ssh-login-address" data-files={withFiles}>
       <div className="ssh-connection-fields ssh-endpoint">
         <label className="field">호스트 또는 IP<input autoFocus={!profile} required disabled={Boolean(profile) || Boolean(info) || Boolean(busy)} value={host} onChange={event => { setHost(event.target.value); setDiagnostic(null); }} placeholder="예: server.example.com" /></label>
         <label className="field">포트<input required type="number" min="1" max="65535" step="1" disabled={Boolean(profile) || Boolean(info) || Boolean(busy)} value={port} onChange={event => { setPort(event.target.value); setDiagnostic(null); }} /></label>
@@ -1523,6 +1634,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
           {profile && <option value="profile_password">프로필 암호</option>}
           <option value="keyboard_interactive">서버 대화형 인증</option>
         </select></label>}
+      </div>
       </div>
       {!withFiles && authentication === "key_files" && <div className="ssh-identity-fields">
         {identityPaths.map((path, index) => <div className="ssh-identity-row" key={index}>
@@ -1543,7 +1655,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
         <strong>{info.host.includes(":") ? `[${info.host}]` : info.host}:{info.port} · {info.status === "trusted" ? "저장된 호스트 키" : info.status === "replacement" ? "호스트 키 재확인" : "확인이 필요한 호스트 키"}</strong>
         {info.status !== "trusted" ? <>{info.previous && <div className="ssh-previous"><span>기존에 신뢰한 지문</span><code>{info.previous.fingerprint}</code></div>}<p>이 지문은 서버가 제공한 값입니다. 서버 관리자에게 받은 지문과 별도의 경로로 비교한 후 신뢰할 키를 선택하세요.{info.previous && " 교체 후 새 연결에서는 기존 키가 차단되며, 이미 열린 세션은 유지됩니다."}</p><fieldset><legend>서버 지문 선택</legend>{info.keys.map(key => <label className="ssh-key" key={key.fingerprint}><input type="radio" name="ssh-key" value={key.fingerprint} disabled={Boolean(busy) || key.fingerprint === info.previous?.fingerprint} checked={fingerprint === key.fingerprint} onChange={() => setFingerprint(key.fingerprint)} /><span><strong>{key.algorithm}{key.fingerprint === info.previous?.fingerprint ? " · 현재 신뢰 키" : ""}</strong><code>{key.fingerprint}</code></span></label>)}</fieldset>{info.status === "replacement" && <label className="field ssh-confirm">키를 바꾸려면 교체 입력<input disabled={Boolean(busy)} value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="교체" /></label>}</> : <><p>실제 접속에서는 저장된 키만 허용합니다. 서버 키가 달라지면 연결이 차단됩니다.</p>{info.keys.map(key => <div className="ssh-key-value" key={key.fingerprint}><strong>{key.algorithm}</strong><code>{key.fingerprint}</code></div>)}<button type="button" className="secondary small ssh-reinspect" disabled={Boolean(busy)} onClick={() => void reinspect()}>다른 호스트 키 확인</button></>}
       </div>}
-      {native && info?.status === "trusted" && <fieldset className="ssh-identity-fields" disabled={Boolean(busy) || password.clearing}>
+      {native && info?.status === "trusted" && <fieldset className="ssh-identity-fields ssh-native-auth" disabled={Boolean(busy) || password.clearing}>
         <legend>{withFiles ? "터미널 및 SFTP 인증" : "프로필 암호 인증"}</legend>
         {withFiles && <label className="field">SSH 인증 방식<select value={fileMethod} onChange={event => {
           setFileMethod(event.target.value as typeof fileMethod); setFileSecret(""); password.resetChoice(); setError("");
@@ -1556,9 +1668,11 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
           <input type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={fileSecret} onChange={event => setFileSecret(event.target.value)} />
         </label>}
         {profile && passwordMode && <SshPasswordOptions credentials={password} clearPassword={() => setFileSecret("")} />}
+        {allowRetry && <SshRecoveryOption attempts={attempts} onChange={setAttempts} saved={password.useSaved || password.remember} />}
       </fieldset>}
       {info?.status === "trusted" && profile?.environment === "PROD" && <label className="field ssh-prod-confirm">운영 환경 확인: PROD 입력<input disabled={Boolean(busy)} value={prodConfirmation} onChange={event => setProdConfirmation(event.target.value)} autoComplete="off" placeholder="PROD" /></label>}
       {connectionTest && <SshDiagnosticResult result={connectionTest} />}
+      </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       {busy && <p className="form-note" role="status">{busy === "file" ? "키 파일을 선택하는 중…" : busy === "diagnose" ? "DNS와 TCP 연결을 확인하는 중…" : busy === "test" ? "연결과 접근 권한을 테스트하는 중…" : busy === "inspect" ? "서버 지문을 조회하는 중…" : busy === "trust" ? "확인한 키를 저장하는 중…" : "SSH 세션을 여는 중…"}</p>}
       <div className="dialog-actions ssh-connection-actions">

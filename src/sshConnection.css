@@ -1,0 +1,118 @@
+.dialog.ssh-dialog {
+  --ssh-inset: 18px;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.dialog.ssh-dialog[open], .dialog.ssh-dialog > form {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  min-height: 0;
+}
+.ssh-dialog .dialog-heading {
+  flex: none;
+  padding: 10px var(--ssh-inset);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-strong);
+}
+.ssh-connection-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px var(--ssh-inset);
+  scroll-padding: 12px;
+}
+.ssh-connection-body > *, .ssh-connection-body :is(.field, fieldset) { min-width: 0; margin: 0; }
+.ssh-connection-body .field { gap: 4px; grid-template-columns: minmax(0, 1fr); }
+.ssh-connection-body .field :is(input, select) { height: 33px; font-size: 13px; padding-inline: 8px; }
+.ssh-connection-body .field input:disabled { background: var(--surface-inset); color: var(--text-subtle); }
+.ssh-dialog .ssh-connection-body :is(.ssh-profile-context, .ssh-group-progress) { margin: 0; }
+.ssh-profile-context strong { color: var(--text-strong); font-size: 14px; }
+.ssh-connection-body .files-check {
+  gap: 7px;
+  min-height: 24px;
+  margin: 0;
+  color: var(--text);
+  cursor: pointer;
+}
+.ssh-connection-body input:is([type=checkbox], [type=radio]) {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.ssh-login-address { display: grid; gap: 9px; }
+.ssh-login-address .ssh-connection-fields { gap: 9px; min-width: 0; }
+.ssh-login-address .ssh-endpoint { grid-template-columns: minmax(0, 1fr) 90px; }
+.ssh-login-address[data-files=true] .ssh-connection-fields:not(.ssh-endpoint) {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 510px) {
+  .ssh-login-address[data-files=true] { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+}
+.ssh-connection-body .ssh-diagnostic-actions { margin: 0; gap: 5px 10px; font-size: 12px; }
+.ssh-connection-body .ssh-diagnostic-actions span { flex: 1 1 160px; }
+.ssh-connection-body .ssh-diagnostic-result dl { grid-template-columns: auto minmax(0, 1fr); }
+.ssh-connection-body .ssh-verification { margin: 0; padding: 11px 12px; }
+.ssh-verification > strong { color: var(--text-strong); font-size: 13px; }
+.ssh-connection-body .ssh-verification p { margin: 4px 0 8px; }
+.ssh-verification .ssh-key-value { gap: 1px; }
+.ssh-verification .ssh-key-value + .ssh-key-value { margin-top: 6px; }
+.ssh-verification .ssh-reinspect { margin-top: 8px; }
+.ssh-connection-body .ssh-native-auth {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 0;
+  border: 0;
+}
+.ssh-native-auth > legend {
+  padding: 0;
+  margin-bottom: 7px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+}
+.ssh-native-auth > * { grid-column: 1 / -1; min-width: 0; }
+.ssh-native-auth .ssh-retry-option { margin-top: 0; }
+.ssh-native-auth:has(> .field + .field) > .field { grid-column: auto; }
+.ssh-native-auth > button { justify-self: start; }
+.ssh-native-auth .ssh-identity-row, .ssh-dialog .ssh-identity-row .icon-button { margin: 0; }
+.ssh-dialog .ssh-identity-row button { flex: none; height: 33px; }
+.ssh-dialog form > :is(.form-error, .form-note) {
+  flex: none;
+  overflow: auto;
+  max-height: 18dvh;
+  margin: 0;
+  padding: 8px var(--ssh-inset);
+  background: var(--surface-inset);
+}
+.ssh-dialog form > .form-error { background: var(--danger-surface); }
+.ssh-dialog .ssh-connection-actions {
+  flex: none;
+  gap: 6px;
+  margin: 0;
+  padding: 10px var(--ssh-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-raised);
+}
+.ssh-dialog .ssh-connection-actions button { min-height: 33px; padding: 5px 11px; font-size: 12px; }
+@media (max-width: 420px) {
+  .dialog.ssh-dialog { --ssh-inset: 12px; }
+  .ssh-login-address .ssh-connection-fields:not(.ssh-endpoint),
+  .ssh-connection-body .ssh-native-auth { grid-template-columns: minmax(0, 1fr); }
+  .ssh-dialog .ssh-connection-actions button { padding-inline: 8px; }
+}
+@media (max-height: 480px) {
+  .ssh-dialog .dialog-heading, .ssh-dialog .ssh-connection-actions { padding-block: 6px; }
+  .ssh-connection-body { gap: 9px; padding-block: 10px; }
+}
