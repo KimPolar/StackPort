@@ -1147,6 +1147,57 @@ async fn cancel_row_change(store: State<'_, Store>, token: String) -> Result<(),
 }
 
 #[tauri::command]
+async fn local_terminal_catalog() -> Result<stackport_core::LocalTerminalCatalog, String> {
+    worker(|| Ok(stackport_core::local_terminal_catalog())).await
+}
+
+#[derive(Default)]
+struct LocalShellSelection(std::sync::Mutex<Option<String>>);
+
+#[tauri::command]
+async fn choose_local_terminal_executable(
+    selection: State<'_, LocalShellSelection>,
+) -> Result<Option<String>, String> {
+    let file = worker(|| {
+        Ok(rfd::FileDialog::new()
+            .set_title("로컬 셸 실행 파일 선택")
+            .add_filter("Windows 실행 파일", &["exe"])
+            .pick_file()
+            .and_then(|path| path.to_str().map(str::to_owned)))
+    })
+    .await?;
+    *selection.0.lock().map_err(|_| "실행 파일 선택을 확인할 수 없습니다.")? = file.clone();
+    Ok(file)
+}
+
+#[tauri::command]
+async fn open_local_terminal(
+    terminals: State<'_, Arc<TerminalManager>>,
+    selection: State<'_, LocalShellSelection>,
+    options: stackport_core::LocalTerminalOptions,
+    rows: u16,
+    cols: u16,
+) -> Result<TerminalInfo, String> {
+    if options.shell == "custom" {
+        let mut selected = selection.0.lock().map_err(|_| "실행 파일을 다시 선택하세요.")?;
+        if selected.is_none() || selected.as_ref() != options.executable.as_ref() {
+            return Err("파일 선택 창에서 실행할 셸을 다시 선택하세요.".into());
+        }
+        selected.take();
+    }
+    let terminals = Arc::clone(terminals.inner());
+    worker(move || {
+        if options.shell == "git-bash" && options.executable.is_some()
+            && options.executable != stackport_core::local_terminal_catalog().git_bash
+        {
+            return Err("Git Bash 설치 경로가 변경되었습니다. 창을 다시 열어 확인하세요.".into());
+        }
+        terminals.open_local(options, rows, cols)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn open_terminal(
     terminals: State<'_, Arc<TerminalManager>>,
     shell: String,
@@ -4431,6 +4482,7 @@ fn main() {
             app.manage(backup_schedule::Scheduler::start(app.handle().clone(), store.clone())?);
             app.manage(store);
             app.manage(Arc::new(TerminalManager::default()));
+            app.manage(LocalShellSelection::default());
             app.manage(Arc::new(SshManager::new(location.directory.clone())));
             app.manage(Arc::new(NetworkManager::default()));
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
@@ -4589,6 +4641,9 @@ fn main() {
             apply_row_paste,
             cancel_row_change,
             open_terminal,
+            local_terminal_catalog,
+            choose_local_terminal_executable,
+            open_local_terminal,
             open_startup_terminal,
             close_finished_startup,
             read_terminal,
