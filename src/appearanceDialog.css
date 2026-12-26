@@ -69,6 +69,7 @@
 .appearance-input > label:not(.field) { display: flex; align-items: center; gap: 7px; margin-top: 12px; cursor: pointer; }
 .appearance-input input { margin: 0; }
 .appearance-input > p { margin: 2px 0 0 20px; }
+.appearance-input > .paste-policy-hint { margin: 6px 0 0; }
 .appearance-input > label.field { margin-top: 10px; }
 .input-shortcuts {
   display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 12px; border-radius: 6px;

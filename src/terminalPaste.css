@@ -32,6 +32,7 @@
 .terminal-paste-target strong { min-width: 0; font-size: 13px; color: var(--text-strong); }
 .terminal-paste-target .environment { padding: 2px 5px; }
 .terminal-paste-size { margin: 3px 0 0; color: var(--text-muted); }
+.terminal-paste-check { margin: 12px 0 0; color: var(--text-strong); }
 .terminal-paste-warning {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

@@ -4,7 +4,7 @@ import { FolderOpen, Keyboard, RotateCcw, SlidersHorizontal, SquareTerminal } fr
 import { Dialog } from "./Dialog";
 import type { ColorScheme, ThemePreference, WorkspaceDensity } from "./appearance";
 import { defaultTerminalAppearance, terminalFontFamily, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
-import { defaultTerminalInput, type TerminalInputSettings } from "./terminalInput";
+import { defaultTerminalInput, pasteDelay, pasteDelays, type TerminalInputSettings } from "./terminalInput";
 import { readTerminalOutputDirectory, saveTerminalOutputDirectory } from "./terminalOutputPath";
 import "./appearanceDialog.css";
 
@@ -196,6 +196,23 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
       <label><input type="checkbox" checked={inputSettings.rightClickPaste}
         onChange={event => changeInput({ rightClickPaste: event.target.checked })} />우클릭으로 붙여넣기</label>
       <p>마우스 입력을 받는 프로그램에서는 우클릭을 그대로 전달합니다.</p>
+      <h3>붙여넣기 보호</h3>
+      <div className="appearance-pickers">
+        <label className="field">붙여넣기 확인
+          <select value={inputSettings.confirmEveryPaste ? "always" : "risk"}
+            onChange={event => changeInput({ confirmEveryPaste: event.target.value === "always" })}>
+            <option value="risk">위험을 감지할 때</option>
+            <option value="always">항상 확인</option>
+          </select>
+        </label>
+        <label className="field">확인 후 입력 지연
+          <select value={inputSettings.pasteDelay}
+            onChange={event => changeInput({ pasteDelay: pasteDelay(Number(event.target.value)) })}>
+            {pasteDelays.map(seconds => <option key={seconds} value={seconds}>{seconds ? seconds + "초" : "즉시"}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="paste-policy-hint">운영 환경, 여러 줄, 제어 문자, 비밀값으로 보이는 내용은 항상 확인합니다.</p>
       <h3>터미널 키 매핑</h3>
       <div className="appearance-pickers">
         <label className="field">Backspace

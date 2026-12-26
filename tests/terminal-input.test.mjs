@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultTerminalInput, mapTerminalKey, readTerminalInput, saveTerminalInput } from '../src/terminalInput.ts';
 
-const custom = { copyOnSelect: true, rightClickPaste: true, backspace: 'bs', deleteKey: 'del', homeEnd: 'tilde' };
+const custom = { copyOnSelect: true, rightClickPaste: true, backspace: 'bs', deleteKey: 'del', homeEnd: 'tilde',
+  confirmEveryPaste: true, pasteDelay: 5 };
 
 test('clipboard actions are opt-in and only supported input preferences are stored', t => {
   let raw = '{}';
@@ -15,6 +16,12 @@ test('clipboard actions are opt-in and only supported input preferences are stor
   assert.equal(saveTerminalInput({ ...custom, clipboard: 'do not retain' }), true);
   assert.deepEqual(JSON.parse(raw), custom);
   assert.deepEqual(readTerminalInput(), custom);
+  raw = '{"backspace":"bs","rightClickPaste":true}';
+  assert.deepEqual(readTerminalInput(), { ...defaultTerminalInput, backspace: 'bs', rightClickPaste: true });
+  for (const delay of [-1, 1, '5', null, true, 3, 5, 10]) {
+    raw = JSON.stringify({ pasteDelay: delay, confirmEveryPaste: 'yes' });
+    assert.deepEqual(readTerminalInput(), { ...defaultTerminalInput, pasteDelay: [3, 5, 10].includes(delay) ? delay : 0 });
+  }
   for (const data of ['{', 'null', '[]', '{"copyOnSelect":1,"rightClickPaste":"true","backspace":"echo","homeEnd":"any"}']) {
     raw = data;
     assert.deepEqual(readTerminalInput(), defaultTerminalInput);

@@ -968,7 +968,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
 
   function requestPaste(text: string, sensitive = false, source?: PasteSource) {
     if (!text || pendingPaste.current !== null || !acceptingInput()) return;
-    const risk = reviewTerminalPaste(text, tab.environment === "PROD", sensitive);
+    const risk = reviewTerminalPaste(text, tab.environment === "PROD", sensitive, inputOptions.current.confirmEveryPaste);
     if (!risk) {
       sendPaste(text, source);
       return;
@@ -1431,7 +1431,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       scopeLabel={target ? target.name : tab.shell === "ssh" ? "이 SSH 탭" : tab.launch.kind === "configured" ? tabName(tab) : shellName(tab.shell)}
       target={tabName(tab)} production={tab.environment === "PROD"} available={!tab.exit && acceptingInput()}
       onInsert={insertHistory} onClose={() => setHistoryOpen(false)} />}
-    {review && visible && !tab.exit && <TerminalPasteDialog target={tabName(tab)} review={review}
+    {review && visible && !tab.exit && <TerminalPasteDialog target={tabName(tab)} review={review} initialDelay={inputSettings.pasteDelay}
       onClose={() => finishPaste(false)} onConfirm={() => finishPaste(true)} />}
     {filterOpen && visible && <TerminalFilterDialog tab={tabName(tab)} capture={captureFilterText} initialPattern={searchText}
       initialCaseSensitive={caseSensitive} onClose={() => setFilterOpen(false)} />}

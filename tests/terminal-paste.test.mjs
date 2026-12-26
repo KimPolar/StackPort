@@ -26,6 +26,20 @@ test("a single production command requires review with its UTF-8 byte count", ()
   review("echo 한글 👋", { production: true });
 });
 
+test("always confirm adds plain one-line review without suppressing hazards or exposing the text", () => {
+  assert.equal(reviewTerminalPaste("", false, false, true), null);
+  const text = "echo 미리보기";
+  assert.deepEqual(reviewTerminalPaste(text, false, false, true), {
+    lines: 1, bytes: Buffer.byteLength(text), multiline: false, sensitive: false, production: false, controls: false,
+  });
+  for (const sample of ["echo hi\n", "TOKEN=test", "x\x1b", "id"]) {
+    const production = sample === "id";
+    const detected = reviewTerminalPaste(sample, production);
+    assert.ok(detected);
+    assert.deepEqual(reviewTerminalPaste(sample, production, false, true), detected);
+  }
+});
+
 test("a sensitive snippet variable requires review even if the rendered text looks ordinary", () => {
   const text = "echo 'example'";
   assert.equal(reviewTerminalPaste(text, false), null);

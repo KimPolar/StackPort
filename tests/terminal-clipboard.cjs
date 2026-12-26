@@ -63,6 +63,12 @@ module.exports = async function verifyTerminalClipboard(page) {
       await role(settings, 'tabpanel', '입력').waitFor();
     }
     await editInput();
+    const policy = role(settings, 'combobox', '붙여넣기 확인');
+    const initialDelay = role(settings, 'combobox', '확인 후 입력 지연');
+    assert.equal(await policy.inputValue(), 'risk');
+    assert.equal(await initialDelay.inputValue(), '0');
+    await policy.selectOption('always');
+    await initialDelay.selectOption('5');
     for (const label of ['마우스로 선택하면 자동 복사', '우클릭으로 붙여넣기']) {
       const toggle = role(settings, 'checkbox', label);
       assert.equal(await toggle.isChecked(), false);
@@ -70,6 +76,18 @@ module.exports = async function verifyTerminalClipboard(page) {
     }
     await screenshot(settings, 'terminal-input-settings');
     await role(settings, 'button', '닫기').click();
+    await eventPaste('echo SP-ORDINARY');
+    await paste.getByText(/한 줄을 붙여넣을까요/).waitFor();
+    assert.equal(await delay.inputValue(), '5');
+    assert.equal(await paste.locator('.terminal-paste-warning').count(), 0);
+    assert.doesNotMatch(await paste.innerText(), /SP-ORDINARY/);
+    await screenshot(paste, 'terminal-paste-ordinary');
+    await delay.selectOption('3');
+    await confirm.click();
+    await paste.getByText('3초 후 붙여넣습니다.').waitFor();
+    await cancel.click();
+    await paste.waitFor({ state: 'detached' });
+    assert.doesNotMatch(await rows.innerText(), /SP-ORDINARY/);
     const cell = rows.getByText('26441', { exact: false }).first();
     const bounds = await cell.boundingBox();
     await page.mouse.dblclick(bounds.x + 4, bounds.y + bounds.height / 2);
@@ -85,6 +103,7 @@ module.exports = async function verifyTerminalClipboard(page) {
     await page.evaluate(() => { navigator.clipboard.data.text = 'password=fixture-only'; });
     await panel.locator('.xterm-screen').click({ button: 'right' });
     await paste.getByText(/비밀값/).waitFor();
+    assert.equal(await delay.inputValue(), '5', 'The confirmation override should affect one paste only.');
     assert.equal(await page.evaluate(() => navigator.clipboard.data.reads), 1);
     await page.setViewportSize({ width: 365, height: 410 });
     await delay.selectOption('5');
@@ -120,7 +139,14 @@ module.exports = async function verifyTerminalClipboard(page) {
     assert.equal(await paste.count(), 0, 'Do not insert delayed clipboard reads after a new keystroke.');
     await editInput();
     await role(settings, 'button', '입력 기본값 복원').click();
+    assert.equal(await policy.inputValue(), 'risk');
+    assert.equal(await initialDelay.inputValue(), '0');
     await role(settings, 'button', '닫기').click();
+    await eventPaste('set /a 371+42');
+    await rows.getByText('371+42', { exact: false }).first().waitFor();
+    assert.equal(await paste.count(), 0);
+    await page.keyboard.press('Enter');
+    await rows.getByText('413', { exact: false }).first().waitFor();
   } finally {
     await page.evaluate(() => { delete navigator.clipboard; });
     await client.detach();

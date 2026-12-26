@@ -1,15 +1,24 @@
 const storageKey = "stackport.terminal.input.v1";
+export const pasteDelays = [0, 3, 5, 10] as const;
+export type PasteDelay = typeof pasteDelays[number];
+
+export function pasteDelay(value: unknown): PasteDelay {
+  return pasteDelays.find(delay => delay === value) ?? 0;
+}
 
 export type TerminalInputSettings = {
   copyOnSelect: boolean;
   rightClickPaste: boolean;
+  confirmEveryPaste: boolean;
+  pasteDelay: PasteDelay;
   backspace: "default" | "bs";
   deleteKey: "default" | "del";
   homeEnd: "default" | "tilde" | "readline";
 };
 
 export const defaultTerminalInput: TerminalInputSettings = {
-  copyOnSelect: false, rightClickPaste: false, backspace: "default", deleteKey: "default", homeEnd: "default",
+  copyOnSelect: false, rightClickPaste: false, confirmEveryPaste: false, pasteDelay: 0,
+  backspace: "default", deleteKey: "default", homeEnd: "default",
 };
 
 function normalize(value: unknown): TerminalInputSettings {
@@ -19,6 +28,8 @@ function normalize(value: unknown): TerminalInputSettings {
   return {
     copyOnSelect: get("copyOnSelect") === true,
     rightClickPaste: get("rightClickPaste") === true,
+    confirmEveryPaste: get("confirmEveryPaste") === true,
+    pasteDelay: pasteDelay(get("pasteDelay")),
     backspace: get("backspace") === "bs" ? "bs" : "default",
     deleteKey: get("deleteKey") === "del" ? "del" : "default",
     homeEnd: homeEnd === "tilde" || homeEnd === "readline" ? homeEnd : "default",
