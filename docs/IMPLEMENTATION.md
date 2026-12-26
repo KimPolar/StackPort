@@ -202,6 +202,13 @@ Oracle Free 컨테이너에서 정의 SQL을 조회하려면 XML DB가 포함된
 
 **화면 밀도**를 **컴팩트**로 설정하면 작업 도구, 탐색기, SQL 결과 및 파일 목록의 여백을 줄입니다. 선택한 밀도는 같은 WebView2 프로필에서 다시 적용됩니다. 상단 버튼이나 명령 팔레트에서 **집중 모드**를 켜면 탐색기, 도구 표시줄과 하단 상태 표시줄이 숨겨집니다. 현재 도구와 분할 위치, SQL 초안 및 열린 터미널은 유지됩니다. 집중 모드를 끝내면 기존 탐색기 상태가 돌아옵니다. 앱을 다시 열면 저장된 분할 배치와 탐색기 설정을 복원하고 도구 표시줄을 표시합니다.
 
+**키보드 단축키**(SP-UI-016, SP-UI-017)는 `F1`, 명령 팔레트 또는 **화면 설정 → 일반 → 단축키 설정**에서 엽니다. 기능 이름, 사용 위치, 키 조합으로 검색합니다. 같은 키라도 사용하는 화면에 따라 달라지는 동작을 각각 표시합니다. 가령 `Ctrl+Enter`를 검색하면 DB 엔진과 편집 모드별 실행 범위를 비교할 수 있습니다.
+
+- 연필 아이콘이 있는 항목은 새 키 조합을 직접 입력해 바꿀 수 있습니다. 키를 입력하는 중 `Esc`를 누르면 해당 입력을 취소합니다. 같은 조합을 다른 기능에 쓰려면 먼저 기존 기능에서 ×로 해제하세요. 초기화와 해제도 **저장**을 눌러야 적용됩니다. **변경한 항목**으로 좁혀서 기본값과 다른 설정만 확인할 수 있습니다.
+- 앱 안에서 사용하는 키만 바뀝니다. 작업 공간은 기기별 웹 프로필에 기본값과 달라진 항목만 저장합니다. SQL 실행, 터미널 복사·붙여넣기와 Windows 전역 빠른 터미널 호출 등은 고정입니다. 아래 설명의 키 조합은 기본 설정을 기준으로 합니다.
+- Windows에서 `Ctrl+Tab`과 `Ctrl+Shift+Tab`은 입력 중인 터미널 또는 SQL 문서 안에서 각각 다음·이전 탭으로 이동합니다. 연결을 바꾸려면 DB 연결 탭에 초점을 두고 사용하세요. 분할 화면에서 SQL을 입력할 때 터미널의 **출력 찾기**가 열리지 않습니다. 대화상자와 IME 문자 조합 중에는 작업 공간 단축키를 적용하지 않습니다.
+- **도구 전환**에서 데이터베이스와 터미널에 각각 키를 지정하면 분할 순서를 유지하면서 둘 사이를 오갈 수 있습니다. 단축키로 떠난 도구로 돌아갈 때 기존 입력란이 화면에 남아 있으면 초점을 복원합니다. 선택한 SQL 구간과 셸에 입력한 내용도 그대로 유지됩니다.
+
 탐색기의 **MySQL 계열 연결 추가**에서 MySQL·MariaDB의 호스트, 포트, 사용자, 시작 데이터베이스와 환경을 저장합니다. TLS를 기본으로 사용하고, 시스템 신뢰 저장소와 선택한 CA로 호스트 이름과 인증서를 검증합니다. 운영 연결에는 `PROD` 확인이 필요합니다. 접속 직후 서버 종류·버전을 읽고 세션의 기본 트랜잭션을 읽기 전용으로 설정합니다. 메타데이터 v15에서 연결을 프로젝트에 저장하고 복제할 때 연결 설정을 함께 복사합니다. [mysql_async TLS 옵션](https://docs.rs/mysql_async/0.37.1/mysql_async/struct.SslOpts.html)
 
 Windows에서는 **연결 성공 후 Windows에 암호 저장**을 선택하고 접속하면 현재 사용자의 자격 증명 관리자에 암호가 저장됩니다. 다음 연결에서 **저장한 암호 사용**을 선택할 수 있습니다. 직접 연결과 SSH 터널을 모두 지원합니다.
@@ -1303,6 +1310,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/terminal_startup.rs`에서 CMD·PowerShell의 인용 부호, 한글 출력, 종료 코드와 세션 정리를 확인합니다. `tests/terminal-startup.test.mjs`와 `tests/terminal-startup-smoke.cjs`에서 한 번만 실행하는 검토 절차, 탭 유지·자동 닫기, 복원 시 재실행 방지와 비저장을 검사합니다.
 - `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
+- `tests/workspace-shortcuts.test.mjs`는 조합 충돌, 예약 키, IME 및 설정 복구를 검사합니다. `tests/keyboard-shortcuts-smoke.cjs`는 Windows에서 단축키 검색·변경·복원과 두 CMD 탭의 전환을 검사합니다. `tests/keyboard-shortcuts-sql.cjs`는 임시 SQLite 연결 두 개로 미저장 SQL 문서를 열고 분할 화면에서 터미널과 편집기의 단축키가 서로 영향을 주지 않는지 검사합니다.
 - `tests/quick-terminal-tray.cjs`는 테스트 폴더에 복사한 실행 파일의 경로와 PID를 `STACKPORT_TEST_APP_EXE`와 `STACKPORT_TEST_WINDOW_PID`에 지정한 뒤 별도 앱에서 실행합니다. `STACKPORT_TEST_REGISTER_SHORTCUT=1`이면 전역 키를 임시 등록하고 해제합니다. 실제 키 입력은 보내지 않습니다. 테스트 창이 숨겨진 상태로 끝나므로 실행한 테스트 프로세스를 정리하세요.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/terminal-time-log.test.mjs`와 `tests/terminal-log-mask.test.mjs`에서 메모리 한도, 민감한 줄과 여러 줄 키 제외, ConPTY 커서 이동을 확인합니다. `tests/terminal-output-smoke.cjs`는 별도의 Windows 테스트 앱에서 CMD·PowerShell 시간 로그, 중지·재개와 셸 종료 시 자동 중지, 기존 파일 보호, 인쇄 미리보기와 WebView2 PDF 페이지 생성을 검사합니다. 실제 프린터는 사용하지 않습니다. `STACKPORT_SSH_SETTINGS_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 `tests/ssh-terminal-settings.cjs`에서 Windows-949로 받은 한글 기록과 대체 화면·민감한 줄 제외도 검사합니다.

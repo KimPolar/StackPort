@@ -43,8 +43,8 @@ PARTIAL = {
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
-    "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
-    "SP-UI-017": "SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
+    "SP-UI-016": "작업 공간·도구 전환·터미널의 사용자 지정 단축키와 충돌 확인·해제·복원, 포커스에 따른 터미널·DB 연결·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
+    "SP-UI-017": "F1 단축키 도움말과 키 조합·기능·사용 위치별 검색, DB 엔진과 문서 모드에 따른 SQL 실행 범위 표시. SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
     "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
     "SP-CN-002": "SSH·SFTP의 DNS·TCP·키 교환·지문 검증·인증·채널 또는 폴더 접근 단계 검사와 주소 계열별 호스트 키 재조회, 지원 DBMS 9종의 저장 전 파일 또는 네트워크 검사·드라이버 연결·기본 읽기",
@@ -269,6 +269,7 @@ PARTIAL = {
     "SP-NFR-004": "내장 SSH 네트워크 단절과 정상 종료 구분, 수동·선택형 자동 재연결, 이전 출력과 로그 보존, 연결된 SFTP와 수동 해제 상태 복구",
     "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 로컬 모델 초안과 비정상 종료 뒤 복구",
     "SP-NFR-006": "v1~v4 작업 공간을 백업한 뒤 트랜잭션으로 v5 이관, 손상된 배치의 이전 스냅샷 복원",
+    "SP-NFR-010": "단축키 설정 창의 키보드 탐색과 동작 이름, 좁은 화면·강제 색 모드 지원, 도구와 연결·문서 탭 탐색. 전체 화면의 스크린리더·확대 검증은 남아 있음",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
     "SP-SEC-013": "Windows SQLite 예약 백업에 생성 지문 저장, 보존 기간 이후 미리보기와 파일 ID·경로·크기·SHA-256 재확인 및 대상 핸들로 영구 삭제",
     "SP-AT-024": "SQLite 로컬 메타데이터 및 로컬 조회",
@@ -441,8 +442,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs; tests/terminal-appearance.test.mjs; tests/terminal-appearance-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-ST-002":
                 evidence = "src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/sshTerminalSettings.ts; src/terminalInput.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; src/TerminalWorkspace.tsx; src/terminalOutputPath.ts; src/TerminalOutputDialog.tsx; tests/terminal-appearance-smoke.cjs; tests/ssh-terminal-settings.cjs; tests/terminal-input.test.mjs; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-output-path.test.mjs; tests/terminal-output-folder-smoke.cjs; tests/terminal-tool-picker.cjs"
-            elif requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-016"}:
+            elif requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id in {"SP-UI-016", "SP-NFR-010"}:
+                evidence = "src/KeyboardShortcutsDialog.tsx; src/keyboardShortcuts.css; src/workspaceShortcuts.ts; src/ShortcutContext.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/DatabaseConnectionTabs.tsx; src/SqlTabs.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/workspace-shortcuts.test.mjs; tests/keyboard-shortcuts-smoke.cjs; tests/keyboard-shortcuts-sql.cjs; tests/terminal-smoke.cjs"
             elif requirement_id in {"SP-UI-004", "SP-AT-004"}:
                 evidence = "src/TerminalWorkspace.tsx; src/TerminalGrid.tsx; src/terminalGrid.css; src/terminalCells.css; src/terminalLayout.ts; src/TerminalBroadcastDialog.tsx; src/WorkspaceResume.ts; crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/terminal-layout.test.mjs; tests/terminal-grid-smoke.cjs; tests/terminal-grid-resume-smoke.cjs; tests/sftp-smoke.cjs; tests/ssh-terminal-grid.cjs"
                 if requirement_id == "SP-AT-004":
@@ -516,6 +519,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/rdp.rs; tests/rdp-smoke.cjs; src/RdpWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-CN-002", "SP-UI-017", "SP-UI-020"}:
                 evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; crates/stackport-core/src/ssh.rs; crates/stackport-core/src/ssh_diagnostics.rs; crates/stackport-core/src/database_diagnostics.rs; src/SshDiagnosticResult.tsx; src/DatabaseProfileTest.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs; tests/database-profile-test.cjs; tests/desktop-smoke.cjs; src-tauri/"
+                if requirement_id == "SP-UI-017":
+                    evidence += "; src/KeyboardShortcutsDialog.tsx; src/shortcutReference.ts; src/workspaceShortcuts.ts; tests/keyboard-shortcuts-smoke.cjs"
             elif requirement_id in {"SP-UI-014", "SP-SQ-009"}:
                 evidence = "crates/stackport-core/tests/query_cancel.rs; crates/stackport-core/src/query.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-SQ-001":
