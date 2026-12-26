@@ -1176,6 +1176,22 @@ async fn write_terminal(
 }
 
 #[tauri::command]
+async fn run_ssh_batch(
+    terminals: State<'_, Arc<TerminalManager>>,
+    request: stackport_core::SshBatchRequest,
+    progress: Channel<usize>,
+) -> Result<Vec<stackport_core::SshBatchResult>, String> {
+    terminals
+        .run_ssh_batch(request, |count| progress.send(count).is_ok())
+        .await
+}
+
+#[tauri::command]
+fn cancel_ssh_batch(terminals: State<'_, Arc<TerminalManager>>, run_id: String) -> Result<(), String> {
+    terminals.cancel_ssh_batch(&run_id)
+}
+
+#[tauri::command]
 fn can_encode_terminal_input(text: String, encoding: String) -> bool {
     text.len() <= 4096 && TerminalManager::can_encode_input(&text, &encoding)
 }
@@ -4518,6 +4534,8 @@ fn main() {
             open_terminal,
             read_terminal,
             write_terminal,
+            run_ssh_batch,
+            cancel_ssh_batch,
             can_encode_terminal_input,
             write_encoded_terminal,
             resize_terminal,
