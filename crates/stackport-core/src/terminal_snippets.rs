@@ -250,7 +250,7 @@ fn validate(input: &TerminalSnippetInput) -> Result<()> {
 }
 
 // Catch common assignments, CLI options and HTTP credentials without evaluating shell input.
-fn contains_secret(text: &str) -> bool {
+pub(crate) fn contains_secret(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     if (text.contains("-----begin ") && text.contains("private key"))
         || text.contains("putty-user-key-file-")
