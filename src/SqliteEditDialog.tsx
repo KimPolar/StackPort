@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 import "./gridEditDialog.css";
 
 type Kind = "text" | "integer" | "real" | "null";
@@ -54,6 +55,7 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
   const productionHelp = useId();
   const dirty = drafts.size > 0;
   const selected = session?.rows[row];
+  const picker = useForeignKeys(session ? { engine: "sqlite", id: request.profileId, table: request.table } : null);
   const rowDrafts = drafts.get(row);
   const totalChanges = [...drafts.values()].reduce((total, cells) => total + cells.size, 0);
   const current = selected?.fields.find(field => field.name === column && field.editable);
@@ -115,23 +117,23 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
     stage(Array.from(targets, index => [index, next]));
   }
 
-  function stage(changes: [number, Input][]) {
+  function stage(changes: [number, Input, string?][]) {
     if (!session || busy || preview || needsRestart) return false;
     const updated = new Map(drafts);
-    for (const [index, next] of changes) {
-      const field = session.rows[index].fields.find(field => field.name === column && field.editable);
+    for (const [index, next, name = column] of changes) {
+      const field = session.rows[index].fields.find(field => field.name === name && field.editable);
       if (!field) return false;
       const original = fromCell(field.current);
       const same = original.kind === next.kind && (next.kind === "null" || next.value === original.value);
       const cells = new Map(updated.get(index));
-      if (same) cells.delete(column);
-      else cells.set(column, next);
-      if (cells.size > session.max_changes) {
-        setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
-        return false;
-      }
+      if (same) cells.delete(name);
+      else cells.set(name, next);
       if (cells.size > 0) updated.set(index, cells);
       else updated.delete(index);
+    }
+    if ([...updated.values()].some(cells => cells.size > session.max_changes)) {
+      setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
+      return false;
     }
     if ([...updated.values()].reduce((total, cells) => total + cells.size, 0) > session.max_total_changes) {
       setError("변경할 셀 수를 줄인 뒤 다시 시도하세요.");
@@ -210,6 +212,7 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
               </select></label>
             </div>
             <p className="form-note">기본 키 · {selected.keys.map(key => `${key.name} = ${key.value}`).join(", ")}</p>
+            {picker.notice}
             {multiple && dirty && <p className="form-note">{drafts.size}행 · {totalChanges}개 셀 변경됨</p>}
             {rowDrafts && <div className="grid-edit-drafts" role="group" aria-label={`변경된 열 ${rowDrafts.size}개`}>
               {[...rowDrafts.keys()].map(name => <button key={name} type="button" className="secondary small"
@@ -223,6 +226,13 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
               </select></label>
               {input.kind !== "null" && <label className="field">변경할 값<textarea className="edit-value" value={input.value}
                 onChange={event => update({ ...input, value: event.target.value })} /></label>}
+              <ForeignKeyAction picker={picker} column={current.name} disabled={needsRestart}
+                editable={selected.fields.filter(field => field.editable).map(field => field.name)}
+                apply={changes => {
+                  if (!stage(changes.map(({ column, kind, value }) => [row, { kind, value }, column]))) {
+                    throw new Error("참조 키를 함께 입력할 수 없습니다. 변경할 셀 수를 확인하세요.");
+                  }
+                }} />
               {(canFillColumn || currentDraft) && <div className="grid-edit-drafts">
                 {canFillColumn && <button type="button" className="secondary small"
                   onClick={() => update(input, true)}>선택한 모든 행의 이 열에 입력</button>}

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import type { PostgresRowStamp } from "./PostgresEditDialog";
+import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 
 type Key = { name: string; kind: string; value: string };
 type Insert = { kind: "insert" };
@@ -65,6 +66,10 @@ export function RowChangeDialog({ request, onClose, onApplied, onUnknown, onBusy
   const autoLabel = postgres ? "자동 생성" : "자동 기본 키";
   const production = request.environment === "PROD";
   const dirty = !deleting && (edited || preview !== null);
+  const picker = useForeignKeys(!session || deleting ? null : request.engine === "postgres"
+    ? { engine: "postgres", id: request.id, object: request.object }
+    : { engine: "sqlite", id: request.profileId, table: request.table });
+  const editable = session?.columns.filter(column => column.editable).map(column => column.name) ?? [];
 
   useEffect(() => {
     let live = true;
@@ -149,6 +154,7 @@ export function RowChangeDialog({ request, onClose, onApplied, onUnknown, onBusy
         <div className="dialog-actions"><button type="button" className="secondary" onClick={() => setDiscard(null)}>계속 편집</button>
           <button type="button" className="danger" onClick={() => { onExitGuard?.(null); onClose(); discard.after?.(); }}>변경 버리기</button></div>
       </> : <>
+      {!preview && picker.notice}
       {session && !preview && <div className="row-change-inputs">{session.columns.map(column => {
         const input = draft.get(column.name) ?? initialInput(column, postgres);
         return <fieldset key={column.name} disabled={busy || Boolean(unavailable)}>
@@ -167,6 +173,13 @@ export function RowChangeDialog({ request, onClose, onApplied, onUnknown, onBusy
               : <input aria-label={`${column.name} 값`} inputMode={input.kind === "integer" ? "numeric" : "decimal"} value={input.value}
                 onChange={event => edit(column.name, { ...input, value: event.target.value })} />}
           </label>}
+          <ForeignKeyAction picker={picker} column={column.name} editable={editable} apply={changes => {
+            const next = new Map(draft);
+            for (const { column, kind, value } of changes) next.set(column, { kind, value });
+            setDraft(next);
+            setEdited(true);
+            setError("");
+          }} />
         </fieldset>;
       })}</div>}
       {preview && <section className="edit-preview" aria-label={deleting ? "삭제할 행" : "추가할 행"}>

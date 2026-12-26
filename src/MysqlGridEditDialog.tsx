@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 import type { DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 
 export type MysqlRowStamp = { keys: string[]; schema: string; row: string };
@@ -46,6 +47,8 @@ export function MysqlGridEditDialog({ target, environment, unavailable, onClose,
   const activeToken = useRef<string | null>(null);
   const mounted = useRef(false);
   const production = environment === "PROD";
+  const picker = useForeignKeys({ engine: "mysql", id: target.id, database: target.database, table: target.table });
+  const editable = target.fields.map(field => field.name);
 
   useEffect(() => {
     mounted.current = true;
@@ -112,6 +115,7 @@ export function MysqlGridEditDialog({ target, environment, unavailable, onClose,
       <p className="confirm-copy"><strong>{target.database}.{target.table} · {environment}</strong></p>
       <dl className="mysql-edit-keys">{target.keys.map((key, index) => <div key={key}><dt>{key}</dt><dd><code>{target.stamp.keys[index]}</code></dd></div>)}</dl>
       {unavailable && <p className="form-error" role="alert">MySQL 연결이 끊겼습니다. 다시 연결한 뒤 행을 새로 읽으세요.</p>}
+      {!preview && picker.notice}
       {preview ? <>
         <div className="mysql-table" role="region" aria-label="변경 전후 스크롤" tabIndex={0}>
           <table aria-label="변경 전후"><thead><tr><th scope="col">열</th><th scope="col">현재 값</th><th scope="col">변경할 값</th></tr></thead>
@@ -124,7 +128,19 @@ export function MysqlGridEditDialog({ target, environment, unavailable, onClose,
         {target.fields.map(field => {
           const input = draft.get(field.name);
           return <div className="mysql-edit-field" key={field.name}>
-            <div><strong>{field.name}</strong><small>{field.column_type}</small><code>{showCell(field.cell)}</code></div>
+            <div><strong>{field.name}</strong><small>{field.column_type}</small><code>{showCell(field.cell)}</code>
+              <ForeignKeyAction picker={picker} column={field.name} editable={editable} disabled={discard}
+                apply={changes => {
+                  const next = new Map(draft);
+                  for (const { column, value } of changes) {
+                    const cell = target.fields.find(item => item.name === column)?.cell;
+                    if (cell?.encoding === "utf8" && !cell.truncated && cell.text === value) next.delete(column);
+                    else next.set(column, { kind: "text", value });
+                  }
+                  setDraft(next);
+                  setError("");
+                }} />
+            </div>
             <label className="field">변경 방식<select aria-label={`${field.name} 변경 방식`} value={input?.kind ?? "keep"} onChange={event =>
               change(field, event.target.value as DraftKind, field.cell?.encoding === "utf8" && !field.cell.truncated ? field.cell.text : "")}>
               <option value="keep">유지</option><option value="text">값 지정</option>

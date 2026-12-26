@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import { ForeignKeyAction, useForeignKeys, type LinkedValue } from "./ForeignKeyPicker";
 import "./gridEditDialog.css";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
 
@@ -63,6 +64,7 @@ export function PostgresEditDialog({ id, object, stamp, column, profile, unavail
   const dirty = changes.length > 0;
   const remaining = session?.columns.filter(name => !drafts.some(draft => draft.field.column === name)) ?? [];
   const next = remaining.includes(nextColumn) ? nextColumn : remaining[0] ?? "";
+  const picker = useForeignKeys(session ? { engine: "postgres", id, object } : null);
 
   useEffect(() => {
     let active = true;
@@ -99,6 +101,20 @@ export function PostgresEditDialog({ id, object, stamp, column, profile, unavail
   function update(name: string, patch: Partial<Pick<Draft, "kind" | "value">>) {
     setError("");
     setDrafts(values => values.map(draft => draft.field.column === name ? { ...draft, ...patch } : draft));
+  }
+
+  async function selectReference(values: LinkedValue[]) {
+    if (!session || pending.current || unavailable || expired) throw new Error("편집 창을 다시 여세요.");
+    const updated = new Map(drafts.map(draft => [draft.field.column, draft]));
+    for (const { column, value } of values) {
+      const existing = updated.get(column);
+      if (!existing && updated.size >= maxCells) throw new Error("먼저 편집할 열 수를 줄이세요.");
+      const field = existing?.field ?? await invoke<EditField>("open_postgres_edit_field", { id, token: session.token, column });
+      if (!live.current) return;
+      updated.set(column, { field, kind: "text", value });
+    }
+    setError("");
+    setDrafts([...updated.values()]);
   }
 
   async function addField() {
@@ -164,9 +180,12 @@ export function PostgresEditDialog({ id, object, stamp, column, profile, unavail
         <p className="form-note">기본 키 {session.keys.map(([name, value]) => `${name} = ${value}`).join(", ")}</p>
         <p className="form-note">편집 가능 시간 5분 · 최대 16개 열</p>
         {!preview && <>
+          {picker.notice}
           {drafts.map(draft => <fieldset key={draft.field.column} className="postgres-edit-field" data-changed={changed(draft)} disabled={busy}>
             <legend>{draft.field.column} · {draft.field.data_type}{changed(draft) && " · 변경됨"}</legend>
             <EditInputFields draft={draft} onChange={patch => update(draft.field.column, patch)} />
+            <ForeignKeyAction picker={picker} column={draft.field.column} editable={session.columns}
+              disabled={Boolean(unavailable) || expired} apply={selectReference} />
             {drafts.length > 1 && <button type="button" className="secondary small" aria-label={`${draft.field.column} 변경 제거`}
               onClick={() => { setError(""); setDrafts(values => values.filter(item => item !== draft)); }}>이 열 제거</button>}
           </fieldset>)}
@@ -236,6 +255,7 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
   const local = rowDrafts?.get(column);
   const draft = field ? { ...fromField(field), ...local } : null;
   const count = draftCount(drafts);
+  const picker = useForeignKeys(session ? { engine: "postgres", id, object } : null);
   const atLimit = session && !local && ((rowDrafts?.size ?? 0) >= session.max_cells_per_row || count >= session.max_total_cells);
 
   useEffect(() => {
@@ -282,21 +302,33 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
     stage(Array.from(fill ? fields.keys() : [row], index => [index, next]));
   }
 
-  function stage(changes: [number, DraftValue][]) {
+  async function selectReference(values: LinkedValue[]) {
+    if (!session || !field) throw new Error("편집 창을 다시 여세요.");
+    const changes: [number, DraftValue, EditField][] = [];
+    for (const { column: name, value } of values) {
+      const target = name === column ? field : (await invoke<(EditField | null)[]>("open_postgres_grid_edit_column",
+        { id, token: session.token, column: name }))[row];
+      if (!live.current) return;
+      if (!target) throw new Error(name + " 열의 현재 값을 편집할 수 없습니다.");
+      changes.push([row, { kind: "text", value }, target]);
+    }
+    if (!stage(changes)) throw new Error("참조 키를 함께 입력할 수 없습니다. 변경할 셀 수를 확인하세요.");
+  }
+
+  function stage(changes: [number, DraftValue, EditField?][]) {
     if (!session || !fields || busy || unavailable || preview || expired) return false;
     const updated = new Map(drafts);
-    for (const [index, next] of changes) {
-      const target = fields[index];
+    for (const [index, next, target = fields[index]] of changes) {
       if (!target) return false;
       const cells = new Map(updated.get(index));
-      if (changed({ field: target, ...next })) cells.set(column, next);
-      else cells.delete(column);
-      if (cells.size > session.max_cells_per_row) {
-        setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
-        return false;
-      }
+      if (changed({ field: target, ...next })) cells.set(target.column, next);
+      else cells.delete(target.column);
       if (cells.size) updated.set(index, cells);
       else updated.delete(index);
+    }
+    if ([...updated.values()].some(cells => cells.size > session.max_cells_per_row)) {
+      setError("한 행에서 변경할 열 수를 줄인 뒤 다시 시도하세요.");
+      return false;
     }
     if (draftCount(updated) > session.max_total_cells) {
       setError("변경할 셀 수를 줄인 뒤 다시 시도하세요.");
@@ -369,11 +401,13 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
             <p className="form-note">기본 키 · {session.keys[row].map(([name, value]) => `${name} = ${value}`).join(", ")}</p>
             {dirty && <p className="form-note">{drafts.size}행 · {count}개 셀 변경됨</p>}
             {busy && !fields && <p className="form-note" role="status">열의 현재 값을 읽는 중…</p>}
+            {picker.notice}
             {fields && !field && <p className="form-note">이 행의 값은 4,096자를 초과합니다. 다른 행이나 열을 선택하세요.</p>}
             {atLimit && <p className="form-note" role="status">변경 한도에 도달했습니다. 기존 변경을 취소하면 다른 열을 편집할 수 있습니다.</p>}
             {draft && <fieldset disabled={busy || Boolean(unavailable) || Boolean(atLimit)} className="postgres-edit-field" data-changed={Boolean(local)}>
               <legend>{column} · {draft.field.data_type}{local && " · 변경됨"}</legend>
               <EditInputFields draft={draft} onChange={patch => update({ kind: draft.kind, value: draft.value, ...patch })} />
+              <ForeignKeyAction picker={picker} column={column} editable={session.columns} disabled={expired} apply={selectReference} />
               {(fields?.every(Boolean) || local) && <div className="grid-edit-drafts">
                 {fields?.every(Boolean) && <button type="button" className="secondary small"
                   onClick={() => update({ kind: draft.kind, value: draft.value }, true)}>선택한 모든 행의 이 열에 입력</button>}
