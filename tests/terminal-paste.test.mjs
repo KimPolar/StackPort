@@ -26,6 +26,15 @@ test("a single production command requires review with its UTF-8 byte count", ()
   review("echo 한글 👋", { production: true });
 });
 
+test("a sensitive snippet variable requires review even if the rendered text looks ordinary", () => {
+  const text = "echo 'example'";
+  assert.equal(reviewTerminalPaste(text, false), null);
+  assert.deepEqual(reviewTerminalPaste(text, false, true), {
+    lines: 1, bytes: Buffer.byteLength(text), multiline: false, sensitive: true,
+    production: false, controls: false,
+  });
+});
+
 test("line count includes a final submission, coalesces CRLF and preserves consecutive breaks", () => {
   for (const separator of ["\n", "\r", "\r\n", "\u2028", "\u2029"]) {
     review("whoami" + separator, { lines: 2, multiline: true });

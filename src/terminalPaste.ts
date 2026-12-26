@@ -28,7 +28,7 @@ const secretPatterns = [
   /\b(?:password|identified[ \t]+by)[ \t]+['"][^\s'"]/i,
 ];
 
-export function reviewTerminalPaste(text: string, production: boolean): TerminalPasteReview | null {
+export function reviewTerminalPaste(text: string, production: boolean, sensitiveInput = false): TerminalPasteReview | null {
   if (!text) return null;
   // Count trailing empty lines too. Even the final newline can submit a command.
   let lines = 1;
@@ -39,7 +39,7 @@ export function reviewTerminalPaste(text: string, production: boolean): Terminal
   }
   const multiline = lines > 1;
   const controls = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Bidi_Control}]/u.test(text);
-  const sensitive = secretPatterns.some(pattern => pattern.test(text));
+  const sensitive = sensitiveInput || secretPatterns.some(pattern => pattern.test(text));
   // A successful test can retain the entire clipboard in legacy RegExp.input.
   if (controls || sensitive) /(?:)/.test("");
   if (!multiline && !sensitive && !production && !controls) return null;

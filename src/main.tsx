@@ -196,6 +196,7 @@ function App() {
   const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
   const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
   const [terminalInput, setTerminalInput] = useState(readTerminalInput);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const focusToggle = useRef<HTMLButtonElement>(null);
   const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
@@ -2106,6 +2107,10 @@ function App() {
     if (desktop) {
       commands.push(
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
+        { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
+          showTool("terminal");
+          setSnippetsOpen(true);
+        } },
         { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
         { id: "open:sftp-recovery", title: "SFTP 초안 복구", group: "작업", keywords: "원격 파일 자동 저장 recovery autosave", Icon: History, run: () => {
@@ -2710,6 +2715,7 @@ function App() {
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
+          projectName={project?.name ?? ""} snippetsOpen={snippetsOpen} onSnippetsOpen={setSnippetsOpen}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} directoryInputRef={directoryInputRef} />

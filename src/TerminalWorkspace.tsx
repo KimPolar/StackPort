@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, TerminalSquare, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, SquareCode, TerminalSquare, X } from "lucide-react";
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -22,6 +22,7 @@ import type { ColorScheme } from "./appearance";
 import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
 import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
 import { bindTerminalClipboard } from "./terminalClipboard";
+import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./TerminalSnippetLibrary";
 import type { TerminalInputSettings } from "./terminalInput";
 import { TerminalPasteDialog } from "./TerminalPasteDialog";
 import { reviewTerminalPaste, type TerminalPasteReview } from "./terminalPaste";
@@ -40,6 +41,9 @@ type TerminalInfo = { id: string; shell: Shell; process_id: number | null; targe
 type TerminalExit = { code: number | null; error: string | null };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
 type DirectoryInputRef = RefObject<((terminalId: string, path: string) => boolean) | null>;
+type SnippetInputRef = RefObject<((terminalId: string, command: string, sensitive: boolean, source: SnippetSource) => boolean) | null>;
+const snippetBlocked = "전체 화면 프로그램이 열려 있어 스니펫 입력을 취소했습니다. 셸로 돌아가 다시 시도하세요.";
+const snippetOutdated = "최신 스니펫을 확인할 수 없어 입력을 취소했습니다. 스니펫을 다시 열어 확인하세요.";
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "saved_ssh"; projectId: string; profileId: string; name: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
   | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
@@ -129,7 +133,7 @@ function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink, theme };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
   appearance: TerminalAppearance;
@@ -141,6 +145,9 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   request: SshOpenRequest | null;
   sshProfiles: SshProfile[];
   projectId: string;
+  projectName: string;
+  snippetsOpen: boolean;
+  onSnippetsOpen: (open: boolean) => void;
   onRequestHandled: (sequence: number) => void;
   onDirectoryChange: (directory: TerminalDirectory | null) => void;
   directoryInputRef?: DirectoryInputRef;
@@ -158,6 +165,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const [sshDialog, setSshDialog] = useState<SshDialogRequest | null>(null);
   const [group, setGroup] = useState<SshGroup | null>(null);
   const [planning, setPlanning] = useState(false);
+  const snippetInput = useRef<SnippetInputRef["current"]>(null);
   const [sshOpening, setSshOpening] = useState(false);
   const [closing, setClosing] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -173,6 +181,11 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
+  const snippetTarget = activeTab && !activeTab.restored && !activeTab.exit ? {
+    id: activeTab.id, label: tabName(activeTab), environment: activeTab.environment,
+    shell: activeTab.shell === "ssh" ? "posix" as const : activeTab.shell,
+  } : null;
+  const sessionProject = activeLaunch && settingsTarget(activeLaunch)?.projectId;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
   const groupIndex = group?.outcomes.length ?? 0;
   const orderedProfiles = useMemo(() => {
@@ -418,6 +431,10 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     <header className="terminal-heading session-heading">
       <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
       <div className="terminal-actions" role="group" aria-label="터미널 작업">
+        <button type="button" className="secondary small terminal-snippets-open" aria-haspopup="dialog"
+          title="터미널 명령 스니펫" aria-label="터미널 명령 스니펫" onClick={() => onSnippetsOpen(true)}>
+          <SquareCode size={15} aria-hidden /><span>스니펫</span>
+        </button>
         {activeFiles && !filesVisible && <button type="button" className="secondary small"
           onClick={onShowFiles}><FolderOpen size={14} aria-hidden /> SSH 원격 파일 보기</button>}
         <button type="button" className="primary small" disabled={opening} onClick={() => void openTerminal({ kind: "local", shell: "powershell" })}><Plus size={14} aria-hidden /> PowerShell 열기</button>
@@ -489,7 +506,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        onOpenSettings={openSettings} inputSettings={inputSettings}
+        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
@@ -524,6 +541,10 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
         ? withFiles => setSshDialog({ ...connectionDialog, withFiles, route: { ids: [], returnToConnection: true } }) : undefined}
       onClose={() => finishSshStep("stopped")} onOpeningChange={setSshOpening}
       onOpened={(terminal, launch) => { addTerminal(terminal, launch, connectionDialog.reopen, connectionDialog.profile ?? undefined); finishSshStep("opened"); }} />}
+    {snippetsOpen && <TerminalSnippetLibrary key={projectId} projectId={projectId || null} projectName={projectName}
+      target={visible ? snippetTarget : null} projectMatches={!sessionProject || sessionProject === projectId}
+      onInsert={(id, text, sensitive, source) => snippetInput.current?.(id, text, sensitive, source) ?? false}
+      onClose={() => onSnippetsOpen(false)} />}
     {planning && group && groupProfileCurrent && <SshGroupPlanDialog profiles={group.profiles} initial={group.plan}
       remembered={group.remembered} onSave={applyGroupPlan} onClose={() => setPlanning(false)} />}
     {settings && <SshTerminalSettingsDialog profileName={settings.target.name} defaults={appearance} initial={settings.initial}
@@ -531,11 +552,12 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
+  snippetInput: SnippetInputRef;
   inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onOpenSettings: (target: SettingsTarget) => void;
@@ -554,7 +576,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOp
   const outputOpen = useRef(false);
   const inputOptions = useRef(inputSettings);
   inputOptions.current = inputSettings;
-  const pendingPaste = useRef<string | null>(null);
+  const pendingPaste = useRef<{ text: string; snippet?: SnippetSource } | null>(null);
   const [review, setReview] = useState<TerminalPasteReview | null>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
   const serializeAddon = useRef<SerializeAddon | null>(null);
@@ -586,23 +608,43 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOp
       && terminal.current !== null && !terminal.current.options.disableStdin;
   }
 
-  function requestPaste(text: string) {
+  function sendPaste(text: string, snippet?: SnippetSource) {
+    if (snippet) {
+      if (terminal.current?.buffer.active.type !== "normal") {
+        setError(snippetBlocked);
+        return;
+      }
+      setError(current => current === snippetBlocked || current === snippetOutdated ? "" : current);
+    }
+    terminal.current?.paste(text);
+  }
+
+  function requestPaste(text: string, sensitive = false, snippet?: SnippetSource) {
     if (!text || pendingPaste.current !== null || !acceptingInput()) return;
-    const risk = reviewTerminalPaste(text, tab.environment === "PROD");
+    const risk = reviewTerminalPaste(text, tab.environment === "PROD", sensitive);
     if (!risk) {
-      terminal.current?.paste(text);
+      sendPaste(text, snippet);
       return;
     }
     // The modal only receives metadata. Keep this exact snapshot scoped to the originating terminal.
-    pendingPaste.current = text;
+    pendingPaste.current = { text, snippet };
     setReview(risk);
   }
 
-  function finishPaste(confirmed: boolean) {
-    const text = pendingPaste.current;
+  async function finishPaste(confirmed: boolean) {
+    const pending = pendingPaste.current;
+    if (confirmed && pending?.snippet) {
+      // The confirmation (including the optional delay) can outlive an edit in another window.
+      const current = await isCurrentSnippet(pending.snippet).catch(() => false);
+      if (pendingPaste.current !== pending) return;
+      if (!current) {
+        confirmed = false;
+        setError(snippetOutdated);
+      }
+    }
     pendingPaste.current = null;
     setReview(null);
-    if (confirmed && text && acceptingInput()) terminal.current?.paste(text);
+    if (confirmed && pending && acceptingInput()) sendPaste(pending.text, pending.snippet);
     requestAnimationFrame(() => {
       if (acceptingInput() && !document.querySelector("dialog[open]")) terminal.current?.focus();
     });
@@ -613,6 +655,22 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOp
     pendingPaste.current = null;
     setReview(null);
   }, [visible, tab.exit]);
+
+  useLayoutEffect(() => {
+    if (!visible || tab.exit) return;
+    function insert(id: string, command: string, sensitive: boolean, source: SnippetSource) {
+      const emulator = terminal.current;
+      if (id !== tab.id || !emulator || !acceptingInput() || pendingPaste.current !== null ||
+          emulator.buffer.active.type !== "normal" || /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(command)) return false;
+      requestPaste(command, sensitive, source);
+      requestAnimationFrame(() => {
+        if (acceptingInput() && !document.querySelector("dialog[open]")) emulator.focus();
+      });
+      return true;
+    }
+    snippetInput.current = insert;
+    return () => { if (snippetInput.current === insert) snippetInput.current = null; };
+  }, [visible, tab.exit, tab.id, snippetInput]);
 
   useLayoutEffect(() => {
     if (!directoryInputRef) return;

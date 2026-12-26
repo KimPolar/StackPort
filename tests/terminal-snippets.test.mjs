@@ -122,6 +122,9 @@ test("sensitive names and option positions are marked across repeated parameters
   assert.equal(render("tool --token={{value}}", { value: "one two" }), "tool --token='one two'");
   assert.equal(RegExp.input, "");
   assert.deepEqual(snippetParameters("tool Authorization: Basic {{data}}"), [{ name: "data", sensitive: true }]);
+  for (const option of ["-u ", "--user ", "--user="]) {
+    assert.deepEqual(snippetParameters("curl " + option + "{{계정}}"), [{ name: "계정", sensitive: true }]);
+  }
   assert.equal(render("tool Authorization: Bearer {{data}}", { data: "demo" }), "tool Authorization: Bearer demo");
   assert.equal(exportSnippet(input(body)).includes("one two"), false);
   assert.equal(validateSnippet(input("grep password file.txt")).body, "grep password file.txt");
@@ -133,6 +136,7 @@ test("hardcoded secrets and secret defaults cannot be saved, exported or importe
     "curl -H 'Authorization: Bearer DO_NOT_DISCLOSE' https://example.test", "tool private_key=DO_NOT_DISCLOSE",
     'echo {\\"password\\":\\"DO_NOT_DISCLOSE\\"}', "tool Authorization: Basic {{data=DO_NOT_DISCLOSE}}",
     "tool --api-key={{arg=DO_NOT_DISCLOSE}}", "echo {{비밀번호=DO_NOT_DISCLOSE}}", "echo {{token=DO_NOT_DISCLOSE}}",
+    "curl -u {{계정=user:DO_NOT_DISCLOSE}}",
     "tool --token {{safe}} --passphrase DO_NOT_DISCLOSE", "tool {{arg=secret=DO_NOT_DISCLOSE}}",
     "psql postgresql://user:DO_NOT_DISCLOSE@db/test", "curl -u user:DO_NOT_DISCLOSE host", "-----BEGIN OPENSSH PRIVATE KEY-----",
   ]) {

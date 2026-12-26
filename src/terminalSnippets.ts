@@ -93,7 +93,7 @@ function parseBody(body: string) {
     const parameter: SnippetParameter = previous ?? { name };
     // The scheme is public. Only the following argument is the credential.
     mask = mask.replace(authorizationScheme, "authorization: ");
-    if (secretName.test(name) || secretArgument.test(mask)) parameter.sensitive = true;
+    if (secretName.test(name) || secretArgument.test(mask) || /(?:^| )(?:-u|--user)(?: +|=)$/.test(mask)) parameter.sensitive = true;
     if (defaultValue !== undefined) {
       singleLine(defaultValue);
       if (parameter.sensitive || hasSecret(defaultValue)) throw new Error(secretError);
