@@ -25,7 +25,7 @@ import { bindTerminalClipboard } from "./terminalClipboard";
 import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./TerminalSnippetLibrary";
 import { TerminalHistoryDialog } from "./TerminalHistoryDialog";
 import { TerminalHistoryStore, historyScopeKey, type HistoryEntry } from "./terminalHistory";
-import { bindTerminalHistory } from "./terminalHistoryCapture";
+import { bindTerminalHistory, historyPromptReady } from "./terminalHistoryCapture";
 import type { TerminalInputSettings } from "./terminalInput";
 import { TerminalPasteDialog } from "./TerminalPasteDialog";
 import { reviewTerminalPaste, type TerminalPasteReview } from "./terminalPaste";
@@ -47,7 +47,7 @@ type DirectoryInputRef = RefObject<((terminalId: string, path: string) => boolea
 type SnippetInputRef = RefObject<((terminalId: string, command: string, sensitive: boolean, source: SnippetSource) => boolean) | null>;
 const snippetBlocked = "전체 화면 프로그램이 열려 있어 스니펫 입력을 취소했습니다. 셸로 돌아가 다시 시도하세요.";
 const snippetOutdated = "최신 스니펫을 확인할 수 없어 입력을 취소했습니다. 스니펫을 다시 열어 확인하세요.";
-const historyBlocked = "전체 화면 프로그램이 열려 있어 기록 입력을 취소했습니다. 셸로 돌아가 다시 시도하세요.";
+const historyBlocked = "빈 셸 프롬프트를 확인할 수 없어 기록 입력을 취소했습니다.";
 const historyOutdated = "선택한 명령이 기록에서 삭제되어 입력을 취소했습니다.";
 type PasteSource = { kind: "snippet"; revision: SnippetSource } | { kind: "history"; id: number };
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
@@ -588,7 +588,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   const inputOptions = useRef(inputSettings);
   inputOptions.current = inputSettings;
   const historyKey = historyScopeKey(tab.launch, tab.id);
-  const historyCapture = useRef<ReturnType<typeof bindTerminalHistory> | null>(null);
+  const sensitivePaste = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyEnabled = useSyncExternalStore(
     history.subscribe, () => history.get(historyKey).enabled,
@@ -631,14 +631,17 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         setError(historyOutdated);
         return;
       }
-      if (terminal.current?.buffer.active.type !== "normal") {
+      if (!terminal.current || (source.kind === "history" ? !historyPromptReady(terminal.current, tab.shell)
+          : terminal.current.buffer.active.type !== "normal")) {
         setError(source.kind === "snippet" ? snippetBlocked : historyBlocked);
         return;
       }
       setError(current => [snippetBlocked, snippetOutdated, historyBlocked, historyOutdated].includes(current) ? "" : current);
     }
-    if (sensitive) historyCapture.current?.markSensitive();
-    terminal.current?.paste(text);
+    // xterm emits onData synchronously, before the async input queue runs.
+    sensitivePaste.current = sensitive;
+    try { terminal.current?.paste(text); }
+    finally { sensitivePaste.current = false; }
   }
 
   function requestPaste(text: string, sensitive = false, source?: PasteSource) {
@@ -673,8 +676,8 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   }
 
   function insertHistory(entry: HistoryEntry) {
-    if (!entry.command || !acceptingInput() || pendingPaste.current ||
-        terminal.current?.buffer.active.type !== "normal" || !history.get(historyKey).entries.includes(entry)) return false;
+    if (!entry.command || !acceptingInput() || pendingPaste.current || !terminal.current ||
+        !historyPromptReady(terminal.current, tab.shell) || !history.get(historyKey).entries.includes(entry)) return false;
     requestPaste(entry.command, false, { kind: "history", id: entry.id });
     requestAnimationFrame(() => {
       if (acceptingInput() && !document.querySelector("dialog[open]")) terminal.current?.focus();
@@ -809,10 +812,14 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       const decoder = tab.encoding && createSshOutputDecoder(tab.encoding);
       function enqueueInput(value: string, binary: boolean) {
         if (reportedExit) return;
+        const rejected = sensitivePaste.current ? capture.markSensitive() : undefined;
         inputQueue = inputQueue.then(async () => {
           if (stopped) return;
           if (!binary && tab.encoding) {
-            await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding });
+            // Native encoding validates the whole input and reserves every queue
+            // slot before delivering any bytes. Chunked writes do not guarantee this.
+            try { await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding }); }
+            catch (reason) { rejected?.(); throw reason; }
             return;
           }
           // Legacy mouse coordinates are bytes, including values above 0x7f.
@@ -822,12 +829,11 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
           }
         }).catch(e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
       }
-      const input = emulator.onData(value => enqueueInput(value, false));
       const capture = bindTerminalHistory(emulator, {
         shell: tab.shell, active: acceptingInput, enabled: () => history.get(historyKey).enabled,
         record: (command, sensitive) => history.record(historyKey, tab.id, command, sensitive),
       });
-      historyCapture.current = capture;
+      const input = emulator.onData(value => enqueueInput(value, false));
       let previous = history.get(historyKey);
       const unsubscribe = history.subscribe(() => {
         const next = history.get(historyKey);
@@ -888,7 +894,6 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         pendingPaste.current = null;
         unsubscribe();
         capture.dispose();
-        historyCapture.current = null;
         unbindClipboard();
         binaryInput.dispose();
         window.clearTimeout(bellTimeout);

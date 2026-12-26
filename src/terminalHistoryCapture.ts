@@ -26,30 +26,51 @@ function startOfLine(buffer: IBuffer) {
   return line;
 }
 
-function visibleText(buffer: IBuffer, start: number, end: number, columns: number) {
+function visibleText(buffer: IBuffer, start: number, end: number, columns: number, cursorX?: number) {
   let text = "";
   for (let i = start; i <= end; i++) {
     const row = buffer.getLine(i);
     if (!row || row.isWrapped !== (i !== start)) return;
-    let last = columns;
+    let last = i === end && cursorX !== undefined ? cursorX : columns;
     if (i !== end && row.getCell(columns - 1)?.getCode() === 0 &&
         buffer.getLine(i + 1)?.getCell(0)?.getWidth() === 2) last--;
     for (let x = 0; x < last; x++) {
       const cell = row.getCell(x);
       if (!cell || cell.isInvisible()) return;
     }
-    text += row.translateToString(i === end, 0, last);
+    text += row.translateToString(i === end && cursorX === undefined, 0, last);
     if (text.length > 8192) return;
   }
   return text;
+}
+
+// Re-check the displayed input line immediately before a history replay. The
+// server can change it while the history or PROD confirmation dialog is open.
+export function historyPromptReady(terminal: Terminal, shell: HistoryShell): boolean {
+  const buffer = terminal.buffer.active;
+  if (buffer.type !== "normal" || terminal.modes.mouseTrackingMode !== "none") return false;
+  const cursor = buffer.baseY + buffer.cursorY;
+  const start = startOfLine(buffer);
+  const row = buffer.getLine(cursor);
+  if (!row || start < 0 || buffer.getLine(cursor + 1)?.isWrapped ||
+      row.translateToString(true, buffer.cursorX).trim()) return false;
+  try {
+    const prefix = visibleText(buffer, start, cursor, terminal.cols, buffer.cursorX);
+    return !!prefix && prompt(prefix, shell) === prefix;
+  } finally {
+    /(?:)/.test("");
+  }
 }
 
 // Track only the location of an Enter event, never the characters typed or the
 // terminal input stream. Wait for the shell's echo to finish the displayed line.
 // In particular, a slow SSH echo can still be missing at the time of Enter.
 export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture) {
-  let pending: { marker: IMarker; prefix: string; sensitive: boolean } | null = null;
-  let sensitive = false;
+  let pending: { marker: IMarker; prefix: string; pasteVersion: number } | null = null;
+  // A second Enter, resize or delayed echo must not drop a sensitive-paste flag.
+  // Keep counters only, and acknowledge a paste once its displayed line is read.
+  let sensitivePastes = 0;
+  let acknowledged = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function cancel() {
@@ -60,7 +81,7 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
 
   function submitted() {
     if (!pending) return;
-    const { marker, prefix, sensitive: mask } = pending;
+    const { marker, prefix, pasteVersion } = pending;
     const buffer = terminal.buffer.active;
     if (marker.isDisposed || buffer.type !== "normal" || !options.enabled()) { cancel(); return; }
     const start = marker.line;
@@ -77,7 +98,10 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
       const line = visibleText(buffer, start, end, terminal.cols);
       if (!line?.startsWith(prefix) || prompt(line, options.shell) !== prefix) return;
       const command = line.slice(prefix.length).replace(/ +$/, "");
-      if (command) options.record(command, mask);
+      if (command) {
+        options.record(command, sensitivePastes !== acknowledged);
+        acknowledged = pasteVersion;
+      }
     } finally {
       // RegExp.input can otherwise retain a complete, unredacted screen line.
       /(?:)/.test("");
@@ -87,8 +111,6 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
   const enter = terminal.onKey(({ domEvent, key }) => {
     if (domEvent.key !== "Enter" || key !== "\r" || domEvent.isComposing || domEvent.repeat) return;
     cancel();
-    const mask = sensitive;
-    sensitive = false;
     const buffer = terminal.buffer.active;
     if (!options.enabled() || !options.active() || buffer.type !== "normal" ||
         terminal.modes.mouseTrackingMode !== "none") return;
@@ -102,7 +124,7 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
       // Strings returned by a regular expression can share the underlying line.
       const marker = terminal.registerMarker(start - cursor);
       if (!marker || marker.isDisposed) return;
-      pending = { marker, prefix: Array.from(prefix).join(""), sensitive: mask };
+      pending = { marker, prefix: Array.from(prefix).join(""), pasteVersion: sensitivePastes };
       timer = setTimeout(cancel, 5000);
     } finally {
       /(?:)/.test("");
@@ -114,7 +136,14 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
   const screen = terminal.buffer.onBufferChange(cancel);
   return {
     cancel,
-    markSensitive() { sensitive = true; },
+    markSensitive() {
+      const version = ++sensitivePastes;
+      // A rejected atomic write sent nothing. It cannot invalidate a previous
+      // sensitive paste or a later one still queued for this prompt.
+      return () => {
+        if (sensitivePastes === version && acknowledged === version - 1) acknowledged = version;
+      };
+    },
     dispose() {
       cancel();
       enter.dispose();

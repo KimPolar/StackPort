@@ -113,7 +113,7 @@ export function TerminalHistoryDialog({ store, scopeKey, session, scopeLabel, ta
         <div><span>입력 대상</span><strong title={target}>{target}</strong>
           {production && <span className="environment prod">PROD</span>}
         </div>
-        {failed || !available ? <p role="alert" className="form-error">입력할 수 없습니다. 터미널과 셸 상태를 확인하세요.</p>
+        {failed || !available ? <p role="alert" className="form-error">표준 셸의 빈 프롬프트에서만 입력할 수 있습니다.</p>
           : selected?.command === null ? <p>가려진 명령은 다시 입력할 수 없습니다.</p>
           : <p>{production && <strong>운영 환경입니다. </strong>}빈 프롬프트에 입력한 뒤 Enter로 실행하세요.</p>}
       </div>

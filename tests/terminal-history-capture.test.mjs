@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindTerminalHistory } from "../src/terminalHistoryCapture.ts";
+import { bindTerminalHistory, historyPromptReady } from "../src/terminalHistoryCapture.ts";
 
 function fixture(shell = "ssh") {
   const handlers = new Map();
@@ -37,7 +37,7 @@ function fixture(shell = "ssh") {
       buffer.cursorY = i;
       rows[i] = {
         isWrapped,
-        translateToString: () => text,
+        translateToString: (_, start, end) => text.slice(start, end),
         getCell: () => ({ getCode: () => 45, getWidth: () => 1, isInvisible: () => Number(hidden) }),
       };
     },
@@ -136,4 +136,69 @@ test("wraps are reassembled once and a sensitive paste stays marked across editi
   f.next();
   assert.deepEqual(f.records, [["echo hello world!", true], ["pwd", false]]);
   assert.equal(RegExp.input, "");
+});
+
+test("rapid Enter or marker cancellation cannot expose a sensitive snippet on delayed echo", () => {
+  for (const interrupt of [() => {}, f => f.emit("resize"), f => f.capture.cancel()]) {
+    const f = fixture();
+    f.write(0, "user@host:~$ ");
+    f.capture.markSensitive();
+    f.enter();
+    interrupt(f);
+    f.enter();
+    f.write(0, "user@host:~$ echo example");
+    f.next();
+    f.write(1, "user@host:~$ pwd");
+    f.enter();
+    f.next();
+    assert.deepEqual(f.records, [["echo example", true], ["pwd", false]]);
+  }
+});
+
+test("a sensitive paste arriving during a prior echo still masks the following submission", () => {
+  const f = fixture();
+  f.write(0, "$ echo first");
+  f.enter();
+  f.capture.markSensitive();
+  f.next();
+  f.write(1, "$ echo second");
+  f.enter();
+  f.next();
+  assert.equal(f.records[1][1], true);
+});
+
+test("a rejected atomic paste does not mask the next command or clear another paste's protection", () => {
+  for (const other of ["none", "before", "after"]) {
+    const f = fixture();
+    if (other === "before") f.capture.markSensitive();
+    const rejected = f.capture.markSensitive();
+    if (other === "after") f.capture.markSensitive();
+    rejected();
+    f.write(0, "$ echo sample");
+    f.enter();
+    f.next();
+    assert.deepEqual(f.records, [["echo sample", other !== "none"]]);
+  }
+});
+
+test("replay requires the cursor after an empty prompt, with no trailing command or password prompt", () => {
+  const f = fixture();
+  const prefix = "user@host:~$ ";
+  f.buffer.cursorX = prefix.length;
+  f.write(0, prefix);
+  assert.equal(historyPromptReady(f.terminal, "ssh"), true);
+  f.write(0, prefix + "echo existing");
+  assert.equal(historyPromptReady(f.terminal, "ssh"), false);
+  f.buffer.cursorX += 3;
+  assert.equal(historyPromptReady(f.terminal, "ssh"), false);
+  f.write(0, "Password: ");
+  f.buffer.cursorX = 10;
+  assert.equal(historyPromptReady(f.terminal, "ssh"), false);
+  f.write(0, prefix);
+  f.buffer.cursorX = prefix.length;
+  f.terminal.modes.mouseTrackingMode = "vt200";
+  assert.equal(historyPromptReady(f.terminal, "ssh"), false);
+  f.terminal.modes.mouseTrackingMode = "none";
+  f.buffer.type = "alternate";
+  assert.equal(historyPromptReady(f.terminal, "ssh"), false);
 });
