@@ -3477,6 +3477,11 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_MASK_TEST === '1') {
+      browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+      await require('./column-mask-native.cjs').verify(browser.contexts()[0].pages()[0], fixture, 'PostgreSQL', password);
+      return;
+    }
     if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await require('./database-profile-test.cjs').verifyDatabaseProfileTest(browser.contexts()[0].pages()[0], {

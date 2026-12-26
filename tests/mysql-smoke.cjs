@@ -3208,6 +3208,10 @@ async function main() {
     server = await fixture();
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
+    if (process.env.STACKPORT_MASK_TEST === '1') {
+      await require('./column-mask-native.cjs').verify(page, server, engine, secret, sql => admin(server.port, sql));
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_MODEL_DDL_ONLY === '1') {
       await verifyModelDdlImport(page, server);
       console.log(`${engine} native schema dump was imported through the Windows model editor and replayed on the server.`);
