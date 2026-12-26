@@ -220,6 +220,7 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   await checkTerminal('16px', 'rgb(0, 0, 0)', 'Windows-949');
   await rows.getByText('한글갂', { exact: true }).waitFor();
   await send(0, '한글갂', korean);
+  await require('./terminal-ssh-macros.cjs')({ page, streams, root, expectBytes, command });
   await close(2);
   await close(1);
   await open(profile.name);
