@@ -1,6 +1,6 @@
 import type { IBuffer, IMarker, Terminal } from "@xterm/xterm";
 
-type HistoryShell = "cmd" | "powershell" | "ssh";
+type HistoryShell = "cmd" | "powershell" | "ssh" | "git-bash" | "wsl" | "custom";
 type HistoryCapture = {
   shell: HistoryShell;
   active: () => boolean;
@@ -11,6 +11,7 @@ type HistoryCapture = {
 // Require a recognizable shell prompt. Do not parse login questions, program
 // output or a generic line ending in a colon as a place to collect a command.
 function prompt(text: string, shell: HistoryShell) {
+  if (shell === "custom") return;
   if (shell === "cmd") return /^[a-z]:\\[^<>|]*>/i.exec(text)?.[0];
   if (shell === "powershell") return /^PS [a-z]:\\[^<>|]*> /i.exec(text)?.[0];
   return /^(?:(?:[\w.-]+@[\w.-]+(?::[^$#\r\n]*)?|\[[\w.-]+@[\w.-]+ [^\]\r\n]+\])?[$#] |[\w.-]+@[\w.-]+ [^%\r\n]+ % )/u.exec(text)?.[0];

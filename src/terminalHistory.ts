@@ -3,11 +3,13 @@ export type HistoryScope = { enabled: boolean; entries: readonly HistoryEntry[] 
 
 type HistoryLaunch =
   | { kind: "local"; shell: "powershell" | "cmd" }
+  | { kind: "configured"; shell: string }
   | { kind: "saved_ssh" | "routed_ssh"; projectId: string; profileId: string; revision: number }
   | { kind: "direct_ssh" };
 
 export function historyScopeKey(launch: HistoryLaunch, session: string): string {
   if (launch.kind === "local") return JSON.stringify(["local", launch.shell]);
+  if (launch.kind === "configured") return JSON.stringify(["configured", launch.shell, session]);
   if (launch.kind === "direct_ssh") return JSON.stringify(["direct", session]);
   return JSON.stringify(["ssh", launch.projectId, launch.profileId, launch.revision]);
 }
