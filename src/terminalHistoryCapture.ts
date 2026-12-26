@@ -118,8 +118,9 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
     }
   }
 
-  const enter = terminal.onKey(({ domEvent, key }) => {
-    if (domEvent.key !== "Enter" || key !== "\r" || domEvent.isComposing || domEvent.repeat) return;
+  // xterm.input from a detached view has no local DOM key event. Both views
+  // use the owner buffer for prompt checks and the subsequent shell echo.
+  function beginEnter() {
     cancel();
     const buffer = terminal.buffer.active;
     if (!options.active() || buffer.type !== "normal" ||
@@ -142,6 +143,9 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
     } finally {
       /(?:)/.test("");
     }
+  }
+  const enter = terminal.onKey(({ domEvent, key }) => {
+    if (domEvent.key === "Enter" && key === "\r" && !domEvent.isComposing && !domEvent.repeat) beginEnter();
   });
   const feed = terminal.onLineFeed(submitted);
   const parsed = terminal.onWriteParsed(submitted);
@@ -149,6 +153,7 @@ export function bindTerminalHistory(terminal: Terminal, options: HistoryCapture)
   const screen = terminal.buffer.onBufferChange(cancel);
   return {
     cancel,
+    beginEnter,
     cancelHistory() {
       if (pending?.review) pending.forHistory = false;
       else cancel();

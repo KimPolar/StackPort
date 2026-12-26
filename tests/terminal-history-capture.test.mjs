@@ -46,6 +46,20 @@ function fixture(shell = "ssh", beginCommand) {
   };
 }
 
+test("detached Enter still checks the owner's prompt, shell echo and sensitive paste marker", () => {
+  const f = fixture();
+  f.write(0, "Password: ");
+  f.capture.beginEnter();
+  f.next();
+  f.write(1, "$ ");
+  f.capture.markSensitive();
+  f.capture.beginEnter();
+  f.write(1, "$ echo detached");
+  f.next();
+  assert.deepEqual(f.records, [["echo detached", true]]);
+  f.capture.dispose();
+});
+
 test("event review is independent of history and waits for a displayed command, never a login response", () => {
   const reviewed = [];
   const f = fixture("ssh", () => (command, sensitive) => reviewed.push([command, sensitive]));
