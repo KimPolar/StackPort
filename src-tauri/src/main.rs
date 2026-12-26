@@ -936,6 +936,68 @@ async fn validate_sql_alias_rename(
 }
 
 #[tauri::command]
+async fn sqlite_relations(
+    store: State<'_, Store>,
+    id: String,
+    table: String,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_relations(&id, &table)).await
+}
+
+#[tauri::command]
+async fn sqlite_related_page(
+    store: State<'_, Store>,
+    id: String,
+    table: String,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_related_page(&id, &table, &request, input)).await
+}
+
+#[tauri::command]
+async fn postgres_relations(
+    postgres: State<'_, PostgresManager>,
+    id: String,
+    object: i64,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    postgres.relations(&id, object).await
+}
+
+#[tauri::command]
+async fn postgres_related_page(
+    postgres: State<'_, PostgresManager>,
+    id: String,
+    object: i64,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    postgres.related_page(&id, object, &request, input).await
+}
+
+#[tauri::command]
+async fn mysql_relations(
+    mysql: State<'_, stackport_core::MysqlManager>,
+    id: String,
+    database: String, table: String,
+) -> Result<Vec<stackport_core::Relation>, String> {
+    mysql.relations(&id, &database, &table).await
+}
+
+#[tauri::command]
+async fn mysql_related_page(
+    mysql: State<'_, stackport_core::MysqlManager>,
+    id: String,
+    database: String, table: String,
+    request: String,
+    input: stackport_core::RelationInput,
+) -> Result<stackport_core::RelatedPage, String> {
+    mysql.related_page(&id, &database, &table, &request, input).await
+}
+
+#[tauri::command]
 async fn sqlite_foreign_keys(store: State<'_, Store>, id: String, table: String)
     -> Result<Vec<stackport_core::ForeignKeyReference>, String> {
     let store = store.inner().clone();
@@ -4774,6 +4836,12 @@ fn main() {
             diagnose_sql,
             validate_sql_alias_rename,
             prepare_query,
+            sqlite_relations,
+            sqlite_related_page,
+            postgres_relations,
+            postgres_related_page,
+            mysql_relations,
+            mysql_related_page,
             sqlite_foreign_keys,
             sqlite_foreign_key_page,
             postgres_foreign_keys,
