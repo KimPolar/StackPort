@@ -206,6 +206,7 @@ function WorkspaceRoot() {
 function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) {
   const shortcuts = React.useContext(ShortcutContext);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
   const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
@@ -900,14 +901,24 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       case "focus": toggleFocusMode(); break;
       case "explorer": if (!focusMode) setExplorerOpen(open => !open); break;
       case "workspace": case "terminal": case "rdp": case "network": case "files": case "models":
-        openPage(action);
+        // Switching focus between visible tools must not reorder the split.
+        const previous = document.activeElement;
+        const priorPane = previous?.closest('[id^="workspace-pane-"]');
+        if (previous instanceof HTMLElement && priorPane) toolFocus.current.set(priorPane.id, new WeakRef(previous));
+        showTool(action);
         requestAnimationFrame(() => {
           if (document.querySelector("dialog[open]")) return;
           const pane = document.getElementById("workspace-pane-" + action);
+          const saved = pane && toolFocus.current.get(pane.id)?.deref();
+          if (saved && pane?.contains(saved) && saved.getClientRects().length && !saved.matches(":disabled")) {
+            saved.focus({ preventScroll: true });
+            return;
+          }
           const control = pane?.querySelector<HTMLElement>(action === "terminal"
             ? '.terminal-cell[data-active="true"] :is(.terminal-detached-placeholder button, .xterm-helper-textarea, .terminal-resume button)'
             : '.database-connection-tab [aria-selected="true"]');
-          (control ?? pane?.querySelector<HTMLElement>("button:enabled") ??
+          const first = !control && pane ? Array.from(pane.querySelectorAll<HTMLElement>("button:enabled")).find(button => button.getClientRects().length) : null;
+          (control ?? first ??
             document.querySelector<HTMLElement>('.tool-tab[aria-current="page"]'))?.focus({ preventScroll: true });
         });
     }

@@ -29,16 +29,18 @@ export function KeyboardShortcutsDialog({ bindings, desktop, onSave, onClose }: 
   const groups = new Map<string, Row[]>();
   const choices = new Set<string>();
   let count = 0;
+  let editable = 0;
   for (const row of rows) {
     if (row.desktop && !desktop) continue;
     choices.add(row.group);
     if (filter === "editable" && !row.action) continue;
     if (filter === "changed" && (!row.action || draft[row.action] === defaultShortcuts[row.action])) continue;
     if (!["all", "editable", "changed", row.group].includes(filter)) continue;
-    if (!shortcutMatches(query, row.title, row.group, row.keys, row.context, row.keywords,
+    if (!shortcutMatches(query, row.title, row.group, row.keys || "미지정", row.context, row.keywords,
         row.action ? defaultShortcuts[row.action] : undefined)) continue;
     if (!groups.has(row.group)) groups.set(row.group, []);
     groups.get(row.group)!.push(row);
+    if (row.action) editable++;
     count++;
   }
 
@@ -105,13 +107,14 @@ export function KeyboardShortcutsDialog({ bindings, desktop, onSave, onClose }: 
         <ul>{items.map(({ title, keys, context, action }) => {
           const recording = action === editing;
           const changed = action && defaultShortcuts[action] !== keys;
+          const label = title.endsWith("단축키") ? title : title + " 단축키";
           return <li key={title} data-editing={recording || undefined}>
             <div className="shortcut-description">
               <strong>{title}</strong>
               <span>{context}</span>
             </div>
             {action ? <div className="shortcut-buttons">
-              <button type="button" className="shortcut-bind" aria-label={title + " 단축키 변경"}
+              <button type="button" className="shortcut-bind" aria-label={label + " 변경"}
                 aria-pressed={recording} aria-describedby={recording ? statusId : undefined}
                 aria-description={keys || "미지정"} title={recording ? "입력 취소" : "새 키 조합 입력"}
                 onClick={() => { endCapture(); if (!recording) setEditing(action); }}
@@ -120,7 +123,7 @@ export function KeyboardShortcutsDialog({ bindings, desktop, onSave, onClose }: 
                 {recording ? <><Keyboard size={14} aria-hidden /> 키 입력 대기</> :
                   <>{keys ? <kbd>{keys}</kbd> : <span>미지정</span>}<Pencil size={12} aria-hidden /></>}
               </button>
-              <button type="button" className="icon-button" title="단축키 해제" aria-label={title + " 단축키 해제"}
+              <button type="button" className="icon-button" title="단축키 해제" aria-label={label + " 해제"}
                 disabled={!keys} onClick={() => assign(action, "")}><X size={14} aria-hidden /></button>
               <button type="button" className="icon-button" title={"기본값 복원 · " + (defaultShortcuts[action] || "미지정")}
                 aria-label={title + " 기본값 복원"} disabled={!changed} onClick={() => assign(action, defaultShortcuts[action])}>
@@ -134,7 +137,7 @@ export function KeyboardShortcutsDialog({ bindings, desktop, onSave, onClose }: 
     <div id={statusId} className="shortcut-status">
       {error ? <span role="alert">{error}</span> : <span role="status">{editing
         ? "새 키 조합을 누르세요. Esc로 입력을 취소합니다."
-        : notice || (count + "개 항목 · 연필 아이콘으로 키 조합을 변경할 수 있습니다.")}</span>}
+        : notice || (count + "개 항목" + (editable ? " · " + editable + "개 변경 가능" : count ? " · 고정 단축키" : ""))}</span>}
     </div>
     <div className="shortcut-footer">
       <button type="button" className="secondary small" disabled={!custom} onClick={() => {

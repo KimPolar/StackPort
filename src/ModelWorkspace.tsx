@@ -93,7 +93,7 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
   }, [request, busy]);
 
   const entries = list?.project === projectId ? list?.entries ?? [] : [];
-  return <section className="network-workspace model-workspace" aria-label="데이터 모델">
+  return <section id="workspace-pane-models" className="network-workspace model-workspace" aria-label="데이터 모델">
     <header className="model-heading">
       <div><h1>데이터 모델</h1>{project && <p className="form-note">{project.name}</p>}</div>
       <div className="model-actions">
