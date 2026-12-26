@@ -1,0 +1,46 @@
+.terminal-card {
+  container: terminal / inline-size;
+}
+
+.terminal-card .terminal-tab.selected small,
+.terminal-card .terminal-tab.selected .terminal-close:hover {
+  color: var(--terminal-foreground);
+}
+
+.terminal-card .terminal-tab.selected .terminal-close:hover {
+  background: var(--terminal-selection);
+}
+
+.terminal-card .terminal-tools {
+  align-items: center;
+  min-width: 0;
+}
+
+.terminal-bell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-end: auto;
+  color: var(--text-accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.terminal-screen[data-bell] {
+  box-shadow: inset 0 0 0 2px var(--terminal-cursor);
+}
+
+.terminal-screen[data-ligatures="false"] .xterm-rows { font-variant-ligatures: none; }
+.terminal-screen[data-ligatures="true"] .xterm-rows { font-variant-ligatures: common-ligatures contextual; }
+
+@container terminal (max-width: 410px) {
+  .terminal-tool-button span { display: none; }
+  .terminal-bell { font-size: 0; gap: 0; }
+}
+
+@container terminal (max-width: 230px) {
+  .terminal-card .terminal-tools { padding-inline: 4px; gap: 0; }
+  .terminal-card .terminal-tool-button { padding-inline: 4px; }
+  .terminal-bell { display: none; }
+}

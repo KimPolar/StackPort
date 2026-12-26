@@ -103,8 +103,10 @@ import {
 import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRdpClient, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
 import {
   applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
-  subscribeSystemTheme, systemTheme, type ThemePreference, type WorkspaceDensity,
+  subscribeSystemTheme, systemTheme,
 } from "./appearance";
+import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppearance";
+import { AppearanceDialog } from "./AppearanceDialog";
 import "./theme.css";
 import "./styles.css";
 
@@ -189,9 +191,8 @@ function updateNetworkSlot<T>(slots: Record<string, T>, id: string, value: T | n
 function App() {
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [themeSaveError, setThemeSaveError] = useState(false);
-  const [densitySaveError, setDensitySaveError] = useState(false);
+  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
+  const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
   const [focusMode, setFocusMode] = useState(false);
   const focusToggle = useRef<HTMLButtonElement>(null);
   const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
@@ -2097,10 +2098,11 @@ function App() {
     });
     commands.push({
       id: "open:appearance", title: "화면 설정", group: "작업", keywords: "테마 라이트 다크 밀도 컴팩트 theme density appearance",
-      Icon: Settings, run: () => setAppearanceOpen(true),
+      Icon: Settings, run: () => setAppearanceSection("general"),
     });
     if (desktop) {
       commands.push(
+        { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
         { id: "open:quick-connect", title: "빠른 연결", group: "작업", keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
         { id: "open:sftp-recovery", title: "SFTP 초안 복구", group: "작업", keywords: "원격 파일 자동 저장 recovery autosave", Icon: History, run: () => {
@@ -2704,6 +2706,7 @@ function App() {
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
+          appearance={terminalAppearance} onOpenAppearance={() => setAppearanceSection("terminal")}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} directoryInputRef={directoryInputRef} />
@@ -2750,7 +2753,7 @@ function App() {
             aria-controls="workspace-toolbar workspace-explorer workspace-status" onClick={toggleFocusMode}>
             <Focus size={15} aria-hidden /> 집중 모드
           </button>
-          <button className="history-button" type="button" aria-haspopup="dialog" onClick={() => setAppearanceOpen(true)}><Settings size={15} aria-hidden /> 화면 설정</button>
+          <button className="history-button" type="button" aria-haspopup="dialog" onClick={() => setAppearanceSection("general")}><Settings size={15} aria-hidden /> 화면 설정</button>
         </div>
       </header>
       <div className="workspace-toolbar" id="workspace-toolbar" hidden={focusMode}>
@@ -2813,29 +2816,11 @@ function App() {
     </div>
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
-    {appearanceOpen && <Dialog title="화면 설정" onClose={() => setAppearanceOpen(false)} busy={false}>
-      <div className="appearance-settings">
-        <label className="field">테마<select value={theme} onChange={event => {
-          const preference = event.target.value as ThemePreference;
-          setTheme(preference);
-          setThemeSaveError(!saveThemePreference(preference));
-        }}>
-          <option value="system">시스템 설정 따르기</option>
-          <option value="light">라이트</option>
-          <option value="dark">다크</option>
-        </select></label>
-        {themeSaveError && <p className="form-error" role="alert">테마를 저장할 수 없어 현재 창에만 적용됩니다.</p>}
-        <label className="field">화면 밀도<select value={density} onChange={event => {
-          const preference = event.target.value as WorkspaceDensity;
-          setDensity(preference);
-          setDensitySaveError(!saveDensityPreference(preference));
-        }}>
-          <option value="default">기본</option>
-          <option value="compact">컴팩트</option>
-        </select></label>
-        {densitySaveError && <p className="form-error" role="alert">화면 밀도를 저장할 수 없어 현재 창에만 적용됩니다.</p>}
-      </div>
-    </Dialog>}
+    {appearanceSection && <AppearanceDialog initialSection={appearanceSection} theme={theme} density={density}
+      colorScheme={colorScheme} terminal={terminalAppearance} onClose={() => setAppearanceSection(null)}
+      onTheme={value => { setTheme(value); return saveThemePreference(value); }}
+      onDensity={value => { setDensity(value); return saveDensityPreference(value); }}
+      onTerminal={desktop ? value => { setTerminalAppearance(value); return saveTerminalAppearance(value); } : undefined} />}
     {databasePicker && project && <Dialog title="데이터베이스 연결 추가" busy={false} onClose={() => setDatabasePicker(false)}>
       <div className="explorer-database-choices">
         {[
