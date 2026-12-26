@@ -161,16 +161,7 @@ async function main() {
   if (await page.getByLabel('터미널 출력 검색어').count()) throw new Error('Search shortcut opened behind an SSH dialog.');
   await page.getByRole('dialog').getByRole('button', { name: '닫기' }).click();
   await page.getByRole('tab', { name: 'CMD 1' }).click();
-  let pasteMessage = '';
-  page.once('dialog', async dialog => { pasteMessage = dialog.message(); await dialog.dismiss(); });
-  await page.locator('[role=tabpanel]:visible .xterm-helper-textarea').evaluate(input => {
-    const clipboard = new DataTransfer();
-    clipboard.setData('text/plain', 'set /a 198+703\r\nset /a 600+302\r\n');
-    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard }));
-  });
-  if (!pasteMessage.includes('여러 줄')) throw new Error(`Paste confirmation missing: ${pasteMessage}`);
-  await page.waitForTimeout(300);
-  if ((await page.locator('[role=tabpanel]:visible .xterm-rows').innerText()).includes('901')) throw new Error('Rejected multiline paste was executed.');
+  await require('./terminal-clipboard.cjs')(page);
   await page.getByRole('button', { name: '데이터베이스', exact: true }).click();
   await page.getByRole('button', { name: '터미널', exact: true }).click();
   await page.locator('[role=tabpanel]:visible .xterm-rows').getByText('26441', { exact: false }).waitFor();
@@ -239,10 +230,11 @@ async function main() {
 
   if (errors.length) throw new Error(`Page errors: ${errors.join('\n')}`);
   if (process.env.STACKPORT_TEST_WINDOW_PID) {
-    let dialogText = '';
-    page.once('dialog', async dialog => { dialogText = dialog.message(); await dialog.dismiss(); });
+    const closePrompt = page.waitForEvent('dialog', { timeout: 30000 });
     postClose(process.env.STACKPORT_TEST_WINDOW_PID);
-    await page.waitForTimeout(700);
+    const question = await closePrompt;
+    const dialogText = question.message();
+    await question.dismiss();
     if (!dialogText.includes('열린 터미널')) throw new Error(`Close confirmation missing: ${dialogText}`);
     if (process.env.STACKPORT_EXPECT_DRAFT_CLOSE && !dialogText.includes('SQL 초안')) throw new Error(`Unsaved SQL warning missing: ${dialogText}`);
     if (page.isClosed()) throw new Error('Dismissing the close confirmation still closed the window.');

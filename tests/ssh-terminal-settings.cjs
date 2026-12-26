@@ -47,13 +47,42 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
     }, [font, background]);
     await active.getByText(label + ' · 세션 설정', { exact: true }).waitFor();
   };
-  const send = async (index, text, expected) => {
+  const expectBytes = async (index, expected) => {
     const chunks = streams[index].chunks;
-    chunks.length = 0;
-    await input.focus();
-    await page.keyboard.insertText(text);
     for (let i = 0; i < 100 && Buffer.concat(chunks).length < expected.length; i++) await delay(25);
     assert.deepEqual(Buffer.concat(chunks), expected);
+  };
+  const send = async (index, text, expected) => {
+    streams[index].chunks.length = 0;
+    await input.focus();
+    await page.keyboard.insertText(text);
+    await expectBytes(index, expected);
+  };
+  const pasteDialog = role(page, 'dialog', '터미널 붙여넣기 확인');
+  const sample = 'demo-only-427';
+  const paste = async text => {
+    await input.focus();
+    await input.evaluate((element, value) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', value);
+      element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+    }, text);
+  };
+  const reviewPaste = async (index, text) => {
+    await paste(text);
+    await pasteDialog.waitFor();
+    assert.equal(streams[index].chunks.length, 0, 'Input reached SSH before confirmation.');
+    if (text.includes('\n')) await pasteDialog.getByText(/여러 줄/).waitFor();
+    if (text.includes(sample)) {
+      await pasteDialog.getByText(/비밀값/).waitFor();
+      const exposed = await page.evaluate(value => document.body.innerHTML.includes(value) ||
+        [...document.querySelectorAll('input, textarea')].some(el => el.value.includes(value)), sample);
+      assert.equal(exposed, false, 'The password value appeared in the DOM.');
+    }
+  };
+  const decidePaste = async action => {
+    await button(pasteDialog, action).click();
+    await pasteDialog.waitFor({ state: 'detached' });
   };
   const chooseTab = async number => {
     await page.getByRole('tab', { name: new RegExp('^SSH ' + number + ' ') }).click();
@@ -108,6 +137,19 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   streams[0].stream.write(Buffer.concat([korean.subarray(3), Buffer.from('\r\n')]));
   await rows.getByText('한글갂', { exact: true }).waitFor();
   await send(0, '한글갂', korean);
+  streams[0].chunks.length = 0;
+  await reviewPaste(0, '한글갂');
+  const destination = await pasteDialog.innerText();
+  assert.match(destination, /PROD/);
+  assert.ok(destination.includes(profile.username + '@' + profile.host + ':' + profile.port));
+  await decidePaste('취소');
+  assert.equal(streams[0].chunks.length, 0);
+  await reviewPaste(0, 'password=' + sample + '\r\n한글갂');
+  if (root) await pasteDialog.screenshot({ path: path.join(root, 'terminal-paste-prod.png') });
+  await decidePaste('취소');
+  await reviewPaste(0, '한글갂');
+  await decidePaste('붙여넣기');
+  await expectBytes(0, korean);
   const tools = role(page, 'group', '파일 탐색 작업');
   await button(tools, '파일 비교').waitFor();
   await button(remote, '새 폴더').waitFor();
@@ -141,6 +183,17 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   await page.keyboard.insertText('DO_NOT_SEND한글');
   await active.getByRole('alert').filter({ hasText: /표현할 수 없는 문자/ }).waitFor();
   assert.equal(streams[1].chunks.length, 0);
+  await reviewPaste(1, 'password=' + sample);
+  await decidePaste('취소');
+  await reviewPaste(1, 'sample first line\r\n한글');
+  await decidePaste('붙여넣기');
+  await active.getByRole('alert').filter({ hasText: /표현할 수 없는 문자/ }).waitFor();
+  assert.equal(streams[1].chunks.length, 0);
+  // Keep the captured stream intact so the next successful write also detects any delayed prefix.
+  await paste('café €');
+  await expectBytes(1, western);
+  assert.equal(await pasteDialog.count(), 0);
+  await require('./terminal-ssh-input.cjs')({ page, streams, expectBytes, root });
   assert.deepEqual(Buffer.concat(streams[0].chunks), korean);
   await button(active, '터미널 화면 설정').click();
   const global = role(page, 'dialog', '화면 설정');
