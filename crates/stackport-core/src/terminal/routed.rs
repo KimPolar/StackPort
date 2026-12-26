@@ -18,6 +18,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod recovery;
+use recovery::Recovery;
+pub use recovery::SshRecoveryProgress;
+
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const INPUT_CHUNKS: usize = 32;
 
@@ -28,6 +32,7 @@ pub(super) struct RemoteControl {
     route: Arc<SshRoute>,
     profile: Option<SshProfile>,
     files: Arc<AsyncMutex<RemoteFiles>>,
+    recovery: Option<Arc<Recovery>>,
 }
 
 struct SftpReconnect {
@@ -139,6 +144,9 @@ impl RemoteControl {
     }
 
     pub(super) fn stop(self) {
+        if let Some(recovery) = self.recovery {
+            recovery.cancel();
+        }
         let _ = self.stop.send(());
     }
 }
@@ -152,13 +160,26 @@ impl TerminalManager {
         cols: u16,
         with_files: bool,
     ) -> Result<TerminalInfo> {
+        self.open_native_ssh_with_recovery(manager, destination, rows, cols, with_files, None).await
+    }
+
+    pub async fn open_native_ssh_with_recovery(
+        &self,
+        manager: Arc<SshManager>,
+        destination: SshRouteHop,
+        rows: u16,
+        cols: u16,
+        with_files: bool,
+        attempts: Option<u8>,
+    ) -> Result<TerminalInfo> {
         let size = terminal_size(rows, cols)?;
         let profile = destination.profile;
         let address = SshAddress::from(&profile);
         let target = address.target();
+        let recovery = Recovery::new(&address, Some(&profile), &destination.authentication, attempts, with_files)?;
         let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &destination.authentication));
         let route = ssh_transport::connect_pinned(manager, address, destination.authentication).await?;
-        self.start_remote(Some(profile), target, route, size, reconnect).await
+        self.start_remote(Some(profile), target, route, size, reconnect, recovery).await
     }
 
     pub async fn open_direct_native_ssh(
@@ -172,14 +193,30 @@ impl TerminalManager {
         cols: u16,
         with_files: bool,
     ) -> Result<TerminalInfo> {
+        self.open_direct_native_ssh_with_recovery(manager, host, port, username, authentication, rows, cols, with_files, None).await
+    }
+
+    pub async fn open_direct_native_ssh_with_recovery(
+        &self,
+        manager: Arc<SshManager>,
+        host: &str,
+        port: u16,
+        username: &str,
+        authentication: SshCredentials,
+        rows: u16,
+        cols: u16,
+        with_files: bool,
+        attempts: Option<u8>,
+    ) -> Result<TerminalInfo> {
         let size = terminal_size(rows, cols)?;
         let host = ssh::normalize_host(host)?;
         let username = ssh::normalize_username(username)?;
         let address = SshAddress { host: &host, port, username: &username };
         let target = address.target();
+        let recovery = Recovery::new(&address, None, &authentication, attempts, with_files)?;
         let reconnect = with_files.then(|| SftpReconnect::new(&manager, &address, &authentication));
         let route = ssh_transport::connect_pinned(manager, address, authentication).await?;
-        self.start_remote(None, target, route, size, reconnect).await
+        self.start_remote(None, target, route, size, reconnect, recovery).await
     }
 
     pub async fn open_sftp(&self, files: &SftpManager, id: &str) -> std::result::Result<SftpOpened, SftpOpenError> {
@@ -233,7 +270,7 @@ impl TerminalManager {
                 return Ok(SshRouteResult::TrustRequired { stage, host })
             }
         };
-        let session = self.start_remote(Some(profile), target, route, size, reconnect).await?;
+        let session = self.start_remote(Some(profile), target, route, size, reconnect, None).await?;
         Ok(SshRouteResult::Open { session })
     }
 
@@ -244,6 +281,7 @@ impl TerminalManager {
         route: SshRoute,
         size: PtySize,
         reconnect: Option<SftpReconnect>,
+        recovery: Option<Arc<Recovery>>,
     ) -> Result<TerminalInfo> {
         let channel = match timeout(SETUP_TIMEOUT, open_shell(&route, size)).await {
             Ok(Ok(channel)) => channel,
@@ -264,6 +302,7 @@ impl TerminalManager {
         let state = Arc::new(TerminalState::default());
         let route = Arc::new(route);
         let id = Uuid::new_v4().to_string();
+        let reconnect_attempts = recovery.as_ref().map(|plan| plan.attempts);
         let (files, cancel_initial) = {
             let mut sessions = self.sessions.lock().map_err(|_| "터미널 상태를 사용할 수 없습니다.")?;
             let initial = reconnect.map(|reconnect| tokio::spawn(reconnect.prepare(Arc::clone(&route))));
@@ -279,6 +318,7 @@ impl TerminalManager {
                 known_hosts: Mutex::new(None),
                 remote: Mutex::new(Some(RemoteControl {
                     input, size, stop, route: Arc::clone(&route), profile: profile.clone(), files: Arc::clone(&files),
+                    recovery: recovery.clone(),
                 })),
             });
             sessions.insert(id.clone(), session);
@@ -289,9 +329,16 @@ impl TerminalManager {
             let exit = tokio::select! {
                 biased;
                 _ = &mut stop_rx => None,
-                exit = read_output(reader, output) => Some(exit),
-                error = send_input(writer, input_rx, size_rx) => Some(TerminalExit { code: None, error }),
+                exit = read_output(reader, output, &route) => Some(exit),
+                error = send_input(writer, input_rx, size_rx) => Some(TerminalExit {
+                    code: None, error, transport_lost: route.transport_lost(),
+                }),
             };
+            if !exit.as_ref().is_some_and(|end| end.transport_lost) {
+                if let Some(recovery) = recovery {
+                    recovery.cancel();
+                }
+            }
             if let Ok(mut stored) = state.exit.lock() {
                 *stored = exit;
             }
@@ -308,6 +355,7 @@ impl TerminalManager {
             target: Some(target),
             environment: profile.map(|profile| profile.environment),
             cwd_authority: None,
+            reconnect_attempts,
         })
     }
 }
@@ -360,6 +408,7 @@ async fn channel_accepted(channel: &mut Channel<Msg>) -> bool {
 async fn read_output(
     mut reader: ChannelReadHalf,
     output: mpsc::Sender<OutputChunk>,
+    route: &SshRoute,
 ) -> TerminalExit {
     // Hold one permit per queued chunk until TerminalManager::read takes it.
     // The asynchronous SSH task never blocks a runtime thread on a full queue.
@@ -367,7 +416,9 @@ async fn read_output(
     let mut exit = TerminalExit {
         code: None,
         error: None,
+        transport_lost: false,
     };
+    let mut eof = false;
     while let Some(message) = reader.wait().await {
         match message {
             ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
@@ -390,12 +441,18 @@ async fn read_output(
             ChannelMsg::ExitSignal { .. } => {
                 exit.error = Some("원격 셸이 신호로 종료되었습니다.".into())
             }
+            ChannelMsg::Eof => eof = true,
             ChannelMsg::Close => return exit,
             _ => {}
         }
     }
     if exit.code.is_none() && exit.error.is_none() {
-        exit.error = Some("원격 SSH 연결이 종료되었습니다.".into());
+        exit.transport_lost = !eof && route.transport_lost();
+        exit.error = Some(if exit.transport_lost {
+            "SSH 네트워크 연결이 끊겼습니다."
+        } else {
+            "원격 SSH 연결이 종료되었습니다."
+        }.into());
     }
     exit
 }

@@ -1560,11 +1560,14 @@ async fn open_saved_native_ssh_terminal(
     rows: u16,
     cols: u16,
     with_files: Option<bool>,
+    reconnect_attempts: Option<u8>,
 ) -> Result<SshConnectionResult<TerminalInfo>, String> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
-    let session = terminals.open_native_ssh(Arc::clone(&ssh), destination, rows, cols, with_files.unwrap_or_default()).await?;
+    let session = terminals.open_native_ssh_with_recovery(
+        Arc::clone(&ssh), destination, rows, cols, with_files.unwrap_or_default(), reconnect_attempts,
+    ).await?;
     Ok(finish_saved_ssh(store, ssh, session, save).await)
 }
 
@@ -1579,10 +1582,30 @@ async fn open_direct_native_ssh_terminal(
     rows: u16,
     cols: u16,
     with_files: Option<bool>,
+    reconnect_attempts: Option<u8>,
 ) -> Result<TerminalInfo, String> {
-    terminals.open_direct_native_ssh(
+    terminals.open_direct_native_ssh_with_recovery(
         Arc::clone(ssh.inner()), &host, port, &username, authentication, rows, cols, with_files.unwrap_or_default(),
+        reconnect_attempts,
     ).await
+}
+
+#[tauri::command]
+async fn recover_ssh_terminal(
+    terminals: State<'_, Arc<TerminalManager>>,
+    store: State<'_, Store>,
+    ssh: State<'_, Arc<SshManager>>,
+    id: String,
+    with_files: bool,
+    progress: Channel<stackport_core::SshRecoveryProgress>,
+) -> Result<TerminalInfo, String> {
+    terminals.recover_ssh_terminal(store.inner().clone(), Arc::clone(ssh.inner()), &id, with_files,
+        move |update| progress.send(update).is_ok()).await
+}
+
+#[tauri::command]
+fn stop_ssh_recovery(terminals: State<'_, Arc<TerminalManager>>, id: String) -> Result<(), String> {
+    terminals.stop_ssh_recovery(&id)
 }
 
 #[tauri::command]
@@ -4701,6 +4724,8 @@ fn main() {
             open_saved_ssh_terminal,
             open_saved_native_ssh_terminal,
             open_direct_native_ssh_terminal,
+            recover_ssh_terminal,
+            stop_ssh_recovery,
             open_terminal_sftp,
             open_routed_ssh_terminal,
             list_ssh_tunnels,

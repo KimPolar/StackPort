@@ -10,6 +10,7 @@ pub use batch::{SshBatchRequest, SshBatchResult, SshBatchTarget};
 pub use local::{
     local_terminal_catalog, LocalTerminalCatalog, LocalTerminalOptions, LocalTerminalVariable,
 };
+pub use routed::SshRecoveryProgress;
 
 use crate::Result;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -42,12 +43,16 @@ pub struct TerminalInfo {
     pub target: Option<String>,
     pub environment: Option<String>,
     pub cwd_authority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconnect_attempts: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TerminalExit {
     pub code: Option<u32>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transport_lost: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,10 +274,12 @@ impl TerminalManager {
                     Ok(status) => TerminalExit {
                         code: Some(status.exit_code()),
                         error: None,
+                        transport_lost: false,
                     },
                     Err(error) => TerminalExit {
                         code: None,
                         error: Some(format!("셸 종료 상태를 확인할 수 없습니다: {error}")),
+                        transport_lost: false,
                     },
                 };
                 if let Ok(mut target) = wait_state.exit.lock() {
@@ -295,6 +302,7 @@ impl TerminalManager {
             target,
             environment: None,
             cwd_authority: None,
+            reconnect_attempts: None,
         })
     }
 

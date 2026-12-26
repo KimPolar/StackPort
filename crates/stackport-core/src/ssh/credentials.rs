@@ -109,6 +109,25 @@ impl Store {
         Ok((SshCredentials::BoundPassword { password, public_key }, save))
     }
 
+    // Check the whole profile, including its project and revision. A password
+    // forgotten while the shell was open must not survive in a retry plan.
+    pub(crate) fn check_ssh_recovery(
+        &self, ssh: &SshManager, profile: &SshProfile, load_saved: bool,
+    ) -> Result<Option<SshCredentials>> {
+        let current = credential_profile(&self.connect()?, &profile.id, profile.revision)?;
+        if current != *profile || current.environment == "PROD" {
+            return Err("SSH 연결을 다시 확인하세요.".into());
+        }
+        if !load_saved {
+            return Ok(None);
+        }
+        let fingerprint = ssh.lookup(&profile.host, profile.port)?
+            .ok_or("SSH 호스트 키를 다시 확인하세요.")?.fingerprint;
+        let choice = SshPasswordChoice::Saved { fingerprint };
+        self.prepare_ssh_credentials(ssh, profile, None, Some(choice))
+            .map(|(credentials, _)| Some(credentials))
+    }
+
     pub(crate) fn delete_ssh_password_entry(&self, id: &str) -> Result<()> {
         vault::delete(&vault::target(self, ENGINE, id)?)
     }
