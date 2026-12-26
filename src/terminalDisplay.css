@@ -31,6 +31,11 @@
 
 /* FitAddon reads this parent's computed width and height as the usable grid area. */
 .terminal-panel .terminal-screen { box-sizing: content-box; min-width: 0; }
+/* xterm's default black viewport shows below the last complete row during a resize. */
+.terminal-screen .xterm .xterm-viewport {
+  background-color: var(--terminal-background);
+  scrollbar-color: color-mix(in srgb, var(--terminal-foreground) 35%, var(--terminal-background)) var(--terminal-background);
+}
 .macro-recorder, .macro-recorder > span {
   display: flex;
   gap: 6px;
