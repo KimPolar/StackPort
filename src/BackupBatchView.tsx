@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ChevronDown, LayoutTemplate, Plus, Settings2 } from "lucide-react";
 import { backupRunStatus, formatBackupTime, type BackupRun } from "./BackupPlanDialog";
@@ -20,7 +20,7 @@ type BackupBatchSelection = { projectId: string; connections: BackupBatchConnect
 export type BackupBatchStart =
   | { kind: "template"; location: BackupBatchTemplateLocation | null }
   | ({ kind: "selection" } & BackupBatchSelection);
-export type TemplateLibrary = BackupBatchTemplateLocation | null | false;
+export type BackupBatchHandle = { openTemplates: (location: BackupBatchTemplateLocation | null) => void };
 type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
@@ -49,9 +49,9 @@ const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delive
 const limit = 32;
 const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 
-export function BackupBatchView({ active, onFileBusy, start, templateLibrary, setTemplateLibrary }: {
+export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
   active: boolean; onFileBusy: (busy: boolean) => void; start?: BackupBatchStart;
-  templateLibrary: TemplateLibrary; setTemplateLibrary: (value: TemplateLibrary) => void;
+  onShow: () => void; ref: Ref<BackupBatchHandle>;
 }) {
   const [source, setSource] = useState<BackupBatchSelection | undefined>(start?.kind === "selection" ? start : undefined);
   const [plans, setPlans] = useState<Plan[] | null>(null);
@@ -74,6 +74,15 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
   const [settings, setSettings] = useState(false);
+  const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(start?.kind === "template" ? start.location : false);
+  const [templateBlocked, setTemplateBlocked] = useState(false);
+  useImperativeHandle(ref, () => ({
+    openTemplates(location) {
+      onShow();
+      if (submitting) setTemplateBlocked(true);
+      else setTemplateLibrary(location);
+    },
+  }), [onShow, submitting]);
   const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
@@ -222,6 +231,11 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
     return plans?.find(plan => plan.profile_id === id)?.profile_name ?? template?.definition.items.find(plan => plan.profile_id === id)?.profile_name ?? id;
   }
 
+  function finishSubmission() {
+    setSubmitting(false);
+    setTemplateBlocked(false);
+  }
+
   async function previewBatch() {
     if (!canPreview) return;
     const input = batchInput();
@@ -233,7 +247,7 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
       const result = await invoke<BackupBatchPreview>("preview_backup_batch", { input });
       setPreview({ signature, result });
     } catch (cause) { setFormError(String(cause)); }
-    finally { setSubmitting(false); }
+    finally { finishSubmission(); }
   }
 
   async function saveTemplate() {
@@ -249,7 +263,7 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
       setUnavailablePlans([]);
       setFormNotice(`템플릿 저장 완료 · v${saved.revision}`);
     } catch (cause) { setFormError(String(cause)); }
-    finally { setSubmitting(false); }
+    finally { finishSubmission(); }
   }
 
   function select(id: string) {
@@ -298,7 +312,7 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
     } catch (cause) { onError(String(cause)); }
     finally {
       progress.onmessage = () => {};
-      setSubmitting(false);
+      finishSubmission();
       onFileBusy(false);
     }
   }
@@ -322,7 +336,7 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
         <Settings2 size={14} aria-hidden /> 배치 설정 <ChevronDown size={13} aria-hidden />
       </button>
       <div className="backup-batch-toolbar">
-        <button type="button" className="secondary small" disabled={submitting} onClick={() => setTemplateLibrary(null)}>
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={submitting} onClick={() => setTemplateLibrary(null)}>
           <LayoutTemplate size={14} aria-hidden /> 배치 템플릿
         </button>
         <button type="button" className="primary small" disabled={creating || submitting} onClick={() => void prepare()}>
@@ -330,6 +344,7 @@ export function BackupBatchView({ active, onFileBusy, start, templateLibrary, se
         </button>
       </div>
     </header>
+    {templateBlocked && <span className="form-note" role="status">진행 중인 작업이 끝나면 템플릿을 열 수 있습니다.</span>}
     <div id="backup-batch-settings" hidden={!settings}>
       <div className="backup-batch-toolbar" role="group" aria-label="배치 설정">
         <button type="button" className="secondary small" disabled={submitting} onClick={() => setWorkspaceVariablesOpen(true)}>작업 공간 일반 변수</button>

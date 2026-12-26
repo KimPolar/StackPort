@@ -179,16 +179,27 @@ async function main() {
     await library.getByRole('button', { name: '닫기', exact: true }).click();
     await form.getByLabel('운영 환경 확인').fill('PROD');
     const submit = form.getByRole('button', { name: '배치 실행', exact: true });
+    const blocked = view.getByText('진행 중인 작업이 끝나면 템플릿을 열 수 있습니다.', { exact: true });
     first.db.exec('BEGIN EXCLUSIVE;');
     try {
       await submit.click();
       await result.getByText('대기 항목 중단 확인', { exact: true }).waitFor();
       await result.getByRole('listitem').nth(0).getByText('실행 중', { exact: true }).waitFor();
+      assert.equal(await view.getByRole('button', { name: '배치 템플릿', exact: true }).isDisabled(), true);
+      await page.keyboard.press('Control+Shift+P');
+      const search = page.getByRole('combobox', { name: '명령 검색', exact: true });
+      await search.fill('백업 배치 템플릿');
+      await page.getByRole('option', { name: /백업 배치 템플릿/ }).waitFor();
+      await search.press('Enter');
+      await blocked.waitFor();
+      assert.equal(await library.count(), 0);
       await result.getByRole('button', { name: '배치 중단', exact: true }).click();
       await result.getByRole('button', { name: '중단 처리 중…', exact: true })
         .or(result.getByText('중단됨', { exact: true })).waitFor();
     } finally { first.db.exec('ROLLBACK;'); }
     await result.getByText('중단됨', { exact: true }).waitFor();
+    await blocked.waitFor({ state: 'detached' });
+    assert.equal(await library.count(), 0);
     await result.getByRole('listitem').nth(1).getByText('건너뜀', { exact: true }).waitFor();
     assert.equal(fs.readdirSync(first.folder).length, 1);
     assert.equal(fs.readdirSync(second.folder).length, 1);
@@ -717,6 +728,15 @@ async function verifyBackupFavorites(page, command, define) {
   assert.equal(await revision.inputValue(), String(template.revision));
   assert.equal(await page.getByRole('form', { name: '새 백업 배치' }).count(), 0);
   await closeLibrary.click();
+
+  await newBatch.click();
+  await batchName.fill('즐겨찾기 확인 전 초안');
+  await explorer.getByRole('button', { name: '개인 즐겨찾기 주간 백업 배치 열기', exact: true }).click();
+  await revision.waitFor();
+  assert.equal(await revision.inputValue(), String(template.revision));
+  await closeLibrary.click();
+  assert.equal(await batchName.inputValue(), '즐겨찾기 확인 전 초안');
+  await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
 
   const changed = await save('교차 프로젝트 배치', [first, outside], [template.id, template.revision]);
   await assert.rejects(resolve(task, 'project'), /찾을 수 없습니다/);

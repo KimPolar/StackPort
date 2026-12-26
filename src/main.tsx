@@ -27,7 +27,8 @@ import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from 
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
 import { SqliteRestoreDialog, restoreCounts, type RestoreReport } from "./SqliteRestoreDialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
-import { BackupBatchView, type BackupBatchStart, type TemplateLibrary } from "./BackupBatchView";
+import { BackupBatchView, type BackupBatchHandle, type BackupBatchStart } from "./BackupBatchView";
+import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
 import { loadBackupPlanTarget, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupHistoryView, type BackupHistoryViewProps } from "./BackupHistoryView";
 import { SqliteEditDialog, sqliteEditValue, type EditKey, type SqliteEditRequest, type SqliteEditResult } from "./SqliteEditDialog";
@@ -455,7 +456,7 @@ function App() {
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const historyPanel = useRef<AuditPanelHandle>(null);
+  const batchPanel = useRef<BackupBatchHandle>(null);
   const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
@@ -2030,6 +2031,11 @@ function App() {
     setHistoryOpen(true);
   }
 
+  function openBackupTemplates(location: BackupBatchTemplateLocation | null = null) {
+    if (batchPanel.current && toolVisible("workspace")) batchPanel.current.openTemplates(location);
+    else showHistory(undefined, { kind: "template", location });
+  }
+
   async function openTaskFavorite(target: TaskFavoriteTarget, scope: FavoriteScope) {
     const request = ++favoriteTaskRequest.current;
     const current = () => selectedProject.current === projectId && favoriteTaskRequest.current === request;
@@ -2038,7 +2044,7 @@ function App() {
       const detail = await call<TaskFavoriteDetails>("resolve_workspace_task_favorite", { projectId, scope, target });
       if (!current()) return;
       if (target.kind === "backup_batch_template" && detail.revision !== undefined) {
-        showHistory(undefined, { kind: "template", location: { id: target.template_id, revision: detail.revision } });
+        openBackupTemplates({ id: target.template_id, revision: detail.revision });
       } else if (target.kind === "backup_plan" && detail.engine) {
         const plan = await loadBackupPlanTarget(projectId, target.profile_id, detail.engine);
         if (current()) setFavoritePlan(plan);
@@ -2101,10 +2107,7 @@ function App() {
           setSftpRecoveryOpen(true);
         } },
         { id: "open:history", title: "작업 기록", group: "작업", keywords: "audit history", Icon: History, run: showHistory },
-        { id: "open:backup-templates", title: "백업 배치 템플릿", group: "작업", keywords: "backup batch templates 가져오기", Icon: LayoutTemplate, run: () => {
-          if (historyPanel.current && toolVisible("workspace")) historyPanel.current.openTemplates();
-          else showHistory(undefined, { kind: "template", location: null });
-        } },
+        { id: "open:backup-templates", title: "백업 배치 템플릿", group: "작업", keywords: "backup batch templates 가져오기", Icon: LayoutTemplate, run: () => openBackupTemplates() },
         { id: "toggle:split", title: layout.kind === "split" ? "화면 분할 해제" : "화면 분할", group: "작업", keywords: "split pane", Icon: PanelsTopLeft, run: toggleSplit },
         { id: "create:project", title: "새 프로젝트", group: "작업", Icon: Plus, run: () => openModal("project") },
         { id: "open:archived", title: "보관된 프로젝트", group: "작업", Icon: Archive, run: () => setArchivedProjectsOpen(true) },
@@ -2395,7 +2398,7 @@ function App() {
     })}
     {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>
       <div key={tab.id} id={databasePanelId(tab.id)} role="tabpanel" aria-label={tab.name} hidden />)}
-    {historyOpen ? <AuditPanel key={auditPosition.request} ref={historyPanel} location={auditPosition.location}
+    {historyOpen ? <AuditPanel key={auditPosition.request} batchRef={batchPanel} location={auditPosition.location}
       batchStart={auditPosition.batchStart} onBack={() => setHistoryOpen(false)} backup={{
       displayPath, onFileBusy: busy => { localFileBusy.current = busy; },
       onOpenTunnels: targetProject => { setProjectId(targetProject); openTunnels(); },
@@ -3089,16 +3092,11 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
   </form></Dialog>;
 }
 
-type AuditPanelHandle = { openTemplates: () => void };
-function AuditPanel({ location, onBack, backup, batchStart, ref }: {
+function AuditPanel({ location, onBack, backup, batchStart, batchRef }: {
   location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps;
-  batchStart?: BackupBatchStart; ref: React.Ref<AuditPanelHandle>;
+  batchStart?: BackupBatchStart; batchRef: React.Ref<BackupBatchHandle>;
 }) {
   const [view, setView] = useState<"audit" | "backup" | "batch">(batchStart ? "batch" : "audit");
-  const [templateLibrary, setTemplateLibrary] = useState<TemplateLibrary>(batchStart?.kind === "template" ? batchStart.location : false);
-  React.useImperativeHandle(ref, () => ({
-    openTemplates() { setView("batch"); setTemplateLibrary(null); },
-  }), []);
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -3140,8 +3138,8 @@ function AuditPanel({ location, onBack, backup, batchStart, ref }: {
       {view === "audit" && <button className="secondary small" disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} aria-hidden /> 새로고침</button>}
     </header>
     <BackupHistoryView {...backup} active={view === "backup"} />
-    <BackupBatchView active={view === "batch"} start={batchStart} onFileBusy={backup.onFileBusy}
-      templateLibrary={templateLibrary} setTemplateLibrary={setTemplateLibrary} />
+    <BackupBatchView ref={batchRef} active={view === "batch"} start={batchStart}
+      onFileBusy={backup.onFileBusy} onShow={() => setView("batch")} />
     {view === "audit" && <>
     <p className="audit-note">SQL, 행 데이터, 암호와 파일 경로는 기록하지 않습니다. 실행자는 로컬 사용자로만 표시되며 개인 계정 식별과 변조 방지는 아직 제공되지 않습니다.</p>
     {error && <div className="error-banner" role="alert">기록을 불러오지 못했습니다: {error}</div>}
