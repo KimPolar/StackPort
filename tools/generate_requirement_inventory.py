@@ -59,11 +59,13 @@ PARTIAL = {
     "SP-CN-015": "같은 프로젝트의 SSH 서버 최대 3개를 순서대로 경유해 SSH 터미널·SFTP 접속, 단계별 지문·인증·실패 표시와 Windows 저장 암호 선택",
     "SP-CN-017": "프로젝트별 로컬(-L)·동적 SOCKS5(-D)·원격(-R) TCP 전달 등록·수정·삭제·시작·중단, 선택적 SSH 경유와 서버별 Windows 저장 암호 사용",
     "SP-CN-018": "로컬 포트 충돌·예약, 원격 수신 거부·대상 연결 오류·SSH 단절, 실행 상태·접속 수·송수신량 표시",
+    "SP-CN-019": "저장된 SSH 연결별 글꼴·색상·커서·스크롤백·알림의 선택적 기본값 상속과 내장 SSH 입출력 문자 인코딩",
+    "SP-CN-020": "프로젝트에서 선택했거나 가상 그룹에 속한 SSH 연결별 인증·건너뛰기·중단과 DB 탭 함께 열기",
     "SP-CN-023": "저장된 SSH·PostgreSQL 연결의 DEV/STAGING/PROD 구분·표시와 PROD 연결 전 확인",
     "SP-CN-024": "SSH 암호·대화형 인증 시도 제한과 지정 방식의 대체 인증 차단",
     "SP-TM-001": "Windows PowerShell·CMD 로컬 터미널과 셸별 바로 열기",
     "SP-TM-002": "Windows OpenSSH의 대화형 원격 셸과 SSH 경유 PTY의 입출력·크기 변경·종료 코드",
-    "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입력·출력·크기 조절",
+    "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입출력·크기 조절, UTF-8과 내장 SSH의 Windows-949·Windows-1252 입출력",
     "SP-TM-005": "새 탭의 메모리 스크롤백 줄 수 설정, 탭별 일반 검색과 정규식 줄 필터, TXT·ANSI 출력 내보내기",
     "SP-TM-006": "터미널 키보드 입력과 선택·붙여넣기",
     "SP-TM-007": "여러 줄 붙여넣기 전 확인",
@@ -374,6 +376,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/terminal/routed.rs; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-CN-017", "SP-CN-018", "SP-NW-007"}:
                 evidence = "crates/stackport-core/src/ssh_tunnel.rs; crates/stackport-core/src/ssh_tunnel/runtime.rs; crates/stackport-core/tests/ssh_tunnel.rs; src/SshTunnelPanel.tsx; tests/ssh-tunnel-smoke.cjs"
+            elif requirement_id in {"SP-CN-019", "SP-TM-003"}:
+                evidence = "src/SshTerminalSettingsDialog.tsx; src/sshTerminalSettings.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal.rs; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/ssh-terminal-settings.test.mjs; tests/ssh-terminal-settings.cjs; tests/sftp-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id == "SP-CN-020":
+                evidence = "src/main.tsx; src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; tests/database-group-smoke.cjs"
             elif requirement_id == "SP-FL-001":
                 evidence = "crates/stackport-core/src/terminal/routed.rs; crates/stackport-core/src/sftp.rs; src/main.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-TM-002":
