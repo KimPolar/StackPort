@@ -10,6 +10,7 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 pub enum TerminalOutputFormat {
     Txt,
     Ansi,
+    Log,
 }
 
 pub fn save_terminal_output(
@@ -20,6 +21,7 @@ pub fn save_terminal_output(
     let extension = match format {
         TerminalOutputFormat::Txt => "txt",
         TerminalOutputFormat::Ansi => "ansi",
+        TerminalOutputFormat::Log => "log",
     };
     if text.is_empty() || text.len() > MAX_OUTPUT_BYTES {
         return Err("비어 있지 않은 16 MiB 이하의 터미널 출력만 저장할 수 있습니다.".into());

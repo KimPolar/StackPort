@@ -27,6 +27,23 @@ fn writes_exact_utf8_and_leaves_existing_files_untouched() {
 }
 
 #[test]
+fn timestamp_logs_use_new_log_files_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("한글.LOG");
+    let wrong = dir.path().join("other.txt");
+    let text = "[2026-12-26T16:02:03.456Z] 연결 완료\r\n";
+    let write = |path: &std::path::Path| {
+        save_terminal_output(path.to_str().unwrap(), TerminalOutputFormat::Log, text)
+    };
+    assert!(write(&wrong).is_err());
+    assert!(!wrong.exists());
+    assert_eq!(write(&log).unwrap(), text.len());
+    assert!(write(&log).is_err());
+    assert_eq!(std::fs::read(&log).unwrap(), text.as_bytes());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
 fn rejects_unsupported_paths_and_large_or_empty_snapshots() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("output.txt");
