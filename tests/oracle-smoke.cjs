@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { saveDefaultSet } = require('./parameter-set-fixture.cjs');
 const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
+const { optInToSqlHistory } = require('./sql-history-opt-in.cjs');
 const { execFileSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -415,6 +416,7 @@ COMMIT;`);
 }
 
 async function verifyBindForm(pane, editor, grid) {
+  await optInToSqlHistory(pane.page());
   await editor.fill("SELECT q'[건너뛸 :x]' AS marker FROM dual;\nSELECT :input || :INPUT AS marker FROM dual;");
   const openBindings = async () => {
     await editor.press('Control+End');

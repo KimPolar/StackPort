@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { saveDefaultSet } = require('./parameter-set-fixture.cjs');
 const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
+const { optInToSqlHistory } = require('./sql-history-opt-in.cjs');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createHash, randomUUID } = require('node:crypto');
@@ -2768,6 +2769,7 @@ async function verifySqlEditor(page, workspace) {
     .getByText('2줄 · UPDATE', { exact: true }).waitFor();
   await production.getByRole('button', { name: '취소', exact: true }).click();
   await production.waitFor({ state: 'detached' });
+  await optInToSqlHistory(page, workspace);
   await input.fill("SELECT '스크립트 첫 결과';\nSELECT ? AS next_result;");
   const openScriptBindings = async () => {
     await editor.getByRole('button', { name: '전체 실행', exact: true }).click();

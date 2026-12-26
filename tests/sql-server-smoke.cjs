@@ -8,6 +8,7 @@ const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwrigh
 const { chooseDatabase } = require('./database-picker.cjs');
 const { saveDefaultSet } = require('./parameter-set-fixture.cjs');
 const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
+const { optInToSqlHistory } = require('./sql-history-opt-in.cjs');
 const { comparison, range, sort, verifyGridFilter } = require('./relational-grid.cjs');
 const { openFromObjectSearch } = require('./relational-object-search.cjs');
 const { openFromValueSearch } = require('./relational-value-search.cjs');
@@ -712,6 +713,7 @@ async function verifyStructurePanel(workspace, detail) {
 }
 
 async function verifyBindForm(pane, editor, grid) {
+  await optInToSqlHistory(pane.page());
   const sql = "SELECT N'outside selection' AS marker;\nSELECT @P3 AS entered, @P7 AS amount;";
   const reopen = async () => {
     await editor.press('Control+End');

@@ -966,6 +966,7 @@ async function verifySqlHistory(page, editor, sqlTabs, dev, prod) {
   const list = dialog.getByRole('list', { name: '실행 기록 목록', exact: true });
   const records = list.getByRole('listitem');
   const raw = dialog.getByLabel('실행한 SQL 원문', { exact: true });
+  const keep = dialog.getByRole('checkbox', { name: '이 연결의 SQL 원문 보관', exact: true });
   const close = () => dialog.getByRole('button', { name: '닫기', exact: true }).click();
   async function clear() {
     await dialog.getByRole('button', { name: '이 연결 기록 지우기', exact: true }).click();
@@ -976,7 +977,10 @@ async function verifySqlHistory(page, editor, sqlTabs, dev, prod) {
   await open.click();
   await list.getByText('문서 전체 · 중단', { exact: true }).first().waitFor();
   await list.getByText('문서 전체 · 시간 초과', { exact: true }).first().waitFor();
+  assert.equal(await keep.isChecked(), false);
+  assert.equal(await dialog.getByRole('button', { name: 'SQL 원문 표시', exact: true }).count(), 0);
   await clear();
+  await keep.check();
   await close();
   const previous = await sqlTabs.getByRole('tab', { selected: true }).getAttribute('id');
   const prefix = "SELECT '선택 밖의 문장';\n";
@@ -1026,6 +1030,7 @@ async function verifySqlHistory(page, editor, sqlTabs, dev, prod) {
   await prod.click();
   await open.click();
   await dialog.getByText('이 연결의 최근 실행 기록이 없습니다.', { exact: true }).waitFor();
+  assert.equal(await keep.isChecked(), false, 'SQL source retention is scoped to the selected connection');
   await close();
   await editor.fill('SELECT 24 AS fresh;');
   await editor.press('Control+Enter');
@@ -1034,12 +1039,14 @@ async function verifySqlHistory(page, editor, sqlTabs, dev, prod) {
   await open.click();
   await list.waitFor();
   assert.equal(await records.count(), 3);
+  assert.equal(await keep.isChecked(), true);
   await clear();
   await close();
   await prod.click();
   await open.click();
   await list.waitFor();
   assert.equal(await records.count(), 1);
+  assert.equal(await dialog.getByRole('button', { name: 'SQL 원문 표시', exact: true }).count(), 0);
   await close();
   await page.reload();
   await prod.click();

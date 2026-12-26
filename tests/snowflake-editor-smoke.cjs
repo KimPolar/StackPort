@@ -3,6 +3,7 @@ const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwrigh
 const { chooseDatabase } = require('./database-picker.cjs');
 const { saveDefaultSet } = require('./parameter-set-fixture.cjs');
 const { verifySqlDocumentTabs } = require('./sql-document-tabs.cjs');
+const { optInToSqlHistory } = require('./sql-history-opt-in.cjs');
 const auth = process.env.STACKPORT_SNOWFLAKE_FIXTURE_AUTH || 'pat';
 
 async function verify(page) {
@@ -194,6 +195,7 @@ async function verify(page) {
   await openWorkspace();
   await showEditor.click();
   await verifySqlDocumentTabs(page, workspace, 'Snowflake SQL 문장');
+  await optInToSqlHistory(page, workspace);
   const pane = workspace.getByRole('region', { name: 'Snowflake SQL 편집기', exact: true });
   const editor = pane.getByRole('textbox', { name: 'Snowflake SQL 문장', exact: true });
   const results = pane.getByRole('region', { name: 'Snowflake 실행 결과', exact: true });
@@ -292,13 +294,17 @@ async function verify(page) {
   const history = page.getByRole('dialog', { name: '최근 SQL', exact: true });
   const entries = history.getByRole('list', { name: '실행 기록 목록' });
   const reveal = history.getByRole('button', { name: 'SQL 원문 표시', exact: true });
-  await historyAction.click();
+  await browse.click();
+  await page.keyboard.press('Control+Shift+P');
+  await objectSearch.fill('최근 SQL');
+  await objectPalette.getByRole('option', { name: /최근 SQL/ }).first().click();
   assert.doesNotMatch(await entries.innerText(), /WAITING|BIND_TEST|1234567890/u);
   await entries.getByRole('button', { name: /현재 문장 · 완료/u }).click();
   await reveal.click();
   assert.equal(await history.getByLabel('실행한 SQL 원문', { exact: true }).textContent(), "SELECT '두 번째'");
   await history.getByRole('button', { name: '새 탭에서 열기', exact: true }).click();
   await history.waitFor({ state: 'detached' });
+  await editor.waitFor({ state: 'visible' });
   assert.equal(await editor.inputValue(), "SELECT '두 번째'");
   assert.equal(await results.count(), 0);
 

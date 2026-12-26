@@ -141,6 +141,41 @@ async function verifyClipboard(page, grid) {
   await button(page, '행 선택').click();
 }
 
+async function verifySqlHistory(page, pg) {
+  await button(page, 'SQL 편집기').click();
+  const editor = role(page, 'textbox', pg ? 'PostgreSQL SQL 쿼리' : 'MySQL SQL 문장');
+  const results = role(page, 'table', pg ? 'PostgreSQL SQL 데이터' : 'MySQL SQL 결과 표');
+  const dialog = role(page, 'dialog', '최근 SQL');
+  const keep = role(dialog, 'checkbox', '이 연결의 SQL 원문 보관');
+  const reveal = button(dialog, 'SQL 원문 표시');
+  const execute = async suffix => {
+    const query = "SELECT 'hidden@mask.invalid' AS mask_email, 'visible-" + suffix + "' AS label;";
+    await editor.fill(query);
+    if (pg) await editor.press('Control+Enter');
+    else await button(page, '문장 실행').click();
+    await results.getByText('visible-' + suffix, { exact: true }).waitFor();
+    assert.doesNotMatch(await results.innerText(), hidden);
+    assert.match(await results.innerText(), /••••/);
+    await button(page, '최근 SQL').click();
+    await dialog.getByText('화면에 1개 행').waitFor();
+    assert.doesNotMatch(await dialog.textContent(), hidden);
+    return query;
+  };
+  await execute('first');
+  assert.equal(await keep.isChecked(), false);
+  await keep.check();
+  assert.equal(await reveal.count(), 0);
+  await button(dialog, '닫기').click();
+  const query = await execute('next');
+  await reveal.click();
+  assert.equal(await field(dialog, '실행한 SQL 원문').textContent(), query);
+  await button(dialog, '원문 다시 가리기').click();
+  assert.doesNotMatch(await dialog.textContent(), hidden);
+  await keep.uncheck();
+  assert.equal(await reveal.count(), 0);
+  await button(dialog, '닫기').click();
+}
+
 async function verify(page, fixture, engine, password, admin) {
   assert.match(process.env.STACKPORT_CDP_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.ok(path.isAbsolute(root) && path.resolve(root) !== path.parse(root).root);
@@ -209,7 +244,8 @@ async function verify(page, fixture, engine, password, admin) {
     await dialog.waitFor({ state: 'detached' });
     verifyText(fs.readFileSync(output, 'utf8'), format.toLowerCase());
   }
-  console.log(engine + ' masked native replies, query/script results, search, relations, grid, record form, CSV and JSON passed' +
+  await verifySqlHistory(page, pg);
+  console.log(engine + ' masked native replies, query/script results, history privacy, search, relations, grid, record form, CSV and JSON passed' +
     (pg ? ' including blocked raw cell access, script export and all clipboard formats.' : '.'));
 }
 

@@ -9,6 +9,7 @@ const { crc32 } = require('node:zlib');
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const { startGateway } = require('./ssh-forward-fixture.cjs');
 const { withSecondDesktopInstance } = require('./desktop-instance.cjs');
+const { optInToSqlHistory } = require('./sql-history-opt-in.cjs');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 const bin = process.env.STACKPORT_POSTGRES_BIN;
@@ -1293,6 +1294,7 @@ async function verify(browser, fixture, gateway, jump) {
   await page.getByRole('tab', { name: 'SQL 2', exact: true }).click();
   await results.getByText('4', { exact: true }).waitFor();
   await page.getByRole('tab', { name: 'SQL 3', exact: true }).click();
+  await optInToSqlHistory(page);
   await sql.evaluate(input => input.setSelectionRange(3, 3));
   await sql.press('Control+Shift+Enter');
   await results.getByText('123', { exact: true }).waitFor();
