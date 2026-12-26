@@ -64,6 +64,19 @@
 .appearance-general label + p, .appearance-history label + p { margin-top: 2px; }
 .appearance-general .field + .field { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--divider); }
 
+.appearance-input h3 { font-size: 13px; margin: 0 0 10px; color: var(--text-strong); }
+.appearance-input h3:not(:first-child) { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--divider); }
+.appearance-input > label:not(.field) { display: flex; align-items: center; gap: 7px; margin-top: 12px; cursor: pointer; }
+.appearance-input input { margin: 0; }
+.appearance-input > p { margin: 2px 0 0 20px; }
+.appearance-input > label.field { margin-top: 10px; }
+.input-shortcuts {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 12px; border-radius: 6px;
+  background: var(--surface-inset); color: var(--text-subtle);
+}
+.input-shortcuts span { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-grow: 1; }
+.input-shortcuts kbd { padding: 2px 5px; font-size: 11px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+
 .appearance-terminal {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -125,6 +138,7 @@
   .appearance-footer button { margin-inline-start: auto; }
 }
 @media (max-width: 390px) {
+  .appearance-tabs button { padding-inline: 8px; }
   .appearance-pickers { grid-template-columns: minmax(0, 1fr); }
   .appearance-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .appearance-metrics > :last-child { grid-column: 1 / -1; }

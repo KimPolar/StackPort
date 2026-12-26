@@ -20,6 +20,10 @@ import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab }
 import type { ColorScheme } from "./appearance";
 import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
 import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
+import { bindTerminalClipboard } from "./terminalClipboard";
+import type { TerminalInputSettings } from "./terminalInput";
+import { TerminalPasteDialog } from "./TerminalPasteDialog";
+import { reviewTerminalPaste, type TerminalPasteReview } from "./terminalPaste";
 import { SshGroupPlanDialog } from "./SshGroupPlanDialog";
 import { missingSshPrerequisite, readSshGroupPlan, saveSshGroupPlan, type SshGroupStep } from "./sshGroupPlan";
 import {
@@ -124,10 +128,11 @@ function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink, theme };
 }
 
-export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
+export function TerminalWorkspace({ visible, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles }: {
   visible: boolean;
   colorScheme: ColorScheme;
   appearance: TerminalAppearance;
+  inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onCountChange: (count: number, live: number) => void;
   initialResume: ResumeTerminalSelection | null;
@@ -483,7 +488,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        onOpenSettings={openSettings}
+        onOpenSettings={openSettings} inputSettings={inputSettings}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
@@ -525,11 +530,12 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
+  inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onOpenSettings: (target: SettingsTarget) => void;
   onExit: (id: string, exit: TerminalExit) => void;
@@ -545,6 +551,10 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const outputOpen = useRef(false);
+  const inputOptions = useRef(inputSettings);
+  inputOptions.current = inputSettings;
+  const pendingPaste = useRef<string | null>(null);
+  const [review, setReview] = useState<TerminalPasteReview | null>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
   const serializeAddon = useRef<SerializeAddon | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -569,6 +579,39 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
   exitCallback.current = onExit;
   activityCallback.current = onActivity;
   directoryCallback.current = onDirectory;
+
+  function acceptingInput() {
+    return visibleRef.current && outputOpen.current && !closingRef.current.has(tab.id)
+      && terminal.current !== null && !terminal.current.options.disableStdin;
+  }
+
+  function requestPaste(text: string) {
+    if (!text || pendingPaste.current !== null || !acceptingInput()) return;
+    const risk = reviewTerminalPaste(text, tab.environment === "PROD");
+    if (!risk) {
+      terminal.current?.paste(text);
+      return;
+    }
+    // The modal only receives metadata. Keep this exact snapshot scoped to the originating terminal.
+    pendingPaste.current = text;
+    setReview(risk);
+  }
+
+  function finishPaste(confirmed: boolean) {
+    const text = pendingPaste.current;
+    pendingPaste.current = null;
+    setReview(null);
+    if (confirmed && text && acceptingInput()) terminal.current?.paste(text);
+    requestAnimationFrame(() => {
+      if (acceptingInput() && !document.querySelector("dialog[open]")) terminal.current?.focus();
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (visible && !tab.exit) return;
+    pendingPaste.current = null;
+    setReview(null);
+  }, [visible, tab.exit]);
 
   useLayoutEffect(() => {
     if (!directoryInputRef) return;
@@ -673,20 +716,23 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
       });
       const encoder = new TextEncoder();
       const decoder = tab.encoding && createSshOutputDecoder(tab.encoding);
-      const input = emulator.onData(value => {
+      function enqueueInput(value: string, binary: boolean) {
         if (reportedExit) return;
         inputQueue = inputQueue.then(async () => {
           if (stopped) return;
-          if (tab.encoding) {
+          if (!binary && tab.encoding) {
             await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding });
             return;
           }
-          const data = encoder.encode(value);
+          // Legacy mouse coordinates are bytes, including values above 0x7f.
+          const data = binary ? Uint8Array.from(value, char => char.charCodeAt(0)) : encoder.encode(value);
           for (let start = 0; start < data.length && !stopped; start += 16384) {
             await call("write_terminal", { id: tab.id, data: Array.from(data.subarray(start, start + 16384)) });
           }
         }).catch(e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
-      });
+      }
+      const input = emulator.onData(value => enqueueInput(value, false));
+      const binaryInput = emulator.onBinary(value => enqueueInput(value, true));
       const resized = emulator.onResize(({ rows, cols }) => {
         resizeQueue = resizeQueue.then(async () => {
           if (!stopped) await call("resize_terminal", { id: tab.id, rows, cols });
@@ -698,14 +744,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
       fit.current = fitNow;
       const observer = new ResizeObserver(fitNow);
       observer.observe(host);
-      const onPaste = (event: ClipboardEvent) => {
-        const value = event.clipboardData?.getData("text/plain") ?? "";
-        const target = tab.target ? `원격 ${tab.target}` : "터미널";
-        if (/[\r\n]/.test(value) && !window.confirm(`여러 줄을 ${target}에 붙여넣으면 명령이 실행될 수 있습니다. 계속하시겠습니까?`)) {
-          event.preventDefault(); event.stopImmediatePropagation();
-        }
-      };
-      host.addEventListener("paste", onPaste, true);
+      const unbindClipboard = bindTerminalClipboard(host, emulator, {
+        settings: () => inputOptions.current, active: () => visibleRef.current, paste: requestPaste, error: setError,
+      });
       fitNow();
       if (visibleRef.current) emulator.focus();
 
@@ -715,7 +756,10 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
           while (!stopped) {
             const output = await call<TerminalRead>("read_terminal", { id: tab.id });
             if (stopped) break;
-            if (output.exit || output.output_closed || output.output_error) outputOpen.current = false;
+            if (output.exit || output.output_closed || output.output_error) {
+              outputOpen.current = false;
+              if (pendingPaste.current !== null) finishPaste(false);
+            }
             const endOfStream = output.output_closed || Boolean(output.output_error);
             if (output.data.length || (decoder && endOfStream)) {
               const bytes = new Uint8Array(output.data);
@@ -729,13 +773,19 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
             if (output.output_closed) await new Promise(resolve => setTimeout(resolve, 250));
           }
         } catch (e) {
-          if (!stopped) { outputOpen.current = false; setError(`출력을 읽지 못했습니다: ${errorText(e)}`); }
+          if (!stopped) {
+            outputOpen.current = false;
+            if (pendingPaste.current !== null) finishPaste(false);
+            setError(`출력을 읽지 못했습니다: ${errorText(e)}`);
+          }
         }
       })();
 
       dispose = () => {
         outputOpen.current = false;
-        host.removeEventListener("paste", onPaste, true);
+        pendingPaste.current = null;
+        unbindClipboard();
+        binaryInput.dispose();
         window.clearTimeout(bellTimeout);
         searchResults.dispose();
         bell.dispose();
@@ -829,6 +879,8 @@ function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, o
         <button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={closeSearch}><X size={16} /></button>
       </div>
     </form>}
+    {review && visible && !tab.exit && <TerminalPasteDialog target={tabName(tab)} review={review}
+      onClose={() => finishPaste(false)} onConfirm={() => finishPaste(true)} />}
     {filterOpen && visible && <TerminalFilterDialog tab={tabName(tab)} capture={captureFilterText} initialPattern={searchText}
       initialCaseSensitive={caseSensitive} onClose={() => setFilterOpen(false)} />}
     {tab.exit && <div className="terminal-exit" role="status">{tab.exit.error ?? `셸이 종료되었습니다. 종료 코드: ${tab.exit.code ?? "확인 불가"}`}</div>}

@@ -44,7 +44,7 @@ export function saveTerminalInput(settings: TerminalInputSettings): boolean {
 
 type Key = Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "isComposing">;
 
-// Leave modified keys, application cursor mode and IME composition to xterm.
+// Leave modified keys, the default cursor mapping and IME composition to xterm.
 export function mapTerminalKey(event: Key, settings: TerminalInputSettings): string | undefined {
   if (event.isComposing || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
   if (event.key === "Backspace" && settings.backspace === "bs") return "\b";

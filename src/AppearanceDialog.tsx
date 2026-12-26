@@ -1,22 +1,26 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { RotateCcw, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { Keyboard, RotateCcw, SlidersHorizontal, SquareTerminal } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { ColorScheme, ThemePreference, WorkspaceDensity } from "./appearance";
 import { defaultTerminalAppearance, terminalFontFamily, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
+import { defaultTerminalInput, type TerminalInputSettings } from "./terminalInput";
 import "./appearanceDialog.css";
 
 const sections = [
   { key: "general", name: "일반", Icon: SlidersHorizontal },
   { key: "terminal", name: "터미널", Icon: SquareTerminal },
+  { key: "input", name: "입력", Icon: Keyboard },
 ] as const;
 type Section = typeof sections[number]["key"];
 
-export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, onTheme, onDensity, onTerminal, onClose }: {
+export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose }: {
   initialSection: Section;
   theme: ThemePreference;
   density: WorkspaceDensity;
   colorScheme: ColorScheme;
   terminal: TerminalAppearance;
+  inputSettings: TerminalInputSettings;
+  onInputSettings: (value: TerminalInputSettings) => boolean;
   onTheme: (value: ThemePreference) => boolean;
   onDensity: (value: WorkspaceDensity) => boolean;
   onTerminal?: (value: TerminalAppearance) => boolean;
@@ -28,15 +32,21 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
   const [themeError, setThemeError] = useState(false);
   const [densityError, setDensityError] = useState(false);
   const [terminalError, setTerminalError] = useState(false);
+  const [inputError, setInputError] = useState(false);
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     let next: Section;
     switch (event.key) {
       case "Home": next = "general"; break;
-      case "End": next = "terminal"; break;
+      case "End": next = sections[sections.length - 1].key; break;
       case "ArrowLeft":
-      case "ArrowRight": next = section === "general" ? "terminal" : "general"; break;
+      case "ArrowRight": {
+        const current = sections.findIndex(item => item.key === section);
+        const offset = event.key === "ArrowLeft" ? -1 : 1;
+        next = sections[(current + offset + sections.length) % sections.length].key;
+        break;
+      }
       default: return;
     }
     event.preventDefault();
@@ -46,6 +56,10 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
 
   function change(values: Partial<TerminalAppearance>) {
     if (onTerminal) setTerminalError(!onTerminal({ ...terminal, ...values }));
+  }
+
+  function changeInput(values: Partial<TerminalInputSettings>) {
+    setInputError(!onInputSettings({ ...inputSettings, ...values }));
   }
 
   return <Dialog title="화면 설정" className="appearance-dialog" initialFocus={initialTab} busy={false} onClose={onClose}>
@@ -121,6 +135,47 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
       </div>
       <NumericSetting label="스크롤백 줄 수" hint="새 터미널 탭에만 적용됩니다." min={100} max={100000}
         value={terminal.scrollback} onChange={scrollback => change({ scrollback })} />
+    </div>}
+    {onTerminal && <div className="appearance-panel appearance-input" role="tabpanel" id={id + "-input"}
+      aria-labelledby={id + "-tab-input"} hidden={section !== "input"}>
+      <h3>터미널 클립보드</h3>
+      <div className="input-shortcuts">
+        <span>선택 영역 복사 <kbd>Ctrl+Shift+C</kbd></span>
+        <span>붙여넣기 <kbd>Ctrl+Shift+V</kbd></span>
+      </div>
+      <label><input type="checkbox" checked={inputSettings.copyOnSelect}
+        onChange={event => changeInput({ copyOnSelect: event.target.checked })} />마우스로 선택하면 자동 복사</label>
+      <p>선택한 내용이 시스템 클립보드를 덮어씁니다.</p>
+      <label><input type="checkbox" checked={inputSettings.rightClickPaste}
+        onChange={event => changeInput({ rightClickPaste: event.target.checked })} />우클릭으로 붙여넣기</label>
+      <p>마우스 입력을 받는 프로그램에서는 우클릭을 그대로 전달합니다.</p>
+      <h3>터미널 키 매핑</h3>
+      <div className="appearance-pickers">
+        <label className="field">Backspace
+          <select value={inputSettings.backspace} onChange={event => changeInput({ backspace: event.target.value === "bs" ? "bs" : "default" })}>
+            <option value="default">기본 · DEL (^?)</option><option value="bs">BS (^H)</option>
+          </select>
+        </label>
+        <label className="field">Delete
+          <select value={inputSettings.deleteKey} onChange={event => changeInput({ deleteKey: event.target.value === "del" ? "del" : "default" })}>
+            <option value="default">기본 · ESC [3~</option><option value="del">DEL (^?)</option>
+          </select>
+        </label>
+      </div>
+      <label className="field">Home / End
+        <select value={inputSettings.homeEnd} onChange={event => changeInput({ homeEnd: event.target.value as TerminalInputSettings["homeEnd"] })}>
+          <option value="default">기본 · 터미널 모드 따르기</option>
+          <option value="tilde">ESC [1~ / ESC [4~</option><option value="readline">Ctrl+A / Ctrl+E</option>
+        </select>
+      </label>
+    </div>}
+    {section === "input" && <div className="appearance-footer">
+      {inputError
+        ? <p className="form-error" role="alert">입력 설정을 저장할 수 없어 현재 창에만 적용됩니다.</p>
+        : <p>열린 터미널에도 바로 적용됩니다.</p>}
+      <button type="button" className="secondary small" onClick={() => changeInput(defaultTerminalInput)}>
+        <RotateCcw size={13} aria-hidden />입력 기본값 복원
+      </button>
     </div>}
     {section === "terminal" && <div className="appearance-footer">
       {terminalError

@@ -106,6 +106,7 @@ import {
   subscribeSystemTheme, systemTheme,
 } from "./appearance";
 import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppearance";
+import { readTerminalInput, saveTerminalInput } from "./terminalInput";
 import { saveSshTerminalOverrides } from "./sshTerminalSettings";
 import { AppearanceDialog } from "./AppearanceDialog";
 import "./theme.css";
@@ -194,6 +195,7 @@ function App() {
   const [density, setDensity] = useState(readDensityPreference);
   const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
   const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
+  const [terminalInput, setTerminalInput] = useState(readTerminalInput);
   const [focusMode, setFocusMode] = useState(false);
   const focusToggle = useRef<HTMLButtonElement>(null);
   const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
@@ -2707,7 +2709,7 @@ function App() {
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
-          appearance={terminalAppearance} onOpenAppearance={() => setAppearanceSection("terminal")}
+          appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
           filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} directoryInputRef={directoryInputRef} />
@@ -2819,6 +2821,7 @@ function App() {
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
     {appearanceSection && <AppearanceDialog initialSection={appearanceSection} theme={theme} density={density}
       colorScheme={colorScheme} terminal={terminalAppearance} onClose={() => setAppearanceSection(null)}
+      inputSettings={terminalInput} onInputSettings={value => { setTerminalInput(value); return saveTerminalInput(value); }}
       onTheme={value => { setTheme(value); return saveThemePreference(value); }}
       onDensity={value => { setDensity(value); return saveDensityPreference(value); }}
       onTerminal={desktop ? value => { setTerminalAppearance(value); return saveTerminalAppearance(value); } : undefined} />}
