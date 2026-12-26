@@ -188,7 +188,7 @@ PARTIAL = {
     "SP-SQ-017": "관계형 엔진의 프로젝트별 템플릿·폴더·방언·개인 및 프로젝트 즐겨찾기·검색과 선택 SQL 저장, 엔진별 매개변수 구문 안내, 탐색기와 명령 팔레트에서 미리보기 및 새 탭 열기, 연결별 최근 SQL",
     "SP-SQ-018": "7개 관계형 엔진에서 1 MiB 이하 UTF-8·UTF-16 LE/BE·Windows-949·Windows-1252 SQL 파일 열기·저장 및 BOM·LF/CRLF 유지, SQLite·PostgreSQL·MySQL·MariaDB 대용량 UTF-8 실행과 SQL Server 다중 인코딩 GO 배치 실행",
     "SP-SQ-022": "쓰기 가능한 관계형 SQL 편집기에서 선택한 실행 범위의 조건 없는 DML·DDL·대량 작업·동적 실행 식별, 줄 번호·반복·연결·환경 표시와 운영 확인. SQLite·PostgreSQL·MySQL 계열 읽기 전용 실행 보호",
-    "SP-SQ-023": "관계형 SQL 편집기의 연결별 메모리 실행 기록, 현재 문장·배치 범위, 상태·시간·제공된 행 수, 가린 미리보기와 연결별 원문 보관 선택·삭제",
+    "SP-SQ-023": "관계형 편집기 연결별 메모리 기록, 실행 범위·상태·시간·행 수·트랜잭션 정보, 기본 마스킹·원문 선택 보관·검색·기간·삭제",
     "SP-MD-001": "프로젝트별 개념·논리·물리·하이브리드 유형의 독립 편집 문서",
     "SP-MD-002": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 스키마 ERD와 모델 문서의 편집 가능한 관계형 ERD",
     "SP-MD-003": "관계도와 속성 패널에서 엔터티·속성·PK·FK 대응 관계 생성 및 편집",
@@ -268,7 +268,7 @@ PARTIAL = {
     "SP-SEC-003": "SFTP 원격 단일·일괄 삭제와 SQLite 셀 변경의 영향·운영 확인, 쓰기 SQL의 범위·연결·환경·위험 유형 표시, MySQL 계열 복원의 원본·새 DB·환경 확인과 기존 이름 충돌 방지",
     "SP-SEC-004": "SSH 호스트 키 지문 확인·변경 차단과 이력, 웹 TLS 인증서 검증, RDP 서버 인증 실패 시 연결 거부 설정",
     "SP-SEC-006": "SSH·SFTP와 PostgreSQL, MySQL·MariaDB, Redis, MongoDB, SQL Server 로그인, Oracle 연결 암호 및 Snowflake 토큰의 Windows 사용자별 자격 증명 저장, 작업 공간·프로필 설정과 SSH 호스트 키 검증, 임시 버퍼 정리",
-    "SP-SEC-009": "작업 기록에서 SQL·행 데이터·경로·자격 증명 제외, 감사 기록 검색에서 객체·작업 ID·정책 세부 정보 제외",
+    "SP-SEC-009": "작업 기록에서 SQL·행 데이터·경로·자격 증명 제외, 감사 기록 검색에서 객체·작업 ID·정책 세부 정보 제외, 최근 SQL의 자격 증명 추정 문장 제외·보관 기간·개별 및 연결별 삭제",
     "SP-SEC-011": "로컬 변경·백업·복원·DB 내보내기·편집, PostgreSQL·MySQL 계열·SQL Server·Oracle·Snowflake SQL 실행 결과와 PostgreSQL 스크립트 JSON 저장 결과, Redis 키와 MongoDB 문서 변경·삭제 및 결과 미확인, SFTP 파일 작업과 SSH 연결·키 이력 기록",
     "SP-SEC-015": "운영 SQL 실행에서 PostgreSQL·MySQL 계열 스크립트 및 SQL Server·Oracle·Snowflake의 식별된 변경에 PROD 확인. SQLite·PostgreSQL·MySQL 계열 그리드 변경, Redis 키·MongoDB 문서 변경, SFTP 삭제·원격 편집 저장에도 확인",
     "SP-NFR-001": "SQLite 작업을 별도 스레드에서 실행",
@@ -747,6 +747,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"
+            if requirement_id in {"SP-SQ-023", "SP-SEC-009"}:
+                evidence += "; src/sqlHistorySession.ts; src/sqlHistoryPreview.ts; src/sqlHistorySecrets.ts; src/sqlHistoryDialog.css; tests/sql-history-preview.test.mjs; tests/sql-history-secrets.test.mjs; tests/sql-history-privacy.cjs; tests/sql-history-opt-in.cjs; tests/column-mask-native.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007", "SP-SEC-009"}:
                 evidence += "; crates/stackport-core/src/audit_search.rs; src/auditSearch.ts; tests/audit-search-smoke.cjs"
             if requirement_id == "SP-UI-014":
