@@ -252,6 +252,7 @@ PARTIAL = {
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
     "SP-ST-011": "Windows 휴대형·표준·지정 데이터 경로 및 새 폴더로 검증 복사",
     "SP-ST-001": "화면 설정의 테마·밀도, 터미널 표시·스크롤백·시각적 알림 설정과 재시작 뒤 선택 유지",
+    "SP-ST-002": "터미널 글꼴·색상·스크롤백, 내장 SSH 연결별 문자 인코딩, 키 매핑, 붙여넣기 확인·지연 정책, 기기별 출력·로그 기본 폴더",
     "SP-ST-014": "Windows 작업 공간과 선택한 SSH 신뢰 파일을 검증하여 새 폴더에 백업",
     "SP-SEC-007": "Tauri 콘텐츠 보안 정책",
     "SP-SEC-008": "메타데이터·셀 변경 값 바인딩, 일반 SQL 읽기 전용 검사와 SSH 인자 분리·대상 검증",
@@ -436,6 +437,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; src/DatabaseFolderDialog.tsx; crates/stackport-core/tests/database_folders.rs; src/ConnectionRenameDialog.tsx; crates/stackport-core/tests/connection_rename.rs; src/ConnectionDeleteDialog.tsx; crates/stackport-core/tests/connection_delete.rs; tests/workspace-batch-selection-smoke.cjs; src/BackupBatchView.tsx; tests/backup-batch-smoke.cjs"
             elif requirement_id in {"SP-UI-015", "SP-ST-001", "SP-TM-008"}:
                 evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs; tests/terminal-appearance.test.mjs; tests/terminal-appearance-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id == "SP-ST-002":
+                evidence = "src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/sshTerminalSettings.ts; src/terminalInput.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; src/TerminalWorkspace.tsx; src/terminalOutputPath.ts; src/TerminalOutputDialog.tsx; tests/terminal-appearance-smoke.cjs; tests/ssh-terminal-settings.cjs; tests/terminal-input.test.mjs; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-output-path.test.mjs; tests/terminal-output-folder-smoke.cjs; tests/terminal-tool-picker.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-016"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-UI-004":
