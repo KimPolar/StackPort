@@ -30,6 +30,7 @@ import { duplicateConnectionName, profileActionVerb, profileSubmitVerb, type Pro
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
 import { GridStatistics } from "./GridStatisticsDialog";
+import { GridFindButton, SearchableGrid, useGridFind } from "./GridFindBar";
 import { sqliteStatCell } from "./gridStatistics";
 import { gridGeometry, useGridLayout, visibleColumns } from "./GridColumnLayout";
 import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from "./gridValuePresentation";
@@ -2371,6 +2372,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const declaredTypes = new Map(tableLayoutTarget && sqliteGrid.layout.typeColors
     ? objectDetails?.columns.map(column => [column.name, column.declared_type]) : undefined);
   const rowSelection = useGridRowSelection(result, result?.rows.length ?? 0);
+  const gridFind = useGridFind();
   const rowNumberWidth = rowSelection.active ? 76 : 50;
   const actionWidth = 96;
   const sqliteGeometry = tableLayoutTarget && gridGeometry(displayColumns.map(column => column.name), sqliteGrid.layout.active,
@@ -2647,6 +2649,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
             onClick={event => openRowBatch(event.currentTarget, "file")}>파일 가져오기</button>}
           {tableLayoutKey && !!result?.columns.length && <button ref={sqliteLayoutButton} type="button" className="secondary small"
             onClick={() => setSqliteLayoutDialog(tableLayoutKey)}>열 설정</button>}
+          {!!result?.rows.length && <GridFindButton find={gridFind} disabled={querying} />}
           {result && <GridStatistics snapshot={result} columns={displayColumns.map(item => item.name)}
             rowCount={result.rows.length} selected={rowSelection.rows} disabled={querying}
             readCell={(row, col) => sqliteStatCell(result.rows[row][displayColumns[col].index])}
@@ -2740,7 +2743,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           engine="sqlite" table={executedQuery?.kind === "table" ? executedQuery.request.object : undefined}
           columns={displayColumns.map(column => column.name)} startRow={result.page * 100 + 1}
           readCell={(row, column) => sqliteCopyCell(result.rows[row][displayColumns[column].index])} />}
-        {result ? <><div className="table-wrap"><table className={rowSelection.active ? "with-row-selection" : undefined}
+        {result ? <><SearchableGrid find={gridFind} label="SQLite 데이터 스크롤" snapshot={result} leading={1}
+          columns={displayColumns.map(item => item.name)} count={result.rows.length} offset={result.page * 100}
+          selected={rowSelection.rows} read={(row, col) => {
+            const cell = result.rows[row][displayColumns[col].index];
+            return cell.kind === "null" || cell.kind === "blob" ? null : cell.display;
+          }}><table className={rowSelection.active ? "with-row-selection" : undefined}
           style={sqliteGeometry ? { tableLayout: "fixed", width: sqliteGeometry.total } : undefined}>
           {sqliteGeometry && <colgroup><col style={{ width: rowNumberWidth }} />
             {sqliteGeometry.widths.map((width, index) => <col key={index} style={{ width }} />)}
@@ -2777,7 +2785,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
                 </span>
                 : <span className="subtle" title="편집할 행을 식별하려면 원본 기본 키가 필요합니다.">지원 안 됨</span>}</td>}
             </tr>;
-          })}</tbody></table>{result.rows.length === 0 && <p className="result-empty">조회된 행이 없습니다.</p>}</div>
+          })}</tbody></table>{result.rows.length === 0 && <p className="result-empty">조회된 행이 없습니다.</p>}</SearchableGrid>
           {!pinned && <div className="pagination"><span>페이지 {result.page + 1}{result.has_more ? " · 다음 페이지 있음" : " · 마지막 페이지"}</span><div><button className="icon-button" disabled={!result.page || querying} onClick={() => { if (executedQuery) void executeQuery(executedQuery, result.page - 1); }} aria-label="이전 페이지"><ArrowLeft size={16} /></button><button className="icon-button" disabled={!result.has_more || querying} onClick={() => { if (executedQuery) void executeQuery(executedQuery, result.page + 1); }} aria-label="다음 페이지"><ArrowRight size={16} /></button></div></div>}</> : <div className="result-placeholder"><Table2 size={24} /><strong>아직 조회 결과가 없습니다</strong><span>테이블을 선택하거나 SQL을 실행해 보세요.</span></div>}
       </section>
       {sqliteLayoutDialog && sqliteLayoutDialog === tableLayoutKey && tableLayoutTarget && result &&

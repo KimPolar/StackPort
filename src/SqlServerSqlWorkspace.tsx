@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Braces, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 import { Dialog } from "./Dialog";
 import { SqlServerParameterFields, type SqlParameter, type SqlServerParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
@@ -61,6 +62,7 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
   const [preparing, setPreparing] = useState(false);
   const [parameterRequest, setParameterRequest] = useState<{ input: QueryInput; history: SqlHistorySubmission; parameters: SqlParameter[]; parameterScope: string } | null>(null);
   const [error, setError] = useState("");
+  const gridFind = useGridFind();
   const editor = useRef<HTMLTextAreaElement>(null);
   const active = useRef<string | null>(null);
   const editorId = sqlDocumentEditorId(tab.tabId);
@@ -197,7 +199,7 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
       <div className="panel-heading mysql-catalog-heading"><h3>실행 결과</h3>
         <div className="sql-editor-actions">
           <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
-          {result && <DatabaseStatistics engine="sql_server" data={result} />}
+          {result && <DatabaseStatistics find={gridFind} engine="sql_server" data={result} />}
         </div>
       </div>
       <p className="form-note mysql-table-note" role="status">{statusText[outcome.status]} · 완료한 배치 {number.format(outcome.completed_batches)}개
@@ -218,7 +220,7 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
         <p className="form-note mysql-table-note">{number.format(result.rows_received)}행 수신
           {result.rows.length < result.rows_received && <> · 앞 {number.format(result.rows.length)}행 표시</>}
           {result.more_columns && <> · 앞 {result.columns.length}개 열 표시</>}</p>
-        <DatabasePreviewGrid columns={result.columns} rows={result.rows} label="SQL Server SQL 결과 표" />
+        <DatabasePreviewGrid find={gridFind} columns={result.columns} rows={result.rows} label="SQL Server SQL 결과 표" />
       </>}
     </section>}
   </section>;

@@ -1,0 +1,59 @@
+.grid-find {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+  padding: 8px 12px;
+  background: var(--surface-inset);
+  color: var(--text-subtle);
+  border-bottom: 1px solid var(--divider);
+  font-size: 12px;
+}
+.grid-find-field, .grid-find select {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 7px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+}
+.grid-find select { flex: 0 1 136px; }
+.grid-find-field { flex: 1 1 220px; max-width: min(360px, 100%); gap: 2px; padding-right: 2px; }
+.grid-find-field > svg { color: var(--text-muted); flex: none; }
+.grid-find-field:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.grid-find .grid-find-field input {
+  flex: 1; min-width: 0; padding: 4px; border: none; outline: none; background: transparent; color: inherit;
+}
+.grid-find button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 0 5px;
+  min-width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.grid-find button:enabled:hover { color: var(--text); background: var(--surface-hover); }
+.grid-find button[aria-pressed=true] { color: var(--text-accent); border-color: var(--border-accent); background: var(--surface-selected); }
+.grid-find button.grid-find-selected { height: 30px; }
+.grid-find-steps { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: auto; align-items: center; }
+.grid-find-steps [role=status] { padding-inline-end: 6px; font-variant-numeric: tabular-nums; }
+.grid-find-steps button:last-child { margin-inline-start: 4px; }
+.grid-find [role=alert] { flex-basis: 100%; color: var(--danger-text); overflow-wrap: anywhere; }
+:is(.table-wrap, .mysql-table) tbody tr > td[data-grid-match=other] {
+  background: var(--warning-surface); color: var(--warning-text);
+}
+:is(.table-wrap, .mysql-table) tbody tr > td[data-grid-match=current] {
+  background: var(--selection-strong); color: var(--text-strong);
+  outline: 2px solid var(--focus); outline-offset: -2px;
+}

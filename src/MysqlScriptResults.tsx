@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 
 type ResultSet = {
   columns: { name: string; data_type: string }[];
@@ -29,6 +30,7 @@ const transactionText = {
 const number = new Intl.NumberFormat("ko-KR");
 
 export function MysqlScriptResults({ outcome }: { outcome: MysqlScriptOutcome }) {
+  const gridFind = useGridFind();
   const [statementIndex, setStatementIndex] = useState(0);
   const [setIndex, setSetIndex] = useState(0);
   const statement = outcome.statements[statementIndex];
@@ -54,7 +56,7 @@ export function MysqlScriptResults({ outcome }: { outcome: MysqlScriptOutcome })
         {statement.sets.length > 1 && <label className="field">결과 집합<select value={setIndex} onChange={event => setSetIndex(Number(event.target.value))}>
           {statement.sets.map((_, index) => <option key={index} value={index}>결과 {index + 1}</option>)}
         </select></label>}
-        {result && <DatabaseStatistics engine="mysql" data={result} />}
+        {result && <DatabaseStatistics find={gridFind} engine="mysql" data={result} />}
       </div>
       <p className="form-note mysql-table-note">{statement.line}행 · {number.format(statement.elapsed_ms)} ms
         {statement.more_sets && " · 일부 결과 집합 표시"}
@@ -63,7 +65,7 @@ export function MysqlScriptResults({ outcome }: { outcome: MysqlScriptOutcome })
       {!!result?.columns.length && <>
         <p className="form-note mysql-table-note">{number.format(result.rows.length)}행 표시
           {result.more_rows && " · 추가 행 있음"}{result.more_columns && " · 앞 128개 열"}</p>
-        <DatabasePreviewGrid columns={result.columns} rows={result.rows} label="MySQL 스크립트 결과 표" />
+        <DatabasePreviewGrid find={gridFind} columns={result.columns} rows={result.rows} label="MySQL 스크립트 결과 표" />
       </>}
     </>}
   </section>;

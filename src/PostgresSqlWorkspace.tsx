@@ -5,6 +5,7 @@ import { CodeTextarea } from "./CodeTextarea";
 import { Dialog } from "./Dialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, useGridRowSelection } from "./GridRowSelection";
 import { DatabaseStatistics } from "./DatabasePreviewGrid";
+import { SearchableGrid, useGridFind } from "./GridFindBar";
 import { PostgresParameterDialog, type PostgresBindings, type PostgresParameter } from "./PostgresParameterDialog";
 import { PostgresQueryPlan, type PostgresPlan } from "./PostgresQueryPlan";
 import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport";
@@ -392,6 +393,7 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
   const snapshot = useMemo(() => ({ outcome, page }), [outcome, page]);
   const length = outcome.status === "completed" ? Math.max(0, Math.min(outcome.rows.length - start, resultPageSize)) : 0;
   const rowSelection = useGridRowSelection(snapshot, length);
+  const gridFind = useGridFind();
   if (outcome.status === "script") return <PostgresScriptResults outcome={outcome.script} jump={jump} />;
   if (outcome.status === "plan") return <PostgresQueryPlan plan={outcome.plan} />;
   if (outcome.status === "failed") return <div className="error-banner" role="alert">
@@ -408,7 +410,7 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
     <div className="panel-heading"><strong>마지막 실행 결과</strong>
       <div className="sql-editor-actions"><span className="result-count">{outcome.rows.length}행 · {outcome.elapsed_ms}ms</span>
         {rows.length > 0 && <GridSelectionButton selection={rowSelection} />}
-        <DatabaseStatistics engine="postgres" data={{ columns: outcome.columns, rows }} selected={rowSelection.rows} snapshot={snapshot} />
+        <DatabaseStatistics find={gridFind} engine="postgres" data={{ columns: outcome.columns, rows }} selected={rowSelection.rows} snapshot={snapshot} />
         {onExport && <button type="button" className="secondary small" onClick={onExport}>결과 내보내기</button>}
       </div></div>
     {(outcome.more_rows || outcome.total_columns > outcome.columns.length) && <p className="form-note postgres-page-note">
@@ -417,7 +419,9 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
     </p>}
     {rowSelection.active && rows.length > 0 && <GridCopyControls engine="postgres" selection={rowSelection} startRow={start + 1}
       columns={outcome.columns.map(column => column.name)} readCell={(row, column) => postgresCopyCell(rows[row][column], outcome.columns[column].data_type)} />}
-    {rows.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="PostgreSQL SQL 데이터 스크롤">
+    {rows.length ? <SearchableGrid find={gridFind} label="PostgreSQL SQL 데이터 스크롤" snapshot={snapshot}
+      columns={outcome.columns.map(field => field.name)} count={rows.length} leading={rowSelection.active ? 1 : 0}
+      offset={start} selected={rowSelection.rows} read={(row, col) => rows[row][col].value}>
       <table aria-label="PostgreSQL SQL 데이터"><thead><tr>{rowSelection.active && <th scope="col" className="grid-row-select"><GridSelectPage selection={rowSelection} /></th>}
         {outcome.columns.map((column, index) => <th key={index} scope="col">
         {column.name}<small>{column.data_type}</small></th>)}</tr></thead>
@@ -426,7 +430,7 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
           {row.map((cell, column) =>
           <td key={column}><PostgresValue cell={cell} /></td>)}</tr>)}</tbody>
       </table>
-    </div> : <p className="result-empty">조회된 행이 없습니다.</p>}
+    </SearchableGrid> : <p className="result-empty">조회된 행이 없습니다.</p>}
     {outcome.rows.length > resultPageSize && <div className="pagination">
       <span>페이지 {page + 1} / {Math.ceil(outcome.rows.length / resultPageSize)}</span><div>
         <button type="button" className="icon-button" disabled={!page} aria-label="이전 SQL 결과 페이지"

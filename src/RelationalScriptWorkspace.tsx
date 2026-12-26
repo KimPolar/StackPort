@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Braces, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 import { Dialog } from "./Dialog";
 import { OracleParameterFields, SnowflakeParameterFields, type OracleParameterValue, type SnowflakeParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
@@ -207,6 +208,7 @@ function oracleBindLabel(name: string) {
 }
 
 function ScriptResults({ engine, outcome, index, onSelect }: { engine: Engine; outcome: Outcome; index: number; onSelect: (index: number) => void }) {
+  const gridFind = useGridFind();
   const statement = outcome.statements[index];
   const data = statement?.data;
   const state = outcome.server_completed && outcome.status !== "succeeded"
@@ -220,7 +222,7 @@ function ScriptResults({ engine, outcome, index, onSelect }: { engine: Engine; o
     <div className="panel-heading mysql-catalog-heading"><h3>실행 결과</h3>
       <div className="sql-editor-actions">
         <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
-        {data && <DatabaseStatistics engine={engine} data={data} />}
+        {data && <DatabaseStatistics find={gridFind} engine={engine} data={data} />}
       </div>
     </div>
     <p className="form-note mysql-table-note" role="status">{state} · {engine === "snowflake" ? "결과를 받은 문장" : "완료한 문장"} {number.format(outcome.statements.length)}개
@@ -248,7 +250,7 @@ function ScriptResults({ engine, outcome, index, onSelect }: { engine: Engine; o
       <p className="form-note mysql-table-note">{number.format(data.rows_received)}행 {engine === "snowflake" ? "결과" : "수신"}
         {data.rows.length < data.rows_received && <> · 앞 {number.format(data.rows.length)}행 표시</>}
         {data.more_columns && <> · 앞 {data.columns.length}개 열 표시</>}</p>
-      <DatabasePreviewGrid columns={data.columns} rows={data.rows} label={engineName[engine] + " SQL 결과 표"} />
+      <DatabasePreviewGrid find={gridFind} columns={data.columns} rows={data.rows} label={engineName[engine] + " SQL 결과 표"} />
     </>}
   </section>;
 }

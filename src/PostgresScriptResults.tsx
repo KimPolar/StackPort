@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DatabasePreviewGrid, DatabaseStatistics } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
 import type { ExportReport } from "./ResultExportDialog";
 
@@ -39,6 +40,7 @@ export function PostgresScriptResults({ outcome, jump }: {
   outcome: PostgresScriptOutcome;
   jump?: (position: number) => void;
 }) {
+  const gridFind = useGridFind();
   const [index, setIndex] = useState(0);
   const statement = outcome.statements[index];
   const error = outcome.error;
@@ -48,7 +50,7 @@ export function PostgresScriptResults({ outcome, jump }: {
     <div className="panel-heading"><strong>스크립트 결과</strong>
       <div className="sql-editor-actions">
         <span className="result-count">{number.format(outcome.elapsed_ms)} ms</span>
-        {statement && <DatabaseStatistics engine="postgres" data={statement} />}
+        {statement && <DatabaseStatistics find={gridFind} engine="postgres" data={statement} />}
       </div>
     </div>
     <p className="form-note postgres-page-note" role="status">
@@ -85,7 +87,7 @@ export function PostgresScriptResults({ outcome, jump }: {
       {statement.notices.length > 0 && <ul className="form-note postgres-script-notices">
         {statement.notices.map((notice, index) => <li key={index}>{notice.severity} · {notice.message} · {notice.sql_state}</li>)}
       </ul>}
-      {statement.columns.length > 0 && <DatabasePreviewGrid columns={statement.columns} label="PostgreSQL 스크립트 데이터"
+      {statement.columns.length > 0 && <DatabasePreviewGrid find={gridFind} snapshot={statement} columns={statement.columns} label="PostgreSQL 스크립트 데이터"
         rows={statement.rows.map(row => row.map(cell => cell.value === null ? null : {
           text: cell.value, truncated: cell.truncated, encoding: cell.hex ? "hex" : "utf8", bytes: null,
         }))} />}

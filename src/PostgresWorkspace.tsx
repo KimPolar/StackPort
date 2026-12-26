@@ -25,6 +25,7 @@ import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./
 import type { SavedTransfer, SqlitePostgresTarget, SqlitePostgresTransferResult, TransferScope } from "./SqlitePostgresTransferDialog";
 import { GridCopyControls, GridSelectionButton, GridSelectPage, GridSelectRow, postgresCopyCell, selectionColumnWidth, useGridRowSelection } from "./GridRowSelection";
 import { DatabaseStatistics } from "./DatabasePreviewGrid";
+import { SearchableGrid, useGridFind } from "./GridFindBar";
 import { gridDisplay, gridTypeLabels, postgresGridValueType } from "./gridValuePresentation";
 import { PostgresPager as Pager } from "./PostgresPager";
 import type { PostgresBindings } from "./PostgresParameterDialog";
@@ -403,6 +404,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
   const page = useRead<Page>("postgres_page", pageArgs, refresh);
   const result = page.data;
   const rowSelection = useGridRowSelection(result, result?.rows.length ?? 0);
+  const gridFind = useGridFind();
   const selectedRowsForEdit = result?.row_update && rowSelection.active
     ? [...rowSelection.rows].sort((first, second) => first - second).flatMap(index => {
       const stamp = result.row_stamps?.[index];
@@ -673,7 +675,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
       {object && schema ? <div className="panel-heading"><strong>{schema.name}.{object.name}</strong>
         <div className="sql-editor-actions">
           {!structureOpen && Boolean(result?.rows.length) && <GridSelectionButton selection={rowSelection} disabled={page.loading} />}
-          {!structureOpen && result && <DatabaseStatistics engine="postgres" data={result} selected={rowSelection.rows} disabled={page.loading} />}
+          {!structureOpen && result && <DatabaseStatistics find={gridFind} engine="postgres" data={result} selected={rowSelection.rows} disabled={page.loading} />}
           {!structureOpen && result?.row_update && rowSelection.active && <button type="button" className="secondary small"
             disabled={page.loading || Boolean(unavailable) || !canEditSelection} onClick={event => openGridEdit(event.currentTarget)}>선택한 행 편집</button>}
           {result?.row_insert && !structureOpen && <button type="button" className="secondary small" disabled={page.loading || Boolean(unavailable)}
@@ -761,7 +763,9 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             readCell={(row, column) => postgresCopyCell(result.rows[row][column], result.columns[column].data_type)} />}
           {rowSelection.active && result.row_update && rowSelection.rows.size > selectedRowsForEdit.length &&
             <p className="form-note">편집할 행마다 전체 기본 키 값이 필요합니다.</p>}
-          {result.columns.length > 0 && <div className="table-wrap" tabIndex={0} role="region" aria-label="PostgreSQL 데이터 스크롤">
+          {result.columns.length > 0 && <SearchableGrid find={gridFind} label="PostgreSQL 데이터 스크롤" snapshot={result}
+            columns={result.columns.map(field => field.name)} count={result.rows.length} leading={rowSelection.active ? 1 : 0}
+            offset={rowPage * 100} selected={rowSelection.rows} read={(row, col) => result.rows[row][col].value}>
             <table aria-label="PostgreSQL 데이터" style={geometry ? { tableLayout: "fixed", width: geometry.total } : undefined}>
               {geometry && <colgroup>{rowSelection.active && <col style={{ width: selectionColumnWidth }} />}
                 {geometry.widths.map((width, index) => <col key={index} style={{ width }} />)}
@@ -808,7 +812,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
                   disabled={page.loading || Boolean(unavailable)} onClick={event => {
                     const stamp = result.row_stamps?.[index];
                     if (stamp) openRowChange({ kind: "delete", stamp }, event.currentTarget);
-                  }}><Trash2 size={14} aria-hidden /></button>}</td>}</tr>)}</tbody></table></div>}
+                  }}><Trash2 size={14} aria-hidden /></button>}</td>}</tr>)}</tbody></table></SearchableGrid>}
           {result.rows.length === 0 && <p className="result-empty">조회된 행이 없습니다.</p>}
           <div className="postgres-paging">
             <Pager label="데이터" page={rowPage} next={result.has_next} change={setRowPage} />

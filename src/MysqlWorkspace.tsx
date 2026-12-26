@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
+import { useGridFind, type GridFindRef } from "./GridFindBar";
 import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -95,6 +96,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [editTarget, setEditTarget] = useState<MysqlEditTarget | null>(null);
   const [editReport, setEditReport] = useState<MysqlEditOutcome | null>(null);
   const [revision, setRevision] = useState(0);
+  const gridFind = useGridFind();
   const objectHeading = useRef<HTMLHeadingElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const pendingObjectFocus = useRef<MysqlObjectInfo | null>(null);
@@ -365,7 +367,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
             {(object.kind.endsWith("VIEW") ? viewViews : tableViews).map(item =>
               <button key={item} type="button" className="secondary small" aria-pressed={view === item}
                 onClick={() => showView(item)}>{objectViewLabels[item]}</button>)}
-            {view === "rows" && rows.data && <DatabaseStatistics engine="mysql" data={rows.data} disabled={rows.loading} />}
+            {view === "rows" && rows.data && <DatabaseStatistics find={gridFind} engine="mysql" data={rows.data} disabled={rows.loading} />}
             {view === "rows" && database && <button type="button" className="secondary small" disabled={!rows.data}
               onClick={() => beginExport({ kind: "table", database, table: object.name, clauses: tableQuery })}>
               <Download size={14} aria-hidden /> 결과 내보내기</button>}
@@ -389,7 +391,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
               target={{ engine: "mysql", profile_id: profile.id, revision: profile.revision, schema: database, object: object.name }}
               apply={clauses => { setTableQuery(clauses); setRowPage(0); }} />}
             <ReadNotice loading={rows.loading} error={rows.error} />
-            {rows.data && <RowPage data={rows.data} page={rowPage} onEdit={row => rows.data && beginEdit(rows.data, row)} />}
+            {rows.data && <RowPage gridFind={gridFind} data={rows.data} page={rowPage} onEdit={row => rows.data && beginEdit(rows.data, row)} />}
             <Pager page={rowPage} loading={rows.loading} hasNext={rows.data?.more_rows === true} onPage={setRowPage} rowNavigation />
           </div>
         </>}
@@ -501,7 +503,7 @@ function TableStructure({ data }: { data: Sample }) {
   </>;
 }
 
-function RowPage({ data, page, onEdit }: { data: Sample; page: number; onEdit: (row: number) => void }) {
+function RowPage({ gridFind, data, page, onEdit }: { gridFind: GridFindRef; data: Sample; page: number; onEdit: (row: number) => void }) {
   const offset = page * 50;
   return <>
     <p className="form-note mysql-table-note" role="status">
@@ -509,7 +511,7 @@ function RowPage({ data, page, onEdit }: { data: Sample; page: number; onEdit: (
       {data.more_columns && " · 앞 128개 열"}
     </p>
     {!data.stable_order && <p className="form-note mysql-table-note">기본 키가 없는 결과는 페이지를 이동할 때 행 순서가 달라질 수 있습니다.</p>}
-    {data.rows.length > 0 && <DatabasePreviewGrid columns={data.columns} rows={data.rows} label="MySQL 데이터 미리보기"
+    {data.rows.length > 0 && <DatabasePreviewGrid find={gridFind} offset={offset} columns={data.columns} rows={data.rows} label="MySQL 데이터 미리보기"
       rowAction={data.edit ? row => data.edit?.rows[row] && <button type="button" className="secondary small"
         aria-label={`${offset + row + 1}행 편집`} onClick={() => onEdit(row)}>편집</button> : undefined} />}
     {data.query_sql && <details className="table-query-sql">

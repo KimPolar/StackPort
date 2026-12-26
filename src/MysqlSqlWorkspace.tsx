@@ -4,6 +4,7 @@ import { Download, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
 import { Dialog } from "./Dialog";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 import { MysqlQueryPlan, type MysqlPlan } from "./MysqlQueryPlan";
 import { MysqlScriptResults, type MysqlScriptOutcome } from "./MysqlScriptResults";
 import type { MysqlExportTarget, MysqlSqlBinding } from "./MysqlResultExport";
@@ -50,6 +51,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
   const [scriptConfirmation, setScriptConfirmation] = useState<{ statement: Statement; review: SqlExecutionReview; text: string } | null>(null);
   const [scriptResult, setScriptResult] = useState<MysqlScriptOutcome | null>(null);
   const [error, setError] = useState("");
+  const gridFind = useGridFind();
   const mounted = useRef(false);
   const pending = useRef(false);
   const active = useRef<string | null>(null);
@@ -319,7 +321,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
       <p className="form-note mysql-table-note" role="status">{number.format(result.data.rows.length)}행{result.data.more_rows && " 표시 · 추가 행 있음"}
         {result.data.more_columns && " · 앞 128개 열"} · {number.format(result.data.elapsed_ms)} ms</p>
       <div className="mysql-sql-actions">
-        <DatabaseStatistics engine="mysql" data={result.data} disabled={busy} />
+        <DatabaseStatistics find={gridFind} engine="mysql" data={result.data} disabled={busy} />
         <button type="button" className="secondary small" disabled={busy || !!draft} onClick={() => {
           if (!result.parameterFields.length) exportResult(result.statement, []);
           else {
@@ -328,7 +330,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
           }
         }}><Download size={14} aria-hidden /> 결과 내보내기</button>
       </div>
-      <DatabasePreviewGrid columns={result.data.columns} rows={result.data.rows} label="MySQL SQL 결과 표" />
+      <DatabasePreviewGrid find={gridFind} columns={result.data.columns} rows={result.data.rows} label="MySQL SQL 결과 표" />
     </section>}
   </section>;
 }

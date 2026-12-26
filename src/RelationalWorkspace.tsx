@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useMemo,
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, BookOpen, Database, Download, Network, Plug, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue } from "./DatabasePreviewGrid";
+import { useGridFind } from "./GridFindBar";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { relationalObjectLabels as objectKind, useCatalogSource, type CatalogObjectRequest, type CatalogSource, type PublishCatalogSource,
@@ -359,6 +360,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
   const [clauses, setClauses] = useState<TableQueryClauses>(emptyTableQueryClauses);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportReport, setExportReport] = useState<ExportReport | null>(null);
+  const gridFind = useGridFind();
   const dataErrorId = useId();
   const target = useMemo(() => ({ id, object: object.id }), [id, object.id]);
   const presetTarget = useMemo(() => ({
@@ -389,7 +391,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
         onClick={() => setView("structure")}>키와 인덱스</button>}
       <button type="button" className="secondary small" aria-pressed={view === "definition"}
         onClick={() => setView("definition")}>{definitionTitle}</button>
-      {view === "data" && data.data && <DatabaseStatistics engine={prefix} data={data.data} disabled={data.loading} />}
+      {view === "data" && data.data && <DatabaseStatistics find={gridFind} engine={prefix} data={data.data} disabled={data.loading} />}
       {view === "data" && <button type="button" className="secondary small"
         disabled={!data.data} onClick={() => { setExportReport(null); setExportOpen(true); }}>
         <Download size={14} aria-hidden /> 결과 내보내기
@@ -412,7 +414,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
           <p className="form-note">필터 값은 별도 매개변수로 전달됩니다.</p>
           <pre><code>{data.data.query_sql}</code></pre>
         </details>}
-        {data.data.rows.length > 0 && <DatabasePreviewGrid columns={data.data.columns} rows={data.data.rows} label={engine + " 데이터 미리보기"} />}
+        {data.data.rows.length > 0 && <DatabasePreviewGrid find={gridFind} offset={page * 50} columns={data.data.columns} rows={data.data.rows} label={engine + " 데이터 미리보기"} />}
       </>}
       <PostgresPager label="데이터" page={page} next={data.data?.has_next === true} change={setPage} />
     </>}
