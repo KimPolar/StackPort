@@ -224,6 +224,10 @@ mod relational_object_search;
 pub use relational_object_search::RelationalObjectSearch;
 mod data_search;
 pub use data_search::{DataSearchHit, DataSearchInput, DataSearchKey, DataSearchReport};
+mod foreign_key_picker;
+pub use foreign_key_picker::{
+    ForeignKeyInput, ForeignKeyPage, ForeignKeyReference, ForeignKeyRow, ForeignKeyValue,
+};
 mod native_table_filter;
 mod tls;
 pub mod backup_schedule;
