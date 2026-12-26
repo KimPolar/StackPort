@@ -1,5 +1,6 @@
 mod parameters;
 mod script;
+mod value_search;
 pub(crate) use script::{split_ddl, sql_plus_directive};
 
 use super::{connect, Manager, Session, IO_TIMEOUT};
@@ -158,6 +159,29 @@ impl Job {
 
 struct Registration(Arc<Session>);
 
+impl Registration {
+    fn claim(session: Arc<Session>, id: Uuid, start: Instant) -> Result<(Self, Arc<Job>)> {
+        let job = Arc::new(Job {
+            stop: AtomicBool::new(false),
+            deadline: start + QUERY_TIMEOUT,
+        });
+        {
+            let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
+            if session.closed.load(Ordering::Acquire) {
+                return Err(super::CLOSED.into());
+            }
+            if slot.is_some() {
+                return Err("이 Oracle 연결에서 이미 SQL을 실행 중입니다.".into());
+            }
+            *slot = Some(ActiveQuery {
+                id,
+                job: Arc::clone(&job),
+            });
+        }
+        Ok((Self(session), job))
+    }
+}
+
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.0.query.lock() {
@@ -220,24 +244,7 @@ impl Manager {
         let request_id = query_id(request_id)?;
         let session = self.session(id)?;
         let start = Instant::now();
-        let job = Arc::new(Job {
-            stop: AtomicBool::new(false),
-            deadline: start + QUERY_TIMEOUT,
-        });
-        {
-            let mut slot = session.query.lock().map_err(|_| STATE_ERROR)?;
-            if session.closed.load(Ordering::Acquire) {
-                return Err(super::CLOSED.into());
-            }
-            if slot.is_some() {
-                return Err("이 Oracle 연결에서 이미 SQL을 실행 중입니다.".into());
-            }
-            *slot = Some(ActiveQuery {
-                id: request_id,
-                job: Arc::clone(&job),
-            });
-        }
-        let registration = Registration(session);
+        let (registration, job) = Registration::claim(session, request_id, start)?;
         let store = self.store.clone();
         spawn_blocking(move || {
             let registration = registration;

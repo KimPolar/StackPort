@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::time::Duration;
 
 const PAGE_LIMIT: i64 = 50;
-const COLUMN_LIMIT: i64 = 64;
+pub(super) const COLUMN_LIMIT: i64 = 64;
 const VALUE_LIMIT: i64 = 256;
 const DEFINITION_CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFINITION_DEADLINE: Duration = Duration::from_secs(60);
@@ -420,7 +420,7 @@ fn sortable(native: &str) -> bool {
     ) || native.starts_with("TIMESTAMP")
 }
 
-fn filter_binding(
+pub(super) fn filter_binding(
     native: &str,
     value: &FilterValue,
     operation: FilterOperand,
