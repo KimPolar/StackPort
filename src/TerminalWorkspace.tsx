@@ -10,6 +10,7 @@ import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import { TerminalOutputDialog, type TerminalOutputFormat } from "./TerminalOutputDialog";
+import { createTerminalTimeLog, type TerminalTimeLog, type TimeLogSnapshot } from "./terminalTimeLog";
 import { terminalText } from "./terminalText";
 import { TerminalFilterDialog } from "./TerminalFilterDialog";
 import { TerminalHighlightDialog } from "./TerminalHighlightDialog";
@@ -74,6 +75,7 @@ type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
 type ClosedTab = { number: number; name: string; launch: TerminalLaunch | ResumeTerminalLaunch };
 type LiveTab = TerminalInfo & {
+  logStatus?: TimeLogSnapshot["status"];
   number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean;
   launch: TerminalLaunch; files?: TerminalFiles; restored?: false;
   startup?: "keep" | "closeOnSuccess";
@@ -192,7 +194,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   appearance: TerminalAppearance;
   inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
-  onCountChange: (count: number, live: number) => void;
+  onCountChange: (count: number, live: number, logs: number) => void;
   initialResume: ResumeTerminalSelection | null;
   onResumeChange: (selection: ResumeTerminalSelection | null) => void;
   request: TerminalOpenRequest | null;
@@ -324,7 +326,9 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
 
   const pendingCount = Number(opening) + Number(sshOpening);
   const liveCount = tabs.filter(tab => !tab.restored).length;
-  useEffect(() => { onCountChange(tabs.length + pendingCount, liveCount + pendingCount); }, [tabs.length, pendingCount, liveCount, onCountChange]);
+  const logCount = tabs.filter(tab => !tab.restored && tab.logStatus && tab.logStatus !== "empty").length;
+  useEffect(() => { onCountChange(tabs.length + pendingCount, liveCount + pendingCount, logCount); },
+    [tabs.length, pendingCount, liveCount, logCount, onCountChange]);
   useEffect(() => {
     const saved = tabs.flatMap(saveTerminalTab);
     const active = saved.find(tab => tab.number === activeTab?.number) ?? saved.at(-1);
@@ -491,6 +495,9 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
 
   async function closeTabs(targets: Tab[], warning: string) {
     const available = targets.filter(tab => !closingRef.current.has(tab.id) && !(tab.restored && openingRef.current));
+    if (available.some(tab => !tab.restored && tab.logStatus && tab.logStatus !== "empty")) {
+      warning = "이 탭을 닫으면 저장하지 않은 시간 로그가 사라집니다.\n" + warning;
+    }
     if (!available.length || (available.some(tab => !tab.restored) && !window.confirm(warning))) return;
     setTabDialogOpen(false);
     setError("");
@@ -557,6 +564,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     setTabs(current => current.some(tab => tab.id === id && !tab.unreadOutput)
       ? current.map(tab => !tab.restored && tab.id === id ? { ...tab, unreadOutput: true } : tab)
       : current);
+  }
+
+  function reportLog(id: string, logStatus: TimeLogSnapshot["status"]) {
+    setTabs(current => current.map(tab => tab.id === id && !tab.restored ? { ...tab, logStatus } : tab));
   }
 
   function reorderTab(id: string, targetId: string) {
@@ -654,6 +665,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
           className={`terminal-tab ${tab.id === activeId ? "selected" : ""}`} data-drop-target={tab.id === dropTarget || undefined} key={tab.id}>
           <button type="button" role="tab" id={`terminal-tab-${tab.id}`} aria-label={tabName(tab)}
             aria-describedby={[tab.pinned && `terminal-pin-${tab.id}`, tab.unreadOutput && `terminal-activity-${tab.id}`, tab.exit && `terminal-exit-tab-${tab.id}`,
+              !tab.restored && tab.logStatus && tab.logStatus !== "empty" && `terminal-log-${tab.id}`,
               tab.restored && `terminal-restored-tab-${tab.id}`].filter(Boolean).join(" ") || undefined}
             aria-selected={tab.id === activeId} aria-controls={`terminal-panel-${tab.id}`} tabIndex={tab.id === activeId ? 0 : -1}
             onKeyDown={event => moveTab(event, index)} onClick={() => setActiveId(tab.id)}
@@ -678,6 +690,11 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
             }}>
             {tab.pinned ? <><Pin size={14} aria-hidden /><span className="sr-only" id={`terminal-pin-${tab.id}`}>고정됨</span></> : <TerminalSquare size={14} aria-hidden />}
             <span>{tabName(tab)}</span>
+            {!tab.restored && tab.logStatus && tab.logStatus !== "empty" &&
+              <span className="terminal-log-dot" id={`terminal-log-${tab.id}`} data-status={tab.logStatus}
+                title={tab.logStatus === "recording" ? "시간 로그 기록 중" : "저장하지 않은 시간 로그"}>
+                <span className="sr-only">{tab.logStatus === "recording" ? "시간 로그 기록 중" : "저장하지 않은 시간 로그"}</span>
+              </span>}
             {tab.unreadOutput && <small className="terminal-activity" id={`terminal-activity-${tab.id}`}>새 출력</small>}
             {tab.exit && <small id={`terminal-exit-tab-${tab.id}`}>종료</small>}
             {tab.restored && <small id={`terminal-restored-tab-${tab.id}`}>{tab.shell === "ssh" ? "연결 전" : "시작 전"}</small>}
@@ -707,7 +724,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
-        onActivity={reportActivity} onDirectory={reportDirectory} />)}
+        onActivity={reportActivity} onDirectory={reportDirectory} onLog={reportLog} />)}
     </div>}
     {macros.dialog}
     {localDialog && visible && <LocalTerminalDialog initial={localDialog.initial} busy={opening} error={localError}
@@ -759,8 +776,9 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
   tab: LiveTab;
+  onLog: (id: string, status: TimeLogSnapshot["status"]) => void;
   highlights: TerminalHighlightSettings;
   onHighlights: (settings: TerminalHighlightSettings) => void;
   visible: boolean;
@@ -820,6 +838,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   const highlighter = useRef<ReturnType<typeof attachTerminalHighlights> | null>(null);
   const highlightEnabled = highlights.errors || highlights.warnings || highlights.rules.length > 0;
   const [outputDialog, setOutputDialog] = useState(false);
+  const logRef = useRef<TerminalTimeLog | null>(null);
   const [savedOutput, setSavedOutput] = useState<{ path: string; bytes: number } | null>(null);
   visibleRef.current = visible;
   exitCallback.current = onExit;
@@ -950,7 +969,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
   }, [appearance, colors]);
 
   useLayoutEffect(() => {
-    if (!visible) { setHighlightOpen(false); setLink(null); }
+    if (!visible) { setHighlightOpen(false); setLink(null); setOutputDialog(false); }
     setHighlightError("");
     highlighter.current?.update(visible ? highlights : noHighlights);
   }, [highlights, visible]);
@@ -1005,6 +1024,14 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
         if (visibleRef.current && !document.querySelector("dialog[open]")) setLink(url);
       });
       const marks = attachTerminalHighlights(emulator, setHighlightError);
+      const log = createTerminalTimeLog(emulator, tab.process_id !== null);
+      logRef.current = log;
+      let lastStatus: TimeLogSnapshot["status"] = "empty";
+      log.subscribe(() => {
+        const snapshot = log.getSnapshot();
+        const status = snapshot.status === "stopped" && !snapshot.count ? "empty" : snapshot.status;
+        if (lastStatus !== status) { lastStatus = status; onLog(tab.id, status); }
+      });
       highlighter.current = marks;
       marks.update(visibleRef.current ? highlights : noHighlights);
       if (appearance.ligatures) joiner.current = emulator.registerCharacterJoiner(terminalLigatureRanges);
@@ -1033,6 +1060,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       const decoder = tab.encoding && createSshOutputDecoder(tab.encoding);
       async function writeInput(value: string, binary: boolean, rejected?: () => void) {
         if (stopped || reportedExit) throw new Error("터미널이 종료되었습니다.");
+        if (!binary) log.noteInput(value);
         if (!binary && tab.encoding) {
           // Validate all encoded bytes and reserve the native queue before writing.
           try { await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding }); }
@@ -1129,6 +1157,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
                 } finally { rendering = false; }
               }
             }
+            // ConPTY can leave the output pipe open until the tab closes.
+            // Drain queued chunks after shell exit, then stop on the first idle read.
+            if (endOfStream || (output.exit && !output.data.length)) log.stop();
             if (output.exit && !reportedExit) {
               reportedExit = true;
               emulator.options.disableStdin = true;
@@ -1142,6 +1173,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
           if (!stopped) {
             outputOpen.current = false;
             if (pendingPaste.current !== null) finishPaste(false);
+            log.stop();
             setError(`출력을 읽지 못했습니다: ${errorText(e)}`);
           }
         }
@@ -1165,6 +1197,8 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
         highlighter.current = null;
         marks.dispose();
         links.dispose();
+        log.dispose();
+        logRef.current = null;
         bell.dispose();
         joiner.current = null;
         observer.disconnect(); input.dispose(); resized.dispose(); directoryUpdates.dispose(); emulator.dispose();
@@ -1209,9 +1243,21 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
     return emulator ? terminalText(emulator.buffer.active, emulator.cols, tab.process_id !== null, maxFilterTextLength) : "";
   }
 
-  function captureOutput(format: TerminalOutputFormat) {
+  function closeOutput() {
+    setOutputDialog(false);
+    requestAnimationFrame(() => {
+      if (visibleRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus();
+    });
+  }
+
+  function captureOutput(format: TerminalOutputFormat, forPrint = false) {
     const emulator = terminal.current;
     if (!emulator) return "";
+    if (forPrint) {
+      const text = terminalText(emulator.buffer.normal, emulator.cols, tab.process_id !== null, 2 * 1024 * 1024, true);
+      if (text === null) throw new Error("2 MiB를 넘는 출력은 파일로 저장한 뒤 인쇄하세요.");
+      return text;
+    }
     if (format === "ansi") return serializeAddon.current?.serialize({ excludeAltBuffer: true, excludeModes: true }) ?? "";
     return terminalText(emulator.buffer.normal, emulator.cols, tab.process_id !== null);
   }
@@ -1230,7 +1276,11 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
       {!tab.startup && tab.shell !== "custom" && <button className="terminal-tool-button terminal-history-trigger" aria-haspopup="dialog" aria-label="터미널 명령 기록"
         title={historyEnabled ? "터미널 명령 기록 사용 중" : "터미널 명령 기록"} data-enabled={historyEnabled}
         onClick={() => setHistoryOpen(true)}><History size={14} aria-hidden /><span>명령 기록</span></button>}
-      <button className="terminal-tool-button" aria-haspopup="dialog" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}><FileDown size={14} /> 출력 저장</button>
+      <button className="terminal-tool-button terminal-output-trigger" aria-haspopup="dialog" data-status={tab.logStatus}
+        title="출력 저장 · 인쇄 · 시간 로그" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}>
+        <FileDown size={14} aria-hidden />
+        {tab.logStatus === "recording" ? "기록 중" : tab.logStatus === "full" ? "로그 가득 참" : "출력 저장"}
+      </button>
       <button className="terminal-tool-button" aria-expanded={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}><Search size={14} /> 출력 찾기 <span>Ctrl+Shift+F</span></button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
         aria-label="터미널 화면 설정" title="터미널 화면 설정"><Settings size={14} aria-hidden /></button>
@@ -1298,7 +1348,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighl
     {error && <div className="terminal-error" role="alert">{error}</div>}
     <div className="terminal-screen" ref={container} data-ligatures={appearance.ligatures}
       data-bell={ringing && appearance.visualBell || undefined} aria-label={`${tabName(tab)} 터미널 화면`} />
-    {outputDialog && <TerminalOutputDialog tab={tabName(tab)} capture={captureOutput} onClose={() => setOutputDialog(false)} onSaved={(path, bytes) => { setSavedOutput({ path, bytes }); setOutputDialog(false); }} />}
+    {outputDialog && visible && logRef.current && <TerminalOutputDialog tab={tabName(tab)} capture={captureOutput}
+      log={logRef.current} canRecord={outputOpen.current && !tab.exit && tab.startup !== "closeOnSuccess"}
+      onClose={closeOutput} onSaved={(path, bytes) => { setSavedOutput({ path, bytes }); closeOutput(); }} />}
   </div>;
 }
 

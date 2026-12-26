@@ -1,89 +1,161 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { X } from "lucide-react";
+import { Clock3, FileDown, FolderOpen, Play, Printer, Square, SquareTerminal, Trash2 } from "lucide-react";
+import { Dialog } from "./Dialog";
+import { TerminalPrintPreview } from "./TerminalPrintPreview";
+import type { TerminalTimeLog } from "./terminalTimeLog";
+import "./terminalOutputDialog.css";
 
 export type TerminalOutputFormat = "txt" | "ansi";
+const maxPrintBytes = 2 * 1024 * 1024;
 
-export function TerminalOutputDialog({ tab, capture, onClose, onSaved }: {
+export function TerminalOutputDialog({ tab, capture, log, canRecord, onClose, onSaved }: {
   tab: string;
-  capture: (format: TerminalOutputFormat) => string;
+  capture: (format: TerminalOutputFormat, forPrint?: boolean) => string;
+  log: TerminalTimeLog;
+  canRecord: boolean;
   onClose: () => void;
   onSaved: (path: string, bytes: number) => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
+  const printTrigger = useRef<HTMLButtonElement>(null);
+  const { status, count, bytes, masked } = useSyncExternalStore(log.subscribe, log.getSnapshot);
+  const [logging, setLogging] = useState(status !== "empty");
   const [format, setFormat] = useState<TerminalOutputFormat>("txt");
   const [destination, setDestination] = useState("");
+  const [logPath, setLogPath] = useState("");
+  const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  const recording = status === "recording";
+  const onlyExcluded = status === "stopped" && count === 0 && masked > 0;
+  const ready = !logging || (!recording && count > 0);
+  const reviewedLog = useMemo(() => !recording && count ? log.text() : "", [log, recording, count]);
+  const path = logging ? logPath : destination;
+  const setPath = logging ? setLogPath : setDestination;
+  const extension = logging ? "log" : format;
 
-  function changeFormat(next: TerminalOutputFormat) {
-    setFormat(next);
-    setDestination(current => current.replace(/\.(txt|ansi)$/i, `.${next}`));
-    setError("");
-  }
-
-  async function chooseFolder() {
+  async function run(action: () => Promise<void>) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError("");
-    try {
+    try { await action(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { pending.current = false; setBusy(false); }
+  }
+
+  function chooseFolder() {
+    void run(async () => {
       const folder = await invoke<string | null>("choose_result_export_directory");
-      if (folder) {
-        const separator = /[\\/]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
-        setDestination(`${folder}${separator}stackport-terminal.${format}`);
-      }
-    } catch (error) {
-      setError(String(error));
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
+      if (!folder) return;
+      const separator = /[\\/]$/.test(folder) ? "" : folder.includes("\\") ? "\\" : "/";
+      setPath(folder + separator + "stackport-terminal." + extension);
+    });
   }
 
-  async function save() {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
+  function save() {
+    if (!ready || !path.trim()) return;
+    void run(async () => {
+      const text = logging ? reviewedLog : capture(format);
+      if (!text) throw new Error("저장할 터미널 출력이 없습니다.");
+      const destination = path.trim();
+      const size = await invoke<number>("export_terminal_output", { destination, format: extension, text });
+      if (logging) log.clear();
+      onSaved(destination, size);
+    });
+  }
+
+  function reviewPrint() {
     setError("");
     try {
-      const text = capture(format);
-      if (!text) throw "저장할 터미널 출력이 없습니다.";
-      const path = destination.trim();
-      const bytes = await invoke<number>("export_terminal_output", { destination: path, format, text });
-      onSaved(path, bytes);
-    } catch (error) {
-      setError(String(error));
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
+      const text = logging ? reviewedLog : capture("txt", true);
+      if (!text) throw new Error("인쇄할 터미널 출력이 없습니다.");
+      if (new TextEncoder().encode(text).length > maxPrintBytes) throw new Error("2 MiB를 넘는 출력은 파일로 저장한 뒤 인쇄하세요.");
+      setPreview(text);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }
 
-  return <dialog ref={dialog} className="dialog" aria-labelledby="terminal-output-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
-    <div className="dialog-heading">
-      <h2 id="terminal-output-title">터미널 출력 저장</h2>
-      <button className="icon-button" aria-label="닫기" disabled={busy} onClick={onClose}><X size={18} /></button>
-    </div>
-    <form onSubmit={event => { event.preventDefault(); void save(); }}>
-      <p className="confirm-copy"><strong>{tab}</strong>의 기본 화면과 스크롤백에 남은 내용을 저장합니다. 출력에 민감한 정보가 포함될 수 있으니 저장 위치를 확인하세요.</p>
-      <label className="field">파일 형식
-        <select disabled={busy} value={format} onChange={event => changeFormat(event.target.value as TerminalOutputFormat)}>
-          <option value="txt">TXT · 일반 텍스트</option>
-          <option value="ansi">ANSI · 색상 및 화면 형식 포함</option>
-        </select>
-      </label>
-      <label className="field">새 출력 파일 경로<span className="file-input">
-        <input required disabled={busy} value={destination} placeholder="새 파일의 절대 경로" onChange={event => setDestination(event.target.value)} />
-        <button type="button" className="secondary" disabled={busy} onClick={() => void chooseFolder()}>폴더 선택</button>
-      </span></label>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions">
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button>
-        <button type="submit" className="primary" disabled={busy}>{busy ? "처리 중…" : "저장"}</button>
+  if (preview) return <Dialog key="print" title="터미널 출력 인쇄" className="terminal-output-dialog is-print" busy={false}
+    onClose={onClose}>
+    <TerminalPrintPreview text={preview} onBack={() => {
+      setPreview("");
+      requestAnimationFrame(() => printTrigger.current?.focus());
+    }} />
+  </Dialog>;
+
+  return <Dialog key="output" title="터미널 출력 저장" className="terminal-output-dialog" onClose={onClose} busy={busy}>
+    <form className="terminal-output-form" autoComplete="off" onSubmit={event => { event.preventDefault(); save(); }}>
+      <div className="terminal-output-body">
+        <div className="terminal-output-source"><SquareTerminal size={15} aria-hidden /><strong>{tab}</strong></div>
+        <div role="group" aria-label="출력 범위" className="terminal-output-modes">
+          <button type="button" aria-pressed={!logging} disabled={busy} onClick={() => { setLogging(false); setError(""); }}>
+            <FileDown size={14} aria-hidden /> 화면과 스크롤백
+          </button>
+          <button type="button" aria-pressed={logging} disabled={busy} onClick={() => { setLogging(true); setError(""); }}>
+            <Clock3 size={14} aria-hidden /> 시간 로그
+            {recording && <span className="terminal-log-dot" aria-hidden />}
+          </button>
+        </div>
+        {logging ? <>
+          {status !== "empty" && <section className="terminal-log-summary" aria-label="시간 로그 현황">
+            <strong>{recording ? "기록 중" : status === "full" ? "한도 도달 · 기록 중지" : "기록 중지됨"}</strong>
+            <span>{count.toLocaleString("ko-KR")}줄 · {bytes.toLocaleString("ko-KR")}바이트 · {masked.toLocaleString("ko-KR")}줄 제외</span>
+          </section>}
+          {recording && <p>다른 탭으로 옮겨도 기록이 계속됩니다. 기록을 중지하면 내용을 확인하고 파일에 저장할 수 있습니다.</p>}
+          {onlyExcluded && <p>저장할 줄이 없습니다. 민감한 내용의 출력이 끝났다면 로그를 초기화해 새로 기록할 수 있습니다.</p>}
+          {!ready && !recording && !onlyExcluded && canRecord && <p>이 탭에서 새로 출력되는 줄에 UTC 시각을 붙입니다. 입력한 명령과 민감 정보로 감지한 줄은 제외합니다.</p>}
+          {ready && <pre className="terminal-log-review" tabIndex={0} aria-label="저장할 시간 로그" dir="ltr">{reviewedLog}</pre>}
+          {(ready || onlyExcluded) && <div className="terminal-log-controls">
+            <button type="button" className="secondary small" disabled={busy}
+              onClick={() => {
+                if (count && !window.confirm("이 탭에 남아 있는 시간 로그를 지우시겠습니까?")) return;
+                log.clear(); setLogPath(""); setError("");
+              }}><Trash2 size={14} aria-hidden /> {onlyExcluded ? "로그 초기화" : "로그 지우기"}</button>
+            {ready && canRecord && status !== "full" && <button type="button" className="secondary small"
+              disabled={busy} onClick={() => { log.start(); onClose(); }}>
+              <Play size={13} aria-hidden /> 이어서 기록
+            </button>}
+          </div>}
+          {!canRecord && !recording && <p>출력이 끝났거나 자동으로 닫히는 탭에서는 기록을 시작할 수 없습니다.</p>}
+          {!ready && <p className="terminal-output-note">최대 2만 줄 또는 8 MiB까지 보관합니다. 저장하기 전에 탭을 닫으면 로그가 사라집니다.</p>}
+        </> : <label className="field">파일 형식
+          <select disabled={busy} value={format} onChange={e => {
+            const next = e.target.value as TerminalOutputFormat;
+            setFormat(next);
+            setDestination(current => current.replace(/\.(txt|ansi)$/i, "." + next));
+            setError("");
+          }}>
+            <option value="txt">TXT · 일반 텍스트</option>
+            <option value="ansi">ANSI · 색상 및 화면 형식 포함</option>
+          </select>
+        </label>}
+        {ready && <>
+          <label className="field">새 출력 파일 경로<span className="file-input">
+            <input required disabled={busy} value={path} spellCheck={false} placeholder={"새 ." + extension + " 파일의 절대 경로"}
+              onChange={e => { setPath(e.target.value); setError(""); }} />
+            <button type="button" className="secondary small" disabled={busy} onClick={chooseFolder}>
+              <FolderOpen size={14} aria-hidden /> 폴더 선택
+            </button>
+          </span></label>
+          <p className="terminal-output-note">{logging
+            ? "민감한 내용이 남아 있는지 확인하세요. 저장에 성공하면 이 탭의 로그를 비웁니다."
+            : "기본 화면의 출력에는 민감한 정보가 포함될 수 있습니다. 인쇄할 때는 일반 텍스트로 표시합니다."}</p>
+        </>}
+        {error && <p className="form-error" role="alert">{error}</p>}
       </div>
+      <footer>
+        {ready && <button ref={printTrigger} type="button" className="secondary small" disabled={busy} onClick={reviewPrint}>
+          <Printer size={14} aria-hidden /> 인쇄 미리보기
+        </button>}
+        <button type="button" className="secondary small" disabled={busy} onClick={onClose}>{ready ? "취소" : "돌아가기"}</button>
+        {!ready && recording && <button type="button" className="primary small" onClick={() => log.stop()}>
+          <Square size={12} aria-hidden /> 기록 중지
+        </button>}
+        {!ready && !recording && canRecord && <button type="button" className="primary small"
+          onClick={() => { log.start(); onClose(); }}><Play size={13} aria-hidden /> {onlyExcluded ? "이어서 기록" : "기록 시작"}</button>}
+        {ready && <button type="submit" className="primary small" disabled={busy || !path.trim()}>{busy ? "처리 중…" : "저장"}</button>}
+      </footer>
     </form>
-  </dialog>;
+  </Dialog>;
 }

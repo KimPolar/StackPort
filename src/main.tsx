@@ -221,7 +221,7 @@ function App() {
   const [sftpTarget, setSftpTarget] = useState<SftpOpenRequest | null>(null);
   const [ftpTarget, setFtpTarget] = useState<QuickFtpTarget | null>(null);
   const [recentCommands, setRecentCommands] = useState<string[]>([]);
-  const [{ tabs: terminalTabCount, live: terminalLiveCount }, setTerminalCounts] = useState({ tabs: 0, live: 0 });
+  const [{ tabs: terminalTabCount, live: terminalLiveCount, logs: terminalLogCount }, setTerminalCounts] = useState({ tabs: 0, live: 0, logs: 0 });
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
   const [sftpResume, setSftpResume] = useState<ResumeSftpSelection | null>(null);
   const [sftpRecoveryOpen, setSftpRecoveryOpen] = useState(false);
@@ -479,6 +479,7 @@ function App() {
   const objectGeneration = useRef(0);
   const detailsGeneration = useRef(0);
   const terminalCount = useRef(0);
+  const pendingTerminalLogs = useRef(0);
   const rdpCount = useRef(0);
   const tunnelCount = useRef(0);
   const terminalRequestSequence = useRef(0);
@@ -497,9 +498,10 @@ function App() {
   const networkBusy = useRef(new Set<string>());
   const networkEditGuards = useRef(new Map<string, GridEditExitGuard>());
   const startupDatabase = useRef<{ projectId: string; profileId: string | null; selection: ResumeDatabaseSelection | null } | null>(null);
-  const updateTerminalCount = useCallback((tabs: number, live: number) => {
+  const updateTerminalCount = useCallback((tabs: number, live: number, logs: number) => {
     terminalCount.current = live;
-    setTerminalCounts(current => current.tabs === tabs && current.live === live ? current : { tabs, live });
+    pendingTerminalLogs.current = logs;
+    setTerminalCounts(current => current.tabs === tabs && current.live === live && current.logs === logs ? current : { tabs, live, logs });
   }, []);
   const updateTerminalResume = useCallback((selection: ResumeTerminalSelection | null) => {
     setTerminalResume(current => JSON.stringify(current) === JSON.stringify(selection) ? current : selection);
@@ -708,7 +710,7 @@ function App() {
         setSftpResume(saved.sftp_selection ?? null);
         setRdpResume(saved.rdp_selection ?? []);
         setSqlTabSets(restoreSqlTabSets(saved.sql_tabs ?? null));
-        setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0 });
+        setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0, logs: 0 });
         setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
         setLayout(restored);
       }
@@ -848,6 +850,7 @@ function App() {
     }
     const notes: string[] = [];
     if (terminalCount.current) notes.push(`열린 터미널 ${terminalCount.current}개와 연결된 작업이 종료됩니다.`);
+    if (pendingTerminalLogs.current) notes.push(`저장하지 않은 시간 로그 ${pendingTerminalLogs.current}개가 사라집니다.`);
     if (rdpCount.current) notes.push(`열린 RDP 클라이언트 ${rdpCount.current}개가 종료됩니다.`);
     if (tunnelCount.current) notes.push(`실행 중이거나 준비 중인 SSH 터널 ${tunnelCount.current}개가 종료됩니다.`);
     if (notes.length && !globalThis.confirm(`${notes.join("\n")}\n앱을 종료하시겠습니까?`)) return;
@@ -2905,7 +2908,7 @@ function App() {
       onSave={draft => setSqlFileAction({ mode: "save_recovery", draft })} onDiscard={sqlRecovery.remove} onClose={() => setSqlRecoveryOpen(false)} />}
     {exitPrompt && <WorkspaceExitDialog drafts={Object.values(sqlTabSets).flatMap(group => group.tabs).filter(isSqlDraftDirty).map(draft => ({
       ...draft, projectName: projects.find(item => item.id === draft.projectId)?.name ?? draft.projectName,
-    }))} terminals={terminalLiveCount} rdpClients={rdpClientCount} sshTunnels={sshTunnelCount}
+    }))} terminals={terminalLiveCount} terminalLogs={terminalLogCount} rdpClients={rdpClientCount} sshTunnels={sshTunnelCount}
       busy={exitClosing} error={exitError} onClose={() => setExitPrompt(false)}
       onSave={draft => setSqlFileAction({ mode: "save", draft })} onExit={() => finishAppClose()}
       onKeep={sqlRecovery.enabled ? () => finishAppClose(true) : undefined} />}

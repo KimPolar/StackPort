@@ -1,0 +1,123 @@
+.dialog.terminal-output-dialog {
+  --inset: 20px;
+  width: min(496px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+.dialog.terminal-output-dialog.is-print { width: min(700px, calc(100vw - 32px)); }
+.dialog.terminal-output-dialog[open], .dialog .terminal-output-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+.terminal-output-dialog .dialog-heading {
+  flex: none;
+  padding: 11px var(--inset);
+  color: var(--text-strong);
+  border-bottom: 1px solid var(--divider);
+}
+.terminal-output-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px var(--inset);
+  overflow: auto;
+}
+.terminal-output-body p { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.terminal-output-source, .terminal-log-summary, .terminal-log-controls, .terminal-output-form footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.terminal-output-source { color: var(--text-subtle); }
+.terminal-output-source svg { flex: none; }
+.terminal-output-source strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-output-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--surface-inset);
+  border: 1px solid var(--divider);
+}
+.terminal-output-modes button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: inherit;
+  word-break: keep-all;
+}
+.terminal-output-modes button:hover { background: var(--surface-hover); }
+.terminal-output-modes button[aria-pressed="true"] {
+  background: var(--selection-strong);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.terminal-output-body .field { margin: 0; gap: 5px; }
+.terminal-output-body .field :is(select, input) { height: 34px; border-color: var(--control-border); }
+.terminal-output-body .file-input input { flex: 1; }
+.terminal-output-body .file-input button { white-space: nowrap; }
+.terminal-output-note, .terminal-log-summary span { color: var(--text-muted); }
+.terminal-log-summary {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  gap: 3px 12px;
+}
+.terminal-log-controls, .terminal-output-form footer { flex-wrap: wrap; justify-content: end; }
+.terminal-output-form footer {
+  flex: none;
+  padding: 10px var(--inset);
+  background: var(--surface-raised);
+  border-top: 1px solid var(--divider);
+}
+.terminal-output-form footer button, .terminal-log-controls button { min-height: 32px; white-space: nowrap; }
+.terminal-output-form footer button:first-child:nth-last-child(3) { margin-inline-end: auto; }
+.terminal-log-review {
+  margin: 0;
+  min-height: 60px;
+  max-height: min(30dvh, 225px);
+  overflow: auto;
+  padding: 10px;
+  font: 12px/1.5 Consolas, "Malgun Gothic", monospace;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  user-select: text;
+  tab-size: 8;
+}
+.terminal-log-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--danger-text);
+  border-radius: 50%;
+}
+.terminal-log-dot:is([data-status="stopped"], [data-status="full"]) { background: var(--warning-text); }
+.terminal-card .terminal-output-trigger[data-status="recording"] { color: var(--danger-text); font-weight: 600; }
+.terminal-card .terminal-output-trigger[data-status="full"] { color: var(--warning-text); }
+@media (max-width: 390px) {
+  .dialog.terminal-output-dialog { --inset: 12px; }
+  .terminal-output-form footer { gap: 6px; }
+  .terminal-output-form footer button.small { padding-inline: 7px; }
+  .terminal-output-modes button { font-size: 11px; gap: 4px; }
+}
+@media (max-height: 405px) {
+  .terminal-output-dialog .dialog-heading, .terminal-output-form footer { padding-block: 5px; }
+  .terminal-output-body { gap: 8px; padding-block: 10px; }
+}

@@ -2,9 +2,10 @@ import { useEffect, useRef } from "react";
 import { FileDown, X } from "lucide-react";
 import { sqlTabTitle, type SqlDraft } from "./SqlTabs";
 
-export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels, busy, error, onSave, onClose, onExit, onKeep }: {
+export function WorkspaceExitDialog({ drafts, terminals, terminalLogs, rdpClients, sshTunnels, busy, error, onSave, onClose, onExit, onKeep }: {
   drafts: SqlDraft[];
   terminals: number;
+  terminalLogs: number;
   rdpClients: number;
   sshTunnels: number;
   busy: boolean;
@@ -33,6 +34,7 @@ export function WorkspaceExitDialog({ drafts, terminals, rdpClients, sshTunnels,
         </li>)}
       </ul>}
       {terminals > 0 && <p className="form-note">열린 터미널 {terminals}개와 연결된 작업이 종료됩니다.</p>}
+      {terminalLogs > 0 && <p className="form-note">저장하지 않은 시간 로그 {terminalLogs}개가 사라집니다.</p>}
       {rdpClients > 0 && <p className="form-note">열린 RDP 클라이언트 {rdpClients}개가 종료됩니다.</p>}
       {sshTunnels > 0 && <p className="form-note">실행 중이거나 준비 중인 SSH 터널 {sshTunnels}개가 종료됩니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
