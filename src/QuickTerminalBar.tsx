@@ -8,7 +8,7 @@ import "./quickTerminal.css";
 
 const dialogOpen = () => !!document.querySelector("dialog[open]");
 
-export function useQuickTerminal(ready: boolean, loadTerminal: () => void, requestClose: () => void) {
+export function useQuickTerminal(ready: boolean, loadTerminal: () => void, requestClose: () => void, linkedSession?: string) {
   // Keep the transient view independent of the layout serialized by workspace resume.
   const [layout, setLayout] = useState<WorkspaceLayout | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -19,6 +19,12 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
   const pending = useRef(false);
   const fromTray = useRef(false);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const foldedSession = useRef<string | undefined>(undefined);
+  const filesWidth = useRef(36);
+
+  function linkedLayout() {
+    return { ...splitPane(-1, "side", toolPane("files"), toolPane("terminal")), size: filesWidth.current };
+  }
 
   async function perform(operation: () => Promise<void>) {
     if (pending.current || !ready) return false;
@@ -57,7 +63,7 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
           loadTerminal();
           await invoke("set_quick_terminal", { active: true, pinned });
           fromTray.current = kind === "summon";
-          setLayout(toolPane("terminal"));
+          setLayout(linkedSession && foldedSession.current !== linkedSession ? linkedLayout() : toolPane("terminal"));
           setFocusRequest(value => value + 1);
         });
       case "leave":
@@ -101,10 +107,19 @@ export function useQuickTerminal(ready: boolean, loadTerminal: () => void, reque
   return {
     layout, pinned, shortcut, busy, problem, focusRequest, request, hide,
     dismiss: () => setProblem(""),
-    showFiles: () => setLayout(current => current?.kind === "tool"
-      ? { ...splitPane(-1, "side", toolPane("files"), toolPane("terminal")), size: 36 } : current),
-    hideFiles: () => setLayout(toolPane("terminal")),
-    resize: (id: number, size: number) => setLayout(current => current && resizePane(current, id, size)),
+    showFiles: () => {
+      foldedSession.current = undefined;
+      const next = linkedLayout();
+      setLayout(current => current?.kind === "tool" ? next : current);
+    },
+    hideFiles: () => {
+      foldedSession.current = linkedSession;
+      setLayout(toolPane("terminal"));
+    },
+    resize: (id: number, size: number) => {
+      filesWidth.current = size;
+      setLayout(current => current && resizePane(current, id, size));
+    },
     pin: () => perform(async () => {
       await invoke("set_quick_terminal", { active: true, pinned: !pinned });
       setPinned(!pinned);

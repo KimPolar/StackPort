@@ -856,7 +856,7 @@ function App() {
 
   const popup = useQuickTerminal(desktop && startupLoaded, () => {
     setLoadedPages(current => current.has("terminal") ? current : new Set([...current, "terminal"]));
-  }, requestAppClose);
+  }, requestAppClose, terminalFiles?.terminalId);
   const showWorkspaceDialog = useEffectEvent(async (key: string) => {
     if (popup.busy || (popup.layout && !await popup.request("workspace"))) return;
     if (key === "q") setQuickConnectOpen(true);

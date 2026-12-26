@@ -1046,6 +1046,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SFTP_POPUP_ONLY === '1') {
+      await verifyPopupLinkedSftp(page, command, server);
+      assert.deepEqual(errors, []);
+      console.log('Popup SSH, automatic shared SFTP, fold and reopen, workspace restoration and channel reuse passed.');
+      return;
+    }
     if (process.env.STACKPORT_SSH_SETTINGS_ONLY === '1') {
       const { verifySshTerminalSettings } = require('./ssh-terminal-settings.cjs');
       await verifySshTerminalSettings(page, command, profile, server, password);
@@ -2866,6 +2872,74 @@ async function verifyDirectoryInput(page, remote, active, inactive, directory, s
     active.off('data', onActive);
     inactive.off('data', onInactive);
   }
+}
+
+async function verifyPopupLinkedSftp(page, command, server) {
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const tools = page.getByRole('navigation', { name: '작업 도구' });
+  const header = page.getByRole('region', { name: '빠른 터미널', exact: true });
+  const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+  const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
+  const files = page.getByRole('region', { name: '파일 탐색', exact: true });
+  const remote = files.getByRole('region', { name: '원격 파일', exact: true });
+  const listing = remote.getByText('대시보드.txt', { exact: true });
+  const initial = { passwords: server.stats.passwords, channels: server.stats.subsystem };
+  await button(tools, '데이터베이스').click();
+  await page.keyboard.press('Control+Backquote');
+  await header.waitFor();
+  await button(page, 'SSH 연결').click();
+  assert.ok(await ssh.getByLabel('파일 탐색 함께 열기').isChecked());
+  await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
+  await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
+  await ssh.getByLabel('사용자 이름').fill('stackport');
+  await button(ssh, '지문 확인').click();
+  await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+  await button(ssh, '연결').click();
+  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await listing.waitFor();
+  await files.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  const divider = page.getByRole('separator', { name: '파일 탐색 창 크기', exact: true });
+  await divider.press('ArrowRight');
+  assert.equal(await divider.getAttribute('aria-valuenow'), '41');
+  await page.screenshot({ path: path.join(root, 'popup-shared-sftp.png') });
+  await button(header, '파일 접기').click();
+  await files.waitFor({ state: 'hidden' });
+  await button(page, 'SSH 원격 파일 보기').click();
+  await listing.waitFor();
+  const deadline = Date.now() + 12000;
+  let state;
+  do {
+    state = (await command('get_workspace_resume')).state;
+    if (state?.layout?.tool === 'workspace' && state.project_id) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.equal(state?.terminal_selection, null, 'A temporary SSH connection must not be restored');
+  assert.deepEqual(state.layout, { kind: 'tool', tool: 'workspace' });
+  await button(header, '작업 공간으로 돌아가기').click();
+  await tools.waitFor();
+  assert.equal(await button(tools, '데이터베이스').getAttribute('aria-current'), 'page');
+  await files.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Control+Backquote');
+  await header.waitFor();
+  await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await listing.waitFor();
+  assert.equal(await divider.getAttribute('aria-valuenow'), '41');
+  await button(header, '파일 접기').click();
+  await page.keyboard.press('Control+Backquote');
+  await tools.waitFor();
+  await page.keyboard.press('Control+Backquote');
+  await header.waitFor();
+  assert.equal(await files.isVisible(), false);
+  await button(page, 'SSH 원격 파일 보기').click();
+  await listing.waitFor();
+  assert.equal(await divider.getAttribute('aria-valuenow'), '41');
+  assert.equal(server.stats.passwords, initial.passwords + 1);
+  assert.equal(server.stats.subsystem, initial.channels + 1);
+  page.once('dialog', prompt => prompt.accept());
+  await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
+  await shell.waitFor({ state: 'detached' });
+  await button(header, '작업 공간으로 돌아가기').click();
+  await tools.waitFor();
 }
 
 async function verifyDirectLinkedSftp(page, server) {
