@@ -29,6 +29,9 @@ import { bindTerminalHistory, historyPromptReady } from "./terminalHistoryCaptur
 import { TerminalBroadcastDialog } from "./TerminalBroadcastDialog";
 import { privilegedEndpoint, type BroadcastPort, type BroadcastTarget } from "./terminalBroadcast";
 import { createTerminalInputQueue } from "./terminalInputQueue";
+import { recordedCommand, type MacroTarget } from "./terminalMacros";
+import { createMacroPort } from "./terminalMacroPort";
+import { useTerminalMacros, type MacroPanePort, type Recorder } from "./useTerminalMacros";
 import { useWorkspaceGroups } from "./WorkspaceGroups";
 import type { TerminalInputSettings } from "./terminalInput";
 import { TerminalPasteDialog } from "./TerminalPasteDialog";
@@ -221,6 +224,10 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   useEffect(() => { if (!visible) setBroadcastOpen(false); }, [visible]);
   const broadcastTargets = useMemo(() => tabs.flatMap(tab => tab.restored ? [] : [broadcastTarget(tab, closing)]), [tabs, closing]);
   const broadcastEnabled = broadcastTargets.filter(target => target.available).length >= 2;
+  const macroTargets = useMemo(() => tabs.flatMap<MacroTarget>(tab => tab.restored ? [] : [{
+    ...broadcastTarget(tab, closing), shell: tab.shell === "ssh" ? "posix" : tab.shell,
+  }]), [tabs, closing]);
+  const macros = useTerminalMacros(macroTargets, activeId, visible, setActiveId);
   const broadcastGroups = useMemo(() => {
     if (!broadcastOpen || !workspaceGroups || workspaceGroups.loading || workspaceGroups.error) return [];
     const revisions = new Map(sshProfiles.filter(p => p.project_id === projectId).map(p => [p.id, p.revision]));
@@ -485,6 +492,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     <header className="terminal-heading session-heading">
       <h1><TerminalSquare size={20} aria-hidden /> 터미널</h1>
       <div className="terminal-actions" role="group" aria-label="터미널 작업">
+        {macros.action}
         <button type="button" className="secondary small terminal-snippets-open" aria-haspopup="dialog"
           title="터미널 명령 스니펫" aria-label="터미널 명령 스니펫" onClick={() => onSnippetsOpen(true)}>
           <SquareCode size={15} aria-hidden /><span>스니펫</span>
@@ -497,6 +505,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           onClick={() => setSshDialog({ profile: null })}><Plug size={14} aria-hidden /> SSH 연결</button>
       </div>
     </header>
+    {macros.banner}
     {opening && <p className="terminal-hint" role="status">터미널을 여는 중…</p>}
     {group && !groupProfile && <details className="terminal-group-result">
       <summary>SSH 그룹 접속 결과 · {group.profiles.length}개 중 {group.outcomes.filter(result => result === "opened").length}개 탭 열림</summary>
@@ -565,12 +574,14 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
-        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history} broadcastPorts={broadcastPorts}
+        onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
+        broadcastPorts={broadcastPorts} macroPorts={macros.ports}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
+    {macros.dialog}
     {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups}
       ports={broadcastPorts} onClose={() => setBroadcastOpen(false)} />}
     {tabDialogOpen && <ConnectionTabDialog title="터미널 탭 관리" name={activeTab && tabName(activeTab)} pinned={activeTab?.pinned ?? false}
@@ -613,7 +624,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, broadcastPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
   colorScheme: ColorScheme;
@@ -621,6 +632,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   snippetInput: SnippetInputRef;
   history: TerminalHistoryStore;
   broadcastPorts: Map<string, BroadcastPort>;
+  macroPorts: Map<string, MacroPanePort>;
   inputSettings: TerminalInputSettings;
   onOpenAppearance: () => void;
   onOpenSettings: (target: SettingsTarget) => void;
@@ -891,9 +903,27 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       // or the cursor to advance before accepting another broadcast.
       const cursorMoved = emulator.onCursorMove(queue.rendered);
       const lineAdvanced = emulator.onLineFeed(queue.rendered);
+      let recordStep: Recorder | null = null;
       const capture = bindTerminalHistory(emulator, {
-        shell: tab.shell, active: acceptingInput, enabled: () => history.get(historyKey).enabled,
-        record: (command, sensitive) => history.record(historyKey, tab.id, command, sensitive),
+        shell: tab.shell, active: acceptingInput, enabled: () => !!recordStep || history.get(historyKey).enabled,
+        record(command, sensitive) {
+          history.record(historyKey, tab.id, command, sensitive);
+          if (recordStep && acceptingInput()) recordStep(recordedCommand(command, sensitive));
+        },
+      });
+      const macroPort: MacroPanePort = {
+        ...createMacroPort(emulator, queue.port, acceptingInput),
+        focus() { if (acceptingInput()) emulator.focus(); },
+        captureTo(record) { capture.cancel(); recordStep = record; },
+      };
+      macroPorts.set(tab.id, macroPort);
+      // Printable input is read only from a submitted, displayed shell line.
+      // Only these two explicit actions can be recorded as standalone keys.
+      const recordKey = emulator.onKey(({ key, domEvent }) => {
+        if (!recordStep || !acceptingInput() || !domEvent.ctrlKey || domEvent.isComposing ||
+            domEvent.repeat || domEvent.altKey || domEvent.metaKey || domEvent.shiftKey ||
+            (key !== "\x03" && key !== "\x0c") || queue.port.check() !== null) return;
+        recordStep({ kind: "key", key: key === "\x03" ? "Ctrl+C" : "Ctrl+L", timeoutSeconds: 10 });
       });
       const input = emulator.onData(value => queue.enqueue(value, false, sensitivePaste.current ? capture.markSensitive() : undefined));
       let previous = history.get(historyKey);
@@ -957,6 +987,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       })();
 
       dispose = () => {
+        if (macroPorts.get(tab.id) === macroPort) macroPorts.delete(tab.id);
+        recordStep = null;
+        recordKey.dispose();
         if (broadcastPorts.get(tab.id) === queue.port) broadcastPorts.delete(tab.id);
         cursorMoved.dispose();
         lineAdvanced.dispose();
