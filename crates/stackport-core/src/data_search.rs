@@ -66,6 +66,8 @@ pub struct DataSearchHit {
     pub keys: Vec<DataSearchKey>,
     pub schema_id: Option<i64>,
     pub object_id: Option<i64>,
+    // Opaque catalog identifiers (e.g. Snowflake) must survive a round-trip to the grid.
+    pub catalog_id: Option<String>,
     pub kind: String,
     pub engine: Option<String>,
 }

@@ -246,6 +246,7 @@ impl<'a> Projection<'a> {
             keys: self.read_keys(|i| field(row, i))?,
             schema_id: Some(i64::from(table.schema_id)),
             object_id: Some(i64::from(table.object_id)),
+            catalog_id: None,
             kind: "table".into(),
             engine: None,
         })
