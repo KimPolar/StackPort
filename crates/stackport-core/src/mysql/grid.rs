@@ -11,9 +11,17 @@ pub(super) fn filter_binding(
     operand: FilterOperand,
     parameters: &mut Vec<Value>,
 ) -> Result<String> {
+    typed_filter_binding(&column.data_type, input, operand, parameters)
+}
+
+pub(super) fn typed_filter_binding(
+    data_type: &str,
+    input: &FilterValue,
+    operand: FilterOperand,
+    parameters: &mut Vec<Value>,
+) -> Result<String> {
     let text = input.text();
     bounded_filter_text(text)?;
-    let data_type = column.data_type.as_str();
     if is_binary(data_type) {
         return Err("바이너리·공간 열은 NULL 조건으로 필터링할 수 있습니다.".into());
     }

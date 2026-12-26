@@ -14,6 +14,7 @@ mod search;
 mod sql;
 mod structure;
 mod tls;
+mod value_search;
 
 pub use backup::{MysqlBackupInput, MysqlBackupReport};
 pub use credentials::MysqlCredentialStatus;

@@ -199,7 +199,7 @@ impl MysqlManager {
         .await
     }
 
-    async fn run_read_request<T>(
+    pub(super) async fn run_read_request<T>(
         &self,
         id: &str,
         session: &Session,
