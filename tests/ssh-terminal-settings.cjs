@@ -254,6 +254,7 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   await open(profile.name);
   await connect(true);
   await checkTerminal('16px', 'rgb(0, 0, 0)', 'UTF-8');
+  await require('./terminal-ssh-recording.cjs')({ page, streams, expectBytes, root });
   await send(2, '한글갂', Buffer.from('한글갂'));
   await close(3);
 }
