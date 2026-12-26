@@ -82,6 +82,7 @@ PARTIAL = {
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-018": "Git for Windows의 로그인 셸에서 설치된 Unix 도구 사용, 등록된 WSL 배포판 선택, 별도 도구 번들 없음",
     "SP-TM-019": "Windows와 Git Bash·WSL 기본 드라이브 경로 양방향 변환, 파일 탐색에서 현재 폴더 열기, 로컬 탭별 시작 폴더·환경 변수·PATH 지정",
+    "SP-TM-021": "Windows에서 Ctrl+백틱과 선택적 전역 단축키로 현재 세션을 팝업에 표시, 항상 위·트레이 숨김과 복귀·종료 확인, 분할 배치와 SSH 파일 패널 유지",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
     "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
@@ -465,6 +466,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/FolderCompareDialog.tsx; src/folderComparison.ts; src/FolderSyncPlanDialog.tsx; crates/stackport-core/src/sftp/folder_tree.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-017":
                 evidence = "src/FolderSyncPlanDialog.tsx; src/folderSyncPlan.ts; crates/stackport-core/src/sftp/sync.rs; crates/stackport-core/src/sftp/sync_replace.rs; crates/stackport-core/src/sftp/sync_delete.rs; tests/folder-sync-plan.test.mjs; tests/sftp-smoke.cjs"
+            elif requirement_id == "SP-TM-021":
+                evidence = "src/main.tsx; src/QuickTerminalBar.tsx; src/quickTerminal.ts; src/TerminalWorkspace.tsx; src-tauri/src/main.rs; src-tauri/src/quick_terminal.rs; src-tauri/src/quick_shortcut.rs; tests/quick-terminal.test.mjs; tests/quick-terminal-smoke.cjs; tests/quick-terminal-tray.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-TM-023":
                 evidence = "src/terminalDirectory.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshDirectoryDialog.tsx; src/main.tsx; tests/terminal-directory.test.mjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-018":

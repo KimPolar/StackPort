@@ -536,6 +536,10 @@ Windows 로컬 터미널은 Windows 10 1809 이상의 ConPTY와 xterm.js를 사�
 
 터미널 상단에 PowerShell·CMD 열기와 SSH 연결을 배치합니다. 직접 입력하는 SSH 연결은 별도 창에서 호스트·포트, 사용자·인증 방식을 각각 나란히 보여줍니다. 탐색기에서 저장된 SSH 연결을 열면 해당 서버와 환경을 연결 창에 표시합니다.
 
+**빠른 터미널**은 현재 창을 모니터 작업 영역 상단에 일시적으로 배치합니다. 앱에서 Ctrl과 백틱을 함께 누르거나 명령 팔레트에서 열 수 있습니다. 기존 터미널 탭을 그대로 사용하며 자동으로 새 셸을 시작하지 않습니다. 대화상자가 열려 있거나 한글을 조합 중일 때는 앱 단축키로 전환하지 않습니다. 전체 화면이거나 작업 영역이 최소 크기보다 작으면 위치를 유지합니다. **작업 공간**으로 돌아가면 원래 창 위치·크기·최대화와 항상 위 상태를 복원합니다. 팝업의 임시 분할은 작업 공간 복원 정보에 기록하지 않습니다. SSH와 함께 연결한 파일 패널의 분할 비율과 최근에 접어 둔 세션은 창에서만 기억합니다.
+
+Windows 전역 단축키 `Ctrl+Alt+T`는 사용자가 켜면 등록하고 해제하거나 앱을 종료할 때 반환합니다. 다른 앱이 사용 중이면 등록 오류를 안내합니다. **트레이로 숨기기**는 아이콘을 만든 후 창을 숨깁니다. 숨긴 채 전역 단축키로 연 경우 같은 단축키를 다시 누르면 트레이로 돌아갑니다. 트레이의 종료 메뉴도 미저장 작업과 열린 세션을 확인하는 기존 창 종료 절차를 거칩니다.
+
 **시작 명령**은 현재 PC의 별도 ConPTY에서 CMD 또는 Windows PowerShell로 검토한 한 줄을 한 번 실행합니다. 제한은 UTF-8 기준 4,095바이트이며 첫 공백, 제어 문자, 여러 줄, 민감한 정보로 판별한 입력은 거부합니다. CMD는 `/D /V:OFF /S /C`, PowerShell은 `-NoLogo -NoProfile -Command`를 사용합니다. CMD에서 인용 부호와 끝의 역슬래시를 보존하기 위해 변환한 문자열이 8,191 UTF-16 코드 단위를 넘으면 실행하지 않습니다. 셸이 반환한 프로세스 종료 코드를 표시합니다. 연결 후 원격 서버에 자동으로 명령을 보내는 기능은 아직 없습니다.
 
 기본값은 **종료 후 탭 유지**입니다. 해제하면 종료 코드 0, 출력 오류 없음, 고정 해제, Windows 작업 개체의 활성 프로세스 0개를 확인한 경우에만 탭을 자동으로 닫습니다. 자동으로 닫힌 탭은 최근 목록에서 제외합니다. 실행 명령은 검토 화면에서만 보관합니다. 탭과 복원 데이터에는 로컬 셸 종류만 넘깁니다. 명령은 운영체제의 프로세스 정보나 호출한 프로그램의 기록에 노출될 수 있습니다.
@@ -1245,6 +1249,8 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/terminal_macros.rs`는 이전 버전에서의 업그레이드와 저장·충돌·민감 정보 처리를 검사합니다. `tests/terminal-macros.test.mjs`는 검토와 출력 판별을, `tests/terminal-macros-smoke.cjs`는 Windows CMD 녹화·편집·다른 탭 재생을 검사합니다. `tests/terminal-ssh-macros.cjs`는 로컬 SSH 서버에서 실제 입력 바이트, 운영 환경 확인, 오류·시간 초과·중지·저장본 변경 후 추가 전송 차단을 검사합니다.
 - `crates/stackport-core/tests/terminal_startup.rs`에서 CMD·PowerShell의 인용 부호, 한글 출력, 종료 코드와 세션 정리를 확인합니다. `tests/terminal-startup.test.mjs`와 `tests/terminal-startup-smoke.cjs`에서 한 번만 실행하는 검토 절차, 탭 유지·자동 닫기, 복원 시 재실행 방지와 비저장을 검사합니다.
 - `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
+- `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
+- `tests/quick-terminal-tray.cjs`는 테스트 폴더에 복사한 실행 파일의 경로와 PID를 `STACKPORT_TEST_APP_EXE`와 `STACKPORT_TEST_WINDOW_PID`에 지정한 뒤 별도 앱에서 실행합니다. `STACKPORT_TEST_REGISTER_SHORTCUT=1`이면 전역 키를 임시 등록하고 해제합니다. 실제 키 입력은 보내지 않습니다. 테스트 창이 숨겨진 상태로 끝나므로 실행한 테스트 프로세스를 정리하세요.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/ssh-smoke.cjs`: 루프백 SSH 서버에서 DNS·TCP 진단, 지문 대조, 암호 로그인, 대화형 인증의 서버 안내·다중 프롬프트·표시 정책, 인증 실패 제한, 키 변경 차단과 교체, 운영 연결 확인 및 신뢰 기록을 검사합니다.
 - `tests/ssh-key-smoke.cjs`: 합성 RSA 키와 루프백 SSH 서버에서 다중 키, 중복 경로 차단, 암호화 키의 암호 입력, 지정 키 실패 시 암호 인증 차단, 저장된 운영 연결 및 자격 증명 비저장을 검사합니다.
