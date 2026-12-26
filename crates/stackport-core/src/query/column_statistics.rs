@@ -1,9 +1,9 @@
-//! Full-scope, single-column statistics. Never transfer raw rows or partial
+//! Full-scope row counts and column statistics. Never transfer raw rows or partial
 //! totals when the scan is cancelled or reaches its memory budget.
 
 use super::{configure_query, QueryFailure, QUERY_TIMEOUT};
 use crate::{db_error, open_schema_db, set_read_authorizer, Result, Store, TableQuery};
-use rusqlite::{limits::Limit, params_from_iter, types::ValueRef};
+use rusqlite::{limits::Limit, params_from_iter, types::ValueRef, Rows};
 use serde::Serialize;
 use std::{
     cmp::{Ordering, Reverse},
@@ -39,18 +39,32 @@ struct Bar {
     count: usize,
 }
 
-fn failure(reason: QueryFailure) -> String {
-    match reason {
-        QueryFailure::Cancelled => "열 통계 계산을 중단했습니다.".into(),
-        QueryFailure::TimedOut => {
-            "열 통계 계산이 10초를 초과했습니다. 필터로 범위를 줄여 주세요.".into()
-        }
-        QueryFailure::Error(message) => message,
-        QueryFailure::ParametersRequired(..) => "통계 필터의 매개변수를 확인하세요.".into(),
+fn sql_error(error: rusqlite::Error) -> String {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) {
+        "한 행이나 값이 16 MiB를 넘습니다. 필터로 범위를 줄여 주세요.".into()
+    } else {
+        db_error(error)
     }
 }
 
 impl Store {
+    /// Count only on an explicit navigation request. Transfer the exact result
+    /// as decimal text so the caller can check its own pagination limits.
+    pub fn sqlite_record_count(
+        &self,
+        token: &str,
+        profile_id: &str,
+        request: &TableQuery,
+    ) -> Result<String> {
+        self.filtered_statistics(token, profile_id, request, None, |rows, _| {
+            let row = rows
+                .next()
+                .map_err(sql_error)?
+                .ok_or("행 수를 확인할 수 없습니다.")?;
+            Ok(row.get::<_, i64>(0).map_err(sql_error)?.to_string())
+        })
+    }
+
     pub fn sqlite_column_statistics(
         &self,
         token: &str,
@@ -58,8 +72,40 @@ impl Store {
         request: &TableQuery,
         column: &str,
     ) -> Result<SqliteColumnStatistics> {
+        self.filtered_statistics(token, profile_id, request, Some(column), |rows, check| {
+            let mut scan = Scan::default();
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                check()?;
+                scan.add(row.get_ref(0).map_err(sql_error)?)?;
+            }
+            check()?;
+            scan.finish()
+        })
+    }
+
+    fn filtered_statistics<T>(
+        &self,
+        token: &str,
+        profile_id: &str,
+        request: &TableQuery,
+        column: Option<&str>,
+        collect: impl FnOnce(&mut Rows<'_>, &dyn Fn() -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
         let guard = self.queries.claim(token)?;
         let deadline = Instant::now() + QUERY_TIMEOUT;
+        let task = if column.is_some() {
+            "열 통계"
+        } else {
+            "행 수"
+        };
+        let failure = |reason| match reason {
+            QueryFailure::Cancelled => format!("{task} 계산을 중단했습니다."),
+            QueryFailure::TimedOut => {
+                format!("{task} 계산이 10초를 초과했습니다. 필터로 범위를 줄여 주세요.")
+            }
+            QueryFailure::Error(message) => message,
+            QueryFailure::ParametersRequired(..) => "통계 필터의 매개변수를 확인하세요.".into(),
+        };
         let check = || guard.control.check_deadline(deadline).map_err(failure);
         check()?;
         let profile = self.profile(profile_id)?;
@@ -73,29 +119,20 @@ impl Store {
         check()?;
         let (sql, params) = generated?;
         set_read_authorizer(&db, false);
-        let sql_error = |e: rusqlite::Error| {
-            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) {
-                "한 행이나 값이 16 MiB를 넘습니다. 필터로 범위를 줄여 주세요.".into()
-            } else {
-                failure(guard.control.sqlite_error(e))
+        let result = (|| {
+            let mut statement = db.prepare(&sql).map_err(sql_error)?;
+            if !statement.readonly() || statement.column_count() != 1 {
+                return Err("읽기 전용 열 하나만 통계를 계산할 수 있습니다.".into());
             }
-        };
-        let mut statement = db.prepare(&sql).map_err(sql_error)?;
-        if !statement.readonly() || statement.column_count() != 1 {
-            return Err("읽기 전용 열 하나만 통계를 계산할 수 있습니다.".into());
-        }
-        let mut rows = statement
-            .query(params_from_iter(params))
-            .map_err(sql_error)?;
-        let mut scan = Scan::default();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            check()?;
-            scan.add(row.get_ref(0).map_err(sql_error)?)?;
-        }
+            let mut rows = statement
+                .query(params_from_iter(params))
+                .map_err(sql_error)?;
+            collect(&mut rows, &check)
+        })();
+        // Prefer the token's interruption reason to a generic SQLite error.
         check()?;
-        let result = scan.finish()?;
-        check()?;
-        Ok(result)
+        guard.control.publishing().map_err(failure)?;
+        result
     }
 }
 

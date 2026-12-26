@@ -35,6 +35,16 @@ impl Fixture {
         assert!(!self.store.cancel_query(&token)?);
         result.map(|value| serde_json::to_value(value).unwrap())
     }
+
+    fn count(&self, query: Value) -> Result<String, String> {
+        let token = self.store.prepare_query()?;
+        let request: TableQuery = serde_json::from_value(query).unwrap();
+        let result = self
+            .store
+            .sqlite_record_count(&token, &self.profile, &request);
+        assert!(!self.store.cancel_query(&token)?);
+        result
+    }
 }
 
 fn table(name: &str) -> Value {
@@ -47,6 +57,80 @@ fn total(bars: &Value) -> u64 {
         .iter()
         .map(|b| b["count"].as_u64().unwrap())
         .sum()
+}
+
+#[test]
+fn record_count_includes_null_rows_and_never_loads_large_values() {
+    let f = Fixture::new(
+        "CREATE TABLE t(v);
+         INSERT INTO t VALUES (NULL), (NULL), (''), (0), (x'00');
+         CREATE TABLE empty(v);
+         CREATE VIEW oversized AS SELECT zeroblob(17000000) AS v FROM t;",
+    );
+    assert_eq!(f.count(table("t")).unwrap(), "5");
+    assert_eq!(f.count(table("empty")).unwrap(), "0");
+    assert_eq!(f.count(table("oversized")).unwrap(), "5");
+}
+
+#[test]
+fn record_count_matches_applied_filters_across_pages_on_a_quoted_view() {
+    let f = Fixture::new(
+        r#"CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT);
+           WITH RECURSIVE ids(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM ids WHERE v < 205)
+             INSERT INTO t SELECT v, CASE WHEN v <= 201 THEN 'x'' OR 1=1 --' END FROM ids;
+           CREATE VIEW "v""iew" AS SELECT id AS "row""id", name FROM t;"#,
+    );
+    let mut request = table("v\"iew");
+    request["filters"] = json!([
+        {"column":"name", "condition":{"kind":"eq","value":{"kind":"text","value":"x' OR 1=1 --"}}},
+        {"column":"row\"id", "condition":{"kind":"gt","value":{"kind":"integer","value":"1"}}}
+    ]);
+    request["sort"] = json!([{"column":"row\"id","direction":"desc","nulls":"last"}]);
+    assert_eq!(f.count(request.clone()).unwrap(), "200");
+    request["filters"][1]["condition"]["value"]["value"] = json!("205");
+    assert_eq!(f.count(request.clone()).unwrap(), "0");
+    request["conjunction"] = json!("any");
+    assert_eq!(f.count(request.clone()).unwrap(), "201");
+    request["filters"][1]["condition"]["value"]["value"] = json!("203");
+    assert_eq!(f.count(request).unwrap(), "203");
+}
+
+#[test]
+fn record_count_revalidates_identifiers_and_consumes_cancelled_tokens() {
+    let f = Fixture::new("CREATE TABLE t(v); INSERT INTO t VALUES (1);");
+    assert!(f.count(table("sqlite_schema")).is_err());
+    assert!(f.count(table("t\"; DROP TABLE t;--")).is_err());
+    let mut stale = table("t");
+    stale["sort"] = json!([{"column":"gone","direction":"desc","nulls":"last"}]);
+    assert!(f.count(stale).is_err());
+    let mut stale = table("t");
+    stale["filters"] = json!([{"column":"gone","condition":{"kind":"is_null"}}]);
+    assert!(f.count(stale).is_err());
+    let token = f.store.prepare_query().unwrap();
+    let request: TableQuery = serde_json::from_value(table("t")).unwrap();
+    assert!(f.store.cancel_query(&token).unwrap());
+    let read = || f.store.sqlite_record_count(&token, &f.profile, &request);
+    assert!(read().unwrap_err().contains("중단"));
+    assert!(read().is_err());
+    assert_eq!(f.count(table("t")).unwrap(), "1");
+}
+
+#[test]
+fn record_count_can_interrupt_a_running_scan() {
+    let f = Fixture::new(
+        "CREATE VIEW endless AS WITH RECURSIVE ids(v) AS (
+             VALUES(1) UNION ALL SELECT v+1 FROM ids
+         ) SELECT v FROM ids;",
+    );
+    let token = f.store.prepare_query().unwrap();
+    let request: TableQuery = serde_json::from_value(table("endless")).unwrap();
+    std::thread::scope(|scope| {
+        let runner = scope.spawn(|| f.store.sqlite_record_count(&token, &f.profile, &request));
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(f.store.cancel_query(&token).unwrap());
+        assert!(runner.join().unwrap().unwrap_err().contains("중단"));
+    });
+    assert!(!f.store.cancel_query(&token).unwrap());
 }
 
 #[test]

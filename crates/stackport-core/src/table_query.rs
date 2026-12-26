@@ -141,10 +141,11 @@ impl TableQueryDialect {
 
 impl TableQuery {
     /// Use the browser's validated filter, without sorting or paging the scan.
+    /// A missing column requests COUNT(*) so NULL rows are counted as well.
     pub(crate) fn statistics_sql(
         &self,
         db: &Connection,
-        column: &str,
+        column: Option<&str>,
     ) -> Result<(String, Vec<Value>)> {
         let object = Store::read_object(db, &self.object)?;
         let columns = Store::object_columns(db, &object.name)?;
@@ -153,20 +154,24 @@ impl TableQuery {
             .filter(|item| item.hidden != 1)
             .map(|item| item.name.as_str())
             .collect();
-        if !names.contains(column) {
-            return Err("테이블 또는 뷰에 표시되는 열을 선택하세요.".into());
-        }
+        let select = match column {
+            Some(name) if names.contains(name) => format!("sp_source.{}", quote_identifier(name)),
+            Some(_) => return Err("테이블 또는 뷰에 표시되는 열을 선택하세요.".into()),
+            None => "COUNT(*)".into(),
+        };
         self.clauses.validate_saved(true)?;
         self.clauses.validate_sort(|name| names.contains(name))?;
         let (predicate, params) = self.clauses.sqlite_predicate(names)?;
-        Ok((
-            format!(
-                "SELECT sp_source.{} FROM main.{} AS sp_source WHERE {predicate}",
-                quote_identifier(column),
-                quote_identifier(&object.name),
-            ),
-            params,
-        ))
+        let mut sql = format!(
+            "SELECT {select} FROM main.{} AS sp_source",
+            quote_identifier(&object.name)
+        );
+        // A bare COUNT(*) lets SQLite use its unfiltered table count fast path.
+        if !self.clauses.filters.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&predicate);
+        }
+        Ok((sql, params))
     }
 
     pub(crate) fn sql(&self, db: &Connection) -> Result<(String, Vec<Value>)> {
@@ -203,6 +208,12 @@ impl TableQuery {
 }
 
 impl TableQueryClauses {
+    /// Counts retain the original typed predicates but do not order the rows.
+    pub(crate) fn without_sort(mut self) -> Self {
+        self.sort.clear();
+        self
+    }
+
     pub(crate) fn validate_preset(&self, sqlite: bool) -> Result<()> {
         if self.filters.is_empty() && self.sort.is_empty() {
             return Err("저장할 필터 또는 정렬을 추가하세요.".into());
