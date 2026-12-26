@@ -1052,6 +1052,14 @@ async function main() {
       console.log('Popup SSH, automatic shared SFTP, fold and reopen, workspace restoration and channel reuse passed.');
       return;
     }
+    if (process.env.STACKPORT_SFTP_LAYOUT_ONLY === '1') {
+      await page.getByRole('button', { name: '화면 분할', exact: true }).click();
+      await page.getByLabel('두 번째 도구', { exact: true }).selectOption('terminal');
+      await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
+      assert.deepEqual(errors, []);
+      console.log('Keyboard-interactive authentication and SSH with SFTP in a full workspace passed.');
+      return;
+    }
     if (process.env.STACKPORT_SSH_SETTINGS_ONLY === '1') {
       const { verifySshTerminalSettings } = require('./ssh-terminal-settings.cjs');
       await verifySshTerminalSettings(page, command, profile, server, password);
@@ -3242,6 +3250,7 @@ async function verifyInteractivePasswordAndFullLayout(page, command, profile, se
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
   if (process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT) {
     await shell.waitFor();
+    await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(path.dirname(process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT), 'ssh-full-layout.png') });
   }
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
@@ -3250,6 +3259,12 @@ async function verifyInteractivePasswordAndFullLayout(page, command, profile, se
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   await workspace.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  assert.ok(await shell.evaluate(rows => {
+    const pane = rows.closest('.terminal-body').getBoundingClientRect();
+    const first = rows.firstElementChild.getBoundingClientRect();
+    const last = rows.lastElementChild.getBoundingClientRect();
+    return rows.children.length >= 2 && first.top >= pane.top && last.bottom <= pane.bottom + 1;
+  }), 'The SSH output and cursor must fit within the short pane before the user scrolls');
   await page.locator('[role=tabpanel]:visible .xterm-helper-textarea').focus();
   await page.keyboard.press('Enter');
   await shell.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();

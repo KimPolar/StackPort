@@ -75,6 +75,34 @@
   content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
 }
 .terminal-tab-strip .terminal-broadcast-trigger { flex: none; margin: 5px 0 0 4px; }
+
+/* Linked SFTP can divide an already short row in half. Keep the emulated
+   screen in view so xterm can paint its initial output without scrolling. */
+.tool-body.terminal-body { container: terminal-slot / size; }
+@container terminal-slot (max-height: 340px) {
+  .app-shell .workspace .workspace-panes .terminal-workspace { padding: 4px; }
+  .app-shell .workspace .workspace-panes .terminal-card { min-height: 132px; }
+  .terminal-workspace .terminal-heading { margin-bottom: 4px; gap: 4px; align-items: center; }
+  .terminal-heading-title h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .terminal-heading .terminal-actions { gap: 3px; }
+  .terminal-heading .terminal-actions button.small { padding: 4px 6px; gap: 4px; min-height: 26px; }
+  .terminal-heading .quick-terminal-trigger { width: 26px; height: 26px; }
+  .terminal-card .terminal-tabs { padding: 2px 4px 0; }
+  .terminal-card .terminal-tab [role="tab"] { padding-block: 4px; min-height: 25px; }
+  .terminal-card :is(.terminal-tab-menu, .terminal-close) { height: 25px; }
+  .terminal-card .terminal-broadcast-trigger { margin-top: 0; }
+  .terminal-card .terminal-remote { padding: 4px 7px; font-size: 11px; }
+  .terminal-card .terminal-tools { padding: 1px 4px; }
+  .terminal-card .terminal-tool-button { padding: 4px 6px; }
+  .app-shell .terminal-card .terminal-screen { padding: 4px 7px; }
+}
 @container terminal (max-width: 560px) {
   .terminal-broadcast-trigger span { display: none; }
   .terminal-tools .terminal-history-trigger span { display: none; }
