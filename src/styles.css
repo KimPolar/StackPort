@@ -1102,7 +1102,7 @@ dialog.database-exchange-dialog { width: min(640px, calc(100vw - 32px)); }
 }
 @media (max-width: 800px) { .palette-trigger kbd { display: none; } }
 .workspace-panes[data-split] :is(.main-content, .terminal-workspace, .network-workspace) { padding: 14px; }
-.workspace-panes[data-split] .terminal-card { min-height: 164px; }
+.workspace-panes[data-split] .terminal-card { min-height: 200px; }
 .workspace-panes[data-split] .terminal-empty { min-height: 140px; }
 @container (max-width: 430px) {
   .content-header { flex-wrap: wrap; gap: 8px; }

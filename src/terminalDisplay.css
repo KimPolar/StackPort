@@ -17,6 +17,9 @@
   min-width: 0;
 }
 
+/* FitAddon reads this parent's computed width and height as the usable grid area. */
+.terminal-panel .terminal-screen { box-sizing: content-box; min-width: 0; }
+
 .ssh-dialog .ssh-profile-context {
   flex-wrap: wrap;
   gap: 6px;
