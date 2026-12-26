@@ -1,4 +1,4 @@
-// Only for rfd's native open dialog in a disposable StackPort test instance.
+// Only for rfd's native tool and output folder dialogs in a disposable StackPort test instance.
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
@@ -15,17 +15,21 @@ $descendants = [System.Windows.Automation.TreeScope]::Descendants
 $target = Get-Process -Id ([int]$env:STACKPORT_TEST_WINDOW_PID)
 $root = [IO.Path]::GetFullPath($env:STACKPORT_TEST_ROOT).TrimEnd('\') + '\'
 $fixture = [IO.Path]::GetFullPath($env:STACKPORT_TEST_PICKER_FIXTURE)
+$folder = $env:STACKPORT_TEST_PICKER_KIND -eq 'folder'
+$cancel = $folder -and $env:STACKPORT_TEST_PICKER_CANCEL -eq '1'
 function Assert-IsolatedToolPicker {
   if ($target.HasExited -or $target.Path -ne ($root + 'stackport.exe') -or
       $target.Path -ne $env:STACKPORT_TEST_APP_EXE -or $fixture -eq $target.Path -or
       !$fixture.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or
-      [IO.Path]::GetExtension($fixture) -ne '.exe' -or ![IO.File]::Exists($fixture)) {
+      ($folder -and ![IO.Directory]::Exists($fixture)) -or
+      (!$folder -and ([IO.Path]::GetExtension($fixture) -ne '.exe' -or ![IO.File]::Exists($fixture)))) {
     throw 'Unexpected app or fixture for the isolated tool picker'
   }
 }
 Assert-IsolatedToolPicker
 $process = $condition::new($element::ProcessIdProperty, $target.Id)
-$title = $condition::new($element::NameProperty, '명령줄 도구 선택')
+$caption = if ($folder) { '결과 파일을 저장할 폴더 선택' } else { '명령줄 도구 선택' }
+$title = $condition::new($element::NameProperty, $caption)
 $class = $condition::new($element::ClassNameProperty, '#32770')
 $match = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($process, $title, $class))
 # Windows may expose the native file field and buttons as generic UIA panes.
@@ -43,11 +47,12 @@ public static class ToolPickerTest {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int count);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wparam, string value);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wparam, IntPtr lparam);
-  public static bool SelectFile(IntPtr dialog, int pid, string filename) {
+  public static bool SelectFile(IntPtr dialog, int pid, string filename, bool folder, bool cancel) {
     IntPtr field = IntPtr.Zero, ok = IntPtr.Zero;
     int owner;
     GetWindowThreadProcessId(dialog, out owner);
     if (owner != pid) throw new InvalidOperationException("Unexpected picker process");
+    if (cancel) return PostMessage(dialog, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
     EnumChildWindows(dialog, (hwnd, param) => {
       int childPid;
       GetWindowThreadProcessId(hwnd, out childPid);
@@ -56,6 +61,8 @@ public static class ToolPickerTest {
       GetClassName(hwnd, name, name.Capacity);
       if (name.ToString() == "Button" && GetDlgCtrlID(hwnd) == 1) ok = hwnd;
       if (name.ToString() == "Edit") {
+        // FOS_PICKFOLDERS exposes edt1 directly. Open files use cmb13's child edit.
+        if (folder && GetDlgCtrlID(hwnd) == 1152) field = hwnd;
         for (IntPtr parent = GetParent(hwnd); parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
           if (GetDlgCtrlID(parent) == 1148) { field = hwnd; break; }
         }
@@ -91,7 +98,7 @@ try {
     if (!$dialog) { $dialog = Find-ToolPicker }
     if ($dialog) {
       $stage = 'waiting for the file name and Open controls'
-      if ([ToolPickerTest]::SelectFile([IntPtr]$dialog.Current.NativeWindowHandle, $target.Id, $fixture)) {
+      if ([ToolPickerTest]::SelectFile([IntPtr]$dialog.Current.NativeWindowHandle, $target.Id, $fixture, $folder, $cancel)) {
         $stage = 'waiting for the picker to close'
         while ($clock.ElapsedMilliseconds -lt 14000) {
           Start-Sleep -Milliseconds 100
@@ -113,7 +120,7 @@ try {
 }
 `;
 
-module.exports = async function pickTool(page, trigger, file) {
+async function pick(page, trigger, file, folder, cancel) {
   const { STACKPORT_TEST_ROOT: directory, STACKPORT_TEST_APP_EXE: app, STACKPORT_TEST_WINDOW_PID: pid } = process.env;
   assert.equal(process.platform, 'win32');
   assert.ok(/^[1-9]\d*$/.test(pid) && Number(pid) <= 0x7fffffff);
@@ -129,8 +136,12 @@ module.exports = async function pickTool(page, trigger, file) {
   }
   assert.equal(path.relative(root, isolated(app)).toLowerCase(), 'stackport.exe');
   const fixture = isolated(file);
-  assert.equal(path.extname(fixture).toLowerCase(), '.exe');
-  assert.ok(!fixture.includes(':', 2) && path.relative(app, fixture) && fs.statSync(fixture).isFile());
+  assert.ok(!fixture.includes(':', 2) && path.relative(app, fixture));
+  if (folder) assert.ok(fs.statSync(fixture).isDirectory());
+  else {
+    assert.equal(path.extname(fixture).toLowerCase(), '.exe');
+    assert.ok(fs.statSync(fixture).isFile());
+  }
   const runtime = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('get_runtime_info'));
   isolated(runtime.data_directory);
   await trigger.click({ timeout: 8000 });
@@ -138,11 +149,15 @@ module.exports = async function pickTool(page, trigger, file) {
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   try {
     await run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', picker], {
-      env: { ...process.env, STACKPORT_TEST_ROOT: root, STACKPORT_TEST_PICKER_FIXTURE: fixture },
+      env: { ...process.env, STACKPORT_TEST_ROOT: root, STACKPORT_TEST_PICKER_FIXTURE: fixture,
+        STACKPORT_TEST_PICKER_KIND: folder ? 'folder' : 'tool', STACKPORT_TEST_PICKER_CANCEL: cancel ? '1' : '0' },
       windowsHide: true, timeout: 20000, encoding: 'utf8',
     });
   } catch (error) {
     throw new Error(error.killed ? 'Native tool picker exceeded 20 seconds.' :
       (error.stderr || error.stdout || 'Could not start the native tool picker helper.').trim());
   }
-};
+}
+
+module.exports = (page, trigger, file) => pick(page, trigger, file, false, false);
+module.exports.pickFolder = (page, trigger, folder, { cancel = false } = {}) => pick(page, trigger, folder, true, cancel);
