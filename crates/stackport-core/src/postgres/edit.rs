@@ -796,7 +796,10 @@ pub(super) async fn apply(
             let _ = audit(store, profile, plan.token, operation, None, "failed", 1).await;
             Err(error)
         }
-        Ok(false) => Ok(PostgresEditOutcome::Unknown),
+        Ok(false) => {
+            let _ = audit(store, profile, plan.token, operation, None, "unknown", 1).await;
+            Ok(PostgresEditOutcome::Unknown)
+        }
     }
 }
 

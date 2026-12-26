@@ -24,6 +24,7 @@ async function verify(page) {
     insert.run('outside-project-event', timestamp, 'postgres.transfer.sqlite', other.id, 'PROD', 'succeeded');
     insert.run('cancelled-workspace-event', timestamp, 'sftp.copy.cancel', null, 'DEV', 'failed');
     insert.run('timed-out-project-event', timestamp, 'sqlite.sql.file.timeout', project.id, 'DEV', 'failed');
+    insert.run('uncertain-edit-event', timestamp, 'mysql.grid.update.unconfirmed', project.id, 'PROD', 'started');
     for (let i = 0; i < 110; i++) {
       insert.run(`newer-event-${i}`, '2025-02-02T03:00:00.000Z', 'project.rename', project.id, null, 'succeeded');
     }
@@ -62,6 +63,10 @@ async function verify(page) {
   await search.fill('SQLite SQL 파일 시간 초과 DEV');
   await palette.getByRole('option', { name: /SQLite SQL 파일 실행.*시간 초과/ }).waitFor();
   await search.fill('SQLite SQL 파일 실패 DEV');
+  await noMatches();
+  await search.fill('MySQL 행 변경 커밋 미확정 PROD');
+  await palette.getByRole('option', { name: /MySQL 계열 행 변경.*커밋 미확정.*PROD/ }).waitFor();
+  await search.fill('MySQL 행 변경 시작 PROD');
   await noMatches();
   await search.fill('감사 기록 SQLite 전송 완료 PROD 2025-02-01');
   await palette.getByRole('option', { name: /SQLite.*PostgreSQL 데이터 전송.*완료.*PROD/ }).waitFor();

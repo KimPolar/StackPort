@@ -1286,8 +1286,9 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sql_parameter_set.create" | "sql_parameter_set.update" | "sql_parameter_set.delete" => "sql-parameter-set-excludes-hidden-values",
         _ => "local-workspace",
     };
+    let (operation, outcome) = audit_search::stored_event(record.operation, record.outcome);
     db.execute("INSERT INTO audit_events (id, correlation_id, operation, project_id, profile_id, environment, object_name, outcome, policy, affected_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![Uuid::new_v4().to_string(), record.correlation_id, record.operation, record.project_id, record.profile_id, record.environment, record.object_name, record.outcome, policy, record.affected_count]).map_err(db_error)?;
+        params![Uuid::new_v4().to_string(), record.correlation_id, operation, record.project_id, record.profile_id, record.environment, record.object_name, outcome, policy, record.affected_count]).map_err(db_error)?;
     Ok(())
 }
 

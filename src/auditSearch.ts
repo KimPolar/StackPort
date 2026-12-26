@@ -82,6 +82,7 @@ export const auditOperationNames: Record<string, string> = {
   "sqlite.row.import": "SQLite 파일 가져오기",
   "sqlite.row.update": "SQLite 행 변경",
   "sqlite.grid.update": "SQLite 여러 행 변경",
+  "mysql.grid.update": "MySQL 계열 행 변경",
   "postgres.row.insert": "PostgreSQL 행 추가", "postgres.row.delete": "PostgreSQL 행 삭제",
   "postgres.row.paste": "PostgreSQL 행 붙여넣기",
   "postgres.row.import": "PostgreSQL 파일 가져오기",
@@ -197,7 +198,14 @@ export const auditOperationNames: Record<string, string> = {
   "sftp.edit": "SFTP 편집 저장", "sftp.edit.cancel": "SFTP 편집 저장",
   "sftp.edit.copy": "SFTP 편집본 새 이름 저장", "sftp.edit.copy.cancel": "SFTP 편집본 새 이름 저장",
 };
-export const auditOutcomeNames: Record<string, string> = { started: "시작", succeeded: "완료", failed: "실패", cancelled: "중단", timed_out: "시간 초과" };
+for (const [operation, name] of Object.entries(auditOperationNames)) {
+  if (/^(?:sqlite\.(?:cell|grid|row)\.|postgres\.(?:edit\.|row\.|transfer\.sqlite)|mysql\.grid\.)/.test(operation)) {
+    auditOperationNames[operation + ".unconfirmed"] = name;
+  }
+}
+export const auditOutcomeNames: Record<string, string> = {
+  started: "시작", succeeded: "완료", failed: "실패", cancelled: "중단", timed_out: "시간 초과", unconfirmed: "커밋 미확정",
+};
 
 export type AuditLocation = { id: string; sequence: number };
 export type AuditSearchHit = AuditLocation & {

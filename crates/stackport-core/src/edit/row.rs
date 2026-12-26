@@ -496,11 +496,7 @@ impl Store {
         let result = write_edit(&plan.profile, &plan.identity, &trace, count, |tx| {
             apply(self, tx, &plan, &trace)
         });
-        let outcome = if result.is_ok() {
-            "succeeded"
-        } else {
-            "failed"
-        };
+        let (result, outcome) = super::write_outcome(result);
         let recorded = self.connect().and_then(|db| {
             insert_audit(
                 &db,

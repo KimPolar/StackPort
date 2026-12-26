@@ -708,11 +708,7 @@ impl Store {
         let result = write_edit(&plan.profile, &plan.identity, &trace, changes.len(), |tx| {
             apply_changes(self, tx, &plan, changes, &trace)
         });
-        let outcome = if result.is_ok() {
-            "succeeded"
-        } else {
-            "failed"
-        };
+        let (result, outcome) = write_outcome(result);
         let audit_result = self.connect().and_then(|db| {
             insert_audit(
                 &db,
@@ -865,13 +861,32 @@ fn preview_row_changes(
 
 // Keep the trace at the transaction boundary. Rows returned by a statement
 // are provisional until the entire batch has passed validation and committed.
+enum WriteFailure {
+    Failed(String),
+    Unconfirmed(String),
+}
+
+impl From<String> for WriteFailure {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+fn write_outcome<T>(result: std::result::Result<T, WriteFailure>) -> (Result<T>, &'static str) {
+    match result {
+        Ok(value) => (Ok(value), "succeeded"),
+        Err(WriteFailure::Failed(error)) => (Err(error), "failed"),
+        Err(WriteFailure::Unconfirmed(error)) => (Err(error), "unknown"),
+    }
+}
+
 fn write_edit<T>(
     profile: &Profile,
     identity: &Handle,
     trace: &EditTrace,
     rows: usize,
     write: impl FnOnce(&Transaction<'_>) -> Result<T>,
-) -> Result<T> {
+) -> std::result::Result<T, WriteFailure> {
     let mut db = ensure_identity(identity, &profile.path)
         .and_then(|_| open_edit_db(&profile.path))
         .inspect_err(|error| trace.failed(error))?;
@@ -886,10 +901,12 @@ fn write_edit<T>(
             // SQLite may already have aborted the transaction on a write error.
             if tx.is_autocommit() || tx.rollback().is_ok() {
                 trace.rolled_back(&error);
-                return Err(error);
+                return Err(error.into());
             }
             trace.failed(&error);
-            return Err("롤백을 확인하지 못했습니다. 재시도 전에 원본을 다시 조회하세요.".into());
+            return Err(WriteFailure::Failed(
+                "롤백을 확인하지 못했습니다. 재시도 전에 원본을 다시 조회하세요.".into(),
+            ));
         }
     };
     trace.commit_started();
@@ -904,13 +921,13 @@ fn write_edit<T>(
                 super::db_error(error)
             );
             trace.rolled_back(&message);
-            return Err(message);
+            return Err(message.into());
         }
         trace.unknown();
-        return Err(format!(
+        return Err(WriteFailure::Unconfirmed(format!(
             "커밋 결과를 확정하지 못했습니다. 재시도 전에 원본을 다시 조회하세요: {}",
             super::db_error(error)
-        ));
+        )));
     }
     trace.committed(rows);
     Ok(result)
@@ -1381,6 +1398,20 @@ fn values_equal(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_commit_transport_errors_have_an_independent_audit_outcome() {
+        let (error, outcome) = write_outcome::<()>(Err(WriteFailure::Unconfirmed(
+            "commit not confirmed".into(),
+        )));
+        assert_eq!(outcome, "unknown");
+        assert!(error.is_err());
+        assert_eq!(
+            write_outcome::<()>(Err("constraint".to_string().into())).1,
+            "failed"
+        );
+        assert_eq!(write_outcome(Ok(())).1, "succeeded");
+    }
 
     #[test]
     fn expired_edit_cannot_be_previewed_or_applied() {
