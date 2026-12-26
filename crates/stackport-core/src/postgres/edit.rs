@@ -357,6 +357,11 @@ pub(super) async fn access(tx: &Transaction<'_>, object: i64, kind: &str) -> Res
             default_oid: field(&row, 9)?,
             identity: field(&row, 10)?,
         };
+        if crate::column_mask::ColumnMask::current().matches(&column.name) {
+            return Ok(Access::Blocked(
+                "마스킹된 열이 있는 테이블은 그리드에서 편집할 수 없습니다.",
+            ));
+        }
         if let Some(position) = field::<Option<i32>>(&row, 7)? {
             if !column.supported() || column.nullable {
                 return Ok(Access::Blocked(
@@ -1046,6 +1051,7 @@ fn cell(mut value: Option<String>) -> Result<Cell> {
     Ok(Cell {
         value,
         truncated: false,
+        masked: false,
     })
 }
 

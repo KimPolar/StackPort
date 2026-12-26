@@ -345,6 +345,7 @@ pub(super) async fn read_target(
     columns: &[MysqlColumn],
 ) -> ReadResult<Option<Target>> {
     if columns.len() > COLUMN_LIMIT
+        || crate::column_mask::ColumnMask::current().any(columns.iter().map(|c| c.name.as_str()))
         || ["mysql", "sys", "performance_schema", "information_schema"]
             .iter()
             .any(|name| name.eq_ignore_ascii_case(database))
@@ -604,7 +605,8 @@ async fn current_row(
     if digest(values.pop()).as_deref() != Some(stamp.row.as_str()) {
         return Err(STALE.into());
     }
-    read_cells(&values, columns).map_err(|error| read_message(&error).to_owned())
+    read_cells(&values, columns, crate::column_mask::ColumnMask::current())
+        .map_err(|error| read_message(&error).to_owned())
 }
 
 async fn begin_update(conn: &mut Conn) -> Result<()> {

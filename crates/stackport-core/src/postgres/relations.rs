@@ -183,7 +183,11 @@ pub(super) async fn page(
         .map_err(pg_error)?;
     let rows = tx.query_portal(&portal, 0).await.map_err(pg_error)?;
     let has_next = rows.len() > PAGE_SIZE;
-    let rows = preview_rows(&rows[..rows.len().min(PAGE_SIZE)], columns.len())?
+    let preview = preview_rows(
+        &rows[..rows.len().min(PAGE_SIZE)],
+        columns.iter().map(|column| column.name.as_str()),
+    )?;
+    let rows = preview
         .into_iter()
         .map(|row| {
             columns

@@ -628,7 +628,7 @@ fn completed(
     total_columns: usize,
     started: Instant,
 ) -> Outcome {
-    match preview_rows(&rows, columns.len()) {
+    match preview_rows(&rows, columns.iter().map(|column| column.name.as_str())) {
         Ok(preview) => Outcome::Completed {
             columns,
             rows: preview,

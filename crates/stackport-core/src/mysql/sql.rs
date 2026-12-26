@@ -383,6 +383,11 @@ async fn execute(connection: &mut Conn, sql: &str, values: Vec<Value>) -> Result
 }
 
 fn sql_cell(value: Value, column: &Column) -> Option<MysqlCell> {
+    // Both prepared queries and multi-result scripts use the server's full
+    // output name here, before the display label is shortened.
+    if crate::column_mask::ColumnMask::current().matches(&column.name_str()) {
+        return Some(MysqlCell::masked());
+    }
     let text = match result_value(value, column) {
         ResultValue::Null => return None,
         ResultValue::Bytes(bytes) => {

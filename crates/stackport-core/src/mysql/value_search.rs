@@ -146,6 +146,7 @@ pub(super) type Metadata = (String, String, String, String);
 
 pub(super) fn readable((name, ty, extra, privileges): &Metadata) -> bool {
     valid_identifier(name)
+        && !crate::column_mask::ColumnMask::current().matches(name)
         && privileges
             .split(',')
             .any(|p| p.trim().eq_ignore_ascii_case("select"))

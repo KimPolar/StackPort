@@ -689,8 +689,18 @@ impl PartResult {
             self.more_rows = true;
             return Ok(());
         }
-        let cells: Vec<_> = (0..self.columns.len())
-            .map(&mut cell)
+        let mask = crate::column_mask::ColumnMask::current();
+        let cells: Vec<_> = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                if mask.matches(&column.name) {
+                    Ok(PreviewCell::text(Some(crate::column_mask::MASKED)))
+                } else {
+                    cell(index)
+                }
+            })
             .collect::<std::result::Result<_, _>>()?;
         let size = cells
             .iter()

@@ -123,13 +123,20 @@ pub(super) async fn targets(
         } else {
             (2, 4, 7, 8, 1, 6)
         };
+        let columns: Vec<String> = field(&row, columns)?;
+        let target_columns: Vec<String> = field(&row, keys)?;
+        if crate::column_mask::ColumnMask::current()
+            .any(columns.iter().chain(&target_columns).map(String::as_str))
+        {
+            continue;
+        }
         targets.push(Target {
             reference: ForeignKeyReference {
                 id: field::<u32>(&row, 0)?.to_string(),
                 schema: field(&row, destination)?,
                 table: field(&row, destination + 1)?,
-                columns: field(&row, columns)?,
-                target_columns: field(&row, keys)?,
+                columns,
+                target_columns,
             },
             object: field(&row, object)?,
             source_types: if reverse { parent_types } else { child_types },

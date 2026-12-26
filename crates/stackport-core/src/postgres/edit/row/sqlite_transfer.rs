@@ -113,6 +113,13 @@ fn read(store: &Store, input: SqlitePostgresTransferInput, include_ddl: bool) ->
     let mut selected_columns = Vec::new();
     let mut projection = Vec::new();
     for field in &input.mapping {
+        if crate::column_mask::ColumnMask::current()
+            .any([field.source.as_str(), field.target.as_str()])
+        {
+            return Err(
+                "마스킹된 열은 전송할 수 없습니다. 원본과 대상 열 매핑을 확인하세요.".into(),
+            );
+        }
         if !target_names.insert(&field.target) {
             return Err("같은 대상 열을 두 번 매핑할 수 없습니다.".into());
         }

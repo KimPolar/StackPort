@@ -23,6 +23,7 @@ use super::{
     PostgresProfile, PostgresProfileInput, PostgresScriptInput, PostgresScriptOutcome, PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome,
 };
 use crate::{
+    column_mask::{ColumnMask, MASKED},
     data_search::{DataSearchInput, DataSearchReport},
     edit::{RowChangePreview, RowChangeSession, RowPastePreview},
     foreign_key_picker::{ForeignKeyInput, ForeignKeyPage, ForeignKeyReference},
@@ -169,6 +170,8 @@ struct Column {
 pub struct Cell {
     pub(super) value: Option<String>,
     pub(super) truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) masked: bool,
 }
 
 #[derive(Serialize)]
@@ -2313,7 +2316,7 @@ async fn browse(
     let table = quote_identifier(&name);
     let (from, values) = browse_source(&schema, &name, &column_names, &primary_key_columns, &query)?;
     let column_view = layout.page(&column_names, column_page, COLUMN_SIZE)?;
-    let columns: Vec<_> = column_view
+    let mut columns: Vec<_> = column_view
         .indices
         .iter()
         .map(|&index| all_columns[index].clone())
@@ -2333,6 +2336,13 @@ async fn browse(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // Keep the server-side projection (including privilege checks) intact,
+    // but never offer a link to an original value for a protected column.
+    for column in &mut columns {
+        if ColumnMask::current().matches(&column.name) {
+            column.value_kind = None;
+        }
+    }
     let include_value_rows = columns.iter().any(|column| column.value_kind.is_some())
         && value::supports_row(&tx, object, kind).await?;
     if include_value_rows {
@@ -2347,7 +2357,7 @@ async fn browse(
     let sql = format!("SELECT {projection}{from}\nLIMIT 101 OFFSET {row_offset}");
     let (result, parameter_types) = browse_rows(&tx, &sql, &values).await?;
     let has_next = result.len() > ROW_SIZE;
-    let rows = preview_rows(&result, columns.len())?;
+    let rows = preview_rows(&result, columns.iter().map(|column| column.name.as_str()))?;
     let value_rows = if include_value_rows {
         Some(
             result
@@ -2404,24 +2414,46 @@ async fn browse(
     })
 }
 
-pub(super) fn preview_rows(result: &[Row], columns: usize) -> Result<Vec<Vec<Cell>>> {
+pub(super) fn preview_rows<'a>(
+    result: &[Row],
+    names: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Vec<Cell>>> {
+    // The projection order can differ from the catalog (hidden or pinned
+    // columns). Never inspect auxiliary tuple stamps or other trailing fields.
+    let mask = ColumnMask::current();
+    let masked: Vec<_> = names.map(|name| mask.matches(name)).collect();
     result
         .iter()
         .take(ROW_SIZE)
-        .map(|row| {
-            (0..columns)
-                .map(|index| {
-                    let mut value: Option<String> = field(row, index)?;
-                    let mut truncated = false;
-                    if let Some(text) = value.as_mut() {
-                        if let Some((last, _)) = text.char_indices().nth(VALUE_LENGTH) {
-                            text.truncate(last);
-                            truncated = true;
-                        }
-                    }
-                    Ok(Cell { value, truncated })
-                })
-                .collect::<Result<Vec<_>>>()
+        .map(|row| preview_row(&masked, |index| field(row, index)))
+        .collect()
+}
+
+fn preview_row(
+    masked: &[bool],
+    mut read: impl FnMut(usize) -> Result<Option<String>>,
+) -> Result<Vec<Cell>> {
+    masked
+        .iter()
+        .enumerate()
+        .map(|(index, &masked)| {
+            let mut value = if masked {
+                Some(MASKED.into())
+            } else {
+                read(index)?
+            };
+            let mut truncated = false;
+            if let Some(text) = value.as_mut() {
+                if let Some((last, _)) = text.char_indices().nth(VALUE_LENGTH) {
+                    text.truncate(last);
+                    truncated = true;
+                }
+            }
+            Ok(Cell {
+                value,
+                truncated,
+                masked,
+            })
         })
         .collect()
 }
@@ -2478,6 +2510,40 @@ pub(super) fn pg_error(error: tokio_postgres::Error) -> String {
         Some("57014") => "PostgreSQL 조회가 중단되었거나 제한 시간을 초과했습니다.".into(),
         Some(code) => format!("PostgreSQL 조회에 실패했습니다 (SQLSTATE {code})."),
         None => "PostgreSQL 응답을 읽을 수 없습니다. 연결 상태를 확인하세요.".into(),
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preview_uses_projected_column_order_and_skips_protected_values_and_stamps() {
+        let mask = ColumnMask::new(&["email"]);
+        let names = ["hidden".into(), "id".into(), "email".into(), "note".into()];
+        let layout: PostgresGridLayout =
+            serde_json::from_value(json!({"hidden": ["hidden"], "pinned": ["email"]})).unwrap();
+        let page = layout.page(&names, 0, COLUMN_SIZE).unwrap();
+        let protected: Vec<_> = page
+            .indices
+            .iter()
+            .map(|&i| mask.matches(&names[i]))
+            .collect();
+        let row = preview_row(&protected, |index| match index {
+            1 => Ok(Some("42".into())),
+            2 => Ok(None),
+            _ => panic!("unnecessary read"),
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(row).unwrap(),
+            json!([
+                {"value": MASKED, "masked": true, "truncated": false},
+                {"value":"42", "truncated":false},
+                {"value":null, "truncated":false}
+            ])
+        );
     }
 }
 

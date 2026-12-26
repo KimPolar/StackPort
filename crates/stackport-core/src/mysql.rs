@@ -37,8 +37,10 @@ pub use sql::{MysqlSqlFileInput, MysqlSqlFileProgress, MysqlSqlFileReport};
 pub use structure::{MysqlStructure, MysqlStructureSection};
 
 use crate::{
-    ssh_tunnel::DatabaseTunnel, table_query::TableQueryDialect, LocalTunnelEndpoint, Result,
-    SshTunnelManager, Store, TableQueryClauses,
+    column_mask::{ColumnMask, MASKED},
+    ssh_tunnel::DatabaseTunnel,
+    table_query::TableQueryDialect,
+    LocalTunnelEndpoint, Result, SshTunnelManager, Store, TableQueryClauses,
 };
 use mysql_async::{
     from_row_opt,
@@ -151,6 +153,17 @@ struct MysqlCell {
     encoding: &'static str,
     bytes: u64,
     truncated: bool,
+}
+
+impl MysqlCell {
+    fn masked() -> Self {
+        Self {
+            text: MASKED.into(),
+            encoding: "utf8",
+            bytes: MASKED.len() as u64,
+            truncated: false,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -897,7 +910,7 @@ async fn sample_rows(
     for row in result {
         let mut values = row.unwrap();
         let digest = if target.is_some() { values.pop() } else { None };
-        let cells = read_cells(&values, columns)?;
+        let cells = read_cells(&values, columns, ColumnMask::current())?;
         if let (Some(target), Some(edits)) = (target, edits.as_mut()) {
             if rows.len() < ROW_LIMIT {
                 edits.rows.push(target.stamp(&cells, digest)?);
@@ -929,7 +942,11 @@ fn cell_projection(columns: &[MysqlColumn]) -> String {
         .join(",\n       ")
 }
 
-fn read_cells(values: &[Value], columns: &[MysqlColumn]) -> ReadResult<Vec<Option<MysqlCell>>> {
+fn read_cells(
+    values: &[Value],
+    columns: &[MysqlColumn],
+    mask: &ColumnMask,
+) -> ReadResult<Vec<Option<MysqlCell>>> {
     if values.len() != columns.len() * 2 {
         return Err(ReadError::Shape);
     }
@@ -937,6 +954,7 @@ fn read_cells(values: &[Value], columns: &[MysqlColumn]) -> ReadResult<Vec<Optio
         .chunks_exact(2)
         .zip(columns)
         .map(|(pair, column)| match pair {
+            _ if mask.matches(&column.name) => Ok(Some(MysqlCell::masked())),
             [Value::NULL, Value::NULL] => Ok(None),
             [Value::Bytes(data), Value::UInt(size)] => {
                 Ok(Some(cell(data, *size, is_binary(&column.data_type))))
@@ -972,5 +990,44 @@ fn cell(data: &[u8], bytes: u64, binary: bool) -> MysqlCell {
         encoding: "hex",
         bytes,
         truncated: (data.len() as u64) < bytes,
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn protection_conceals_nulls_hex_and_lengths_without_shifting_visible_cells() {
+        let columns = [("contact", "blob"), ("name", "text"), ("private", "text")].map(
+            |(name, data_type)| MysqlColumn {
+                name: name.into(),
+                data_type: data_type.into(),
+                column_type: data_type.into(),
+                nullable: true,
+                key: String::new(),
+                extra: String::new(),
+                default_value: None,
+                collation: None,
+            },
+        );
+        let values = [
+            Value::Bytes(vec![0xff, 0]),
+            Value::UInt(80_000),
+            Value::Bytes(b"ok".to_vec()),
+            Value::Int(2),
+            Value::NULL,
+            Value::NULL,
+        ];
+        let mask = ColumnMask::new(&["CONTACT", "private"]);
+        let row = read_cells(&values, &columns, &mask).unwrap_or_else(|_| panic!("invalid row"));
+        let masked = json!({
+            "text": MASKED, "encoding": "utf8", "bytes": MASKED.len(), "truncated": false
+        });
+        assert_eq!(serde_json::to_value(&row[0]).unwrap(), masked);
+        assert_eq!(serde_json::to_value(&row[2]).unwrap(), masked);
+        assert_eq!(row[1].as_ref().unwrap().text, "ok");
+        assert!(read_cells(&values[..5], &columns, &mask).is_err());
     }
 }

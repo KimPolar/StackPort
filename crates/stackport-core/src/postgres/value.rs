@@ -196,6 +196,9 @@ struct CellTarget {
 
 impl CellTarget {
     async fn resolve(tx: &Transaction<'_>, target: &PostgresValueTarget) -> Result<Self> {
+        if crate::column_mask::ColumnMask::current().matches(&target.column) {
+            return Err("마스킹된 열의 원본 값은 열거나 저장할 수 없습니다.".into());
+        }
         if target.object <= 0
             || target.column.is_empty()
             || target.column.len() > 1024

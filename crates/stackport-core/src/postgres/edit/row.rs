@@ -522,8 +522,10 @@ fn grid_projection(column: &Attribute) -> String {
 }
 
 fn saved_fields(row: &Row, columns: &[Attribute]) -> Result<Vec<RowChangeField>> {
-    let mut rows =
-        crate::postgres::session::preview_rows(std::slice::from_ref(row), columns.len())?;
+    let mut rows = crate::postgres::session::preview_rows(
+        std::slice::from_ref(row),
+        columns.iter().map(|column| column.name.as_str()),
+    )?;
     let cells = rows
         .pop()
         .ok_or("서버가 반환한 행을 확인하지 못했습니다.")?;

@@ -87,6 +87,7 @@ impl Column {
     // output functions. Accept only known built-in scalar type OIDs.
     fn searchable(&self) -> bool {
         !self.generated
+            && !crate::column_mask::ColumnMask::current().matches(&self.name)
             && matches!(
                 Type::from_oid(self.oid),
                 Some(
