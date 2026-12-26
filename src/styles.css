@@ -19,9 +19,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .workspace-context > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-right { display: flex; align-items: center; flex-shrink: 0; gap: 6px; }
 .history-button, .back-button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font-size: 12px; font-weight: 600; }.history-button:hover, .back-button:hover { background: var(--surface-hover); }.history-button[aria-pressed="true"] { background: var(--surface-selected); color: var(--text-accent); }
-.topbar .history-button { color: var(--chrome-muted); }
+.topbar .history-button, .topbar .window-fullscreen { color: var(--chrome-muted); }
 .topbar button:focus-visible { outline-color: var(--chrome-accent); }
-.topbar .history-button:hover, .topbar .history-button[aria-pressed="true"] { background: var(--chrome-hover); color: var(--chrome-text); }
+.topbar :is(.history-button, .window-fullscreen):is(:hover, [aria-pressed="true"]) { background: var(--chrome-hover); color: var(--chrome-text); }
 .topbar .palette-trigger { border: 1px solid var(--chrome-border); }
 .topbar .quick-connect-trigger { white-space: nowrap; border: 1px solid var(--chrome-border); color: var(--chrome-text); background: var(--chrome-hover); }
 .topbar .quick-connect-trigger svg { color: var(--chrome-accent); }

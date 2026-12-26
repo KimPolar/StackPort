@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { windowToken } from "./terminalMirror";
+import { WindowFullscreen } from "./WindowFullscreen";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChevronDown, ChevronRight,
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
@@ -2804,6 +2806,7 @@ function App() {
             <Focus size={15} aria-hidden /> 집중 모드
           </button>
           <button className="history-button" type="button" aria-haspopup="dialog" onClick={() => setAppearanceSection("general")}><Settings size={15} aria-hidden /> 화면 설정</button>
+          {desktop && <WindowFullscreen onError={setError} />}
         </div>
       </header>
       <div className="workspace-toolbar" id="workspace-toolbar" hidden={focusMode || !!popup.layout}>
@@ -3231,4 +3234,11 @@ function EmptyState({ title, text, action, onAction }: { title: string; text: st
   return <div className="empty-state"><div className="empty-icon" aria-hidden><Layers3 size={27} /></div><h1>{title}</h1><p>{text}</p>{action && <button className="primary" onClick={onAction}><Plus size={16} /> {action}</button>}</div>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+const root = createRoot(document.getElementById("root")!);
+const token = desktop && windowToken(location.hash);
+if (token && getCurrentWindow().label === "terminal-" + token) {
+  // Detached windows must never mount workspace restoration or another PTY reader.
+  void import("./DetachedTerminal").then(({ DetachedTerminal }) => root.render(<DetachedTerminal token={token} />));
+} else if (!desktop || getCurrentWindow().label === "main") {
+  root.render(<React.StrictMode><App /></React.StrictMode>);
+}

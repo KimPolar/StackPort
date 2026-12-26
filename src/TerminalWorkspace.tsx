@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { SshRecoveryNotice, SshRecoveryOption, progressUpdate, type SshRecovery, type SshProgress } from "./SshRecovery";
-import { Highlighter, Maximize2, Minimize2, PanelTopOpen } from "lucide-react";
+import { AppWindow, Highlighter, Maximize2, Minimize2, PanelTopOpen, PanelTopClose, PictureInPicture2 } from "lucide-react";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { TerminalGrid, TerminalGridControls } from "./TerminalGrid";
 import {
   activateTerminal, arrangeTerminals, reconcileTerminals, replaceTerminal, restoreTerminalGrid, saveTerminalGrid,
@@ -31,7 +32,7 @@ import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
-import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
+import { displayOptions, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
 import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
 import { bindTerminalClipboard } from "./terminalClipboard";
 import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./TerminalSnippetLibrary";
@@ -61,6 +62,7 @@ import {
 import "@xterm/xterm/css/xterm.css";
 import "./terminalDisplay.css";
 import "./terminalCells.css";
+import "./terminalWindow.css";
 import "./sshConnection.css";
 
 type LocalShell = "powershell" | "cmd";
@@ -82,6 +84,7 @@ type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
 type ClosedTab = { number: number; name: string; launch: TerminalLaunch | ResumeTerminalLaunch };
 type LiveTab = TerminalInfo & {
+  detached?: boolean;
   recovery?: SshRecovery;
   recoveredFrom?: string;
   logStatus?: TimeLogSnapshot["status"];
@@ -184,18 +187,11 @@ function saveTerminalTab(tab: Tab): ResumeTerminalTab[] {
   } }];
 }
 
-type TerminalColors = ReturnType<typeof terminalPalette>;
 const highlightLimit = 500;
 const searchDecorations = {
   matchBorder: "var(--terminal-match)", activeMatchBorder: "var(--terminal-cursor)",
   matchOverviewRuler: "#d59836", activeMatchColorOverviewRuler: "#248569",
 };
-
-function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
-  const { font, fontSize, lineHeight, cursorStyle, cursorBlink } = appearance;
-  return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink,
-    theme: { ...theme, selectionForeground: theme.foreground } };
-}
 
 export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles }: {
   visible: boolean;
@@ -310,7 +306,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     const frame = requestAnimationFrame(() => {
       if (document.querySelector("dialog[open]")) return;
       const panel = workspace.current?.querySelector('.terminal-cell[data-active="true"]');
-      const control = panel?.querySelector<HTMLElement>(".xterm-helper-textarea")
+      const control = panel?.querySelector<HTMLElement>(".terminal-detached-placeholder button, .xterm-helper-textarea")
         ?? panel?.querySelector<HTMLElement>(".terminal-resume button")
         ?? workspace.current?.querySelector<HTMLElement>(".terminal-local-actions .primary");
       control?.focus({ preventScroll: true });
@@ -321,7 +317,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
-  const snippetTarget = activeTab && !activeTab.restored && activeTab.shell !== "custom" && !activeTab.startup && !activeTab.exit ? {
+  const snippetTarget = activeTab && !activeTab.restored && !activeTab.detached && activeTab.shell !== "custom" && !activeTab.startup && !activeTab.exit ? {
     id: activeTab.id, label: tabName(activeTab), environment: activeTab.environment,
     shell: commandShell(activeTab.shell),
   } : null;
@@ -330,7 +326,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   useEffect(() => { if (!visible) setBroadcastOpen(false); }, [visible]);
   const broadcastTargets = useMemo(() => tabs.flatMap(tab => tab.restored ? [] : [broadcastTarget(tab, closing)]), [tabs, closing]);
   const broadcastEnabled = broadcastTargets.filter(target => target.available).length >= 2;
-  const macroTargets = useMemo(() => tabs.flatMap<MacroTarget>(tab => tab.restored ? [] : [{
+  const macroTargets = useMemo(() => tabs.flatMap<MacroTarget>(tab => tab.restored || tab.detached ? [] : [{
     ...broadcastTarget(tab, closing), shell: commandShell(tab.shell),
   }]), [tabs, closing]);
   const macros = useTerminalMacros(macroTargets, activeId, visible, setActiveId);
@@ -708,6 +704,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
     setTabs(current => current.map(tab => tab.id === id && !tab.restored ? { ...tab, logStatus } : tab));
   }
 
+  function reportWindow(id: string, detached: boolean) {
+    setTabs(current => current.map(tab => tab.id === id && !tab.restored ? { ...tab, detached } : tab));
+  }
+
   function reorderTab(id: string, targetId: string) {
     setTabs(current => movePinnedTab(current, id, targetId));
   }
@@ -828,7 +828,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
               setActiveId(tab.id);
               requestAnimationFrame(() => {
                 if (selectedSession.current === tab.id && !document.querySelector("dialog[open]")) {
-                  document.getElementById(`terminal-panel-${tab.id}`)?.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
+                  document.getElementById(`terminal-panel-${tab.id}`)?.querySelector<HTMLElement>(".terminal-detached-placeholder button, .xterm-helper-textarea")?.focus();
                 }
               });
             }}
@@ -851,7 +851,8 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
               draggedTab.current = "";
               setDropTarget("");
             }}>
-            {tab.pinned ? <><Pin size={14} aria-hidden /><span className="sr-only" id={`terminal-pin-${tab.id}`}>고정됨</span></> : <TerminalSquare size={14} aria-hidden />}
+            {tab.pinned ? <><Pin size={14} aria-hidden /><span className="sr-only" id={`terminal-pin-${tab.id}`}>고정됨</span></>
+              : !tab.restored && tab.detached ? <AppWindow size={14} aria-hidden /> : <TerminalSquare size={14} aria-hidden />}
             <span>{tabName(tab)}</span>
             {!tab.restored && tab.logStatus && tab.logStatus !== "empty" &&
               <span className="terminal-log-dot" id={`terminal-log-${tab.id}`} data-status={tab.logStatus}
@@ -900,10 +901,11 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
               highlights={highlights} onHighlights={setHighlights} controls={controls}
               onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
               broadcastPorts={broadcastPorts} macroPorts={macros.ports}
-              visible={displayed} active={displayed && active} onExit={reportExit}
+              visible={displayed} active={displayed && active} onExit={reportExit} onWindow={reportWindow}
+              detachBlocked={!!macros.banner || closing.includes(tab.id)}
               onStopRecovery={() => void stopRecovery(tab.id)} onReconnect={() => void openTerminal(tab.launch)}
               reconnectBlocked={opening || sshOpening || closing.includes(tab.id)}
-              closingRef={closingRef} directoryInputRef={displayed && filesVisible && active && tab.shell === "ssh"
+              closingRef={closingRef} directoryInputRef={displayed && !tab.detached && filesVisible && active && tab.shell === "ssh"
                 && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
               onActivity={reportActivity} onDirectory={reportDirectory} onLog={reportLog} />}
           </div>;
@@ -960,8 +962,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   </section>;
 }
 
-function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onStopRecovery, onReconnect, reconnectBlocked, onActivity, onDirectory, onLog, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible: displayed, active: selected, controls, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onStopRecovery, onReconnect, reconnectBlocked, onActivity, onDirectory, onLog, closingRef, directoryInputRef, onWindow, detachBlocked }: {
   tab: LiveTab;
+  onWindow: (id: string, detached: boolean) => void;
+  detachBlocked: boolean;
   onStopRecovery: () => void;
   onReconnect: () => void;
   reconnectBlocked: boolean;
@@ -1010,12 +1014,26 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
   const joiner = useRef<number | null>(null);
   const visualBell = useRef(appearance.visualBell);
   const [ringing, setRinging] = useState(false);
+  const [error, setError] = useState("");
+  const view = useMemo(() => ({
+    name: tabName(tab), environment: tab.environment, conpty: tab.process_id !== null,
+    appearance, input: inputSettings, scheme: colorScheme, ended: !!tab.exit, error,
+    status: tab.exit?.transport_lost ? "SSH 연결이 끊어졌습니다. 원래 탭에서 재연결 상태를 확인하세요."
+      : tab.exit ? tab.exit.error ?? `셸이 종료되었습니다. 종료 코드 ${tab.exit.code ?? "확인 불가"}` : "",
+  }), [tab, appearance, inputSettings, colorScheme, error]);
+  const child = useTerminalWindow(terminal, serializeAddon, view, setError);
+  const visible = displayed && !child.detached;
+  const active = selected && !child.detached;
   const visibleRef = useRef(visible);
   const activeRef = useRef(active);
+  useLayoutEffect(() => {
+    if (!!tab.detached === child.detached) return;
+    onWindow(tab.id, child.detached);
+    if (!child.detached && active && !document.querySelector("dialog[open]")) terminal.current?.focus();
+  }, [active, child.detached, onWindow, tab.detached, tab.id]);
   const exitCallback = useRef(onExit);
   const activityCallback = useRef(onActivity);
   const directoryCallback = useRef(onDirectory);
-  const [error, setError] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -1036,9 +1054,13 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
   activityCallback.current = onActivity;
   directoryCallback.current = onDirectory;
 
-  function acceptingInput() {
-    return activeRef.current && outputOpen.current && !closingRef.current.has(tab.id)
+  function inputOpen() {
+    return outputOpen.current && !closingRef.current.has(tab.id)
       && terminal.current !== null && !terminal.current.options.disableStdin;
+  }
+
+  function acceptingInput() {
+    return activeRef.current && inputOpen();
   }
 
   function sendPaste(text: string, source?: PasteSource, sensitive = false) {
@@ -1267,7 +1289,7 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
       const queue = createTerminalInputQueue(writeInput, () => {
         if (stopped || reportedExit || !outputOpen.current || closingRef.current.has(tab.id)
           || terminal.current !== emulator || emulator.options.disableStdin) return "연결이 종료되었거나 닫히는 중입니다.";
-        if (pendingPaste.current !== null || rendering) return "이전 입력 또는 화면 갱신을 확인하세요.";
+        if (pendingPaste.current !== null || child.link.current?.reviewing || rendering) return "이전 입력 또는 화면 갱신을 확인하세요.";
         if (!historyPromptReady(emulator, tab.shell)) return "빈 셸 프롬프트를 확인할 수 없습니다.";
         return null;
       }, e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
@@ -1281,7 +1303,8 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
       const lineAdvanced = emulator.onLineFeed(queue.rendered);
       let recordStep: Recorder | null = null;
       const capture = bindTerminalHistory(emulator, {
-        shell: tab.shell, active: acceptingInput, enabled: () => tab.shell !== "custom" && !tab.startup && (!!recordStep || history.get(historyKey).enabled),
+        shell: tab.shell, active: () => acceptingInput() || (!!child.link.current?.ready && inputOpen()),
+        enabled: () => tab.shell !== "custom" && !tab.startup && (!!recordStep || history.get(historyKey).enabled),
         beginCommand: tab.shell !== "custom" && !tab.startup ? log.beginCommand : undefined,
         record(command, sensitive) {
           history.record(historyKey, tab.id, command, sensitive);
@@ -1303,7 +1326,22 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
         log.control(key === "\x03" ? "interrupt" : "clear");
         recordStep?.({ kind: "key", key: key === "\x03" ? "Ctrl+C" : "Ctrl+L", timeoutSeconds: 10 });
       });
-      const input = emulator.onData(value => queue.enqueue(value, false, sensitivePaste.current ? capture.markSensitive() : undefined));
+      const input = emulator.onData(value => {
+        // While detached only the visible renderer reports focus transitions.
+        if (child.link.current?.ready && (value === "\x1b[I" || value === "\x1b[O")) return;
+        queue.enqueue(value, false, sensitivePaste.current ? capture.markSensitive() : undefined);
+      });
+      child.input.current = event => {
+        if (!inputOpen() || pendingPaste.current !== null) return;
+        if (event.type === "paste") {
+          const risk = reviewTerminalPaste(event.text, tab.environment === "PROD", false, inputOptions.current.confirmEveryPaste);
+          if (risk && !event.confirmed) { setError("붙여넣기 설정이 변경되었습니다. 다시 확인하세요."); return; }
+          sendPaste(event.text, undefined, risk ? risk.sensitive || risk.controls || risk.multiline : false);
+          return;
+        }
+        if (event.enter && !event.binary && event.value === "\r") capture.beginEnter();
+        queue.enqueue(event.value, event.binary);
+      };
       let previous = history.get(historyKey);
       const unsubscribe = history.subscribe(() => {
         const next = history.get(historyKey);
@@ -1345,11 +1383,14 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
             if (output.data.length || (decoder && endOfStream)) {
               const bytes = new Uint8Array(output.data);
               const rendered = decoder ? decoder.decode(bytes, { stream: !endOfStream }) : bytes;
-              if (!visibleRef.current) activityCallback.current(tab.id);
+              if (!visibleRef.current && !child.link.current?.ready) activityCallback.current(tab.id);
               if (rendered.length) {
                 rendering = true;
                 try {
-                  await new Promise<void>(resolve => emulator.write(rendered, resolve));
+                  await new Promise<void>(resolve => emulator.write(rendered, () => {
+                    child.link.current?.output(rendered);
+                    resolve();
+                  }));
                 } finally { rendering = false; }
               }
             }
@@ -1376,6 +1417,7 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
       })();
 
       dispose = () => {
+        child.input.current = null;
         if (macroPorts.get(tab.id) === macroPort) macroPorts.delete(tab.id);
         recordStep = null;
         recordKey.dispose();
@@ -1458,7 +1500,7 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
     return terminalText(emulator.buffer.normal, emulator.cols, tab.process_id !== null);
   }
 
-  return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!visible}
+  return <div role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`} className="terminal-panel" hidden={!displayed}
     style={{ "--terminal-background": colors.background, "--terminal-foreground": colors.foreground,
       "--terminal-cursor": colors.cursor, "--terminal-selection": colors.selectionBackground } as CSSProperties}>
     {tab.target && <div className={`terminal-remote ${tab.environment === "PROD" ? "prod" : ""}`}><strong>SSH · {tab.target} · {tab.environment ?? "환경 미지정"}</strong>
@@ -1468,8 +1510,9 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
         aria-label="자동 재연결 끄기" title="이 세션의 자동 재연결 끄기" onClick={onStopRecovery}>
         자동 재연결 {tab.reconnect_attempts}회 <X size={12} aria-hidden /></button>}
     </div>}
-    <div className="terminal-tools">
+    <div className="terminal-tools" hidden={child.detached && !controls}>
       {controls}
+      {!child.detached && <>
       {target && <button type="button" className="terminal-tool-button ssh-session-settings" aria-haspopup="dialog"
         title={`${target.name} SSH 세션 설정 · ${encodingLabel(tab.encoding)}`}
         aria-label={`${target.name} SSH 세션 설정`} onClick={() => onOpenSettings(target)}>
@@ -1491,6 +1534,11 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
       </button>
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={onOpenAppearance}
         aria-label="터미널 화면 설정" title="터미널 화면 설정"><Settings size={14} aria-hidden /></button>
+      <button type="button" className="terminal-tool-button" disabled={detachBlocked}
+        title="별도 창으로 분리" aria-label="별도 창으로 분리" onClick={() => { setSearchOpen(false); void child.open(); }}>
+        <PictureInPicture2 size={15} aria-hidden />
+      </button>
+      </>}
     </div>
     {searchOpen && <form className="terminal-search" role="search" aria-label={`${tabName(tab)} 출력 검색`}
       onSubmit={event => { event.preventDefault(); find("next"); }}
@@ -1555,7 +1603,16 @@ function TerminalPane({ tab, visible, active, controls, colorScheme, defaults, h
     {tab.credential_warning && <div className="terminal-exit" role="status">{tab.credential_warning}</div>}
     {savedOutput && <div className="terminal-exit terminal-output-saved" role="status"><span>출력을 저장했습니다.</span> <span>{savedOutput.path} · {savedOutput.bytes.toLocaleString("ko-KR")} bytes</span></div>}
     {error && <div className="terminal-error" role="alert">{error}</div>}
-    <div className="terminal-screen" ref={container} data-ligatures={appearance.ligatures}
+    {child.detached && <div className="terminal-detached-placeholder">
+      <AppWindow size={26} aria-hidden />
+      <strong>{tabName(tab)}</strong>
+      <span>별도 창에서 열려 있습니다.</span>
+      <div>
+        <button type="button" className="primary small" onClick={child.focus}><AppWindow size={14} aria-hidden /> 창으로 이동</button>
+        <button type="button" className="secondary small" onClick={child.reattach}><PanelTopClose size={14} aria-hidden /> 탭으로 복귀</button>
+      </div>
+    </div>}
+    <div className="terminal-screen" hidden={child.detached} ref={container} data-ligatures={appearance.ligatures}
       data-bell={ringing && appearance.visualBell || undefined} aria-label={`${tabName(tab)} 터미널 화면`} />
     {outputDialog && visible && logRef.current && <TerminalOutputDialog tab={tabName(tab)} capture={captureOutput}
       log={logRef.current} canRecord={outputOpen.current && !tab.exit && tab.startup !== "closeOnSuccess"}

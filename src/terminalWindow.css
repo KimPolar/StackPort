@@ -1,0 +1,82 @@
+.detached-terminal .window-fullscreen[aria-pressed="true"] { color: var(--text-accent); background: var(--surface-selected); }
+body:has(.detached-terminal) { min-width: 0; overflow: hidden; }
+.detached-terminal {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-width: 0;
+  background: var(--terminal-background);
+}
+.detached-terminal > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-accent);
+}
+.detached-terminal > header > strong {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+.detached-terminal > header > :not(strong) { flex: none; }
+.detached-terminal > header .window-fullscreen { margin-inline-start: auto; }
+.detached-terminal .terminal-exit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--warning-surface);
+  color: var(--warning-text);
+  border-bottom: 1px solid var(--warning-border);
+}
+.detached-terminal .terminal-exit svg { flex: none; }
+.detached-terminal .terminal-screen {
+  flex: 1;
+  box-sizing: content-box;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
+  padding: 10px 12px;
+}
+.terminal-detached-placeholder {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 8px;
+  text-align: center;
+  padding: 16px;
+  overflow: auto;
+  color: var(--text-muted);
+  background: var(--surface-inset);
+  font-size: 12px;
+}
+.terminal-detached-placeholder > svg { color: var(--text-accent); }
+.terminal-detached-placeholder strong {
+  max-width: 100%;
+  color: var(--text-strong);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.terminal-detached-placeholder > div {
+  margin-top: 6px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.terminal-detached-placeholder button { white-space: nowrap; }
+@container terminal (max-height: 205px) {
+  .terminal-detached-placeholder { gap: 4px; padding: 8px; }
+  .terminal-detached-placeholder > svg, .terminal-detached-placeholder > span { display: none; }
+}
+@container terminal (max-width: 330px) {
+  .terminal-tools:has(.terminal-pane-controls) .terminal-tool-button { padding-inline: 3px; }
+}

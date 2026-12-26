@@ -61,6 +61,12 @@ export function terminalFontFamily(font: TerminalAppearance["font"]): string {
   return fontFamilies[font];
 }
 
+export function displayOptions(appearance: TerminalAppearance, theme: ReturnType<typeof terminalPalette>) {
+  const { font, fontSize, lineHeight, cursorStyle, cursorBlink } = appearance;
+  return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink,
+    theme: { ...theme, selectionForeground: theme.foreground } };
+}
+
 // xterm expects UTF-16 offsets into a run of cells, not display column numbers.
 // Join only operators. The terminal retains the original characters for input and copying.
 export function terminalLigatureRanges(text: string): [number, number][] {
