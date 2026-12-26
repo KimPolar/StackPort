@@ -1,6 +1,7 @@
 // Run via postgres-smoke.cjs with STACKPORT_GRID_CLIPBOARD_ONLY=1.
 // All mutations are confined to the newly initialized TLS fixture and SQLite test file.
 const { DatabaseSync } = require('node:sqlite');
+const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +24,15 @@ async function verify(page, fixture, root, password) {
 
   const seed = path.join(root, 'clipboard.sql');
   fs.writeFileSync(seed, 'CREATE TABLE report.clipboard_test (id bigint PRIMARY KEY, label text NOT NULL, extra text, amount numeric(30,3));\n' +
-    'GRANT SELECT, INSERT, UPDATE ON report.clipboard_test TO fixture_reader;\n', { flag: 'wx' });
+    'GRANT SELECT, INSERT, UPDATE ON report.clipboard_test TO fixture_reader;\n' +
+    'CREATE TABLE report.scan_parent(id integer PRIMARY KEY, label text);\n' +
+    'CREATE TABLE report.scan_child(PRIMARY KEY(id)) INHERITS (report.scan_parent);\n' +
+    'CREATE TABLE report.scan_policy(id integer PRIMARY KEY, label text);\n' +
+    "INSERT INTO report.scan_parent VALUES (7, 'inherited-value');\n" +
+    "INSERT INTO report.scan_child VALUES (7, 'inherited-value');\n" +
+    "INSERT INTO report.scan_policy VALUES (7, 'inherited-value');\n" +
+    'ALTER TABLE report.scan_policy ENABLE ROW LEVEL SECURITY;\n' +
+    'GRANT SELECT ON report.scan_parent, report.scan_child, report.scan_policy TO fixture_reader;\n', { flag: 'wx' });
   fixture.runScript(seed);
   const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
   const sqlite = new DatabaseSync(file);
@@ -147,6 +156,87 @@ async function verify(page, fixture, root, password) {
       assert.equal(await data.locator('td[data-grid-match]').count(), 0);
       assert.ok(await field(data, '이 페이지의 행 모두 선택').isChecked());
     }
+    async function searchPostgresValues() {
+      await button(page, '데이터 검색').click();
+      const dialog = role(page, 'dialog', '데이터 검색');
+      const schema = field(dialog, '검색 범위');
+      const column = field(dialog, '열 이름');
+      const submit = button(dialog, '검색');
+      const results = role(dialog, 'table', '일치하는 셀').locator('tbody tr');
+      await schema.selectOption('report');
+      await field(dialog, '테이블 이름').fill('scan_');
+      await field(dialog, '찾을 값').fill('inherited-value');
+      await submit.click();
+      await dialog.locator('.data-search-warning').filter({ hasText: '테이블 1개 제외' }).waitFor();
+      await button(results.filter({ hasText: 'scan_parent' }), '테이블 열기').waitFor();
+      await button(results.filter({ hasText: 'scan_child' }), '행 열기').waitFor();
+      assert.equal(await results.count(), 2);
+      await field(dialog, '테이블 이름').fill('clipboard_test');
+      await column.fill('extra');
+      await field(dialog, '찾을 값').fill("O'Brien");
+      await submit.click();
+      await dialog.getByRole('status').filter({ hasText: '일치하는 셀이 없습니다' }).waitFor();
+      await column.fill('label');
+
+      // A locked table must be reported as skipped, not as a complete negative
+      // result. The lock belongs only to this fixture and releases on its own.
+      const hold = path.join(root, 'value-search-hold.sql');
+      const ready = path.join(root, 'value-search-ready.sql');
+      fs.writeFileSync(hold, [
+        "BEGIN; SET LOCAL lock_timeout = '2s';",
+        'LOCK TABLE report.clipboard_test IN ACCESS EXCLUSIVE MODE;',
+        'DO $hold$ BEGIN PERFORM pg_catalog.pg_sleep(4); END $hold$; ROLLBACK;',
+      ].join('\n'), { flag: 'wx' });
+      fs.writeFileSync(ready, [
+        'DO $wait$ BEGIN FOR i IN 1..120 LOOP',
+        'IF EXISTS (SELECT 1 FROM pg_catalog.pg_locks',
+        "WHERE relation='report.clipboard_test'::regclass AND mode='AccessExclusiveLock' AND granted) THEN RETURN; END IF;",
+        'PERFORM pg_catalog.pg_sleep(0.025); END LOOP;',
+        "RAISE EXCEPTION 'Fixture lock was not acquired'; END $wait$;",
+      ].join('\n'), { flag: 'wx' });
+      const python = process.env.STACKPORT_TEST_PYTHON;
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PG/i.test(key)));
+      const lock = spawn(python || 'py.exe', [
+        ...(python ? [] : ['-3']), path.join(__dirname, 'postgres-seed.py'), process.env.STACKPORT_POSTGRES_BIN, hold, '--script-only',
+      ], {
+        windowsHide: true, stdio: 'ignore', timeout: 12000,
+        env: { ...env, PGHOST: 'localhost', PGHOSTADDR: '127.0.0.1', PGPORT: String(fixture.port),
+          PGUSER: 'fixture_reader', PGPASSWORD: password, PGDATABASE: 'postgres', PGCONNECT_TIMEOUT: '5',
+          PGSSLMODE: 'verify-full', PGSSLROOTCERT: fixture.ca, PGCLIENTENCODING: 'UTF8' },
+      });
+      const released = new Promise(resolve => {
+        lock.once('close', resolve);
+        lock.once('error', () => resolve(-1));
+      });
+      try {
+        fixture.runScript(ready);
+        await submit.click();
+        await dialog.locator('.data-search-warning').filter({ hasText: '테이블 1개' }).waitFor();
+        await dialog.getByRole('status').filter({ hasText: '일치하는 셀이 없습니다' }).waitFor();
+      } finally {
+        assert.equal(await released, 0, 'Temporary search lock did not finish normally');
+      }
+      assert.equal(await results.count(), 0);
+      await submit.click();
+      await results.filter({ hasText: "O'Brien" }).waitFor();
+      assert.equal(await results.count(), 1);
+      const cells = results.locator('td');
+      assert.match(await cells.nth(0).innerText(), /clipboard_test/);
+      assert.equal(await cells.nth(1).innerText(), 'label');
+      assert.match(await cells.nth(3).innerText(), /9007199254740995/);
+      await button(results, '행 열기').waitFor();
+      await picture(dialog, 'postgres-value-search');
+      await button(results, '행 열기').click();
+      await dialog.waitFor({ state: 'hidden' });
+      const controls = page.locator('.table-query-controls:visible');
+      await controls.getByText('필터 및 정렬', { exact: true }).click();
+      await page.waitForFunction(() => document.querySelector('.table-query-controls[open] input[aria-label$=" 값"]')?.value === '9007199254740995');
+      await data.getByText('9007199254740995', { exact: true }).waitFor();
+      assert.equal(await data.locator('tbody tr').count(), 1);
+      await button(controls, '초기화').click();
+      await data.getByText('9007199254740993.125', { exact: true }).waitFor();
+      await controls.getByText('필터 및 정렬', { exact: true }).click();
+    }
     async function previewReplacement(engine) {
       const pg = engine === 'PostgreSQL';
       await button(page, '선택한 행 편집').click();
@@ -238,6 +328,7 @@ async function verify(page, fixture, root, password) {
     await paste('PostgreSQL', 'json', envelope);
     const data = role(page, 'table', 'PostgreSQL 데이터');
     await data.getByText('9007199254740993.125', { exact: true }).waitFor();
+    await searchPostgresValues();
     await button(page, '행 선택').click();
     await field(data, '이 페이지의 행 모두 선택').check();
     await button(page, '열 통계').click();
@@ -311,7 +402,7 @@ async function verify(page, fixture, root, password) {
     await grid.getByText('첫[$&]', { exact: true }).waitFor();
     assert.deepEqual(check('typed_rows'), [[2n, '둘[$&]', null, null], [9007199254740993n, '첫[$&]', '기본값', '1234567890.123456789']]);
     assert.deepEqual(errors, []);
-    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, grid search and reviewed replacements passed.');
+    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, locked-table value search, grid search and reviewed replacements passed.');
   } catch (error) {
     await page.screenshot({ path: path.join(root, 'clipboard-failure.png') }).catch(() => {});
     throw error;

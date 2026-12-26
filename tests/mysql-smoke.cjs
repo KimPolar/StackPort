@@ -295,6 +295,7 @@ async function verify(page, server, scope = 'full') {
   }
   if (scope === 'search') {
     await connectWorkspace();
+    await verifyDataSearch(page, workspace, command, project.id, server.port);
     await verifyObjectSearch(page, workspace, server.port);
     assert.deepEqual(errors, []);
     return;
@@ -404,6 +405,94 @@ async function verifyDiagramCatalog(command, id) {
   const linked = await read('linked_db');
   assert.deepEqual(linked.map(item => item.name), [parent.name, child.name]);
   assert.deepEqual(linked[1].foreign_keys.map(key => key.target_table), [parent.name, parent.name]);
+}
+
+async function verifyDataSearch(page, workspace, command, projectId, port) {
+  admin(port, `SET NAMES utf8mb4;
+    INSERT INTO hidden_db.hidden_table VALUES (874241);
+    INSERT INTO linked_db.catalog_parent VALUES (874241, 3);
+    CREATE TABLE visible_db.value_probe (
+      id INT PRIMARY KEY, note LONGTEXT, payload VARBINARY(60), document JSON,
+      generated_copy VARCHAR(40) AS (CONCAT('generated-probe-', id)) STORED
+    ) ENGINE=InnoDB;
+    INSERT INTO visible_db.value_probe(id,note,payload) VALUES
+      (1, CONCAT(REPEAT(CONVERT(0xEAB880 USING utf8mb4), 1500), 'Finish%_A'), 'binary-probe'),
+      (2, 'Finish%_A ', NULL), (3, 'finish%_a', NULL), (4, 'FinishXYA', NULL),
+      ${Array.from({ length: 201 }, (_, i) => `(${i + 5}, 'repeated-probe', NULL)`).join(',')};
+    UPDATE visible_db.value_probe SET document=JSON_OBJECT('field','json-only-probe') WHERE id=3;
+  `);
+  const [profile] = await command('list_mysql_profiles', { projectId });
+  const session = await command('open_mysql', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
+  const search = (term, scope = {}) => command('search_mysql_values', {
+    id: session.id, request: randomUUID(),
+    input: { schema: null, table: '', column: '', case_sensitive: false, whole: false, term, ...scope },
+  });
+  try {
+    await assert.rejects(search(''), /128/);
+    await assert.rejects(search('x', { schema: 'MySQL' }), /시스템/);
+    assert.deepEqual((await search('874241', { schema: 'hidden_db' })).hits, []);
+    const accessible = await search('874241', { whole: true });
+    assert.deepEqual(accessible.hits.map(hit => [hit.schema, hit.table]), [['linked_db', 'catalog_parent']]);
+    const quoted = await search('한글', { schema: 'visible_db', column: 'TIT', whole: true });
+    assert.deepEqual(quoted.hits.map(hit => [hit.table, hit.kind, hit.keys[0]?.value]),
+      [['orders`daily', 'BASE TABLE', '18446744073709551615']]);
+    const probe = { schema: 'visible_db', table: 'E_PROBE' };
+    const long = await search('Finish%_A', probe);
+    assert.equal(long.hits.length, 3);
+    assert.ok(long.skipped_columns >= 2, 'Binary and generated columns must be excluded');
+    const tail = long.hits.find(hit => hit.keys[0]?.value === '1');
+    assert.ok(tail?.excerpt.endsWith('Finish%_A') && [...tail.excerpt].length <= 180);
+    assert.equal((await search('Finish%_A', { ...probe, case_sensitive: true })).hits.length, 2);
+    const whole = await search('Finish%_A', { ...probe, whole: true });
+    assert.deepEqual(whole.hits.map(hit => hit.excerpt), ['finish%_a']);
+    assert.deepEqual((await search('Finish%_A', { ...probe, whole: true, case_sensitive: true })).hits, []);
+    assert.deepEqual((await search('binary-probe', probe)).hits, []);
+    assert.deepEqual((await search('generated-probe-', probe)).hits, []);
+    assert.deepEqual((await search('json-only-probe', probe)).hits.map(hit => [hit.column, hit.keys[0]?.value]), [['document', '3']]);
+    const capped = await search('repeated-probe', probe);
+    assert.equal(capped.hits.length, 200);
+    assert.equal(capped.truncated, true);
+    const literal = await search("%_need'le", { table: 'grid_filter', column: 'g`t', case_sensitive: true, whole: true });
+    assert.equal(literal.hits.length, 1);
+    assert.deepEqual(literal.hits[0].keys.map(key => [key.column, key.value]),
+      [['part', '1'], ['id', '18446744073709551614']]);
+  } finally { await command('close_mysql', { id: session.id }); }
+
+  const open = workspace.getByRole('button', { name: '데이터 검색', exact: true });
+  const dialog = page.getByRole('dialog', { name: '데이터 검색', exact: true });
+  const field = name => dialog.getByLabel(name, { exact: true });
+  const rows = dialog.getByRole('table', { name: '일치하는 셀', exact: true }).locator('tbody tr');
+  const submit = dialog.getByRole('button', { name: '검색', exact: true });
+  const grid = workspace.getByRole('table', { name: 'MySQL 데이터 미리보기', exact: true });
+  await open.click();
+  assert.equal(await field('검색 범위').inputValue(), 'visible_db');
+  await field('찾을 값').fill('874241');
+  await submit.click();
+  await dialog.getByRole('status').filter({ hasText: '일치하는 셀이 없습니다' }).waitFor();
+  await field('검색 범위').selectOption('');
+  await submit.click();
+  await rows.getByText('catalog_parent', { exact: true }).waitFor();
+  assert.equal(await rows.count(), 1);
+  await field('검색 범위').selectOption('visible_db');
+  await field('테이블 이름').fill('grid_filter');
+  await field('열 이름').fill('tag`text');
+  await field('찾을 값').fill("%_need'le");
+  await field('대소문자 구분').check();
+  await field('셀 전체 일치').check();
+  await submit.click();
+  await rows.getByText('id = 18446744073709551614', { exact: true }).waitFor();
+  assert.equal(await rows.count(), 1);
+  await rows.getByRole('button', { name: '행 열기', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await grid.getByText("%_need'le", { exact: true }).waitFor();
+  assert.equal(await grid.locator('tbody tr').count(), 1);
+  await open.click();
+  await field('테이블 이름').fill('grid_edit_no_key');
+  await field('찾을 값').fill('no key');
+  await submit.click();
+  await rows.getByRole('button', { name: '테이블 열기', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await grid.getByText('no key', { exact: true }).waitFor();
 }
 
 async function verifyObjectSearch(page, workspace, port) {
@@ -2820,7 +2909,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_SEARCH_ONLY === '1') {
       await verify(page, server, 'search');
-      console.log(`${engine} Windows object search passed (scope, metadata permissions, paging and navigation).`);
+      console.log(`${engine} Windows value and object searches passed (scope, permissions, literal matches, composite keys, paging and navigation).`);
       return;
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {
