@@ -66,9 +66,10 @@ PARTIAL = {
     "SP-TM-001": "Windows PowerShell·CMD 로컬 터미널과 셸별 바로 열기",
     "SP-TM-002": "Windows OpenSSH의 대화형 원격 셸과 SSH 경유 PTY의 입출력·크기 변경·종료 코드",
     "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입출력·크기 조절, UTF-8과 내장 SSH의 Windows-949·Windows-1252 입출력",
+    "SP-TM-004": "Windows ConPTY에서 Vim 편집·저장, less 검색, nano 탐색과 화면 크기 변경·셸 복귀, 내장 SSH 대체 화면 및 마우스 보고",
     "SP-TM-005": "새 탭의 메모리 스크롤백 줄 수 설정, 탭별 일반 검색과 정규식 줄 필터, TXT·ANSI 출력 내보내기",
-    "SP-TM-006": "터미널 키보드 입력과 선택·붙여넣기",
-    "SP-TM-007": "여러 줄 붙여넣기 전 확인",
+    "SP-TM-006": "터미널 복사·붙여넣기 단축키, 선택 시 복사·우클릭 붙여넣기, 마우스 보고와 Backspace·Delete·Home·End 매핑",
+    "SP-TM-007": "PROD·여러 줄·비밀값 의심·제어 문자 붙여넣기 전 대상과 위험 확인, 취소 가능한 입력 지연",
     "SP-TM-008": "글꼴·크기·줄 높이, 연산자 합자, 색상표, 커서 모양·깜박임, 활성 탭의 시각적 벨 표시",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
@@ -376,6 +377,12 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/terminal/routed.rs; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-CN-017", "SP-CN-018", "SP-NW-007"}:
                 evidence = "crates/stackport-core/src/ssh_tunnel.rs; crates/stackport-core/src/ssh_tunnel/runtime.rs; crates/stackport-core/tests/ssh_tunnel.rs; src/SshTunnelPanel.tsx; tests/ssh-tunnel-smoke.cjs"
+            elif requirement_id == "SP-TM-004":
+                evidence = "src/TerminalWorkspace.tsx; src/terminalDisplay.css; crates/stackport-core/src/terminal.rs; tests/terminal-interactive-smoke.cjs; tests/terminal-ssh-input.cjs"
+            elif requirement_id == "SP-TM-006":
+                evidence = "src/TerminalWorkspace.tsx; src/AppearanceDialog.tsx; src/terminalInput.ts; src/terminalClipboard.ts; tests/terminal-input.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-ssh-input.cjs; tests/terminal-smoke.cjs; tests/ssh-terminal-settings.cjs"
+            elif requirement_id == "SP-TM-007":
+                evidence = "src/TerminalWorkspace.tsx; src/terminalClipboard.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-smoke.cjs; tests/ssh-terminal-settings.cjs"
             elif requirement_id in {"SP-CN-019", "SP-TM-003"}:
                 evidence = "src/SshTerminalSettingsDialog.tsx; src/sshTerminalSettings.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal.rs; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/ssh-terminal-settings.test.mjs; tests/ssh-terminal-settings.cjs; tests/sftp-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-CN-020":
