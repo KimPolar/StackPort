@@ -1,4 +1,5 @@
 // Use STACKPORT_SSH_GRID_ONLY=1 with sftp-smoke.cjs and a fresh desktop profile.
+// Also set STACKPORT_SSH_DETACH=1 to exercise a dropped shell in a native child window.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -25,13 +26,15 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
   const docs = home + '/문서';
   const marker = n => 'GRID_SHELL_' + n;
   const shells = [];
+  const childErrors = [];
+  let child;
   const received = n => Buffer.concat(shells[n - 1].received).toString('utf8');
   const counts = () => [server.stats.passwords, server.stats.ptys.length, server.stats.subsystem];
 
   server.stats.onLinkedShell = (stream, client) => {
     const received = [];
     stream.on('data', bytes => received.push(bytes));
-    shells.push({ client, received });
+    shells.push({ client, stream, received });
     stream.write(marker(shells.length) + '\r\n');
   };
 
@@ -81,6 +84,63 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
     await tab.waitFor({ state: 'detached' });
   }
 
+  async function detachThird() {
+    const browser = page.context().browser();
+    const pages = () => browser.contexts().flatMap(context => context.pages());
+    const before = new Set(pages());
+    await button(slot(0), '별도 창으로 분리').click();
+    const deadline = Date.now() + 15000;
+    while (!child && Date.now() < deadline) {
+      child = pages().find(win => !before.has(win) && win.url().includes('#terminal-window='));
+      if (!child) await delay(100);
+    }
+    assert.ok(child, 'Missing detached SSH WebView2 target.');
+    const url = new URL(child.url());
+    assert.equal(url.origin, new URL(page.url()).origin);
+    assert.match(url.hash, /^#terminal-window=[0-9a-f]{32}$/);
+    child.setDefaultTimeout(15000);
+    child.on('pageerror', error => childErrors.push(String(error)));
+    await button(slot(0), '탭으로 복귀').waitFor();
+    await slot(0).locator('.xterm-screen').waitFor({ state: 'hidden' });
+    const terminal = child.locator('.detached-terminal');
+    const rows = terminal.locator('.xterm-rows');
+    await rows.getByText(marker(3), { exact: true }).waitFor();
+    await terminal.getByText('DEV', { exact: true }).waitFor();
+    await terminal.locator('.xterm-helper-textarea').focus();
+    // Both parsers see the query, but only the owner should answer it.
+    shells[2].stream.write('\x1b[6nGRID_CURSOR_QUERY\r\n');
+    await rows.getByText('GRID_CURSOR_QUERY', { exact: true }).waitFor();
+    for (let i = 0; !received(3).includes('R') && i < 100; i++) await delay(25);
+    assert.match(received(3), /^\x1b\[\d+;\d+R$/);
+    await child.keyboard.insertText('DETACHED');
+    await child.keyboard.press('Enter');
+    await rows.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
+    assert.match(received(3), /^\x1b\[\d+;\d+RDETACHED\r$/, 'Device reply and command must each be sent once.');
+    assert.equal(received(2), 'FOREGROUND\r');
+    await files(docs);
+    assert.deepEqual(counts(), [3, 3, 3], 'Detachment should reuse the authenticated transport, PTY and SFTP channel.');
+    assert.ok(server.clients.has(shells[2].client));
+  }
+
+  async function returnDroppedWindow() {
+    const terminal = child.locator('.detached-terminal');
+    await terminal.getByText('SSH 연결이 끊어졌습니다. 원래 탭에서 재연결 상태를 확인하세요.', { exact: true }).waitFor();
+    const rows = terminal.locator('.xterm-rows');
+    await rows.getByText(marker(3), { exact: true }).waitFor();
+    await rows.getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true }).waitFor();
+    assert.doesNotMatch(await rows.innerText(), /GRID_SHELL_4/);
+    await terminal.locator('.xterm-helper-textarea').focus();
+    await child.keyboard.type('STALE');
+    await child.keyboard.press('Enter');
+    await terminal.screenshot({ path: path.join(root, 'ssh-detached-dropped.png') });
+    await Promise.all([child.waitForEvent('close'), button(terminal, '탭으로 복귀').click()]);
+    assert.deepEqual(childErrors, []);
+    assert.equal(received(4), '', 'Input from the disconnected window must not reach its replacement.');
+    assert.equal(received(2), 'FOREGROUND\r');
+    assert.match(received(3), /^\x1b\[\d+;\d+RDETACHED\r$/);
+    await files(home);
+  }
+
   try {
     // Both tabs point at the same profile, so endpoint matching cannot distinguish them.
     await open();
@@ -125,6 +185,7 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
     // Dropping the selected shell should replace its slot and reattach files on the fresh channel.
     await button(remote, '문서').click();
     await files(docs);
+    if (process.env.STACKPORT_SSH_DETACH === '1') await detachThird();
     shells[2].client._sock.destroy();
     const freshId = await pane(0, 4, true);
     assert.notEqual(freshId, replacementId);
@@ -133,10 +194,19 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
     assert.deepEqual(counts(), [4, 4, 4]);
     assert.equal(received(4), '');
     assert.equal(await tabs.getByRole('tab').count(), 4);
+    if (child) {
+      await returnDroppedWindow();
+      assert.equal(await pane(0, 4, true), freshId);
+    }
     for (const number of [1, 3]) {
       await tabs.getByRole('tab', { name: new RegExp('^SSH ' + number + ' ') }).click();
       assert.equal(await pane(0, number, true), number === 1 ? firstId : replacementId);
       await slot(0).getByText(/재연결 완료/).first().waitFor();
+      if (child && number === 3) {
+        await slot(0).locator('.xterm-rows').getByText('GRID_CURSOR_QUERY', { exact: true }).waitFor();
+        assert.equal(await button(slot(0), '탭으로 복귀').count(), 0);
+        assert.equal(received(4), '');
+      }
       assert.equal(await pane(1, 2, false), secondId);
     }
     await tabs.getByRole('tab', { name: /^SSH 4 / }).click();
@@ -154,6 +224,9 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
     for (let i = 0; server.clients.size && i < 100; i++) await delay(50);
     assert.equal(server.clients.size, 0, 'No linked shell or file transport should survive tab closure.');
   } catch (error) {
+    if (child && !child.isClosed()) {
+      await child.screenshot({ path: path.join(root, 'ssh-detached-failure.png') }).catch(() => {});
+    }
     await page.screenshot({ path: path.join(root, 'ssh-terminal-grid-failure.png') }).catch(() => {});
     throw error;
   } finally {
