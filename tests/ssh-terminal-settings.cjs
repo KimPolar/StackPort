@@ -204,6 +204,7 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   await require('./terminal-ssh-input.cjs')({ page, streams, expectBytes, root });
   await require('./terminal-ssh-history.cjs')({ page, streams, expectBytes, root });
   await require('./terminal-ssh-broadcast.cjs')({ page, streams, expectBytes, root });
+  await require('./terminal-ssh-batch.cjs')({ page, streams, server, root, command });
   assert.deepEqual(Buffer.concat(streams[0].chunks), korean);
   await button(active, '터미널 화면 설정').click();
   const global = role(page, 'dialog', '화면 설정');

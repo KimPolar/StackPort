@@ -396,6 +396,10 @@ async function startHost(host, identity, port = 0, terminal = false) {
         stats.windowChanges.push(size);
         acceptResize?.();
       });
+      session.on('exec', (acceptExec, rejectExec, info) => {
+        if (stats.onExec) stats.onExec(acceptExec, rejectExec, info, client);
+        else rejectExec?.();
+      });
       session.on('shell', acceptShell => {
         const stream = acceptShell();
         openedShell = true;
@@ -2347,6 +2351,7 @@ async function verifySshGroup(page, command, development, developmentKey, identi
     const results = page.getByRole('list', { name: '그룹 연결 결과', exact: true });
     await results.getByText('건너뜀', { exact: true }).waitFor();
     assert.equal(await results.getByText('탭 열림', { exact: true }).count(), 2);
+    await require('./terminal-ssh-batch-group.cjs')({ page, development, production, remote, tabList });
 
     const noneOpened = page.getByText('SSH 그룹 접속 결과 · 3개 중 0개 탭 열림', { exact: true });
     async function reopen(first) {
