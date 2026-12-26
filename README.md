@@ -378,3 +378,5 @@ cargo clean --manifest-path crates/stackport-core/Cargo.toml --package stackport
 버전은 `vMAJOR.MINOR.PATCH` 형식입니다. 첫 릴리즈는 소스의 기준 버전으로 시작합니다. 이후 `feat:` 또는 `feat(범위):` 커밋은 MINOR, `BREAKING CHANGE:` 또는 `!`가 붙은 Conventional Commit은 MAJOR를 올립니다. 그 밖의 변경이나 새 커밋이 없는 수동 실행은 PATCH를 올립니다. 수동 실행 시 `bump`를 `patch`, `minor`, `major`로 직접 선택할 수도 있습니다. 동시에 요청된 실행은 차례로 처리하며, 같은 실행을 재시도하면 기존 버전과 릴리즈를 사용합니다.
 
 릴리즈 버전은 빌드 중 EXE와 패키지 메타데이터에 적용하고 해당 소스 커밋에 태그를 생성합니다. `main`의 기준 버전 파일은 자동 커밋으로 변경하지 않습니다. 테스트가 실패한 실행은 릴리즈를 만들지 않으며, 게시 직전 오류가 발생하면 같은 실행을 다시 시도해 이어갈 수 있습니다.
+
+Windows 빌드 작업의 제한 시간은 120분입니다. 이 시간에 Rust 코어 테스트와 데스크톱·CLI 최적화 빌드가 포함됩니다. 시간 초과로 취소되면 해당 실행에서 빌드 작업을 다시 시도합니다. 릴리즈 게시 작업의 제한 시간은 10분입니다.

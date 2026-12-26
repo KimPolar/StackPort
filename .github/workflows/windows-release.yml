@@ -24,7 +24,8 @@ jobs:
   windows:
     name: Build Windows x64
     runs-on: windows-2025
-    timeout-minutes: 60
+    # Cold Windows runners build the core tests and optimized Tauri binaries separately.
+    timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
       CARGO_INCREMENTAL: '0'
