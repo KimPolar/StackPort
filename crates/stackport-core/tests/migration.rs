@@ -537,7 +537,7 @@ fn version_sixty_four_migration_retains_saved_terminal_tabs() {
     let state = WorkspaceResume {
         project_id: None, profile_id: None, explorer_open: true,
         layout: ResumeLayout::Tool { tool: ResumeTool::Terminal }, database_selection: None, sftp_selection: None, rdp_selection: None, sql_tabs: None,
-        terminal_selection: Some(ResumeTerminalSelection { active_number: Some(1), tabs: vec![ResumeTerminalTab {
+        terminal_selection: Some(ResumeTerminalSelection { active_number: Some(1), grid: None, tabs: vec![ResumeTerminalTab {
             number: 1, pinned: true, launch: ResumeTerminalLaunch::Local { shell: ResumeLocalShell::Cmd },
         }] }),
     };

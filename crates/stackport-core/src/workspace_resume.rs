@@ -132,6 +132,46 @@ pub struct ResumeSftpSelection {
 pub struct ResumeTerminalSelection {
     pub active_number: Option<u32>,
     pub tabs: Vec<ResumeTerminalTab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<ResumeTerminalGrid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeTerminalGridMode {
+    Side,
+    Stack,
+    Grid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeTerminalGrid {
+    pub mode: ResumeTerminalGridMode,
+    // Stable tab numbers in visual order, independent of pinning and tab-strip order.
+    pub slots: Vec<u32>,
+    pub width: u8,
+    pub height: u8,
+}
+
+impl ResumeTerminalGrid {
+    fn valid_for(&self, selection: &ResumeTerminalSelection) -> bool {
+        let count_ok = match self.mode {
+            ResumeTerminalGridMode::Side | ResumeTerminalGridMode::Stack => self.slots.len() == 2,
+            ResumeTerminalGridMode::Grid => matches!(self.slots.len(), 3 | 4),
+        };
+        count_ok
+            && (20..=80).contains(&self.width)
+            && (20..=80).contains(&self.height)
+            && selection
+                .active_number
+                .is_some_and(|active| self.slots.contains(&active))
+            && self.slots.iter().enumerate().all(|(index, &number)| {
+                number > 0
+                    && !self.slots[..index].contains(&number)
+                    && selection.tabs.iter().any(|tab| tab.number == number)
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,12 +279,10 @@ impl StoredResume {
             .map(serde_json::from_str)
             .transpose()
             .ok()?;
-        let terminal_selection = self
-            .terminal_selection
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .ok()?;
+        let terminal_selection = match self.terminal_selection.as_deref() {
+            None => None,
+            Some(raw) => Some(decode_terminal_selection(raw)?),
+        };
         let sftp_selection = self
             .sftp_selection
             .as_deref()
@@ -275,6 +313,16 @@ impl StoredResume {
             sql_tabs,
         })
     }
+}
+
+fn decode_terminal_selection(raw: &str) -> Option<ResumeTerminalSelection> {
+    serde_json::from_str(raw).ok().or_else(|| {
+        // An unreadable optional layout should not revert the entire workspace.
+        // Keep IPC input strict and revalidate every other field of the stored snapshot.
+        let mut value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        value.as_object_mut()?.remove("grid")?;
+        serde_json::from_value(value).ok()
+    })
 }
 
 fn valid_layout(layout: &ResumeLayout, depth: usize, tools: &mut Vec<ResumeTool>) -> bool {
@@ -445,6 +493,11 @@ fn retain_sql_tabs(db: &Connection, groups: &mut Vec<ResumeSqlTabSet>) -> Result
 }
 
 fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection) -> Result<()> {
+    // Validate references before filtering so only genuinely stale tabs can shrink a grid.
+    let grid = selection
+        .grid
+        .take()
+        .filter(|grid| grid.valid_for(selection));
     let mut numbers = HashSet::new();
     for mut tab in std::mem::take(&mut selection.tabs) {
         if tab.number == 0 || numbers.contains(&tab.number) {
@@ -466,12 +519,18 @@ fn retain_terminal_tabs(db: &Connection, selection: &mut ResumeTerminalSelection
         numbers.insert(tab.number);
         selection.tabs.push(tab);
     }
-    if selection
-        .active_number
-        .is_none_or(|number| !numbers.contains(&number))
-    {
-        selection.active_number = selection.tabs.last().map(|tab| tab.number);
+    let mut active = selection.active_number.filter(|n| numbers.contains(n));
+    if let Some(mut grid) = grid {
+        grid.slots.retain(|number| numbers.contains(number));
+        active = active.or_else(|| grid.slots.last().copied());
+        if grid.slots.len() >= 2 {
+            if grid.mode == ResumeTerminalGridMode::Grid && grid.slots.len() == 2 {
+                grid.mode = ResumeTerminalGridMode::Side;
+            }
+            selection.grid = Some(grid);
+        }
     }
+    selection.active_number = active.or_else(|| selection.tabs.last().map(|tab| tab.number));
     Ok(())
 }
 

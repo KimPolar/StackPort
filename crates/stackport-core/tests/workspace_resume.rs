@@ -2,9 +2,10 @@ use rusqlite::Connection;
 use stackport_core::{
     DatabaseFolderEngine as Engine, RedisSettings, ResumeDatabaseRef, ResumeDatabaseSelection,
     ResumeDatabaseTab, ResumeDirection, ResumeLayout, ResumeLocalShell, ResumeRdpClient,
-    ResumeSftpSelection, ResumeSqlTab, ResumeSqlTabSet, ResumeTerminalLaunch,
-    ResumeTerminalSelection, ResumeTerminalTab, ResumeTool, SqlFileEncoding, SshProfileInput,
-    Store, WorkspaceResume, WorkspaceResumeWrite,
+    ResumeSftpSelection, ResumeSqlTab, ResumeSqlTabSet, ResumeTerminalGrid,
+    ResumeTerminalGridMode as GridMode, ResumeTerminalLaunch, ResumeTerminalSelection,
+    ResumeTerminalTab, ResumeTool, SqlFileEncoding, SshProfileInput, Store, WorkspaceResume,
+    WorkspaceResumeWrite,
 };
 
 fn tool(tool: ResumeTool) -> ResumeLayout {
@@ -27,6 +28,209 @@ fn state(explorer_open: bool) -> WorkspaceResume {
             first: Box::new(tool(ResumeTool::Workspace)),
             second: Box::new(tool(ResumeTool::Terminal)),
         },
+    }
+}
+
+fn local_terminal(number: u32) -> ResumeTerminalTab {
+    ResumeTerminalTab {
+        number,
+        pinned: number == 1,
+        launch: ResumeTerminalLaunch::Local {
+            shell: ResumeLocalShell::Cmd,
+        },
+    }
+}
+
+fn grid(mode: GridMode, slots: &[u32]) -> ResumeTerminalGrid {
+    ResumeTerminalGrid {
+        mode,
+        slots: slots.to_vec(),
+        width: 20,
+        height: 80,
+    }
+}
+
+#[test]
+fn terminal_grid_keeps_visual_order_independent_of_tab_order_and_reads_legacy_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let mut requested = state(true);
+    let legacy = serde_json::json!({
+        "active_number": 7,
+        "tabs": [local_terminal(1), local_terminal(7), local_terminal(2), local_terminal(4)]
+    });
+    let mut selection: ResumeTerminalSelection = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(selection.grid, None);
+    assert_eq!(serde_json::to_value(&selection).unwrap(), legacy);
+
+    for (revision, layout) in [
+        None,
+        Some(grid(GridMode::Side, &[7, 1])),
+        Some(grid(GridMode::Stack, &[4, 7])),
+        Some(grid(GridMode::Grid, &[4, 1, 7])),
+        Some(grid(GridMode::Grid, &[4, 2, 7, 1])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        selection.grid = layout;
+        requested.terminal_selection = Some(selection.clone());
+        assert_eq!(
+            store
+                .save_workspace_resume(revision as i64, requested.clone())
+                .unwrap(),
+            WorkspaceResumeWrite::Saved {
+                revision: revision as i64 + 1
+            }
+        );
+        let restored = Store::open(&path).unwrap().workspace_resume().unwrap();
+        assert!(!restored.recovered);
+        assert_eq!(restored.state.as_ref(), Some(&requested));
+    }
+    let raw: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT terminal_selection FROM workspace_resume WHERE slot=0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut expected = legacy;
+    expected["grid"] = serde_json::json!({
+        "mode": "grid", "slots": [4, 2, 7, 1], "width": 20, "height": 80
+    });
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn invalid_terminal_layouts_are_discarded_without_losing_tabs_or_reverting_the_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let tabs: Vec<_> = (1..=5).map(local_terminal).collect();
+    let mut expected = state(false);
+    expected.terminal_selection = Some(ResumeTerminalSelection {
+        active_number: Some(2),
+        tabs: tabs.clone(),
+        grid: None,
+    });
+    let valid = grid(GridMode::Grid, &[4, 1, 2]);
+    let mut revision = 0;
+    for invalid in [
+        grid(GridMode::Side, &[2]),
+        grid(GridMode::Stack, &[2, 3, 1]),
+        grid(GridMode::Grid, &[2, 3]),
+        grid(GridMode::Grid, &[1, 2, 3, 4, 5]),
+        grid(GridMode::Grid, &[1, 2, 2]),
+        grid(GridMode::Grid, &[1, 2, 9]),
+        grid(GridMode::Grid, &[4, 1, 3]),
+        ResumeTerminalGrid {
+            width: 19,
+            ..valid.clone()
+        },
+        ResumeTerminalGrid {
+            height: 81,
+            ..valid.clone()
+        },
+    ] {
+        let mut requested = expected.clone();
+        requested.terminal_selection.as_mut().unwrap().grid = Some(invalid);
+        store.save_workspace_resume(revision, requested).unwrap();
+        revision += 1;
+        assert_eq!(
+            store.workspace_resume().unwrap().state.as_ref(),
+            Some(&expected)
+        );
+    }
+
+    // Make the backup distinct. Invalid metadata must not roll back unrelated settings.
+    store.save_workspace_resume(revision, state(true)).unwrap();
+    store
+        .save_workspace_resume(revision + 1, expected.clone())
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    for malformed in [
+        serde_json::json!({"mode":"grid","width":55,"height":45}),
+        serde_json::json!({"mode":"unknown","slots":[1,2],"width":50,"height":50}),
+        serde_json::json!({"mode":"side","slots":[1,2],"width":49.5,"height":50}),
+        serde_json::json!({"mode":"side","slots":[1,2],"width":50,"height":50,"command":"PRIVATE"}),
+        serde_json::json!({"mode":"stack","slots":[1,2],"width":50,"height":50,"password":"PRIVATE"}),
+    ] {
+        let selection = serde_json::json!({"active_number": 2, "tabs": tabs, "grid": malformed});
+        assert!(serde_json::from_value::<ResumeTerminalSelection>(selection.clone()).is_err());
+        db.execute(
+            "UPDATE workspace_resume SET terminal_selection=?1 WHERE slot=0",
+            [selection.to_string()],
+        )
+        .unwrap();
+        let record = store.workspace_resume().unwrap();
+        assert!(!record.recovered);
+        assert_eq!(record.revision, revision + 2);
+        assert_eq!(record.state.as_ref(), Some(&expected));
+    }
+}
+
+#[test]
+fn archived_ssh_profiles_compact_the_grid_without_promoting_background_tabs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let mut tabs = vec![local_terminal(1)];
+    let mut projects = Vec::new();
+    for number in 2..=4 {
+        let project = store.create_project(&format!("SSH {number}")).unwrap();
+        let profile = store
+            .create_ssh_profile(
+                &project.id,
+                SshProfileInput {
+                    name: "Test SSH".into(),
+                    host: "127.0.0.1".into(),
+                    port: 22,
+                    username: "test".into(),
+                    environment: "DEV".into(),
+                },
+            )
+            .unwrap();
+        tabs.push(ResumeTerminalTab {
+            number,
+            pinned: false,
+            launch: ResumeTerminalLaunch::Ssh {
+                project_id: project.id.clone(),
+                profile_id: profile.id,
+                name: profile.name,
+                hop_ids: vec![],
+                with_files: true,
+            },
+        });
+        projects.push(project.id);
+    }
+    tabs.push(local_terminal(5));
+    let mut requested = state(true);
+    requested.terminal_selection = Some(ResumeTerminalSelection {
+        active_number: Some(3),
+        tabs,
+        grid: Some(grid(GridMode::Grid, &[2, 4, 1, 3])),
+    });
+    store.save_workspace_resume(0, requested.clone()).unwrap();
+    let mut expected = requested.terminal_selection.unwrap();
+    for (id, (active, layout)) in projects.iter().zip([
+        (3, Some(grid(GridMode::Grid, &[4, 1, 3]))),
+        (1, Some(grid(GridMode::Side, &[4, 1]))),
+        (1, None),
+    ]) {
+        store.archive_project(id).unwrap();
+        expected.tabs.remove(1);
+        expected.grid = layout;
+        expected.active_number = Some(active);
+        let restored = Store::open(&path).unwrap().workspace_resume().unwrap();
+        assert_eq!(
+            restored.state.unwrap().terminal_selection.as_ref(),
+            Some(&expected)
+        );
     }
 }
 
@@ -65,6 +269,7 @@ fn configured_terminal_tabs_restore_only_the_shell_kind() {
     );
     requested.terminal_selection = Some(ResumeTerminalSelection {
         active_number: Some(2),
+        grid: None,
         tabs,
     });
     store.save_workspace_resume(0, requested.clone()).unwrap();
@@ -257,6 +462,7 @@ fn restores_terminal_and_file_connections_across_projects_and_drops_stale_routes
     requested.project_id = Some(project.id.clone());
     requested.terminal_selection = Some(ResumeTerminalSelection {
         active_number: Some(2),
+        grid: None,
         tabs: vec![
             ssh(2, vec![hop.id.clone()]),
             ssh(3, vec![unrelated.id]),
@@ -294,6 +500,7 @@ fn restores_terminal_and_file_connections_across_projects_and_drops_stale_routes
         restored.terminal_selection,
         Some(ResumeTerminalSelection {
             active_number: Some(2),
+            grid: None,
             tabs: vec![route, local.clone()],
         })
     );
@@ -325,7 +532,8 @@ fn restores_terminal_and_file_connections_across_projects_and_drops_stale_routes
         archived.terminal_selection,
         Some(ResumeTerminalSelection {
             active_number: Some(1),
-            tabs: vec![local]
+            grid: None,
+            tabs: vec![local],
         })
     );
 }

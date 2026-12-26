@@ -191,9 +191,9 @@ pub use workspace_favorites::{FavoriteScope, FavoriteTarget, NativeRelationalEng
 mod workspace_resume;
 pub use workspace_resume::{
     ResumeDatabaseRef, ResumeDatabaseSelection, ResumeDatabaseTab, ResumeDirection, ResumeLayout,
-    ResumeLocalShell, ResumeRdpClient, ResumeSftpSelection, ResumeSqlTab, ResumeSqlTabSet, ResumeTerminalLaunch, ResumeTerminalSelection,
-    ResumeTerminalTab, ResumeTool,
-    WorkspaceResume, WorkspaceResumeRecord, WorkspaceResumeWrite,
+    ResumeLocalShell, ResumeRdpClient, ResumeSftpSelection, ResumeSqlTab, ResumeSqlTabSet,
+    ResumeTerminalGrid, ResumeTerminalGridMode, ResumeTerminalLaunch, ResumeTerminalSelection,
+    ResumeTerminalTab, ResumeTool, WorkspaceResume, WorkspaceResumeRecord, WorkspaceResumeWrite,
 };
 #[cfg(windows)]
 mod windows_system;
