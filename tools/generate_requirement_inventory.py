@@ -40,7 +40,7 @@ PARTIAL = {
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
-    "SP-UI-015": "작업 공간의 라이트·다크·시스템 테마, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
+    "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 도구와 터미널 탭의 키보드 이동, 명령 팔레트 검색, 분할 창 크기 조절, Ctrl+Shift+F 터미널 출력 검색",
     "SP-UI-017": "SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
     "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내",
@@ -64,11 +64,13 @@ PARTIAL = {
     "SP-TM-001": "Windows PowerShell·CMD 로컬 터미널과 셸별 바로 열기",
     "SP-TM-002": "Windows OpenSSH의 대화형 원격 셸과 SSH 경유 PTY의 입출력·크기 변경·종료 코드",
     "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입력·출력·크기 조절",
-    "SP-TM-005": "터미널 메모리 스크롤백, 탭별 일반 문자열 검색과 TXT·ANSI 출력 내보내기",
+    "SP-TM-005": "새 탭의 메모리 스크롤백 줄 수 설정, 탭별 일반 검색과 정규식 줄 필터, TXT·ANSI 출력 내보내기",
     "SP-TM-006": "터미널 키보드 입력과 선택·붙여넣기",
     "SP-TM-007": "여러 줄 붙여넣기 전 확인",
+    "SP-TM-008": "글꼴·크기·줄 높이, 연산자 합자, 색상표, 커서 모양·깜박임, 활성 탭의 시각적 벨 표시",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
+    "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
     "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
@@ -231,7 +233,7 @@ PARTIAL = {
     "SP-ST-006": "프로젝트·연결 정의·즐겨찾기·열린 DB 연결 탭과 SQL 파일 탭·작업 공간 배치 저장, 이전 배치 스냅샷 복원, 메타데이터 이관 전 검증 백업",
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
     "SP-ST-011": "Windows 휴대형·표준·지정 데이터 경로 및 새 폴더로 검증 복사",
-    "SP-ST-001": "화면 설정의 라이트·다크·시스템 테마와 기본·컴팩트 밀도, 재시작 뒤 선택 유지",
+    "SP-ST-001": "화면 설정의 테마·밀도, 터미널 표시·스크롤백·시각적 알림 설정과 재시작 뒤 선택 유지",
     "SP-ST-014": "Windows 작업 공간과 선택한 SSH 신뢰 파일을 검증하여 새 폴더에 백업",
     "SP-SEC-007": "Tauri 콘텐츠 보안 정책",
     "SP-SEC-008": "메타데이터·셀 변경 값 바인딩, 일반 SQL 읽기 전용 검사와 SSH 인자 분리·대상 검증",
@@ -384,8 +386,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; src/WorkspaceResume.ts; src/main.tsx"
             elif requirement_id == "SP-UI-013":
                 evidence = "src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; src/DatabaseFolderDialog.tsx; crates/stackport-core/tests/database_folders.rs; src/ConnectionRenameDialog.tsx; crates/stackport-core/tests/connection_rename.rs; src/ConnectionDeleteDialog.tsx; crates/stackport-core/tests/connection_delete.rs; tests/workspace-batch-selection-smoke.cjs; src/BackupBatchView.tsx; tests/backup-batch-smoke.cjs"
-            elif requirement_id in {"SP-UI-015", "SP-ST-001"}:
-                evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs"
+            elif requirement_id in {"SP-UI-015", "SP-ST-001", "SP-TM-008"}:
+                evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs; tests/terminal-appearance.test.mjs; tests/terminal-appearance-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-016"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-UI-004":
@@ -565,8 +567,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; src/FtpDialogs.tsx; crates/stackport-core/src/ftp.rs; tests/ftp-smoke.cjs"
             elif requirement_id in {"SP-CN-007", "SP-CN-009", "SP-CN-010", "SP-CN-024", "SP-SEC-008", "SP-AT-001"}:
                 evidence = "crates/stackport-core/src/ssh.rs; tests/ssh-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
-            elif requirement_id == "SP-TM-005":
-                evidence = "crates/stackport-core/tests/terminal_output.rs; tests/terminal-smoke.cjs; src/TerminalOutputDialog.tsx; src/TerminalWorkspace.tsx"
+            elif requirement_id in {"SP-TM-005", "SP-TM-022"}:
+                evidence = "src/TerminalWorkspace.tsx; src/TerminalFilterDialog.tsx; src/terminalFilter.ts; src/terminalFilter.worker.ts; tests/terminal-filter.test.mjs; tests/terminal-smoke.cjs"
+                if requirement_id == "SP-TM-005":
+                    evidence += "; crates/stackport-core/tests/terminal_output.rs; src/TerminalOutputDialog.tsx; src/terminalAppearance.ts; tests/terminal-appearance-smoke.cjs"
             elif requirement_id.startswith("SP-TM-") or requirement_id in {"SP-UI-003", "SP-UI-016", "SP-AT-007"}:
                 evidence = "crates/stackport-core/tests/terminal.rs; tests/terminal-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-DT-010", "SP-DT-011"}:
