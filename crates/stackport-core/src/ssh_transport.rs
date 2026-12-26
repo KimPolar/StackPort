@@ -16,7 +16,7 @@ use std::{
     net::IpAddr,
     path::Path,
     sync::{
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -91,7 +91,24 @@ fn secret<'de, D: Deserializer<'de>>(
     String::deserialize(deserializer).map(Zeroizing::new)
 }
 
-pub(crate) type SshConnection = Handle<HostVerifier>;
+pub(crate) struct SshConnection {
+    handle: Handle<HostVerifier>,
+    transport_lost: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for SshConnection {
+    type Target = Handle<HostVerifier>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
+    }
+}
+
+impl std::ops::DerefMut for SshConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.handle
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct SshAddress<'a> {
@@ -203,6 +220,12 @@ impl SshRoute {
         self.connection.is_closed()
     }
 
+    // A closed channel alone is not evidence of a broken transport. Read
+    // this after the channel receiver ends without an orderly shell exit.
+    pub(crate) fn transport_lost(&self) -> bool {
+        self.connection.transport_lost.load(Ordering::Acquire)
+    }
+
     pub(crate) async fn close(&self) {
         let _ = timeout(Duration::from_secs(2), async {
             disconnect(&self.connection).await;
@@ -251,10 +274,28 @@ enum HostKeyVerifier {
 pub(crate) struct HostVerifier {
     key: HostKeyVerifier,
     remote: Option<Arc<RemoteForward>>,
+    transport_lost: Arc<AtomicBool>,
 }
 
 impl client::Handler for HostVerifier {
     type Error = russh::Error;
+
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> std::result::Result<(), Self::Error> {
+        // russh notifies the handler before dropping its channel senders.
+        // An explicit disconnect (even ConnectionLost) is a server decision.
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            client::DisconnectReason::Error(error) => {
+                if matches!(error, russh::Error::IO(_) | russh::Error::Disconnect | russh::Error::KeepaliveTimeout) {
+                    self.transport_lost.store(true, Ordering::Release);
+                }
+                Err(error)
+            }
+        }
+    }
 
     async fn check_server_key(
         &mut self,
@@ -416,6 +457,10 @@ async fn handshake(
     let capture = Arc::new(Mutex::new(None));
     let mut config = client::Config {
         inactivity_timeout: Some(Duration::from_secs(5 * 60)),
+        // Healthy tunnels already receive replies to their 30-second probes.
+        // Idle shells should detect an unresponsive peer before the idle limit.
+        keepalive_interval: Some(Duration::from_secs(60)),
+        keepalive_max: 3,
         nodelay: true,
         ..client::Config::default()
     };
@@ -443,7 +488,8 @@ async fn handshake(
         None if capture_unknown => HostKeyVerifier::Capture(Arc::clone(&capture)),
         None => return Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     };
-    let verifier = HostVerifier { key, remote };
+    let transport_lost = Arc::new(AtomicBool::new(false));
+    let verifier = HostVerifier { key, remote, transport_lost: Arc::clone(&transport_lost) };
     let config = Arc::new(config);
     let connection = match source {
         ConnectionSource::Direct => client::connect(config, (host.as_str(), port), verifier).await,
@@ -478,7 +524,10 @@ async fn handshake(
         }
     };
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
-    Ok(Handshake::Verified { connection, public_key })
+    Ok(Handshake::Verified {
+        connection: SshConnection { handle: connection, transport_lost },
+        public_key,
+    })
 }
 
 pub(crate) async fn authenticate(
@@ -596,4 +645,43 @@ fn load_key(path: &str, phrase: &str) -> Result<russh::keys::PrivateKey> {
     }
     decode_secret_key(&contents, (!phrase.is_empty()).then_some(phrase))
         .map_err(|_| "SSH 개인 키 형식 또는 키 암호를 확인하세요.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client::{DisconnectReason, Handler, RemoteDisconnectInfo};
+    use russh::Error;
+
+    async fn transport_lost(reason: DisconnectReason<Error>) -> bool {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut verifier = HostVerifier {
+            key: HostKeyVerifier::Capture(Arc::new(Mutex::new(None))),
+            remote: None,
+            transport_lost: Arc::clone(&flag),
+        };
+        let failed = matches!(reason, DisconnectReason::Error(_));
+        assert_eq!(verifier.disconnected(reason).await.is_err(), failed);
+        flag.load(Ordering::Acquire)
+    }
+
+    #[tokio::test]
+    async fn only_unexpected_transport_failures_allow_recovery() {
+        for error in [
+            Error::Disconnect,
+            Error::KeepaliveTimeout,
+            Error::IO(std::io::ErrorKind::ConnectionReset.into()),
+        ] {
+            assert!(transport_lost(DisconnectReason::Error(error)).await);
+        }
+        for error in [Error::InactivityTimeout, Error::RequestDenied, Error::WrongServerSig] {
+            assert!(!transport_lost(DisconnectReason::Error(error)).await);
+        }
+        let peer = RemoteDisconnectInfo {
+            reason_code: Disconnect::ConnectionLost,
+            message: "timeout".into(),
+            lang_tag: String::new(),
+        };
+        assert!(!transport_lost(DisconnectReason::ReceivedDisconnect(peer)).await);
+    }
 }
