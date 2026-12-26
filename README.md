@@ -269,6 +269,15 @@ npm run build
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
+저장소 안에서 Cargo를 실행하면 코어 테스트와 데스크톱·CLI 빌드가 `src-tauri/target`을 공유합니다. 같은 설정으로 빌드한 의존성을 재사용합니다. `CARGO_TARGET_DIR`이나 `--target-dir`을 지정하면 해당 경로가 우선합니다.
+
+디스크 공간이 부족하면 저장소 루트에서 아래 명령으로 코어 산출물의 정리 범위를 먼저 확인하세요. 두 번째 명령은 코어만 정리합니다. 패키지를 지정하지 않고 `cargo clean`을 실행하면 공용 경로의 앱과 의존성 산출물도 삭제됩니다.
+
+```powershell
+cargo clean --manifest-path crates/stackport-core/Cargo.toml --package stackport-core --dry-run
+cargo clean --manifest-path crates/stackport-core/Cargo.toml --package stackport-core
+```
+
 ## Windows 자동 릴리즈
 
 `main`에 커밋을 푸시하거나 GitHub의 **Actions → Windows build and release → Run workflow**를 실행하면 Windows x64 EXE를 빌드하고 GitHub Release를 하나 만듭니다. 빌드와 테스트가 성공하면 `StackPort-Windows-x64.exe`, `StackPort-CLI-Windows-x64.exe`, 두 파일의 `SHA256SUMS.txt`를 함께 게시합니다. 데스크톱 앱에는 WebView2 Runtime이 필요합니다. 실행 파일은 코드 서명 없이 배포합니다.

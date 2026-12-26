@@ -1,0 +1,3 @@
+[build]
+# Share compatible dependencies between core tests and the desktop/CLI builds.
+target-dir = "src-tauri/target"
