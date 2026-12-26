@@ -453,6 +453,17 @@ async function verifyBackupFavorites(page, command, define) {
     await metrics.send('Emulation.setDeviceMetricsOverride', {
       width: 720, height: 540, deviceScaleFactor: 1, mobile: false,
     });
+    const tools = page.getByRole('navigation', { name: '작업 도구', exact: true });
+    assert.ok(await tools.evaluate(nav => nav.scrollWidth <= nav.clientWidth),
+      'All workspace tools must fit without a horizontal scrollbar.');
+    const databases = explorer.getByRole('button', { name: '데이터베이스 연결 목록', exact: true });
+    const folderAction = explorer.getByRole('button', { name: '연결 폴더 만들기', exact: true });
+    const [heading, firstAction] = await Promise.all([databases.boundingBox(), folderAction.boundingBox()]);
+    assert.ok(heading && firstAction && await databases.evaluate(button =>
+      Array.from(button.children).every(child => child.getBoundingClientRect().right <= button.getBoundingClientRect().right &&
+        child.scrollWidth <= child.clientWidth)) &&
+      (heading.x + heading.width <= firstAction.x || heading.y + heading.height <= firstAction.y),
+    'Database title and count must not overlap the folder action.');
     for (const button of [openLibrary, newBatch]) {
       assert.ok(await button.evaluate(element => {
         const { left, right, top, bottom } = element.getBoundingClientRect();
