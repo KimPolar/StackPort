@@ -71,6 +71,7 @@ PARTIAL = {
     "SP-TM-006": "터미널 복사·붙여넣기 단축키, 선택 시 복사·우클릭 붙여넣기, 마우스 보고와 Backspace·Delete·Home·End 매핑",
     "SP-TM-007": "PROD·여러 줄·비밀값 의심·제어 문자 붙여넣기 전 대상과 위험 확인, 취소 가능한 입력 지연",
     "SP-TM-008": "글꼴·크기·줄 높이, 연산자 합자, 색상표, 커서 모양·깜박임, 활성 탭의 시각적 벨 표시",
+    "SP-TM-009": "개인·프로젝트 명령 스니펫, 변수·기본값과 셸별 인수 처리, 입력 미리보기와 수동 JSON 공유",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
@@ -383,6 +384,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalWorkspace.tsx; src/AppearanceDialog.tsx; src/terminalInput.ts; src/terminalClipboard.ts; tests/terminal-input.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-ssh-input.cjs; tests/terminal-smoke.cjs; tests/ssh-terminal-settings.cjs"
             elif requirement_id == "SP-TM-007":
                 evidence = "src/TerminalWorkspace.tsx; src/terminalClipboard.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-smoke.cjs; tests/ssh-terminal-settings.cjs"
+            elif requirement_id == "SP-TM-009":
+                evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id in {"SP-CN-019", "SP-TM-003"}:
                 evidence = "src/SshTerminalSettingsDialog.tsx; src/sshTerminalSettings.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal.rs; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/ssh-terminal-settings.test.mjs; tests/ssh-terminal-settings.cjs; tests/sftp-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-CN-020":
