@@ -108,6 +108,12 @@
   overflow-wrap: anywhere;
 }
 
+.backup-template-empty p span {
+  display: inline-block;
+  inline-size: max-content;
+  max-inline-size: 100%;
+}
+
 .backup-template-browser {
   display: grid;
   flex: 1;
@@ -359,6 +365,11 @@
   .backup-template-empty-icon {
     inline-size: 32px;
     block-size: 32px;
+  }
+
+  .backup-template-footer button.small {
+    padding-inline: 6px;
+    gap: 4px;
   }
 }
 

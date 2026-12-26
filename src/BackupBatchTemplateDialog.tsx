@@ -122,7 +122,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         <span className="backup-template-empty-icon"><Archive size={20} aria-hidden /></span>
         <div>
           <h3 id="batch-template-empty-title">저장된 템플릿이 없습니다</h3>
-          <p>배치를 만든 뒤 ‘템플릿으로 저장’을 선택하세요.</p>
+          <p>배치를 만든 뒤 <span>‘템플릿으로 저장’을</span> 선택하세요.</p>
         </div>
       </section>}
       {hasTemplates && <div className="backup-template-browser">

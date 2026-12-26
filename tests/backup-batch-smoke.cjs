@@ -472,25 +472,33 @@ async function verifyBackupFavorites(page, command, define) {
   if (process.env.STACKPORT_TEST_SCREENSHOT) {
     await library.screenshot({ path: path.join(root, 'backup-template-empty.png') });
   }
-  const emptyMetrics = await page.context().newCDPSession(page);
-  try {
-    await emptyMetrics.send('Emulation.setDeviceMetricsOverride', {
-      width: 350, height: 300, deviceScaleFactor: 1, mobile: false,
-    });
-    const [narrowFrame, narrowImport, narrowCreate] = await Promise.all([
-      library.boundingBox(), importTemplate.boundingBox(), createBatch.boundingBox(),
-    ]);
-    assert.ok(narrowFrame && narrowImport && narrowCreate && narrowFrame.x >= 16 && narrowFrame.width <= 318 &&
-      narrowImport.x >= narrowFrame.x + 16 && narrowImport.y + narrowImport.height <= narrowFrame.y + narrowFrame.height &&
-      narrowCreate.x + narrowCreate.width <= narrowFrame.x + narrowFrame.width - 16 &&
-      narrowCreate.y + narrowCreate.height <= narrowFrame.y + narrowFrame.height);
-    if (process.env.STACKPORT_TEST_SCREENSHOT) {
-      await library.screenshot({ path: path.join(root, 'backup-template-empty-narrow.png') });
+  async function verifyNarrowLibrary(primary, screenshot) {
+    const emptyMetrics = await page.context().newCDPSession(page);
+    try {
+      await emptyMetrics.send('Emulation.setDeviceMetricsOverride', {
+        width: 350, height: 300, deviceScaleFactor: 1, mobile: false,
+      });
+      const [narrowFrame, narrowImport, narrowPrimary] = await Promise.all([
+        library.boundingBox(), importTemplate.boundingBox(), primary.boundingBox(),
+      ]);
+      assert.ok(narrowFrame && narrowImport && narrowPrimary && narrowFrame.x >= 16 && narrowFrame.width <= 318 &&
+        narrowImport.x >= narrowFrame.x + 16 && narrowImport.y + narrowImport.height <= narrowFrame.y + narrowFrame.height &&
+        narrowPrimary.x + narrowPrimary.width <= narrowFrame.x + narrowFrame.width - 16 &&
+        narrowPrimary.y + narrowPrimary.height <= narrowFrame.y + narrowFrame.height &&
+        narrowImport.y === narrowPrimary.y && narrowImport.x + narrowImport.width < narrowPrimary.x);
+      assert.ok(await emptyState.evaluate(section => section.scrollWidth <= section.clientWidth));
+      assert.ok(await emptyCopy.getByText('‘템플릿으로 저장’을', { exact: true }).evaluate(label =>
+        label.getBoundingClientRect().height <= parseFloat(getComputedStyle(label).lineHeight) + 1),
+      'Keep the quoted action and its Korean particle on the same line.');
+      if (process.env.STACKPORT_TEST_SCREENSHOT) {
+        await library.screenshot({ path: path.join(root, screenshot) });
+      }
+    } finally {
+      await emptyMetrics.send('Emulation.clearDeviceMetricsOverride');
+      await emptyMetrics.detach();
     }
-  } finally {
-    await emptyMetrics.send('Emulation.clearDeviceMetricsOverride');
-    await emptyMetrics.detach();
   }
+  await verifyNarrowLibrary(createBatch, 'backup-template-empty-narrow.png');
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });
   assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
@@ -503,7 +511,10 @@ async function verifyBackupFavorites(page, command, define) {
   await batchName.and(page.locator(':focus')).waitFor();
   await batchName.fill('저장 전 배치');
   await openLibrary.click();
-  await library.getByRole('button', { name: '배치 편집으로 돌아가기', exact: true }).click();
+  const returnToEditor = library.getByRole('button', { name: '배치 편집으로 돌아가기', exact: true });
+  await returnToEditor.waitFor();
+  await verifyNarrowLibrary(returnToEditor, 'backup-template-editing-narrow.png');
+  await returnToEditor.click();
   await batchName.and(page.locator(':focus')).waitFor();
   assert.equal(await batchName.inputValue(), '저장 전 배치');
   await batchEditor.getByRole('button', { name: '닫기', exact: true }).click();
