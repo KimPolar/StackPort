@@ -145,8 +145,8 @@ PARTIAL = {
     "SP-DB-026": "두 SQLite 연결에서 객체·열·외래 키·인덱스·트리거·정의 SQL 비교, 생성·삭제·뷰 재정의 초안",
     "SP-DB-028": "SQLite·PostgreSQL의 읽기 전용 SQL 연결, PostgreSQL 그리드의 SELECT·INSERT·UPDATE·DELETE 권한 확인과 편집 제한 안내",
     "SP-DB-029": "PostgreSQL 접속마다 독립적인 세션, 읽기 전용 쿼리 후 롤백과 세션 상태 정리",
-    "SP-DT-001": "SQLite·PostgreSQL 100행, MySQL·MariaDB 50행 결과 페이지, PostgreSQL 열 페이지, SQL Server·Oracle 기본 키 기준 50행 페이지, Snowflake 첫 50행 미리보기",
-    "SP-DT-002": "PostgreSQL 일반 힙 테이블 그리드에서 원문 텍스트·bytea HEX 페이지와 JSON·JSONB 들여쓰기·XML 트리·정적 PNG 보기",
+    "SP-DT-001": "SQLite·PostgreSQL 100행, MySQL·MariaDB 50행 결과 페이지, PostgreSQL 열 페이지, SQL Server·Oracle·Snowflake 기본 키 기준 50행 페이지. Snowflake 실제 계정 검증 대기",
+    "SP-DT-002": "관계형 7개 엔진 테이블·뷰의 표시 열을 행 단위 읽기 전용 폼으로 확인. PostgreSQL 일반 힙 테이블에서 원문 텍스트·bytea HEX 페이지와 JSON·JSONB 들여쓰기·XML 트리·정적 PNG 보기",
     "SP-DT-003": "SQLite·PostgreSQL의 행 추가·삭제 및 다중 셀 수정, 탭 구분 복사·붙여넣기, 현재 페이지의 여러 행 수정 및 같은 열 채우기, MySQL·MariaDB 한 행의 다중 셀 수정",
     "SP-DT-004": "SQLite·PostgreSQL의 그리드 변경 미리보기·적용·취소와 초안 닫기 확인, 여러 행의 개별 변경 표시 및 전후 비교, MySQL 계열 한 행 전후 비교·적용·취소·초안 닫기 확인",
     "SP-DT-005": "SQLite·PostgreSQL 기본 키 검증과 키 없는 테이블 편집 차단, MySQL 계열 복합 기본 키의 InnoDB 테이블 편집",
@@ -161,7 +161,7 @@ PARTIAL = {
     "SP-DT-014": "관계형 결과 페이지와 SQLite·PostgreSQL 선택 행의 숫자 집계·NULL·빈 문자열·고유값·빈도와 구간별 분포. SQLite 테이블·뷰에서만 필터 전체 집계 지원",
     "SP-DT-015": "표시된 열의 값 유형·문자열 패턴, 중복과 빈도, 이상치 후보와 선택한 두 열의 대응 관계. 현재 페이지 또는 선택 행 기준",
     "SP-DT-016": "관계형 7개 엔진의 테이블 행에서 외래 키로 연결된 부모·자식 행을 별도 읽기 전용 탭으로 탐색. 복합 키·연속 탐색·페이지 이동·중단과 원본 필터 유지. 일부 타입·테이블 제외. SQL Server·Oracle·Snowflake 실서버 검증 필요",
-    "SP-DT-017": "MySQL·MariaDB 테이블·뷰 데이터의 처음·이전·다음 페이지 이동",
+    "SP-DT-017": "관계형 7개 엔진의 읽기 전용 행 보기에서 첫·이전·다음·마지막 행 이동, 행 번호 점프와 필터·정렬별 북마크 저장 및 미리보기 대조. 페이지 이동 불가 객체는 미리보기 범위로 제한. SQL Server·Oracle·Snowflake 실서버 검증 필요",
     "SP-DT-018": "SQLite 편집 셀의 문자열·정수·실수·NULL 형식별 입력",
     "SP-DT-019": "SQLite·PostgreSQL의 표시 열과 선택 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고 TSV·CSV·JSON을 열 매핑·검토 후 추가. 잘린 값과 크기만 표시되는 SQLite BLOB은 복사 제외",
     "SP-DT-020": "SQLite·PostgreSQL의 셀 변경과 PostgreSQL 다중 셀 행 변경의 시작·성공·실패 감사 기록, MySQL 계열 다중 셀 적용 시작·성공·실패·결과 미확정 기록",
@@ -360,6 +360,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/postgres/monitor.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresServerMonitor.tsx; tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-DT-002", "SP-DT-008"}:
                 evidence = "crates/stackport-core/src/postgres/value.rs; crates/stackport-core/src/local_file.rs; crates/stackport-core/src/png_preview.rs; src/PostgresValueDialog.tsx; src/StructuredPreviewView.tsx; tests/postgres-smoke.cjs"
+            elif requirement_id == "SP-DT-017":
+                evidence = "src/main.tsx; src/PostgresWorkspace.tsx; src/RelationalWorkspace.tsx; src/databaseSearchRequest.ts; src-tauri/src/main.rs; crates/stackport-core/src/table_query.rs; crates/stackport-core/src/query/column_statistics.rs; crates/stackport-core/src/postgres/session.rs; crates/stackport-core/src/mysql/record_count.rs; crates/stackport-core/src/sql_server/catalog.rs; crates/stackport-core/src/oracle/catalog.rs; crates/stackport-core/src/oracle/query/value_search.rs; crates/stackport-core/src/snowflake/catalog.rs; crates/stackport-core/src/snowflake/api/tests/record_count.rs; crates/stackport-core/tests/sqlite_column_statistics.rs; tests/sqlite-relations-smoke.cjs; tests/grid-clipboard-smoke.cjs; tests/record-form.cjs; tests/sql-server-smoke.cjs; tests/oracle-smoke.cjs; tests/relational-value-search-smoke.cjs"
             elif requirement_id == "SP-DT-009":
                 evidence = "src/ForeignKeyPicker.tsx; src/foreignKeyPicker.css; src/databaseSearchRequest.ts; src/SqliteEditDialog.tsx; src/PostgresEditDialog.tsx; src/RowChangeDialog.tsx; src/MysqlGridEditDialog.tsx; src-tauri/src/main.rs; crates/stackport-core/src/foreign_key_picker.rs; crates/stackport-core/src/query/foreign_keys.rs; crates/stackport-core/src/postgres/foreign_keys.rs; crates/stackport-core/src/postgres/session.rs; crates/stackport-core/src/mysql/foreign_keys.rs; crates/stackport-core/tests/sqlite_foreign_keys.rs; tests/database-search-request.test.mjs; tests/sqlite-foreign-key-smoke.cjs; tests/grid-clipboard-smoke.cjs; tests/mysql-smoke.cjs"
             elif requirement_id == "SP-DT-012":
@@ -786,6 +788,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             if requirement_id in {"SP-DT-010", "SP-DT-011"}:
                 evidence += "; crates/stackport-core/src/table_query.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresWorkspace.tsx; tests/postgres-smoke.cjs"
                 evidence += "; crates/stackport-core/src/table_query_presets.rs; src/TableQueryPresetsDialog.tsx"
+            if requirement_id in {"SP-DT-002", "SP-DT-017"}:
+                evidence += "; src/RecordForm.tsx; src/recordForm.css; src/recordNavigation.ts; src/recordData.ts; tests/record-navigation.test.mjs"
+            if requirement_id == "SP-DT-001":
+                evidence += "; crates/stackport-core/src/snowflake/api/tests/record_count.rs"
             if requirement_id in {"SP-DT-001", "SP-DT-010", "SP-DT-011", "SP-DT-017"}:
                 evidence += "; crates/stackport-core/src/mysql.rs; crates/stackport-core/src/mysql/grid.rs; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs"
             if requirement_id in {"SP-DT-001", "SP-DT-010", "SP-DT-011"}:
