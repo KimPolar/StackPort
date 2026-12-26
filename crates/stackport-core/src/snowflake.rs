@@ -13,7 +13,7 @@ pub use crate::credential_store::CredentialStatus;
 pub use catalog::{CatalogPage, Column, DataPage, Object};
 pub(crate) use catalog::string_literal;
 pub(crate) use profiles::valid_identifier;
-pub use diagram::{SnowflakeDiagramTable, SnowflakeModelBaseline};
+pub use diagram::{SnowflakeDiagramTable, SnowflakeModelBaseline, SnowflakeModelChange};
 pub use profiles::{Auth, Profile, ProfileSettings};
 pub use query::{QueryInput, QueryOutcome, QuerySource};
 

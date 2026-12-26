@@ -1,4 +1,4 @@
-use super::{check_expression, fragment, names, quoted, Table};
+use super::{check_expression, create_table_sql, fragment, names, quoted, table_metadata, Table};
 use crate::{
     schema_model::{ModelColumn, ModelEntity, ModelIndex, ModelRelation},
     snowflake::{string_literal, valid_identifier},
@@ -7,6 +7,22 @@ use crate::{
 use sqlparser::{dialect::Dialect, parser::Parser};
 use std::collections::BTreeSet;
 
+mod changes;
+pub(crate) use changes::selected_creations;
+
+pub(crate) struct ExistingSnowflakeTable {
+    pub(crate) hybrid: bool,
+    pub(crate) keys: Vec<Vec<String>>,
+}
+
+pub(super) fn create_statement(table: &Table<'_>, hybrid: bool) -> String {
+    if hybrid {
+        format!("CREATE HYBRID TABLE {} (\n  {}\n);", table.name, table.definitions.join(",\n  "))
+    } else {
+        create_table_sql(table, "")
+    }
+}
+
 pub(super) fn identifier(value: &str, location: &str) -> Result<()> {
     if !valid_identifier(value) {
         return Err(format!("{location}의 Snowflake 식별자를 255자 이내로 입력하세요."));
@@ -14,7 +30,7 @@ pub(super) fn identifier(value: &str, location: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn qualified_table(entity: &ModelEntity) -> Result<(&str, String)> {
+pub(crate) fn qualified_table(entity: &ModelEntity) -> Result<(&str, String)> {
     let name = quoted(&entity.name);
     identifier(&entity.name, &name)?;
     let schema = entity.schema.as_deref().unwrap_or("PUBLIC");
@@ -22,7 +38,7 @@ pub(super) fn qualified_table(entity: &ModelEntity) -> Result<(&str, String)> {
     Ok((schema, format!("{}.{name}", quoted(schema))))
 }
 
-pub(super) fn column(column: &ModelColumn, table: &str, dialect: &dyn Dialect) -> Result<String> {
+pub(crate) fn column(column: &ModelColumn, table: &str, dialect: &dyn Dialect) -> Result<String> {
     let name = quoted(&column.name);
     let label = format!("{table}.{name}");
     identifier(&column.name, &label)?;
@@ -52,13 +68,33 @@ pub(super) fn column(column: &ModelColumn, table: &str, dialect: &dyn Dialect) -
     Ok(sql)
 }
 
-pub(super) fn identity_type(declared: &str) -> bool {
+pub(crate) fn identity_type(declared: &str) -> bool {
     let base = declared.split(['(', ' ']).next().unwrap_or_default().to_ascii_uppercase();
     matches!(base.as_str(), "NUMBER" | "NUMERIC" | "DECIMAL" | "FIXED" | "INT" | "INTEGER"
         | "BIGINT" | "SMALLINT" | "TINYINT" | "BYTEINT" | "FLOAT" | "FLOAT4" | "FLOAT8" | "REAL" | "DOUBLE")
 }
 
+pub(crate) fn index_supported_type(declared: &str, included: bool) -> bool {
+    let base = declared.split('(').next().unwrap_or_default().trim().to_ascii_uppercase();
+    match base.as_str() {
+        "GEOGRAPHY" | "GEOMETRY" | "VARIANT" | "ARRAY" | "OBJECT" => false,
+        "VECTOR" | "TIMESTAMP_TZ" | "TIMESTAMPTZ" | "TIMESTAMP WITH TIME ZONE" => included,
+        _ => true,
+    }
+}
+
+pub(crate) fn index_sql(entity: &ModelEntity, index: &ModelIndex, label: &str, target: &str) -> Result<String> {
+    let table = table_metadata(entity, ModelEngine::Snowflake)?;
+    let columns = index_columns(entity, &table, index, label)?;
+    Ok(format!("CREATE INDEX {} ON {target} {columns};", quoted(&index.name)))
+}
+
 pub(super) fn index(entity: &ModelEntity, table: &Table<'_>, index: &ModelIndex, label: &str) -> Result<String> {
+    let columns = index_columns(entity, table, index, label)?;
+    Ok(format!("INDEX {} {columns}", quoted(&index.name)))
+}
+
+fn index_columns(entity: &ModelEntity, table: &Table<'_>, index: &ModelIndex, label: &str) -> Result<String> {
     identifier(&index.name, label)?;
     if !entity.snowflake_hybrid {
         return Err(format!("{label}을 사용하려면 Snowflake 하이브리드 테이블로 지정하세요."));
@@ -66,8 +102,17 @@ pub(super) fn index(entity: &ModelEntity, table: &Table<'_>, index: &ModelIndex,
     if index.unique || index.where_sql.is_some() || index.columns.iter().any(|column| column.descending) {
         return Err(format!("{label}의 UNIQUE, WHERE 또는 DESC 옵션을 확인하세요. Snowflake 보조 인덱스는 열 목록과 INCLUDE를 사용합니다."));
     }
+    let fields = index.columns.iter().map(|part| (&part.column, false))
+        .chain(index.include.iter().map(|id| (id, true)));
+    for (id, included) in fields {
+        let column = table.columns[id];
+        identifier(&column.name, label)?;
+        if !index_supported_type(&column.data_type, included) {
+            return Err(format!("{label}에서 {} 열의 자료형을 사용할 수 없습니다.", quoted(&column.name)));
+        }
+    }
     let keys = names(index.columns.iter().map(|part| table.columns[&part.column]), ModelEngine::Snowflake);
-    let mut sql = format!("INDEX {} ({keys})", quoted(&index.name));
+    let mut sql = format!("({keys})");
     if !index.include.is_empty() {
         let included = names(index.include.iter().map(|id| table.columns[id]), ModelEngine::Snowflake);
         sql.push_str(&format!(" INCLUDE ({included})"));

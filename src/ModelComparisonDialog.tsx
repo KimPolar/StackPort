@@ -35,6 +35,7 @@ type OracleBaseline = { tables: OracleDiagramTable[]; fingerprint: string; scope
   occupied_objects: string[]; occupied_indexes: string[]; hidden_columns: Record<string, string[]>; protected_indexes: Record<string, string[]>;
 } | null };
 type SnowflakeBaseline = { database: string; schema: string; tables: SnowflakeDiagramTable[]; fingerprint: string;
+  occupied_names: string[] | null;
   coverage: Record<string, {
     table_kind_known: boolean; primary_key_known: boolean; unique_keys_known: boolean; checks_known: boolean;
     foreign_keys_known: boolean; indexes_known: boolean; complete_definition: boolean;
@@ -49,7 +50,7 @@ type Result = ReturnType<typeof compareSchemaModels> & { baseline: ModelDocument
   mysqlSnapshot?: { id: string; database: string; fingerprint: string }; mysqlApplyEntities?: Set<string>;
   sqlServerSnapshot?: { id: string; scope: string | null; database: string; fingerprint: string };
   oracleSnapshot?: { id: string; schema: string; fingerprint: string; canExport: boolean };
-  snowflakeSnapshot?: { id: string; schema: string; database: string; fingerprint: string; incomplete: number } };
+  snowflakeSnapshot?: { id: string; schema: string; database: string; fingerprint: string; incomplete: number; canExport: boolean } };
 type MergeItem = { change: ModelMergeChange; label: string; before: string | null; after: string | null };
 const status = { added: "현재 모델에만 있음", removed: "기준에만 있음", changed: "정의가 다름" };
 const differenceStatus = (item: ModelDifference) => item.catalogUnknown ? "DB 조회 범위에서 확인되지 않음" : status[item.status];
@@ -547,17 +548,19 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
       if (!coverage.table_kind_known) unknownTableKinds.add(entity.id);
       if (coverage.complete_definition) completeDefinitions.add(entity.id);
       unknownColumns.set(entity.id, new Set(table.columns.filter(column => column.has_unmodeled_options).map(column => column.name)));
-      return [[entity.id, { create: false, drop: false, occupied: new Set<string>(), unknownMissing: !coverage.indexes_known }] as const];
+      return [[entity.id, { create: coverage.complete_definition && table.hybrid, drop: false,
+        occupied: new Set<string>(), unknownMissing: !coverage.indexes_known }] as const];
     }));
     const compared = compareSchemaModels(model, document, { sameModel: false,
       live: { schema, blockedAdds: new Set(), omittedDefaults, indexes, knownUniqueConstraints: knownUnique,
         common: checkpoint?.document, limitedCatalog: true, keyNamesKnown: true,
         snowflakeCoverage: { unknownPrimaryKeys, unknownColumns, knownConstraints, knownChecks,
-          unknownRelations, unknownTableKinds, completeDefinitions } } });
+          unknownRelations, unknownTableKinds, completeDefinitions,
+          occupiedNames: snapshot.occupied_names ? new Set(snapshot.occupied_names) : undefined } } });
     return { ...compared, baseline: model, ...warnings, checkpoint,
       unmodeledOptions: warnings.unmodeledColumns + warnings.unmodeledOptions,
       snowflakeSnapshot: { id: connectionId, schema, database: snapshot.database, fingerprint: snapshot.fingerprint,
-        incomplete: Object.keys(snapshot.coverage).length - completeDefinitions.size } };
+        incomplete: Object.keys(snapshot.coverage).length - completeDefinitions.size, canExport: !!snapshot.occupied_names } };
   }
 
   async function reportSchemaApplied(report: SchemaSyncReport, profileId: string) {
@@ -871,8 +874,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
         {!!result.unmodeledUniqueKeys && <p className="form-note">모델에서 표현할 수 없는 UNIQUE 제약 {result.unmodeledUniqueKeys}개를 기준에서 제외했습니다.</p>}
         {result.mysqlSnapshot && <p className="form-note">현재 계정의 조회 범위에서 비교했습니다. 변경 SQL을 저장하거나 적용하기 전에 테이블 구조를 다시 확인합니다.</p>}
         {(result.sqlServerSnapshot || result.oracleSnapshot) && <p className="form-note">현재 계정에서 조회 가능한 테이블을 비교했습니다. DB에서 확인한 변경은 모델 초안에 병합할 수 있습니다.</p>}
-        {result.snowflakeSnapshot && <p className="form-note">현재 역할이 볼 수 있는 정의를 비교했습니다. 선택한 차이는 모델 초안에 반영됩니다.
+        {result.snowflakeSnapshot && <p className="form-note">현재 역할이 볼 수 있는 정의를 비교했습니다.
           {result.snowflakeSnapshot.incomplete > 0 && ` 일부 정의를 확인할 수 없는 테이블 ${result.snowflakeSnapshot.incomplete}개.`}
+          {!result.snowflakeSnapshot.canExport && " 객체 이름 목록을 확인할 수 없어 변경 SQL을 생성할 수 없습니다."}
         </p>}
         {result.oracleSnapshot && !result.oracleSnapshot.canExport && <p className="form-note">변경 SQL은 연결 계정이 소유하고 이름 목록을 확인할 수 있는 스키마에서 준비할 수 있습니다.</p>}
         {!!result.unmodeledOptions && <p className="form-note">기준 정의에서 표현 범위를 벗어나거나 확인이 필요한 세부 옵션 {result.unmodeledOptions}개를 발견했습니다.</p>}
@@ -923,19 +927,30 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
               </section>}
             </div>}
             {!mergeMode && engine && eligible.length > 0 && <div className="model-compare-export">
-              <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
+              {result.snowflakeSnapshot ? <>
+                <p className="form-note">미리보기 전에 {result.snowflakeSnapshot.database}.{result.snowflakeSnapshot.schema}의 정의를 다시 확인합니다.
+                  {eligible.some(change => change.operation === "create_table") && " 현재 역할에 보이지 않는 객체와 이름이 겹칠 수 있습니다. 외래 키 참조 대상도 새로 만들 때는 함께 선택하세요."}
+                  {eligible.some(change => change.operation === "set_index") && " 인덱스에 필요한 새 열도 함께 선택하세요. 같은 테이블의 인덱스는 앞선 작업이 끝나면 하나씩 생성하세요."}
+                </p>
+                {selectedSqlChanges.length > 0 && <p className="form-note">{schemaChangeImpact(selectedSqlChanges)}</p>}
+              </> : <p className="form-note">{(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && "대상 DB에 없는 외래 키 참조 테이블은 함께 선택하세요. "}
                 제약과 기본값 없이 NULL을 허용하는 열을 추가하는 SQL을 생성합니다.
                 {(sqliteToken || result.postgresToken || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && " 기존 테이블의 지원되는 인덱스는 추가·교체·삭제할 수 있습니다."}
                 {(engine === "postgres" || result.mysqlSnapshot || result.sqlServerSnapshot || result.oracleSnapshot) && " 기존 열의 기본값도 변경할 수 있습니다."}
                 {result.sqlServerSnapshot && ` 저장한 SQL을 실행하면 대상 DB가 ${result.sqlServerSnapshot.database}인지, 테이블이 비교 시점과 같은지 확인합니다.`}
                 {result.mysqlSnapshot && " 실행 시 SQL 문마다 변경이 확정됩니다."}
-                {result.oracleSnapshot && " 미리보기 전에 비교 범위를 다시 읽습니다. Oracle은 DDL 문장마다 변경을 확정하며 이전 문장은 후속 오류가 나도 유지됩니다."}</p>
+                {result.oracleSnapshot && " 미리보기 전에 비교 범위를 다시 읽습니다. Oracle은 DDL 문장마다 변경을 확정하며 이전 문장은 후속 오류가 나도 유지됩니다."}</p>}
               <div className="model-actions">
                 <button type="button" className="secondary small" disabled={busy || !selectedChanges.size} onClick={() => void run(async () => {
                   setSql("");
                   const target = result.mysqlSnapshot;
                   const sqlServerTarget = result.sqlServerSnapshot;
                   const oracleTarget = result.oracleSnapshot;
+                  if (result.snowflakeSnapshot) {
+                    const { id, schema, fingerprint } = result.snowflakeSnapshot;
+                    setSql(await invoke<string>("preview_snowflake_model_changes", { id, projectId, schema, fingerprint, document, changes: selectedSqlChanges }));
+                    return;
+                  }
                   if (oracleTarget) {
                     const { id, schema, fingerprint } = oracleTarget;
                     setSql(await invoke<string>("preview_oracle_model_changes", { id, projectId, schema, fingerprint, document, changes: selectedSqlChanges }));
@@ -1036,8 +1051,9 @@ export function ModelComparisonDialog({ document, projectId, id, revision, postg
 function schemaChangeImpact(changes: ModelDdlChange[]) {
   const tables = changes.filter(change => change.operation === "create_table").length;
   const columns = changes.filter(change => change.operation === "add_column").length;
+  const comments = changes.filter(change => change.operation === "change_comment").length;
   return [tables && `테이블 ${tables}개 생성`, columns && `열 ${columns}개 추가. 기존 행은 새 열에서 NULL로 읽힙니다.`,
-    indexImpact(changes)].filter(Boolean).join(" · ");
+    comments && `열 주석 ${comments}개 변경`, indexImpact(changes)].filter(Boolean).join(" · ");
 }
 
 function indexImpact(changes: ModelDdlChange[]) {

@@ -2,7 +2,7 @@ import { cardinalities, isMysqlModel, modelEntityLabel, modelKinds, type ModelCo
 import { postgresEditorTokens, sqliteEditorTokens, tsqlEditorTokens, type SqlEditorToken } from "./editorSyntax";
 import { sqliteNameKey } from "./sqlCompletion";
 
-export type ModelDdlChange = { operation: "add_column" | "change_default"; entity: string; column: string }
+export type ModelDdlChange = { operation: "add_column" | "change_default" | "change_comment"; entity: string; column: string }
   | { operation: "create_table"; entity: string }
   | { operation: "set_index"; entity: string; index: string; replace: boolean }
   | { operation: "drop_index"; entity: string; name: string };
@@ -59,6 +59,7 @@ type LiveBaseline = {
     unknownRelations: ReadonlySet<string>;
     unknownTableKinds: ReadonlySet<string>;
     completeDefinitions: ReadonlySet<string>;
+    occupiedNames?: ReadonlySet<string>;
   };
   postgresCreationScopes?: ReadonlyMap<string, ReadonlySet<string>>;
   mysqlCreationScope?: { occupiedNames: ReadonlySet<string>; caseInsensitive: boolean };
@@ -189,7 +190,7 @@ function oracleType(value: string) {
 }
 
 function snowflakeType(value: string) {
-  const type = /^\s*([a-z]+(?:_[a-z]+)*(?:\s+[a-z]+)*)\s*(?:\(\s*(\d+)(?:\s*,\s*(\d+))?\s*\))?\s*$/i.exec(value);
+  const type = /^\s*([a-z][a-z0-9_]*(?:\s+[a-z]+)*)\s*(?:\(\s*(\d+)(?:\s*,\s*(\d+))?\s*\))?\s*$/i.exec(value);
   if (!type) return value.trim();
   const [, base, size, scale] = type;
   const name = base.toUpperCase().replace(/\s+/g, " ");
@@ -202,8 +203,33 @@ function snowflakeType(value: string) {
   return size === undefined ? canonical : `${canonical}(${[size, scale].filter(part => part !== undefined).map(Number).join(",")})`;
 }
 
+function snowflakeIndexCandidates(before: ModelEntity, after: ModelEntity, members: Member[]) {
+  const additions = new Set(members.flatMap(member => member.change?.operation === "add_column" ? [member.change.column] : []));
+  const liveColumns = new Map(before.columns.map(column => [column.name, column]));
+  const liveNames = new Map(before.columns.map(column => [column.id, column.name]));
+  const modelColumns = new Map(after.columns.map(column => [column.id, column]));
+  const keys = new Set(before.indexes?.map(index => JSON.stringify(index.columns.map(part => liveNames.get(part.column)))));
+  function supported(id: string, key: boolean) {
+    const model = modelColumns.get(id);
+    if (!model) return false;
+    const live = liveColumns.get(model.name);
+    if (!live && !additions.has(id)) return false;
+    return (live ? [live, model] : [model]).every(column => {
+      const type = snowflakeType(column.data_type);
+      return !/^(ARRAY|OBJECT|VARIANT|GEOGRAPHY|GEOMETRY)\b/i.test(type)
+        && !(key && /^(VECTOR|TIMESTAMP_TZ|TIMESTAMPTZ|TIMESTAMP WITH TIME ZONE)\b/i.test(type));
+    });
+  }
+  return new Set(after.indexes?.filter(index =>
+    !index.unique && index.where_sql === undefined && index.columns.length > 0
+    && index.columns.every(part => !part.descending && supported(part.column, true))
+    && (!index.include || index.include.every(id => supported(id, false)))
+    && !keys.has(JSON.stringify(index.columns.map(part => modelColumns.get(part.column)?.name)))
+  ).map(index => index.id));
+}
+
 function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: ModelEntity | undefined,
-  access: IndexAccess, engine: ModelEngine, checkpoint: boolean): Member[] {
+  access: IndexAccess, engine: ModelEngine, checkpoint: boolean, snowflakeCandidates?: ReadonlySet<string>): Member[] {
   const postgres = engine === "postgres";
   const sqlServer = engine === "sql_server";
   const mysql = isMysqlModel(engine);
@@ -246,6 +272,7 @@ function compareLiveIndexes(before: ModelEntity, after: ModelEntity, ancestor: M
     const legalName = engine === "sqlite" ? !key.startsWith("sqlite_") : !mysql || key !== "primary";
     const allowed = !occupied && !unknown && !protectedIndex && legalName
       && (engine !== "oracle" || !desired?.where_sql)
+      && (engine !== "snowflake" || !old && desired && snowflakeCandidates?.has(desired.id))
       && (!desired || access.create) && (!old || access.drop);
     const origin = checkpoint && changeOrigin(common.get(key), previous, next, equal, value => value.label, occupied || !!unknown);
     const change: ModelDdlChange | undefined = allowed ? desired
@@ -376,14 +403,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const mysqlScope = live?.mysqlCreationScope;
     const sqlServerNames = after && sqlServerCoverage?.creationScopes?.get(schema(after));
     const oracleNames = liveOracle && live?.oracleCoverage?.occupiedNames;
+    const snowflakeNames = liveSnowflake && live.schema !== undefined && snowflakeCoverage?.occupiedNames;
     const canCreate = !before && !!after?.columns.length && (
       (engine === "sqlite" && !!live?.sqliteOccupiedNames && sqliteNameKey(schema(after)) === "main"
         && !sqliteNameKey(after.name).startsWith("sqlite_") && !live.sqliteOccupiedNames.has(sqliteNameKey(after.name)))
       || (engine === "postgres" && !!pgNames && !pgNames.has(after.name))
       || (liveSqlServer && !!sqlServerNames && !after.name.startsWith("#") && !sqlServerNames.has(after.name.toLowerCase()))
       || (!!oracleNames && !oracleNames.has(after.name))
+      || (!!snowflakeNames && !snowflakeNames.has(after.name))
       || (liveMysql && !!mysqlScope && !mysqlScope.occupiedNames.has(mysqlScope.caseInsensitive ? after.name.toLowerCase() : after.name)));
-    const unknownDatabaseTable = !before && !!live?.limitedCatalog && !canCreate;
+    const unknownDatabaseTable = !before && !!live?.limitedCatalog && (!canCreate || liveSnowflake);
     const renamed = !!before && !!after && (before.name !== after.name || schema(before) !== schema(after));
     if (renamed && before && after) {
       const origin = common && changeOrigin(ancestor ? modelEntityLabel(ancestor) : undefined, beforeName, afterName,
@@ -409,6 +438,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     const unknownPrimary = !!(before && catalogCoverage?.unknownPrimaryKeys.has(before.id));
     const canChangeSqlServer = !!(before && sqlServerCoverage?.changeableTables?.has(before.id));
     const canChangeOracle = !!(before && live?.oracleCoverage?.changeableTables?.has(before.id));
+    const canChangeSnowflake = !!(snowflakeNames && before && after && snowflakeNames.has(before.name)
+      && snowflakeCoverage?.completeDefinitions.has(before.id) && !unknownTableKind && !unknownPrimary
+      && !unknownColumns?.size && !omittedDefaults?.size && !!before.snowflake_hybrid === !!after.snowflake_hybrid);
     const hiddenOracleColumns = before && live?.oracleCoverage?.hiddenColumns?.get(before.id);
     const beforePrimary = primaryPositions(before?.columns ?? []);
     const afterPrimary = primaryPositions(after?.columns ?? []);
@@ -442,13 +474,14 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
       const beforePk = previous && beforePrimary.get(previous.id);
       const afterPk = next && afterPrimary.get(next.id);
       const compareComment = !live || liveMysql || liveOracle || liveSnowflake || liveSqlServer && (definitionVisible || previous?.comment !== undefined);
-      const columnEqual = (a: ModelColumn, b: ModelColumn) =>
+      const sameDefinition = (a: ModelColumn, b: ModelColumn) =>
         a.name === b.name && typeKey(a.data_type) === typeKey(b.data_type)
         && a.identity === b.identity && (engine !== "snowflake" && a.identity !== undefined || a.required === b.required)
         && a.snowflake_identity?.start === b.snowflake_identity?.start
         && a.snowflake_identity?.increment === b.snowflake_identity?.increment
         && a.snowflake_identity?.ordered === b.snowflake_identity?.ordered
-        && (!compareComment || a.comment === b.comment) && defaultEqual(a, b);
+        && defaultEqual(a, b);
+      const columnEqual = (a: ModelColumn, b: ModelColumn) => sameDefinition(a, b) && (!compareComment || a.comment === b.comment);
       if (previous && next && columnEqual(previous, next)) continue;
       const unknownColumn = !previous && (liveMysql || liveSqlServer && !definitionVisible || hiddenOracleColumns?.has(column.name)
         || liveSnowflake && (!before || unknownTableKind));
@@ -463,13 +496,16 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
         member.merge = { kind: "column", baselineEntity: before.id, currentEntity: after.id, baseline: previous?.id, current: next?.id,
           ...(!compareComment && { keepComment: true }) };
       }
-      if (mayAlter && before && engine && engine !== "snowflake" && (engine !== "oracle" || canChangeOracle) && (engine !== "sql_server" || canChangeSqlServer)
+      if (mayAlter && before && engine && (engine !== "snowflake" || canChangeSnowflake) && (engine !== "oracle" || canChangeOracle) && (engine !== "sql_server" || canChangeSqlServer)
         && after && next && (!isMysqlModel(engine) || liveMysql)) {
-        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined && next.comment === undefined
+        if (!previous && !live?.blockedAdds.has(before.id) && !next.required && !next.primary_key && !next.identity && next.default_sql === undefined
+          && (liveSnowflake ? !after.constraints?.some(rule => rule.kind === "unique" && rule.columns.includes(next.id)) : next.comment === undefined)
           && !hiddenOracleColumns?.has(next.name)
           && (engine !== "postgres" || !/^(smallserial|bigserial|serial[248]?)$/i.test(next.data_type.trim()))
           && !allAfterLinks.linked.has(JSON.stringify([after.id, next.id]))) {
           member.change = { operation: "add_column", entity: after.id, column: next.id };
+        } else if (canChangeSnowflake && previous && beforePk === afterPk && sameDefinition(previous, next) && previous.comment !== next.comment) {
+          member.change = { operation: "change_comment", entity: after.id, column: next.id };
         } else if ((engine === "postgres" || liveMysql || canChangeSqlServer || canChangeOracle) && previous?.name === next.name
           && typeKey(previous.data_type) === typeKey(next.data_type)
           && !previous.identity && !next.identity
@@ -547,7 +583,9 @@ export function compareSchemaModels(baseline: ModelDocument, current: ModelDocum
     }
     const indexAccess = before && live?.indexes?.get(before.id);
     if (mayAlter && indexAccess && engine) {
-      members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine, !!common));
+      const candidates = canChangeSnowflake && before.snowflake_hybrid && indexAccess.create
+        ? snowflakeIndexCandidates(before, after, members) : undefined;
+      members.push(...compareLiveIndexes(before, after, ancestor, indexAccess, engine, !!common, candidates));
     }
     const knownConstraints = !!(before && catalogCoverage?.knownConstraints.has(before.id));
     const knownUnique = !!(before && live?.knownUniqueConstraints?.has(before.id));

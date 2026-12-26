@@ -2454,6 +2454,12 @@ async fn snowflake_model_baseline(manager: State<'_, snowflake::Manager>, id: St
     -> Result<snowflake::SnowflakeModelBaseline, String> { manager.model_baseline(&id, &project_id, schema).await }
 
 #[tauri::command]
+async fn preview_snowflake_model_changes(manager: State<'_, snowflake::Manager>, id: String, project_id: String, schema: String,
+    fingerprint: String, document: ModelDefinition, changes: Vec<snowflake::SnowflakeModelChange>) -> Result<String, String> {
+    manager.preview_model_changes(&id, &project_id, schema, &fingerprint, document, changes).await
+}
+
+#[tauri::command]
 async fn snowflake_definition(manager: State<'_, snowflake::Manager>, id: String, object: String) -> Result<String, String> {
     manager.definition(&id, object).await
 }
@@ -4614,6 +4620,7 @@ fn main() {
             snowflake_columns,
             snowflake_schema_diagram,
             snowflake_model_baseline,
+            preview_snowflake_model_changes,
             snowflake_definition,
             snowflake_data,
             snowflake_query_review,

@@ -497,7 +497,7 @@ async fn live_model_baseline_records_partial_catalogs_and_detects_definition_cha
     let directory = tempfile::tempdir().unwrap();
     let (manager, profile) = test_session(directory.path(), api, "model", "DEMO");
     let server = tokio::spawn(async move {
-        for comment in ["original", "original", "changed"] {
+        for comment in ["original", "original", "changed", "original", "changed"] {
             let responses = [
                 ("INFORMATION_SCHEMA.SCHEMATA", vec![SCHEMA], json!([[SCHEMA]])),
                 ("INFORMATION_SCHEMA.TABLES", vec![SCHEMA], json!([
@@ -519,6 +519,9 @@ async fn live_model_baseline_records_partial_catalogs_and_detects_definition_cha
                     json!([[SCHEMA, "ORDERS", "CK_MISSING", null]])),
                 ("INFORMATION_SCHEMA.INDEX_COLUMNS", vec![SCHEMA, "EVENTS"],
                     json!([[SCHEMA, "EVENTS", "IX_EVENT", "ID", "1", "NO", "NO", "ACTIVE"]])),
+                ("SELECT TABLE_NAME, TABLE_TYPE", vec![SCHEMA], json!([
+                    ["ORDERS", "BASE TABLE"], ["REPORT", "VIEW"], ["EVENTS", "BASE TABLE"]
+                ])),
                 ("INFORMATION_SCHEMA.TABLE_CONSTRAINTS", vec![SCHEMA, "EVENTS", SCHEMA, "ORDERS"], json!([
                     [SCHEMA, "ORDERS", "FK_PRIVATE", "FOREIGN KEY"],
                     [SCHEMA, "ORDERS", "PK_ORDER", "PRIMARY KEY"],
@@ -564,6 +567,20 @@ async fn live_model_baseline_records_partial_catalogs_and_detects_definition_cha
     assert_eq!(first["coverage"][event_id]["complete_definition"], true);
     assert_eq!(first["fingerprint"], snapshots[1]["fingerprint"]);
     assert_ne!(first["fingerprint"], snapshots[2]["fingerprint"]);
+    assert_eq!(first["occupied_names"], json!(["EVENTS", "ORDERS", "REPORT"]));
+    let entity = uuid::Uuid::new_v4();
+    let column = uuid::Uuid::new_v4();
+    let model = json!({
+        "format":2, "kind":"physical", "engine":"snowflake", "name":"Event history", "relationships":[],
+        "entities":[{"id":entity, "name":"EVENTS", "schema":SCHEMA, "snowflake_hybrid":true,
+            "columns":[{"id":column, "name":"ID", "data_type":"NUMBER(18)", "required":true, "primary_key":true, "comment":"O'Brien"}]}]
+    });
+    let preview = || manager.preview_model_changes("model", &profile.project_id, SCHEMA.into(),
+        first["fingerprint"].as_str().unwrap(), serde_json::from_value(model.clone()).unwrap(),
+        vec![crate::snowflake::SnowflakeModelChange::ChangeComment { entity, column }]);
+    let sql = preview().await.unwrap();
+    assert!(sql.ends_with("ALTER TABLE \"DEMO\".\"Sales Live\".\"EVENTS\" ALTER COLUMN \"ID\" COMMENT 'O''Brien';\n"), "{sql}");
+    assert!(preview().await.unwrap_err().contains("다시 비교"));
     assert!(manager.model_baseline("model", &profile.project_id, "UNSEEN".into()).await.is_err());
     server.await.unwrap();
 }

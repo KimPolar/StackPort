@@ -104,6 +104,79 @@ test("keeps Snowflake definitions outside catalog coverage out of draft merges",
   assert.equal(result.differences[1].merge, undefined);
 });
 
+test("prepares Snowflake changes only for confirmed tables, with exact scope and visible names", () => {
+  const table = (name, schema = "PUBLIC") => ({ name, source: { schema, name }, foreign_keys: [],
+    columns: [column("ID"), { ...column("LABEL"), comment: "old" }, column("STATUS")] });
+  const load = tables => toImportedModel(prepareModelImport(tables, new Map(), new Set(tables.map(item => item.name))), "Live", "snowflake");
+  const baseline = load([table("Existing")]);
+  const current = load([table("Existing"), table("New"), table("NEW"), table("Outside", "public")]);
+  const [target, added] = current.entities;
+  delete target.schema;
+  delete target.columns[1].comment;
+  target.columns[2].comment = "edited";
+  target.columns[2].data_type = "INT";
+  const extra = { ...target.columns[0], id: "memo", name: "MEMO", comment: "new comment" };
+  target.columns.push(extra, { ...extra, id: "key", name: "KEY" },
+    { ...extra, id: "required", name: "REQUIRED", required: true },
+    { ...extra, id: "default", name: "DEFAULT", default_sql: "0" });
+  target.constraints = [{ id: "unique", kind: "unique", columns: ["key"] }];
+  const id = baseline.entities[0].id;
+  const coverage = { unknownPrimaryKeys: new Set(), unknownColumns: new Map(), knownConstraints: new Set([id]),
+    knownChecks: new Set(), unknownRelations: new Set(), unknownTableKinds: new Set(),
+    completeDefinitions: new Set([id]), occupiedNames: new Set(["Existing", "NEW"]) };
+  const compare = overrides => compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "PUBLIC", common: baseline, limitedCatalog: true, blockedAdds: new Set(), snowflakeCoverage: { ...coverage, ...overrides },
+  } }).differences;
+  const result = compare();
+  assert.equal(result.length, 3);
+  assert.deepEqual(result[0].members.map(member => member.change).filter(Boolean), [
+    { operation: "change_comment", entity: target.id, column: target.columns[1].id },
+    { operation: "add_column", entity: target.id, column: extra.id },
+  ]);
+  assert.equal(result[0].members.find(member => member.name === "LABEL").origin.kind, "model");
+  assert.deepEqual(result[1].create, { operation: "create_table", entity: added.id });
+  assert.equal(result[1].catalogUnknown, true);
+  assert.equal(result[1].merge, undefined);
+  assert.equal(result[2].create, undefined);
+  assert.ok(compare({ occupiedNames: undefined }).every(item => !item.create && item.members.every(member => !member.change)));
+  assert.ok(compare({ completeDefinitions: new Set() })[0].members.every(member => !member.change));
+  for (const [original, alias] of [["FLOAT", "FLOAT8"], ["VARCHAR(20)", "NVARCHAR2(20)"]]) {
+    baseline.entities[0].columns[1].data_type = original;
+    target.columns[1].data_type = alias;
+    assert.equal(compare()[0].members.find(member => member.name === "LABEL").change?.operation, "change_comment");
+  }
+  target.snowflake_hybrid = true;
+  assert.ok(compare()[0].members.every(member => !member.change));
+});
+
+test("limits Snowflake hybrid index SQL to new supported ordered keys, including selected new columns", () => {
+  const table = { name: "EVENT", source: { schema: "REPORT", name: "EVENT" }, snowflake_hybrid: true, foreign_keys: [],
+    columns: [column("ID", 1, true), column("A"), column("B"), { ...column("PAYLOAD"), declared_type: "VARIANT" }],
+    indexes: [{ name: "IX_AB", columns: [{ column: "A", descending: false }, { column: "B", descending: false }], unique: false },
+      { name: "IX_REMOVED", columns: [{ column: "A", descending: false }], unique: false }] };
+  const baseline = toImportedModel(prepareModelImport([table], new Map(), new Set(["EVENT"])), "Live", "snowflake");
+  const current = structuredClone(baseline);
+  const entity = current.entities[0];
+  const [id, a, b, payload] = entity.columns.map(column => column.id);
+  entity.columns.push({ ...entity.columns[1], name: "C", id: "c" });
+  const index = (name, keys, include = []) => ({ name, id: name, unique: false, include,
+    columns: keys.map(column => ({ column, descending: false })) });
+  entity.indexes = [index("IX_AB", [a, b], [id]), index("IX_DUP", [a, b]), index("IX_BA", [b, a], [id]),
+    index("IX_BAD_KEY", [payload]), index("IX_BAD_INCLUDE", [b], [payload]), index("IX_C", ["c"]),
+    { ...index("IX_UNIQUE", [b]), unique: true }, { ...index("IX_PARTIAL", [b]), where_sql: "B > 0" }];
+  const compare = () => compareSchemaModels(baseline, current, { sameModel: false, live: {
+    schema: "REPORT", blockedAdds: new Set(), indexes: new Map([[entity.id, { create: true, drop: false, occupied: new Set() }]]),
+    snowflakeCoverage: { occupiedNames: new Set(["EVENT"]), unknownPrimaryKeys: new Set(), unknownColumns: new Map(),
+      knownConstraints: new Set(), knownChecks: new Set(), unknownRelations: new Set(), unknownTableKinds: new Set(),
+      completeDefinitions: new Set([entity.id]) },
+  } }).differences[0].members.filter(member => member.category === "인덱스" && member.change).map(member => member.change);
+  assert.deepEqual(compare(), ["IX_BA", "IX_C"].map(index => ({ operation: "set_index", entity: entity.id, index, replace: false })));
+  entity.columns.at(-1).required = true;
+  assert.deepEqual(compare().map(change => change.index), ["IX_BA"]);
+  entity.snowflake_hybrid = false;
+  assert.deepEqual(compare(), []);
+});
+
 test("compares MySQL references across the chosen database and preserves model actions when catalog rules are hidden", () => {
   const tables = [
     { name: "sale.order", source: { schema: "sale", name: "order" },

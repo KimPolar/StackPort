@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod model_metadata;
 mod model_baseline;
-pub use model_baseline::SnowflakeModelBaseline;
+pub use model_baseline::{SnowflakeModelBaseline, SnowflakeModelChange};
 
 const TABLE_LIMIT: usize = 150;
 const COLUMN_LIMIT: usize = 16_000;

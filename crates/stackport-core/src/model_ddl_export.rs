@@ -18,7 +18,7 @@ pub(crate) mod oracle_generation;
 mod oracle_changes;
 pub(crate) use oracle_changes::{oracle_change_plan, OracleChangePlan, OracleColumnShape, OracleDdlEffect, OracleDdlStep};
 mod sql_server_generation;
-mod snowflake_generation;
+pub(crate) mod snowflake_generation;
 pub(crate) mod sql_server_changes;
 pub(crate) use sql_server_generation::exported_body as sql_server_model_exported_body;
 pub(crate) use mysql_generation::MYSQL_MODEL_MODE;
@@ -405,7 +405,7 @@ pub fn preview_schema_model_changes(
 ) -> Result<String> {
     if engine == ModelEngine::SqlServer { return Err(sql_server_change_error()); }
     if engine == ModelEngine::Oracle { return Err("Oracle 연결과 모델을 비교한 뒤 변경 DDL을 미리보세요.".into()); }
-    if engine == ModelEngine::Snowflake { return Err("Snowflake 모델의 변경 DDL 미리보기를 아직 지원하지 않습니다.".into()); }
+    if engine == ModelEngine::Snowflake { return Err("Snowflake 연결과 모델을 비교한 뒤 변경 DDL을 미리보세요.".into()); }
     if engine == ModelEngine::Sqlite {
         let (tables, columns, changes) = sqlite_model_steps(document, changes)?;
         return transaction_sql(engine, tables.into_iter().flat_map(|table| std::iter::once(table.sql)
@@ -993,8 +993,8 @@ pub fn preview_schema_model_ddl(
     let order = snowflake_order.map_or_else(|| (0..tables.len()).collect(), |(order, _)| order);
     statements.extend(order.into_iter().map(|index| {
         let table = &tables[index];
-        if engine == ModelEngine::Snowflake && document.entities[index].snowflake_hybrid {
-            return format!("CREATE HYBRID TABLE {} (\n  {}\n);", table.name, table.definitions.join(",\n  "));
+        if engine == ModelEngine::Snowflake {
+            return snowflake_generation::create_statement(table, document.entities[index].snowflake_hybrid);
         }
         let statement = create_table_sql(table, table_options);
         if engine == ModelEngine::SqlServer { sql_server_generation::execute(&statement) } else { statement }

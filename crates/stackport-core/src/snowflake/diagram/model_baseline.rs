@@ -10,11 +10,15 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod changes;
+pub use changes::SnowflakeModelChange;
+
 #[derive(Serialize)]
 pub struct SnowflakeModelBaseline {
     database: String,
     schema: String,
     tables: Vec<SnowflakeDiagramTable>,
+    occupied_names: Option<BTreeSet<String>>,
     coverage: BTreeMap<String, Coverage>,
     fingerprint: String,
 }
@@ -94,6 +98,7 @@ async fn read_baseline(
         .iter()
         .filter(|table| table.source.schema == schema)
         .collect();
+    let occupied_names = object_inventory(session, &schema, &selected).await?;
     let visible = tables
         .iter()
         .map(|table| (table.id.as_str(), table))
@@ -120,6 +125,7 @@ async fn read_baseline(
         &schema,
         session.api.context()?,
         &tables,
+        &occupied_names,
         &coverage,
     ))
     .map_err(|_| "Snowflake 비교 기준을 기록할 수 없습니다.")?;
@@ -128,9 +134,47 @@ async fn read_baseline(
         database: session.database.clone(),
         schema,
         tables,
+        occupied_names,
         coverage,
         fingerprint,
     })
+}
+
+// The diagram only contains base tables. Views and other objects can also
+// occupy a proposed table name, and temporary tables can shadow a base table.
+async fn object_inventory(
+    session: &Session,
+    schema: &str,
+    tables: &[&SnowflakeDiagramTable],
+) -> Result<Option<BTreeSet<String>>> {
+    const LIMIT: usize = 4096;
+    let query = format!(
+        "SELECT TABLE_NAME, TABLE_TYPE FROM {}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? LIMIT {}",
+        quote(&session.database), LIMIT + 1
+    );
+    let rows = session.api.query(&query, &[schema], LIMIT + 1).await?;
+    if rows.len() > LIMIT {
+        return Ok(None);
+    }
+    let mut names = BTreeSet::new();
+    let mut base_tables = BTreeSet::new();
+    for row in rows {
+        let [name, kind] = exact(row)?;
+        let name = identifier(name)?;
+        if kind.as_deref() == Some("BASE TABLE") {
+            base_tables.insert(name.clone());
+        }
+        if !names.insert(name) {
+            return Ok(None);
+        }
+    }
+    if !same_names(
+        &base_tables,
+        tables.iter().map(|table| table.source.name.as_str()),
+    ) {
+        return Err(CHANGED.into());
+    }
+    Ok(Some(names))
 }
 
 async fn read_keys(
