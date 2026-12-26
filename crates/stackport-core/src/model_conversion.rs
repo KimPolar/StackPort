@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 mod mysql;
 mod oracle;
+mod snowflake;
 mod sql_server;
 
 struct Mapping {
@@ -313,6 +314,7 @@ fn portable_default(
     let mysql = engine.mysql_family();
     let sql_server = engine == ModelEngine::SqlServer;
     let oracle = engine == ModelEngine::Oracle;
+    let snowflake = engine == ModelEngine::Snowflake;
     let mut value = fragment(engine_dialect(source), sql, Parser::parse_expr)?;
     loop {
         value = match value {
@@ -326,6 +328,7 @@ fn portable_default(
                 let source_type = data_type.to_string().to_ascii_uppercase();
                 (target == "TEXT"
                     || mysql && fits_text("", &declared)
+                    || snowflake && declared.base == "VARCHAR"
                     || oracle
                         && matches!(
                             declared.base.as_str(),
@@ -366,7 +369,7 @@ fn portable_default(
         value => value,
     };
     match value {
-        Value::Null if target != "BIGSERIAL" && !((mysql || sql_server || oracle) && required) => {
+        Value::Null if target != "BIGSERIAL" && !((mysql || sql_server || oracle || snowflake) && required) => {
             Some("NULL".into())
         }
         Value::SingleQuotedString(value) | Value::NationalStringLiteral(value)
@@ -375,6 +378,8 @@ fn portable_default(
                     sql_server::fits_text(&value, &declared)
                 } else if oracle {
                     oracle::fits_text(&value, &declared)
+                } else if snowflake && target == "VARCHAR" {
+                    true
                 } else {
                     fits_text(&value, &declared)
                 } || mysql
@@ -382,6 +387,9 @@ fn portable_default(
                         || target == "JSON"
                             && serde_json::from_str::<serde::de::IgnoredAny>(&value).is_ok())) =>
         {
+            if snowflake {
+                return Some(crate::snowflake::string_literal(&value));
+            }
             let value = value.replace('\'', "''");
             let value = if mysql {
                 value.replace('\\', "\\\\")
@@ -445,7 +453,7 @@ fn portable_default(
                     .parse::<u64>()
                     .ok()
                     .map(|integer| format!("'{integer}'")),
-                "TEXT" if source == ModelEngine::Oracle && declared.base == "TEXT" => {
+                "TEXT" if matches!(source, ModelEngine::Oracle | ModelEngine::Snowflake) => {
                     Some(format!("'{sql}'"))
                 }
                 _ => None,
@@ -471,10 +479,12 @@ fn relation_problem(
         return Some("외래 키 열 대응이 없는 관계를 제외합니다.");
     }
     let fields: Vec<_> = relation.fields.iter().map(|pair| pair.target).collect();
+    let indexed_key = !matches!(engine, ModelEngine::Oracle | ModelEngine::Snowflake)
+        && target.indexes.iter().any(|index| index.unique && index.where_sql.is_none()
+            && same_key_columns(&index.columns.iter().map(|part| part.column).collect::<Vec<_>>(), &fields));
     if !same_key_columns(&primary, &fields)
         && !target.constraints.iter().any(|constraint| matches!(constraint, ModelTableConstraint::Unique { columns, .. } if same_key_columns(columns, &fields)))
-        && !(engine != ModelEngine::Oracle && target.indexes.iter().any(|index| index.unique && index.where_sql.is_none()
-            && same_key_columns(&index.columns.iter().map(|part| part.column).collect::<Vec<_>>(), &fields)))
+        && !indexed_key
     {
         return Some("대상의 전체 기본 키 또는 UNIQUE 키를 참조하지 않는 관계를 제외합니다.");
     }
@@ -488,7 +498,7 @@ fn relation_problem(
                 .collect::<String>()
                 .to_ascii_uppercase();
         }
-        if engine == ModelEngine::Oracle {
+        if matches!(engine, ModelEngine::Oracle | ModelEngine::Snowflake) {
             return value
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -618,7 +628,7 @@ fn review_cross_engine_constraints(
         };
         let name = match (source, ident.quote_style) {
             (Some(ModelEngine::Postgres), None) => ident.value.to_ascii_lowercase(),
-            (Some(ModelEngine::Oracle), None) => ident.value.to_ascii_uppercase(),
+            (Some(ModelEngine::Oracle | ModelEngine::Snowflake), None) => ident.value.to_ascii_uppercase(),
             _ => ident.value,
         };
         let column = columns.iter().find(|column| column.name == name)?;
@@ -722,16 +732,13 @@ pub fn preview_schema_model_conversion(
         return Err("모델에 변환할 엔터티를 추가하세요.".into());
     }
     let source = document.engine;
-    if engine == ModelEngine::Snowflake || source == Some(ModelEngine::Snowflake) {
-        return Err("Snowflake 모델의 엔진 간 변환을 아직 지원하지 않습니다.".into());
-    }
     let mut target_types = match engine {
         ModelEngine::Sqlite => SQLITE_TYPES,
         ModelEngine::Postgres => POSTGRES_TYPES,
         ModelEngine::Mysql | ModelEngine::MariaDb => mysql::TYPES,
         ModelEngine::SqlServer => sql_server::TYPES,
         ModelEngine::Oracle => oracle::TYPES,
-        ModelEngine::Snowflake => unreachable!("Snowflake handled above"),
+        ModelEngine::Snowflake => snowflake::TYPES,
     }
     .to_vec();
     if engine == ModelEngine::MariaDb {
@@ -740,6 +747,8 @@ pub fn preview_schema_model_conversion(
     let sql_server_route =
         engine == ModelEngine::SqlServer || source == Some(ModelEngine::SqlServer);
     let oracle_route = engine == ModelEngine::Oracle || source == Some(ModelEngine::Oracle);
+    let snowflake_route = engine == ModelEngine::Snowflake || source == Some(ModelEngine::Snowflake);
+    let native_route = sql_server_route || oracle_route || snowflake_route;
     let mysql_route = engine.mysql_family() || source.is_some_and(ModelEngine::mysql_family);
     let mut choices = HashMap::new();
     for entry in overrides {
@@ -775,6 +784,9 @@ pub fn preview_schema_model_conversion(
         .collect();
     for entity in &mut document.entities {
         let table = label(entity);
+        if snowflake_route && source != Some(engine) {
+            snowflake::prepare_table(entity, &table, engine, &mut issues);
+        }
         match engine {
             ModelEngine::Sqlite if source != Some(engine) => {
                 if let Some(schema) = entity.schema.take() {
@@ -813,6 +825,8 @@ pub fn preview_schema_model_conversion(
                             "임시 스키마를 대상의 dbo 스키마로 옮깁니다."
                         } else if engine == ModelEngine::Oracle {
                             "임시 스키마의 테이블을 대상의 현재 Oracle 스키마로 옮깁니다."
+                        } else if engine == ModelEngine::Snowflake {
+                            "임시 스키마의 테이블을 Snowflake PUBLIC 스키마로 옮깁니다."
                         } else {
                             "임시 스키마를 대상의 public 스키마로 옮깁니다."
                         },
@@ -853,11 +867,11 @@ pub fn preview_schema_model_conversion(
                 entity.schema.as_deref().unwrap_or("dbo").to_lowercase(),
                 entity.name.to_lowercase(),
             ),
-            ModelEngine::Oracle | ModelEngine::Snowflake => (
-                entity.schema.clone().unwrap_or_default(),
+            ModelEngine::Snowflake => (
+                entity.schema.as_deref().unwrap_or("PUBLIC").to_owned(),
                 entity.name.clone(),
             ),
-            ModelEngine::Mysql | ModelEngine::MariaDb => (
+            ModelEngine::Oracle | ModelEngine::Mysql | ModelEngine::MariaDb => (
                 entity.schema.clone().unwrap_or_default(),
                 entity.name.clone(),
             ),
@@ -893,7 +907,7 @@ pub fn preview_schema_model_conversion(
             .filter(|index| index.where_sql.is_none())
             .flat_map(|index| index.columns.iter().map(|part| part.column))
             .collect();
-        let identity_keys = if (sql_server_route || oracle_route) && engine.mysql_family() {
+        let identity_keys = if native_route && engine.mysql_family() {
             mysql_identity_keys(entity)
         } else {
             HashSet::new()
@@ -906,12 +920,14 @@ pub fn preview_schema_model_conversion(
             let single_primary = primary == 1 && column.primary_key;
             let family = family(&original, source);
             let relationship_key = foreign_key_fields.contains(&(entity.id, column.id));
-            let mapping = if (sql_server_route || oracle_route) && source != Some(engine) {
+            let mapping = if native_route && source != Some(engine) {
                 let key = column.primary_key
                     || relationship_key
                     || unique_fields.contains(&column.id)
                     || index_fields.contains(&column.id);
-                let convert = if oracle_route {
+                let convert = if snowflake_route {
+                    snowflake::convert
+                } else if oracle_route {
                     oracle::convert
                 } else {
                     sql_server::convert
@@ -940,7 +956,7 @@ pub fn preview_schema_model_conversion(
                     }
                 })
                 .or_else(|| {
-                    if mysql_route || sql_server_route || oracle_route {
+                    if mysql_route || native_route {
                         mapping.as_ref().map(|mapping| mapping.data_type.clone())
                     } else {
                         family
@@ -1043,11 +1059,14 @@ pub fn preview_schema_model_conversion(
                         ));
                     }
                 }
-                if (sql_server_route || oracle_route) && source != Some(engine) {
+                if native_route && source != Some(engine) {
+                    if column.snowflake_identity.take().is_some() {
+                        issues.push(issue(&object, "자동 증가 시작값·간격과 ORDER 설정을 제외합니다. 대상에서 다음 값을 확인하세요.", false));
+                    }
                     let serial = matches!(family, Some(Family::Serial));
                     if column.identity.is_some() || serial {
                         let supports_identity = match engine {
-                            ModelEngine::Snowflake => unreachable!("Snowflake handled above"),
+                            ModelEngine::Snowflake => crate::model_ddl_export::snowflake_generation::identity_type(&proposed),
                             ModelEngine::Oracle => {
                                 let declared = mysql::Declaration::parse(&proposed);
                                 declared.base == "NUMBER"
@@ -1074,7 +1093,6 @@ pub fn preview_schema_model_conversion(
                                     ModelIdentity::ByDefault
                                 };
                             column.identity = (!serial_type).then_some(mode);
-                            column.required = true;
                             if column.default_sql.take().is_some() {
                                 issues.push(issue(
                                     &object,
@@ -1082,7 +1100,7 @@ pub fn preview_schema_model_conversion(
                                     false,
                                 ));
                             }
-                            identity_assigned = engine != ModelEngine::Postgres;
+                            identity_assigned = !matches!(engine, ModelEngine::Postgres | ModelEngine::Snowflake);
                             issues.push(issue(&object, "대상의 자동 증가를 사용합니다. 직접 값을 지정하는 방식과 시퀀스 동작이 달라질 수 있습니다.", false));
                         } else {
                             column.identity = None;
@@ -1092,7 +1110,7 @@ pub fn preview_schema_model_conversion(
                                 false,
                             ));
                         }
-                    } else if matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle)
+                    } else if matches!(engine, ModelEngine::SqlServer | ModelEngine::Oracle | ModelEngine::Snowflake)
                         && source == Some(ModelEngine::Sqlite)
                         && single_primary
                         && original.eq_ignore_ascii_case("INTEGER")
@@ -1155,7 +1173,8 @@ pub fn preview_schema_model_conversion(
                         false,
                     ));
                 }
-                if (column.primary_key && source != Some(engine) || proposed == "BIGSERIAL")
+                if ((column.primary_key || column.identity.is_some()) && source != Some(engine)
+                    || proposed == "BIGSERIAL")
                     && !column.required
                 {
                     column.required = true;
@@ -1169,7 +1188,7 @@ pub fn preview_schema_model_conversion(
             }
             column.data_type = proposed;
         }
-        if (sql_server_route || oracle_route) && source != Some(engine) {
+        if native_route && source != Some(engine) {
             review_cross_engine_constraints(entity, &table, source, engine, &mut issues);
         }
     }

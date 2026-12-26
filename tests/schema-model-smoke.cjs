@@ -593,6 +593,38 @@ async function verifyModelConversion(command, projectId) {
     assert.deepEqual((await invoke('open_schema_model', { projectId, id: oracleEntry.id })).document, oracle);
     const convertedSql = await invoke('preview_schema_model_ddl', { document: restoredOracle, engine: 'postgres' });
     fs.writeFileSync(path.join(root, 'oracle-to-postgres.sql'), convertedSql.sql);
+
+    await library(page).getByRole('button', { name: /^PostgreSQL 변환본 / }).click();
+    await open.click();
+    await dialog.getByLabel('대상 DB 엔진').selectOption('snowflake');
+    await dialog.getByLabel('변환 모델 이름').fill('Snowflake 변환본');
+    await prepare.click();
+    await dialog.getByText(/표준 테이블의 기본 키, UNIQUE 및 외래 키는 선언 전용/).waitFor();
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await dialog.getByLabel('invoice.amount 대상 자료형', { exact: true }).locator('option').first().textContent(), 'NUMBER(38,10) · 자동');
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'Snowflake 변환본', exact: true }).waitFor();
+    const snowflakeEntry = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'Snowflake 변환본');
+    const snowflake = (await invoke('open_schema_model', { projectId, id: snowflakeEntry.id })).document;
+    assert.equal(snowflake.engine, 'snowflake');
+    assert.deepEqual(snowflake.entities[0].columns.map(column => column.data_type), ['NUMBER(19,0)', 'NUMBER(38,10)', 'VARCHAR(24)']);
+    assert.equal(snowflake.entities[0].columns[1].default_sql, '-1.25');
+    await editor(page).getByRole('button', { name: 'DDL 미리보기', exact: true }).click();
+    assert.match(await preview.getByLabel('생성 SQL 원문', { exact: true }).textContent(), /"caption" VARCHAR\(24\) DEFAULT '송장'/);
+    await preview.getByRole('button', { name: '닫기', exact: true }).click();
+
+    await open.click();
+    await dialog.getByLabel('변환 모델 이름').fill('Snowflake에서 PostgreSQL 변환본');
+    await prepare.click();
+    await review.check();
+    await save.click();
+    await editor(page).getByRole('heading', { name: 'Snowflake에서 PostgreSQL 변환본', exact: true }).waitFor();
+    const snowflakeBack = (await invoke('list_schema_models', { projectId })).find(item => item.name === 'Snowflake에서 PostgreSQL 변환본');
+    const restoredSnowflake = (await invoke('open_schema_model', { projectId, id: snowflakeBack.id })).document;
+    assert.deepEqual(restoredSnowflake.entities[0].columns.map(column => column.data_type), ['NUMERIC(19,0)', 'NUMERIC(38,10)', 'VARCHAR(24)']);
+    assert.equal(restoredSnowflake.entities[0].columns[2].default_sql, "'송장'");
+    assert.deepEqual((await invoke('open_schema_model', { projectId, id: snowflakeEntry.id })).document, snowflake);
   });
 }
 
@@ -1374,7 +1406,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MODEL_CONVERSION_ONLY === '1') {
       await verifyModelConversion(command, projectId);
-      console.log('Windows model conversion passed with SQL Server and Oracle previews, review, and reverse conversion.');
+      console.log('Windows model conversion passed with SQL Server, Oracle and Snowflake previews, review, and reverse conversion.');
       return;
     }
     if (process.env.STACKPORT_SQLITE_MODEL_CREATE_ONLY === '1') {

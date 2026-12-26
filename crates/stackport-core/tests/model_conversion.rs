@@ -62,6 +62,303 @@ fn converts_a_logical_model_and_preserves_portable_constraints() {
 }
 
 #[test]
+fn converts_to_snowflake_with_declared_keys_column_comments_and_escaped_defaults() {
+    let mut id = field("id", "INTEGER", true, None);
+    id["identity"] = json!("always");
+    let mut code = field("code", "VARCHAR(32)", false, Some(r"'O''Brien\path'::text"));
+    code["comment"] = json!("표시 이름");
+    let mut order = table(
+        Some("Sales"),
+        "Order",
+        vec![
+            id,
+            code.clone(),
+            field("total", "DECIMAL(20,6)", false, Some("-0.125")),
+            field("created", "TIMESTAMP(5) WITH TIME ZONE", false, None),
+            field("payload", "jsonb", false, None),
+        ],
+    );
+    order["indexes"] = json!([
+        { "id": Uuid::new_v4(), "name": "UQ_CODE", "unique": true, "columns": [{ "column": code["id"] }] },
+        { "id": Uuid::new_v4(), "name": "IX_CODE", "columns": [{ "column": code["id"] }], "where_sql":"code IS NOT NULL" }
+    ]);
+    let link = field("order_code", "VARCHAR(32)", false, None);
+    let line = table(Some("Sales"), "Line", vec![link.clone()]);
+    let relation = json!({
+        "id": Uuid::new_v4(), "source": line["id"], "target": order["id"], "name": "FK_CODE",
+        "cardinality": "many_to_one", "optional": true, "identifying": false,
+        "fields": [{ "source": link["id"], "target": code["id"] }]
+    });
+    let preview = preview_schema_model_conversion(
+        model(
+            Some(ModelEngine::Postgres),
+            vec![order, line],
+            vec![relation],
+        ),
+        ModelEngine::Snowflake,
+        vec![],
+    )
+    .unwrap();
+    let document = preview.document.unwrap_or_else(|| {
+        panic!(
+            "{:?}",
+            preview
+                .issues
+                .iter()
+                .map(|issue| &issue.message)
+                .collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(document.relationships.len(), 1);
+    let entity = &document.entities[0];
+    assert!(entity.indexes.is_empty());
+    assert_eq!(entity.constraints.len(), 1);
+    assert_eq!(entity.columns[1].comment.as_deref(), Some("표시 이름"));
+    assert_eq!(
+        entity.columns[1].default_sql.as_deref(),
+        Some(r"'O''Brien\\path'")
+    );
+    assert_eq!(entity.columns[2].default_sql.as_deref(), Some("-0.125"));
+    assert_eq!(entity.columns[3].data_type, "TIMESTAMP_TZ(5)");
+    assert_eq!(entity.columns[4].data_type, "VARIANT");
+    assert!(preview
+        .issues
+        .iter()
+        .any(|item| item.message.contains("선언 전용")));
+    assert!(preview
+        .issues
+        .iter()
+        .any(|item| item.object == "Sales.Order.IX_CODE"));
+    let ddl =
+        serde_json::to_value(preview_schema_model_ddl(&document, ModelEngine::Snowflake).unwrap())
+            .unwrap();
+    let sql = ddl["sql"].as_str().unwrap();
+    assert!(
+        sql.contains(r#""id" NUMBER(10, 0) AUTOINCREMENT NOT NULL"#),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(r#"CONSTRAINT "UQ_CODE" UNIQUE ("code")"#),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(r#"REFERENCES "Sales"."Order" ("code")"#),
+        "{sql}"
+    );
+}
+
+#[test]
+fn converts_snowflake_hybrid_tables_with_explicit_loss_review_for_each_target() {
+    let mut id = field("ID", "NUMBER(16,0)", true, None);
+    id["identity"] = json!("by_default");
+    id["snowflake_identity"] = json!({"start":"9007199254740993", "increment":"3", "ordered":true});
+    let mut code = field("CODE", "VARCHAR(32)", false, Some("'고객'"));
+    code["comment"] = json!("표시 이름");
+    let mut entity = table(
+        None,
+        "CLIENTS",
+        vec![
+            id.clone(),
+            code.clone(),
+            field("BALANCE", "NUMBER(35,7)", false, Some("-0.0000001")),
+            field("STAMP", "TIMESTAMP_LTZ(9)", false, None),
+            field("DOCUMENT", "VARIANT", false, None),
+            field("COUNTER", "BIGINT", false, None),
+        ],
+    );
+    entity["snowflake_hybrid"] = json!(true);
+    entity["indexes"] = json!([
+        { "id": Uuid::new_v4(), "name": "IX_CODE", "columns": [{ "column": code["id"] }], "include": [id["id"]] }
+    ]);
+    entity["constraints"] = json!([
+        { "id": Uuid::new_v4(), "kind": "check", "name":"CK_CODE", "expression":"code IS NOT NULL" }
+    ]);
+    for target in [
+        ModelEngine::Postgres,
+        ModelEngine::Mysql,
+        ModelEngine::MariaDb,
+        ModelEngine::Sqlite,
+        ModelEngine::SqlServer,
+        ModelEngine::Oracle,
+    ] {
+        let preview = preview_schema_model_conversion(
+            model(Some(ModelEngine::Snowflake), vec![entity.clone()], vec![]),
+            target,
+            vec![],
+        )
+        .unwrap();
+        let document = preview.document.unwrap_or_else(|| {
+            panic!(
+                "{target:?}: {:?}",
+                preview
+                    .issues
+                    .iter()
+                    .map(|issue| &issue.message)
+                    .collect::<Vec<_>>()
+            )
+        });
+        let table = &document.entities[0];
+        assert!(!table.snowflake_hybrid);
+        assert_eq!(table.indexes.len(), 1);
+        assert!(table.indexes[0].include.is_empty());
+        assert_eq!(table.constraints.len(), 1);
+        assert!(table.columns[0].snowflake_identity.is_none());
+        assert!(table.columns[0].identity.is_some());
+        assert_eq!(table.columns[1].comment.as_deref(), Some("표시 이름"));
+        assert!(preview
+            .issues
+            .iter()
+            .any(|item| item.message.contains("INCLUDE")));
+        assert!(preview
+            .issues
+            .iter()
+            .any(|item| item.message.contains("시작값")));
+        assert!(preview
+            .issues
+            .iter()
+            .any(|item| item.message.contains("하이브리드")));
+        if target == ModelEngine::Postgres {
+            assert_eq!(table.columns[2].data_type, "NUMERIC(35,7)");
+            assert_eq!(table.columns[3].data_type, "TIMESTAMPTZ(6)");
+            assert_eq!(table.columns[4].data_type, "JSONB");
+            assert_eq!(table.columns[5].data_type, "NUMERIC(38,0)");
+        } else if target == ModelEngine::Sqlite {
+            assert_eq!(table.columns[2].data_type, "TEXT");
+            assert_eq!(
+                table.columns[2].default_sql.as_deref(),
+                Some("'-0.0000001'")
+            );
+        }
+    }
+}
+
+#[test]
+fn converts_logical_and_native_declarations_to_snowflake_standard_tables() {
+    for (source, declaration, expected) in [
+        (None, "DECIMAL(38,37)", "NUMBER(38,37)"),
+        (Some(ModelEngine::Sqlite), "INTEGER", "NUMBER(19,0)"),
+        (Some(ModelEngine::Mysql), "TIMESTAMP(3)", "TIMESTAMP_LTZ(3)"),
+        (Some(ModelEngine::MariaDb), "BIT(13)", "BINARY(2)"),
+        (
+            Some(ModelEngine::SqlServer),
+            "DATETIMEOFFSET(7)",
+            "TIMESTAMP_TZ(7)",
+        ),
+        (Some(ModelEngine::SqlServer), "NVARCHAR(MAX)", "VARCHAR"),
+        (Some(ModelEngine::Oracle), "DATE", "TIMESTAMP_NTZ(0)"),
+        (
+            Some(ModelEngine::Oracle),
+            "VARCHAR2(100 CHAR)",
+            "VARCHAR(100)",
+        ),
+    ] {
+        let entity = table(None, "log", vec![field("value", declaration, false, None)]);
+        let preview = preview_schema_model_conversion(
+            model(source, vec![entity], vec![]),
+            ModelEngine::Snowflake,
+            vec![],
+        )
+        .unwrap();
+        let document = preview.document.unwrap_or_else(|| {
+            panic!(
+                "{source:?} {declaration}: {:?}",
+                preview
+                    .issues
+                    .iter()
+                    .map(|issue| &issue.message)
+                    .collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(document.entities[0].columns[0].data_type, expected);
+    }
+}
+
+#[test]
+fn snowflake_conversion_requires_an_explicit_choice_for_typed_arrays() {
+    let entity = table(
+        None,
+        "samples",
+        vec![
+            field("amounts", "NUMERIC(12,4)[]", false, None),
+            field("labels", "VARCHAR(24)[]", false, None),
+            field("matrix", "INTEGER ARRAY", false, None),
+        ],
+    );
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Postgres), vec![entity], vec![]),
+        ModelEngine::Snowflake,
+        vec![],
+    )
+    .unwrap();
+    assert!(preview.document.is_none());
+    assert_eq!(preview.mappings.len(), 3);
+    assert!(preview.mappings.iter().all(|item| item.automatic.is_none()));
+}
+
+#[test]
+fn converting_a_nullable_snowflake_identity_reports_the_nullability_change() {
+    let mut counter = field("counter", "NUMBER(16,0)", false, None);
+    counter["identity"] = json!("by_default");
+    let entity = table(None, "samples", vec![counter]);
+    let preview = preview_schema_model_conversion(
+        model(Some(ModelEngine::Snowflake), vec![entity], vec![]),
+        ModelEngine::Postgres,
+        vec![],
+    )
+    .unwrap();
+    let converted = preview.document.unwrap();
+    let column = &converted.entities[0].columns[0];
+    assert!(column.required && column.identity.is_some());
+    assert!(preview
+        .issues
+        .iter()
+        .any(|item| item.object.ends_with(".counter") && item.message.contains("NOT NULL")));
+}
+
+#[test]
+fn snowflake_conversion_limits_require_review_and_preserve_unsigned_defaults() {
+    let large = field("amount", "DECIMAL(38,38)", false, None);
+    let table = table(
+        None,
+        "invoice",
+        vec![
+            field(
+                "order_id",
+                "BIGINT UNSIGNED",
+                true,
+                Some("18446744073709551615"),
+            ),
+            large.clone(),
+        ],
+    );
+    let source = || model(Some(ModelEngine::MariaDb), vec![table.clone()], vec![]);
+    let preview =
+        preview_schema_model_conversion(source(), ModelEngine::Snowflake, vec![]).unwrap();
+    assert!(preview.document.is_none());
+    assert_eq!(
+        preview.mappings[0].automatic.as_deref(),
+        Some("NUMBER(20,0)")
+    );
+    assert!(preview.mappings[1].automatic.is_none());
+    let choice = serde_json::from_value(json!({
+        "entity": table["id"], "column": large["id"], "data_type":"VARCHAR"
+    }))
+    .unwrap();
+    let reviewed =
+        preview_schema_model_conversion(source(), ModelEngine::Snowflake, vec![choice]).unwrap();
+    let result = reviewed.document.unwrap();
+    assert_eq!(
+        result.entities[0].columns[0].default_sql.as_deref(),
+        Some("18446744073709551615")
+    );
+    assert_eq!(result.entities[0].columns[1].data_type, "VARCHAR");
+    assert!(reviewed
+        .issues
+        .iter()
+        .any(|item| item.message.contains("직접 지정한 자료형")));
+}
+
+#[test]
 fn converts_postgres_to_oracle_and_reports_unportable_relations_and_indexes() {
     let mut id = field("id", "integer", true, None);
     id["required"] = json!(true);
