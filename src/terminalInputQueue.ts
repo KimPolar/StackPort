@@ -11,13 +11,24 @@ export function createTerminalInputQueue(write: Write, unavailable: () => string
 
   function check() {
     if (pending) return "이전 입력을 전송 중입니다.";
-    if (awaitingOutput) return "이전 동시 입력에 대한 화면 응답을 기다리고 있습니다.";
+    if (awaitingOutput) return "이전 입력에 대한 화면 응답을 기다리고 있습니다. 터미널에서 빈 프롬프트를 확인하세요.";
     return unavailable();
   }
 
   function enqueue(value: string, binary: boolean, rejected?: () => void) {
     pending++;
-    tail = tail.then(() => write(value, binary, rejected)).catch(error).finally(() => { pending--; });
+    tail = tail.then(async () => {
+      // A successful native write may just mean the SSH client queued bytes.
+      // Focus reports and mouse bytes do not normally elicit a shell echo.
+      const wait = !binary && !!value && value !== "\x1b[I" && value !== "\x1b[O";
+      const previous = awaitingOutput;
+      if (wait) awaitingOutput = true;
+      try { await write(value, binary, rejected); }
+      catch (reason) {
+        if (!previous && wait) awaitingOutput = false;
+        error(reason);
+      } finally { pending--; }
+    });
   }
 
   const port: BroadcastPort = {

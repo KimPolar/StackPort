@@ -18,7 +18,18 @@ test("typed input and binary mouse reports keep their order and block concurrent
   first.resolve();
   await settle();
   assert.deepEqual(calls, [["a", false], ["\xfe", true]]);
+  assert.match(queue.port.check(), /화면 응답/);
+  await assert.rejects(queue.port.send("must not append to unrendered text"));
   queue.rendered();
+  assert.equal(queue.port.check(), null);
+});
+
+test("keyboard focus reports and binary mouse coordinates alone never require an echo", async () => {
+  const queue = createTerminalInputQueue(async () => {}, () => null, assert.fail);
+  queue.enqueue("\x1b[I", false);
+  queue.enqueue("\x1b[O", false);
+  queue.enqueue("\xfe", true);
+  await settle();
   assert.equal(queue.port.check(), null);
 });
 

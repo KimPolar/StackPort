@@ -879,7 +879,14 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         if (!historyPromptReady(emulator, tab.shell)) return "빈 셸 프롬프트를 확인할 수 없습니다.";
         return null;
       }, e => { if (!stopped) setError(`입력을 보내지 못했습니다: ${errorText(e)}`); });
+      if (tab.encoding) {
+        queue.port.canEncode = text => call<boolean>("can_encode_terminal_input", { text, encoding: tab.encoding });
+      }
       broadcastPorts.set(tab.id, queue.port);
+      // BEL and OSC title changes are not echoes. Wait for the displayed line
+      // or the cursor to advance before accepting another broadcast.
+      const cursorMoved = emulator.onCursorMove(queue.rendered);
+      const lineAdvanced = emulator.onLineFeed(queue.rendered);
       const capture = bindTerminalHistory(emulator, {
         shell: tab.shell, active: acceptingInput, enabled: () => history.get(historyKey).enabled,
         record: (command, sensitive) => history.record(historyKey, tab.id, command, sensitive),
@@ -928,7 +935,6 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
                 rendering = true;
                 try {
                   await new Promise<void>(resolve => emulator.write(rendered, resolve));
-                  queue.rendered();
                 } finally { rendering = false; }
               }
             }
@@ -948,6 +954,8 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
 
       dispose = () => {
         if (broadcastPorts.get(tab.id) === queue.port) broadcastPorts.delete(tab.id);
+        cursorMoved.dispose();
+        lineAdvanced.dispose();
         outputOpen.current = false;
         pendingPaste.current = null;
         unsubscribe();

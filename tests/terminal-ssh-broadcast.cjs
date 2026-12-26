@@ -26,7 +26,12 @@ module.exports = async function verifySshBroadcast({ page, streams, expectBytes,
     // A hidden xterm can defer painting. Visit both and leave DEV active.
     for (const number of [1, 2]) {
       await page.getByRole('tab', { name: new RegExp('^SSH ' + number + ' ') }).click();
-      await screen.getByText(prompt.trimEnd(), { exact: true }).waitFor();
+      // The preceding history tests and the compact window can leave the
+      // viewport in scrollback. Inspect the actual last line on each tab.
+      const box = await screen.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 1500);
+      await screen.getByText(prompt.trimEnd(), { exact: true }).waitFor({ timeout: 5000 });
     }
   }
   async function open() {
@@ -61,7 +66,7 @@ module.exports = async function verifySshBroadcast({ page, streams, expectBytes,
     await send.click();
     await button('새 입력').waitFor();
     for (const [i, status] of statuses.entries()) {
-      await rows[i].getByText(status, { exact: true }).waitFor();
+      assert.equal(await rows[i].getByText(status, { exact: true }).count(), 1, await list.innerText());
       if (additions[i]) expected[i] = Buffer.concat([expected[i], additions[i]]);
     }
     await checkBytes();
@@ -83,6 +88,21 @@ module.exports = async function verifySshBroadcast({ page, streams, expectBytes,
     await review('echo edited');
     await close();
 
+    // The write completes before this server echoes the key. A bell and an OSC
+    // title update must not make the old blank prompt eligible for a new send.
+    await page.locator('.terminal-panel:visible .xterm-helper-textarea').focus();
+    await page.keyboard.insertText('z');
+    expected[1] = Buffer.concat([expected[1], Buffer.from('z')]);
+    await checkBytes();
+    streams[1].stream.write('\x1b]0;waiting for an echo\x07\x07');
+    await page.locator('.terminal-panel:visible .terminal-bell').waitFor();
+    await open();
+    await review('echo delayed', true);
+    await transmit(['건너뜀', '건너뜀'], []);
+    await rows[1].getByText(/화면 응답/).waitFor();
+    await close();
+    await prompts('/ready');
+
     // The second target becomes unsafe after review. Preflight must protect the first too.
     await open();
     await review('echo blocked', true);
@@ -96,7 +116,14 @@ module.exports = async function verifySshBroadcast({ page, streams, expectBytes,
       await open();
       const command = submit ? 'echo submitted' : 'echo preview';
       await review(command, submit);
-      if (submit) await capture('prod');
+      if (submit) {
+        await capture('prod');
+        await page.setViewportSize({ width: 365, height: 410 });
+        await capture('prod-narrow');
+        assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth &&
+          element.querySelector('.broadcast-footer').getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom));
+        await page.setViewportSize({ width: 1190, height: 790 });
+      }
       const bytes = Buffer.from(command + (submit ? '\r' : ''));
       await transmit(['전송됨', '전송됨'], [bytes, bytes]);
       await close();
@@ -104,14 +131,24 @@ module.exports = async function verifySshBroadcast({ page, streams, expectBytes,
 
     await prompts('/home');
     await open();
-    await review('echo 한글');
-    const korean = Buffer.concat([Buffer.from('echo '), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb])]);
-    await transmit(['전송됨', '실패'], [korean]);
-    await capture('mixed');
+    await review('echo 한글', true);
+    await transmit(['건너뜀', '건너뜀'], []);
+    await rows[1].getByText(/표현할 수 없는 문자/).waitFor();
+    await capture('encoding');
+    await button('다시 검토').click();
+    assert.equal(await text.inputValue(), 'echo 한글');
+    assert.equal(await enter.isChecked(), false);
+    // Both code pages support the Euro sign, but its bytes differ.
+    await review('echo €');
+    const encoded = bytes => Buffer.concat([Buffer.from('echo '), Buffer.from(bytes)]);
+    await transmit(['전송됨', '전송됨'], [encoded([0xa2, 0xe6]), encoded([0x80])]);
     await button('새 입력').click();
     assert.equal(await text.inputValue(), '');
     assert.equal(await enter.isChecked(), false);
-    await close(); // No retry on either stream and no partial ASCII prefix on Windows-1252.
+    await close(); // No retry, stray CR or partial ASCII prefix on either stream.
+  } catch (error) {
+    if (root) await page.screenshot({ path: path.join(root, 'ssh-broadcast-failure.png') }).catch(() => {});
+    throw error;
   } finally {
     streams.forEach(({ chunks }, i) => { chunks.length = original[i]; });
   }

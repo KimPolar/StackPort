@@ -196,6 +196,32 @@ test("synchronous and asynchronous failures preserve peer results, never retry a
   assert.deepEqual(sends.map(([id]) => id), ["a", "b", "c"]);
 });
 
+test("a lossy codec, failed validation or a changed prompt while checking stops every write", async () => {
+  const targets = [live[0], target("b", { encoding: "Windows-1252" })];
+  for (const mode of ["unsupported", "error", "stale", "missing", "ok"]) {
+    const { sends, ports } = mockPorts(targets);
+    const plan = prepareBroadcast(targets, ids, "echo 한글", true);
+    const validated = [];
+    if (mode !== "missing") ports.get("b").canEncode = async value => {
+      validated.push(value);
+      await Promise.resolve();
+      if (mode === "error") throw new Error("DO_NOT_ECHO");
+      if (mode === "stale") ports.get("a").check = () => "대기 중입니다.";
+      return mode !== "unsupported";
+    };
+    const results = await sendBroadcast(plan, targets, ports, "");
+    assert.deepEqual(validated, mode === "missing" ? [] : ["echo 한글\r"]);
+    if (mode === "ok") {
+      assert.equal(sends.length, 2);
+      assert.ok(results.every(result => result.status === "sent"));
+    } else {
+      allSkipped(results);
+      assert.equal(sends.length, 0);
+      if (mode === "unsupported") assert.match(results[1].message, /표현할 수 없는 문자/);
+    }
+  }
+});
+
 test("a copied plan cannot bypass the reviewed command or escalation flags", async () => {
   const targets = [target("a", { environment: "PROD" }), live[1]];
   const { sends, ports } = mockPorts();

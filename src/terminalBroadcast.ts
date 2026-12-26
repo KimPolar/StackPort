@@ -18,7 +18,11 @@ export type BroadcastPlan = {
   privileged: boolean;
 };
 
-export type BroadcastPort = { check: () => string | null; send: (value: string) => Promise<void> };
+export type BroadcastPort = {
+  check: () => string | null;
+  canEncode?: (value: string) => Promise<boolean>;
+  send: (value: string) => Promise<void>;
+};
 export type BroadcastResult = { id: string; status: "sent" | "failed" | "skipped"; message: string };
 
 // Do not retain reviewed commands after the dialog discards them.
@@ -111,17 +115,36 @@ export async function sendBroadcast(
   if (confirmation !== required) return skipAll("확인 문구가 일치하지 않습니다.");
   // Consume the exact reviewed snapshot before callbacks or awaits, including failed preflights.
   if (!reviewed.delete(plan)) return skipAll("전송 대상을 다시 검토하세요.");
+  const value = plan.submit ? plan.text + "\r" : plan.text;
+  // Check lossless conversion before dispatch, then re-read live ports and
+  // prompts after the IPC round trip. UTF-8 needs no additional conversion.
+  const codecs = new Map<string, (text: string) => Promise<boolean>>();
+  for (const target of plan.targets) {
+    if (target.encoding === "UTF-8" || codecs.has(target.encoding)) continue;
+    const port = ports.get(target.id);
+    if (port?.canEncode) codecs.set(target.encoding, port.canEncode);
+  }
+  const compatible = new Map<string, boolean | null>();
+  if (codecs.size) await Promise.all([...codecs].map(async ([encoding, check]) => {
+    try { compatible.set(encoding, await check(value)); }
+    catch { compatible.set(encoding, null); }
+  }));
   const current = indexTargets(live);
   const checks = plan.targets.map(target => {
     const port = ports.get(target.id);
-    return { id: target.id, port, reason: checkTarget(target, current.get(target.id), port, plan.text.trim()) };
+    let reason = checkTarget(target, current.get(target.id), port, plan.text.trim());
+    if (!reason && target.encoding !== "UTF-8" && !compatible.get(target.encoding)) {
+      reason = compatible.get(target.encoding) === false
+        ? "이 탭의 인코딩으로 표현할 수 없는 문자가 있습니다. 입력 내용을 수정하세요."
+        : "이 탭의 인코딩을 확인할 수 없습니다.";
+    }
+    return { id: target.id, port, reason };
   });
   if (checks.some(check => check.reason !== null)) {
     return checks.map(({ id, reason }) => ({
       id, status: "skipped", message: reason ?? "다른 대상이 준비되지 않아 전체 전송을 취소했습니다.",
     }));
   }
-  const value = plan.submit ? plan.text + "\r" : plan.text;
   return Promise.all(checks.map(async ({ id, port }): Promise<BroadcastResult> => {
     try {
       await port!.send(value);
