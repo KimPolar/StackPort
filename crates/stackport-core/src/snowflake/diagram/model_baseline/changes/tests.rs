@@ -94,8 +94,8 @@ fn selected_columns_precede_dependent_indexes_and_preserve_literals() {
     };
     let missing = baseline.change_script(&model, &[add_index]).unwrap_err();
     assert!(missing.contains("새 열도 함께"));
-    let sql = baseline
-        .change_script(
+    let mut steps = baseline
+        .change_steps(
             &model,
             &[
                 SetIndex {
@@ -111,6 +111,19 @@ fn selected_columns_precede_dependent_indexes_and_preserve_literals() {
             ],
         )
         .unwrap();
+    for step in &steps {
+        assert_eq!(step.table, "Events");
+        step.validate_for_apply().unwrap();
+    }
+    assert_eq!(
+        steps[0].effect,
+        SnowflakeDdlEffect::ChangeComment {
+            column: table.columns[0].id
+        }
+    );
+    assert_eq!(steps[1].effect, SnowflakeDdlEffect::AddColumn { column });
+    assert_eq!(steps[2].effect, SnowflakeDdlEffect::CreateIndex { index });
+    let sql = SnowflakeModelBaseline::script(&steps).unwrap();
     assert_eq!(
         sql.lines()
             .filter(|row| !row.is_empty() && !row.starts_with("--"))
@@ -121,6 +134,39 @@ fn selected_columns_precede_dependent_indexes_and_preserve_literals() {
             r#"CREATE INDEX "IX_Label" ON "D""B"."PUBLIC"."Events" ("Dis""play") INCLUDE ("ID");"#,
         ]
     );
+    steps[0].sql = steps[0].sql.replace("UNSET COMMENT", "DROP DEFAULT");
+    assert!(steps[0].validate_for_apply().is_err());
+    steps[1].sql = steps[1].sql.replace("VARCHAR(16)", "VARCHAR(16) NOT NULL");
+    assert!(steps[1].validate_for_apply().is_err());
+}
+
+#[test]
+fn direct_steps_validate_quoted_delimiters_and_reject_extra_operations() {
+    let baseline = snapshot();
+    let mut model = draft();
+    let table = &mut model.entities[1];
+    table.name = "New;\"--log".into();
+    table.columns[0].name = "A;B".into();
+    table.columns[0].data_type = "VARCHAR(32)".into();
+    table.columns[0].default_sql = Some("'a;''--b'".into());
+    table.columns[0].comment = Some("quoted '; \\ ; /* note */".into());
+    let request = [CreateTable { entity: table.id }];
+    let mut steps = baseline.change_steps(&model, &request).unwrap();
+    let step = &mut steps[0];
+    step.validate_for_apply().unwrap();
+    assert_eq!(step.table, "New;\"--log");
+    let original = step.sql.clone();
+    step.sql.push_str(" SELECT 1;");
+    assert!(step.validate_for_apply().is_err());
+    step.sql = original.replace("CREATE TABLE", "CREATE OR REPLACE TABLE");
+    assert!(step.validate_for_apply().is_err());
+    step.sql = original.replace("VARCHAR(32)", "VARCHAR(32) /* extra */");
+    assert!(step.validate_for_apply().is_err());
+    step.sql = original;
+    step.table = "Wrong".into();
+    assert!(step.validate_for_apply().is_err());
+    model.entities[1].columns[0].default_sql = Some("'ok'); SELECT 1; --".into());
+    assert!(baseline.change_steps(&model, &request).is_err());
 }
 
 #[test]

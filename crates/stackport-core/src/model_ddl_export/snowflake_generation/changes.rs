@@ -1,5 +1,6 @@
 use super::{
     create_statement, creation_order, identifier, validate_foreign_key, ExistingSnowflakeTable,
+    SnowflakeDdlEffect, SnowflakeDdlStep,
 };
 use crate::{
     model_ddl_export::{
@@ -53,7 +54,7 @@ pub(crate) fn selected_creations(
     schema: &str,
     selected: &HashSet<Uuid>,
     existing: &HashMap<&str, ExistingSnowflakeTable>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<SnowflakeDdlStep>> {
     if selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -107,6 +108,7 @@ pub(crate) fn selected_creations(
         .map(|relation| (positions[&relation.source], positions[&relation.target]))
         .collect();
     let (order, ranks) = creation_order(&dependencies, tables.len());
+    let mut inline = vec![Vec::new(); tables.len()];
     let mut deferred = Vec::new();
     for (relation, (source, target)) in relations.into_iter().zip(dependencies) {
         let from_table = &tables[source];
@@ -117,17 +119,27 @@ pub(crate) fn selected_creations(
         let definition = foreign_key_sql(from_table, &to_table.name, relation, &from, &to, engine)?;
         if ranks[target] <= ranks[source] {
             tables[source].definitions.push(definition);
+            inline[source].push(relation.id);
         } else {
-            deferred.push(format!("ALTER TABLE {} ADD {definition};", from_table.name));
+            deferred.push(SnowflakeDdlStep {
+                table: entities[source].name.clone(),
+                sql: format!("ALTER TABLE {} ADD {definition};", from_table.name),
+                effect: SnowflakeDdlEffect::AddForeignKey {
+                    relationship: relation.id,
+                },
+            });
         }
     }
     let mut statements = Vec::new();
     for index in order {
         if selected.contains(&entities[index].id) {
-            statements.push(create_statement(
-                &tables[index],
-                entities[index].snowflake_hybrid,
-            ));
+            statements.push(SnowflakeDdlStep {
+                table: entities[index].name.clone(),
+                sql: create_statement(&tables[index], entities[index].snowflake_hybrid),
+                effect: SnowflakeDdlEffect::CreateTable {
+                    foreign_keys: std::mem::take(&mut inline[index]),
+                },
+            });
         }
     }
     statements.extend(deferred);
@@ -193,21 +205,64 @@ mod tests {
     fn selected_tables_are_qualified_and_only_forward_cycle_edges_are_deferred() {
         let document = model(true, false);
         let selected = document.entities.iter().map(|entity| entity.id).collect();
-        let sql =
+        let steps =
             selected_creations(&document, "D\"B", "PUBLIC", &selected, &HashMap::new()).unwrap();
-        assert_eq!(sql.len(), 2);
-        assert!(sql[0].starts_with("CREATE HYBRID TABLE \"D\"\"B\".\"PUBLIC\".\"Parent\""));
-        assert!(sql[1].contains("FOREIGN KEY (\"Account\", \"Zone\") REFERENCES \"D\"\"B\".\"PUBLIC\".\"Parent\" (\"Number\", \"Region\")"));
-        assert!(sql[1].contains("COMMENT 'O''Brien'"));
-        assert!(sql[1].contains("INDEX \"IX\" (\"Account\") INCLUDE (\"Zone\")"));
+        assert_eq!(steps.len(), 2);
+        for step in &steps {
+            step.validate_for_apply().unwrap();
+        }
+        assert_eq!(steps[0].table, "Parent");
+        assert_eq!(steps[1].table, "Child");
+        assert_eq!(
+            steps[1].effect,
+            SnowflakeDdlEffect::CreateTable {
+                foreign_keys: vec![document.relationships[0].id]
+            }
+        );
+        assert!(steps[0]
+            .sql
+            .starts_with("CREATE HYBRID TABLE \"D\"\"B\".\"PUBLIC\".\"Parent\""));
+        assert!(steps[1].sql.contains("FOREIGN KEY (\"Account\", \"Zone\") REFERENCES \"D\"\"B\".\"PUBLIC\".\"Parent\" (\"Number\", \"Region\")"));
+        assert!(steps[1].sql.contains("COMMENT 'O''Brien'"));
+        assert!(steps[1]
+            .sql
+            .contains("INDEX \"IX\" (\"Account\") INCLUDE (\"Zone\")"));
 
         let cycle = model(false, true);
         let selected = cycle.entities.iter().map(|entity| entity.id).collect();
-        let sql = selected_creations(&cycle, "DB", "PUBLIC", &selected, &HashMap::new()).unwrap();
-        assert_eq!(sql.len(), 3);
-        assert!(sql[0].starts_with("CREATE TABLE \"DB\".\"PUBLIC\".\"Child\""));
-        assert!(sql[1].contains("REFERENCES \"DB\".\"PUBLIC\".\"Child\""));
-        assert!(sql[2].starts_with("ALTER TABLE \"DB\".\"PUBLIC\".\"Child\" ADD CONSTRAINT \"FK\""));
+        let steps = selected_creations(&cycle, "DB", "PUBLIC", &selected, &HashMap::new()).unwrap();
+        assert_eq!(steps.len(), 3);
+        for step in &steps {
+            step.validate_for_apply().unwrap();
+        }
+        assert_eq!(
+            steps[0].effect,
+            SnowflakeDdlEffect::CreateTable {
+                foreign_keys: vec![]
+            }
+        );
+        assert_eq!(
+            steps[1].effect,
+            SnowflakeDdlEffect::CreateTable {
+                foreign_keys: vec![cycle.relationships[1].id]
+            }
+        );
+        assert_eq!(
+            steps[2].effect,
+            SnowflakeDdlEffect::AddForeignKey {
+                relationship: cycle.relationships[0].id
+            }
+        );
+        assert_eq!(steps[2].table, "Child");
+        assert!(steps[0]
+            .sql
+            .starts_with("CREATE TABLE \"DB\".\"PUBLIC\".\"Child\""));
+        assert!(steps[1]
+            .sql
+            .contains("REFERENCES \"DB\".\"PUBLIC\".\"Child\""));
+        assert!(steps[2]
+            .sql
+            .starts_with("ALTER TABLE \"DB\".\"PUBLIC\".\"Child\" ADD CONSTRAINT \"FK\""));
     }
 
     #[test]
@@ -229,9 +284,9 @@ mod tests {
         );
         assert!(generate(&document, &live).is_err());
         live.get_mut("Parent").unwrap().keys = vec![vec!["Region".into(), "Number".into()]];
-        let sql = generate(&document, &live).unwrap();
-        assert_eq!(sql.len(), 1);
-        assert!(sql[0].contains("FOREIGN KEY (\"Zone\", \"Account\") REFERENCES \"DB\".\"PUBLIC\".\"Parent\" (\"Region\", \"Number\")"));
+        let steps = generate(&document, &live).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].sql.contains("FOREIGN KEY (\"Zone\", \"Account\") REFERENCES \"DB\".\"PUBLIC\".\"Parent\" (\"Region\", \"Number\")"));
         live.get_mut("Parent").unwrap().hybrid = true;
         assert!(generate(&document, &live).is_err());
         live.get_mut("Parent").unwrap().hybrid = false;

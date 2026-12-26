@@ -4,8 +4,16 @@ use crate::{
     snowflake::{string_literal, valid_identifier},
     ModelEngine, Result,
 };
-use sqlparser::{dialect::Dialect, parser::Parser};
+use sqlparser::{
+    dialect::Dialect,
+    keywords::Keyword::{
+        ADD, ALTER, COLUMN, COMMENT, CONSTRAINT, CREATE, FOREIGN, INDEX, KEY, ON, TABLE, UNSET,
+    },
+    parser::Parser,
+    tokenizer::{Token, Tokenizer, Whitespace},
+};
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 mod changes;
 pub(crate) use changes::selected_creations;
@@ -13,6 +21,110 @@ pub(crate) use changes::selected_creations;
 pub(crate) struct ExistingSnowflakeTable {
     pub(crate) hybrid: bool,
     pub(crate) keys: Vec<Vec<String>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SnowflakeDdlEffect {
+    CreateTable { foreign_keys: Vec<Uuid> },
+    AddForeignKey { relationship: Uuid },
+    AddColumn { column: Uuid },
+    ChangeComment { column: Uuid },
+    CreateIndex { index: Uuid },
+}
+
+#[derive(Debug)]
+pub(crate) struct SnowflakeDdlStep {
+    pub table: String,
+    pub sql: String,
+    pub effect: SnowflakeDdlEffect,
+}
+
+impl SnowflakeDdlStep {
+    pub(crate) fn validate_for_apply(&self) -> Result<()> {
+        const INVALID: &str = "Snowflake 변경 항목마다 대상 테이블과 하나의 SQL 문을 확인하세요.";
+        let dialect = super::engine_dialect(ModelEngine::Snowflake);
+        let tokens = Tokenizer::new(dialect, &self.sql)
+            .tokenize()
+            .map_err(|_| INVALID)?;
+        let Some((Token::SemiColon, body)) = tokens.split_last() else {
+            return Err(INVALID.into());
+        };
+        if body.iter().any(|token| {
+            matches!(
+                token,
+                Token::SemiColon
+                    | Token::Placeholder(_)
+                    | Token::Backslash
+                    | Token::Whitespace(
+                        Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+                    )
+            )
+        }) {
+            return Err(INVALID.into());
+        }
+        // The server receives only native plans. Recheck the rendered operation and its quoted target.
+        let mut parser = Parser::new(dialect).with_tokens(tokens);
+        let quoted_name = |parser: &mut Parser<'_>| match parser.next_token().token {
+            Token::Word(word) if word.quote_style == Some('"') => Some(word.value),
+            _ => None,
+        };
+        let prefix = match &self.effect {
+            SnowflakeDdlEffect::CreateTable { .. } => {
+                parser.parse_keyword(CREATE)
+                    && (parser.parse_keyword(TABLE)
+                        || matches!(parser.next_token().token, Token::Word(word) if word.quote_style.is_none() && word.value == "HYBRID")
+                            && parser.parse_keyword(TABLE))
+            }
+            SnowflakeDdlEffect::CreateIndex { .. } => {
+                parser.parse_keywords(&[CREATE, INDEX])
+                    && quoted_name(&mut parser).is_some()
+                    && parser.parse_keyword(ON)
+            }
+            _ => parser.parse_keywords(&[ALTER, TABLE]),
+        };
+        if !prefix {
+            return Err(INVALID.into());
+        }
+        for _ in 0..2 {
+            if quoted_name(&mut parser).is_none() || !parser.consume_token(&Token::Period) {
+                return Err(INVALID.into());
+            }
+        }
+        if quoted_name(&mut parser).as_ref() != Some(&self.table) {
+            return Err(INVALID.into());
+        }
+        let comment = |parser: &mut Parser<'_>| {
+            parser.parse_keyword(COMMENT)
+                && matches!(parser.next_token().token, Token::SingleQuotedString(_))
+        };
+        let clause = match &self.effect {
+            SnowflakeDdlEffect::CreateTable { .. } | SnowflakeDdlEffect::CreateIndex { .. } => {
+                parser.consume_token(&Token::LParen)
+            }
+            SnowflakeDdlEffect::AddForeignKey { .. } => {
+                parser.parse_keyword(ADD)
+                    && (!parser.parse_keyword(CONSTRAINT) || quoted_name(&mut parser).is_some())
+                    && parser.parse_keywords(&[FOREIGN, KEY])
+            }
+            SnowflakeDdlEffect::AddColumn { .. } => {
+                parser.parse_keywords(&[ADD, COLUMN])
+                    && quoted_name(&mut parser).is_some()
+                    && parser.parse_data_type().is_ok()
+                    && (parser.consume_token(&Token::SemiColon)
+                        || comment(&mut parser) && parser.consume_token(&Token::SemiColon))
+            }
+            SnowflakeDdlEffect::ChangeComment { .. } => {
+                parser.parse_keywords(&[ALTER, COLUMN])
+                    && quoted_name(&mut parser).is_some()
+                    && (parser.parse_keywords(&[UNSET, COMMENT]) || comment(&mut parser))
+                    && parser.consume_token(&Token::SemiColon)
+            }
+        };
+        if !clause {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn create_statement(table: &Table<'_>, hybrid: bool) -> String {

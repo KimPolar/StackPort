@@ -2,7 +2,9 @@ use super::{quote, DdlConstraint, Manager, SnowflakeDiagramTable, SnowflakeModel
 use crate::{
     model_ddl_export::{
         engine_dialect,
-        snowflake_generation::{self as ddl, ExistingSnowflakeTable},
+        snowflake_generation::{
+            self as ddl, ExistingSnowflakeTable, SnowflakeDdlEffect, SnowflakeDdlStep,
+        },
     },
     schema_diagram::{DiagramColumn, DiagramTable},
     schema_model::{ModelColumn, ModelEntity, ModelIndex, ModelKind, ModelTableConstraint},
@@ -68,6 +70,14 @@ impl SnowflakeModelBaseline {
         document: &ModelDefinition,
         changes: &[SnowflakeModelChange],
     ) -> Result<String> {
+        Self::script(&self.change_steps(document, changes)?)
+    }
+
+    pub(super) fn change_steps(
+        &self,
+        document: &ModelDefinition,
+        changes: &[SnowflakeModelChange],
+    ) -> Result<Vec<SnowflakeDdlStep>> {
         document.encode(false)?;
         if document.engine != Some(ModelEngine::Snowflake)
             || !matches!(document.kind, ModelKind::Physical | ModelKind::Hybrid)
@@ -119,7 +129,7 @@ impl SnowflakeModelBaseline {
 
         let mut names = HashSet::new();
         let mut selected = HashSet::new();
-        let mut statements = Vec::new();
+        let mut steps = Vec::new();
         for entity in &document.entities {
             if entity.schema.as_deref().unwrap_or("PUBLIC") != self.schema {
                 continue;
@@ -142,7 +152,7 @@ impl SnowflakeModelBaseline {
                     .ok_or("종류와 정의를 확인한 Snowflake 테이블을 선택하세요.")?;
                 let (_, name) = ddl::qualified_table(entity)?;
                 let target = format!("{}.{name}", quote(&self.database));
-                statements.extend(request.statements(document, entity, &table.table, &target)?);
+                steps.extend(request.steps(document, entity, &table.table, &target)?);
             }
         }
         if !alter.is_empty() || create != selected {
@@ -153,7 +163,7 @@ impl SnowflakeModelBaseline {
                 .into_iter()
                 .map(|(name, table)| (name, reference_keys(table)))
                 .collect();
-            statements.extend(ddl::selected_creations(
+            steps.extend(ddl::selected_creations(
                 document,
                 &self.database,
                 &self.schema,
@@ -161,6 +171,11 @@ impl SnowflakeModelBaseline {
                 &existing,
             )?);
         }
+        Ok(steps)
+    }
+
+    pub(super) fn script(steps: &[SnowflakeDdlStep]) -> Result<String> {
+        let statements: Vec<_> = steps.iter().map(|step| step.sql.as_str()).collect();
         let sql = format!(
             "-- Snowflake DDL statements commit independently. Stop on error and compare the schema again.\n{}\n",
             statements.join("\n\n")
@@ -170,7 +185,7 @@ impl SnowflakeModelBaseline {
     }
 }
 
-fn reference_keys(live: &SnowflakeDiagramTable) -> ExistingSnowflakeTable {
+pub(super) fn reference_keys(live: &SnowflakeDiagramTable) -> ExistingSnowflakeTable {
     let mut primary: Vec<_> = live
         .table
         .columns
@@ -198,14 +213,14 @@ fn reference_keys(live: &SnowflakeDiagramTable) -> ExistingSnowflakeTable {
 }
 
 impl Alterations {
-    fn statements(
+    fn steps(
         mut self,
         document: &ModelDefinition,
         entity: &ModelEntity,
         table: &DiagramTable,
         target: &str,
-    ) -> Result<Vec<String>> {
-        let mut statements = Vec::new();
+    ) -> Result<Vec<SnowflakeDdlStep>> {
+        let mut steps = Vec::new();
         let live_columns: HashMap<_, _> = table
             .columns
             .iter()
@@ -234,7 +249,11 @@ impl Alterations {
                 }
                 let definition =
                     ddl::column(column, target, engine_dialect(ModelEngine::Snowflake))?;
-                statements.push(format!("ALTER TABLE {target} ADD COLUMN {definition};"));
+                steps.push(SnowflakeDdlStep {
+                    table: entity.name.clone(),
+                    sql: format!("ALTER TABLE {target} ADD COLUMN {definition};"),
+                    effect: SnowflakeDdlEffect::AddColumn { column: column.id },
+                });
                 available.insert(column.id, column.data_type.as_str());
             }
             if let Some(live) = current {
@@ -246,14 +265,22 @@ impl Alterations {
                     .iter()
                     .position(|field| field.id == column.id)
                     .map_or(0, |index| (index + 1) as i64);
-                statements.push(comment_sql(target, column, live, position)?);
+                steps.push(SnowflakeDdlStep {
+                    table: entity.name.clone(),
+                    sql: comment_sql(target, column, live, position)?,
+                    effect: SnowflakeDdlEffect::ChangeComment { column: column.id },
+                });
             }
         }
         let mut keys = HashSet::new();
         for index in &entity.indexes {
             if self.indexes.remove(&index.id) {
                 check_index(table, index, entity, &available, &mut keys)?;
-                statements.push(ddl::index_sql(entity, index, &quote(&index.name), target)?);
+                steps.push(SnowflakeDdlStep {
+                    table: entity.name.clone(),
+                    sql: ddl::index_sql(entity, index, &quote(&index.name), target)?,
+                    effect: SnowflakeDdlEffect::CreateIndex { index: index.id },
+                });
             }
         }
         if !self.additions.is_empty() || !self.comments.is_empty() || !self.indexes.is_empty() {
@@ -261,7 +288,7 @@ impl Alterations {
                 "{target}의 선택한 열 또는 인덱스를 찾을 수 없습니다."
             ));
         }
-        Ok(statements)
+        Ok(steps)
     }
 }
 
@@ -300,7 +327,7 @@ fn comment_sql(
     ))
 }
 
-fn canonical_type(declared: &str) -> String {
+pub(super) fn canonical_type(declared: &str) -> String {
     let declared = declared.trim();
     let (name, args) = match declared.split_once('(') {
         Some((name, args)) => match args.strip_suffix(')') {
