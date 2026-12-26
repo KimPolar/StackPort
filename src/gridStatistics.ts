@@ -45,6 +45,40 @@ function format(digits: bigint, scale: number) {
   return sign + value.slice(0, -scale) + (fraction ? "." + fraction : "");
 }
 
+function canonicalNumber({ digits, scale }: Decimal) {
+  return scale < 0 ? format(digits * 10n ** BigInt(-scale), 0) : format(digits, scale);
+}
+
+function comparable({ kind, value }: StatCell) {
+  if (kind === "null" || kind === "unavailable" || value === undefined) return null;
+  if (kind !== "number") return kind + ":" + value;
+  const parsed = parseDecimal(value);
+  return parsed ? "number:" + canonicalNumber(parsed) : null;
+}
+
+// Describe observed pairs only. Repeated identical pairs do not imply a
+// one-to-many mapping, and missing cells do not form a group.
+export function columnPairs(pairs: Iterable<[StatCell, StatCell]>) {
+  const forward = new Map<string, Set<string>>();
+  const reverse = new Map<string, Set<string>>();
+  let used = 0, skipped = 0, distinct = 0;
+  for (const [source, target] of pairs) {
+    const a = comparable(source), b = comparable(target);
+    if (a === null || b === null) { skipped++; continue; }
+    used++;
+    const targets = forward.get(a) ?? new Set<string>();
+    if (targets.has(b)) continue;
+    distinct++;
+    targets.add(b);
+    forward.set(a, targets);
+    const sources = reverse.get(b) ?? new Set<string>();
+    sources.add(a);
+    reverse.set(b, sources);
+  }
+  const multiple = (groups: Map<string, Set<string>>) => [...groups.values()].filter(group => group.size > 1).length;
+  return { used, skipped, distinct, severalTargets: multiple(forward), severalSources: multiple(reverse) };
+}
+
 function histogram(values: bigint[], scale: number): Bucket[] {
   if (!values.length) return [];
   const start = values[0], end = values[values.length - 1];
@@ -123,8 +157,7 @@ export function pageStatistics(cells: Iterable<StatCell>): PageStatistics {
       const decimal = parseDecimal(value);
       if (!decimal) { excluded++; continue; }
       numbers.push(decimal);
-      const canonical = decimal.scale < 0 ? format(decimal.digits * 10n ** BigInt(-decimal.scale), 0)
-        : format(decimal.digits, decimal.scale);
+      const canonical = canonicalNumber(decimal);
       add(groups, "number:" + canonical, canonical);
       continue;
     }

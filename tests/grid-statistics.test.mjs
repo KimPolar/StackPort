@@ -1,10 +1,20 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { pageStatistics, sqliteStatCell } from "../src/gridStatistics.ts";
+import { columnPairs, pageStatistics, sqliteStatCell } from "../src/gridStatistics.ts";
 
 const numeric = (...values) => values.map(value => ({ kind: "number", value }));
 const text = (...values) => values.map(value => ({ kind: "text", value }));
 const nil = { kind: "null" };
+
+test("column relationships count typed pairs, canonical decimals and missing rows", () => {
+  const [a, b, one] = text("a", "b", "1");
+  const [n, alias, large, next] = numeric("1", "+1.0e0", "9007199254740992", "9007199254740993");
+  assert.deepEqual(columnPairs([[n, a], [alias, a], [one, b], [nil, b], [n, { kind: "unavailable" }]]),
+    { used: 3, skipped: 2, distinct: 2, severalSources: 0, severalTargets: 0 });
+  assert.deepEqual(columnPairs([[large, a], [next, b], [next, a], [next, b]]),
+    { used: 4, skipped: 0, distinct: 3, severalSources: 1, severalTargets: 1 });
+  assert.equal(columnPairs([[{ kind: "binary" }, a], [nil, nil]]).used, 0);
+});
 
 test("grid metrics preserve signed precision and use only numeric cells", () => {
   const report = pageStatistics([
