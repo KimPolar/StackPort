@@ -1,0 +1,21 @@
+.blob-editor {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
+  gap: 6px; font-size: 12px; color: var(--text-muted);
+}
+.blob-toolbar, .blob-note {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 5px 10px;
+}
+.blob-toolbar label { font-weight: 600; }
+.blob-editor textarea.edit-value {
+  min-width: 0; width: 100%; min-height: 72px; padding: 8px 10px; resize: vertical;
+  border: 1px solid var(--control-border); border-radius: 5px;
+  font: 12px/1.55 Consolas, monospace; letter-spacing: .045em;
+  color: var(--text); background: var(--surface); word-break: break-all;
+}
+.blob-editor textarea[aria-invalid=true] { border-color: var(--danger-text); }
+.blob-note { font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.blob-note [role=alert] { color: var(--danger-text); }
+.blob-preview {
+  display: block; width: 100%; height: clamp(80px, 18dvh, 160px); object-fit: contain;
+  background: var(--surface-inset); border: 1px solid var(--divider); border-radius: 5px;
+}
