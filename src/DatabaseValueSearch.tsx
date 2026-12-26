@@ -1,13 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Database, Search, Square } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { TableQueryClauses } from "./TableQueryControls";
-import type { RelationalEngine } from "./catalogPalette";
+import { createSearchRequest, type SearchEngine } from "./databaseSearchRequest";
 import "./databaseValueSearch.css";
 
-type Engine = "sqlite" | "postgres" | "mysql" | RelationalEngine;
 type Hit = {
   schema: string; table: string; kind: string; column: string; excerpt: string;
   keys: { column: string; kind: "integer" | "text" | "real"; value: string }[];
@@ -18,10 +16,9 @@ type Report = {
   oversized_cells: number; truncated: boolean;
 };
 type Props = {
-  id: string; engine: Engine; connection: string; current?: string;
+  id: string; engine: SearchEngine; connection: string; current?: string;
   onOpen: (hit: Hit, query: TableQueryClauses) => void;
 };
-type SearchTask = { request: string; cancelled: boolean; settled: boolean; stop?: Promise<boolean> };
 
 export function DatabaseValueSearch(props: Props) {
   const [open, setOpen] = useState(false);
@@ -55,17 +52,10 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
   const tooLong = [term, table, column].some(value => value.length > 256 || (value.length > 128 && [...value].length > 128));
   const [state, setState] = useState<"ready" | "busy" | "stopping" | "cancelled">("ready");
   const running = state === "busy" || state === "stopping";
-  const active = useRef<SearchTask | null>(null);
-
-  function cancel(task: SearchTask) {
-    if (task.cancelled) return;
-    task.cancelled = true;
-    if (!task.request) return; // SQLite token preparation is still pending.
-    task.stop = interrupt(engine, id, task);
-  }
+  const active = useRef<ReturnType<typeof createSearchRequest> | null>(null);
 
   useEffect(() => () => {
-    if (active.current) cancel(active.current);
+    active.current?.cancel();
     active.current = null;
   }, [engine, id]);
 
@@ -78,31 +68,25 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (active.current || !term || tooLong) return;
-    const task: SearchTask = { request: "", cancelled: false, settled: false };
+    const task = createSearchRequest(engine, id);
     active.current = task;
     setState("busy");
     setReport(null);
     setError("");
     try {
-      task.request = engine === "sqlite" ? await invoke<string>("prepare_query") : crypto.randomUUID();
-      // Claim a pre-cancelled SQLite token only after confirming it cannot run.
-      if (task.cancelled) {
-        task.stop = interrupt(engine, id, task);
-        if (!await task.stop) return;
-      }
       const input = { schema: scope || null, table, column, term, case_sensitive: caseSensitive, whole };
-      const data = await invoke<Report>(`search_${engine}_values`, { id, request: task.request, input });
-      if (task === active.current && !task.cancelled) setReport(data);
-    } catch (cause) {
-      if (task === active.current && !task.cancelled) setError(String(cause));
-    } finally {
-      task.settled = true;
-      const stopped = task.cancelled && await task.stop;
+      const data = await task.run<Report>(`search_${engine}_values`, { input });
       if (task === active.current) {
-        active.current = null;
-        setState(stopped ? "cancelled" : "ready");
-        if (task.cancelled && !stopped) setError("중단 여부를 확인할 수 없어 검색 결과를 표시하지 않았습니다.");
+        setReport(data);
+        setState(data ? "ready" : "cancelled");
       }
+    } catch (cause) {
+      if (task === active.current) {
+        setError(String(cause));
+        setState("ready");
+      }
+    } finally {
+      if (task === active.current) active.current = null;
     }
   }
 
@@ -148,7 +132,7 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
             ? "현재 웨어하우스에서 테이블을 조회합니다. 범위를 좁히면 조회량을 줄일 수 있습니다."
             : "일반 테이블의 값을 검색합니다.")}</span>
       {running && <button type="button" className="secondary small" disabled={state === "stopping"}
-        onClick={() => { if (active.current) { setState("stopping"); cancel(active.current); } }}>
+        onClick={() => { if (active.current) { setState("stopping"); active.current.cancel(); } }}>
         <Square size={12} aria-hidden /> 검색 중단
       </button>}
       {error && <span role="alert">{error}</span>}
@@ -183,20 +167,6 @@ function ValueSearchDialog({ engine, connection, id, current, onOpen, close }: P
       : "기본 키로 행을 특정할 수 없으면 테이블을 엽니다.") :
       "뷰·시스템 테이블·NULL·바이너리는 제외합니다. 최대 256개 테이블에서 각 128개 열을 검색하고 결과는 200개까지 표시합니다."}</footer>
   </Dialog>;
-}
-
-async function interrupt(engine: Engine, id: string, task: SearchTask) {
-  const { request } = task;
-  const [command, args] = engine === "sqlite" ? ["cancel_query", { token: request }] :
-    engine === "postgres" ? ["cancel_postgres_sql", { id, request }] :
-    [engine === "mysql" ? "cancel_mysql_sql" : `cancel_${engine}_query`, { id, requestId: request }];
-  // A network search may still be registering its UUID when Stop is clicked.
-  for (const delay of [0, 40, 120]) {
-    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-    if (task.settled) break;
-    if (await invoke<boolean>(command, args).catch(() => false)) return true;
-  }
-  return false;
 }
 
 function Match({ value, term, caseSensitive }: { value: string; term: string; caseSensitive: boolean }) {
