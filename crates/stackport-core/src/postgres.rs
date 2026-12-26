@@ -20,6 +20,7 @@ mod sql_file;
 mod sql_range;
 mod statement_stats;
 mod value;
+mod value_search;
 
 pub(crate) use backup::generate_backup_sql;
 pub use backup::{PostgresBackupContents, PostgresBackupReport, PostgresBackupTarget};

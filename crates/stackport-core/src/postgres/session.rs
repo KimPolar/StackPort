@@ -23,6 +23,7 @@ use super::{
     PostgresProfile, PostgresProfileInput, PostgresScriptInput, PostgresScriptOutcome, PostgresSqlInput, PostgresSqlMode, PostgresSqlOutcome,
 };
 use crate::{
+    data_search::{DataSearchInput, DataSearchReport},
     edit::{RowChangePreview, RowChangeSession, RowPastePreview},
     insert_audit, quote_identifier,
     ssh_tunnel::DatabaseTunnel,
@@ -697,6 +698,54 @@ impl PostgresManager {
         })
         .await
         .map_err(|_| "PostgreSQL 객체 검색 시간이 초과되었습니다.")?
+    }
+
+    pub async fn search_values(
+        &self,
+        id: &str,
+        request: &str,
+        input: DataSearchInput,
+    ) -> Result<DataSearchReport> {
+        const CANCELLED: &str = "PostgreSQL 데이터 검색을 취소했습니다.";
+        input.validate()?;
+        let request = Uuid::parse_str(request).map_err(|_| "데이터 검색 요청 ID를 확인하세요.")?;
+        let session = self.session(id)?;
+        let (cancel, mut signal) = watch::channel(false);
+        let running = sql::RunningSql::register(&session.running_sql, request, cancel, None)?;
+        let mut client = tokio::select! {
+            biased;
+            _ = signal.wait_for(|stop| *stop) => return Err(CANCELLED.into()),
+            result = timeout(QUERY_TIMEOUT, session.client.lock()) =>
+                result.map_err(|_| "PostgreSQL 연결 대기 시간이 초과되었습니다.")?,
+        };
+        let begin = client
+            .build_transaction()
+            .read_only(true)
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .start();
+        let tx = tokio::select! {
+            biased;
+            _ = signal.wait_for(|stop| *stop) => return Err(CANCELLED.into()),
+            result = timeout(QUERY_TIMEOUT, begin) => result
+                .map_err(|_| "PostgreSQL 검색 준비 시간이 초과되었습니다.")?
+                .map_err(pg_error)?,
+        };
+        let result = tokio::select! {
+            biased;
+            _ = signal.wait_for(|stop| *stop) => Err(CANCELLED.into()),
+            result = timeout(Duration::from_secs(30), super::value_search::scan(&tx, &input)) =>
+                result.unwrap_or_else(|_| Err("PostgreSQL 검색 시간이 30초를 초과했습니다. 검색 범위를 좁혀 주세요.".into())),
+        };
+        // The in-flight statement has a 2 s server limit. Drain it and roll back
+        // under the client lock so a late cancellation cannot hit the next query.
+        if !matches!(timeout(Duration::from_secs(4), tx.rollback()).await, Ok(Ok(()))) {
+            session.connection.abort();
+            return Err("검색을 종료하지 못해 PostgreSQL 연결을 닫았습니다. 다시 연결하세요.".into());
+        }
+        if !running.begin_publication() {
+            return Err(CANCELLED.into());
+        }
+        result
     }
 
     pub async fn resolve_catalog_object(
