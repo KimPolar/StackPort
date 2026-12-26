@@ -37,7 +37,7 @@ use stackport_core::{
     RestorePreview, RestoreReport, RouteDiagnostic, RouteFamily, RouteTool, SqlCompletionCatalog, SqlDiagnostics, SqlParameterValue, SshAuthentication,
     RowChange, RowChangePreview, RowChangeResult, RowChangeSession, RowInsertField, RowPastePreview, RowPasteResult,
     SshCredentialReview, SshCredentialStatus, SshHostInfo, SshManager, SshPasswordChoice, SshPasswordSave, SshProfile, SshProfileExportReport, SshProfileImportPreview,
-    save_terminal_output, save_text_draft, SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpMutationReport, SftpTransferReport, SftpTransferProgress, SftpManager,
+    save_terminal_output, save_terminal_recording, save_text_draft, SftpAuthentication, SftpCollisionPolicy, SftpDeletePreview, SftpEditDocument, SftpEditSave, SftpEntrySource, SftpMutationReport, SftpTransferReport, SftpTransferProgress, SftpManager,
     open_sql_file_with_encoding, save_sql_definition, save_sql_file, sqlite_statement_at, SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SqlDocument, SqlFileEncoding, SqlTemplate, SqlTemplateSummary, SqlTemplateWrite,
     SftpOpened, SshCredentials, SshProfileInput, SshRouteHop, SshRouteResult, SshTrustPage, Store, TableQuery, TableQueryClauses, TableQueryPreset, TableQueryPresetWrite, TableQueryTarget, TerminalInfo, MAX_SSH_HOPS,
     SavedSshTunnel, SshTunnelInput, SshTunnelManager, SshTunnelStatus,
@@ -284,6 +284,15 @@ async fn export_terminal_output(
     text: String,
 ) -> Result<usize, String> {
     worker(move || save_terminal_output(&destination, format, &text)).await
+}
+
+#[tauri::command]
+async fn export_terminal_recording(
+    destination: String,
+    output: String,
+    input: String,
+) -> Result<usize, String> {
+    worker(move || save_terminal_recording(&destination, &output, &input)).await
 }
 
 #[tauri::command]
@@ -4529,6 +4538,7 @@ fn main() {
             run_route_diagnostic,
             run_web_diagnostic,
             export_terminal_output,
+            export_terminal_recording,
             list_archived_projects,
             archive_project,
             unarchive_project,

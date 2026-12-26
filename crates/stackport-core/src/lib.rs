@@ -156,7 +156,7 @@ pub use terminal::{
     TerminalRead,
 };
 mod terminal_output;
-pub use terminal_output::{save_terminal_output, TerminalOutputFormat};
+pub use terminal_output::{save_terminal_output, save_terminal_recording, TerminalOutputFormat};
 mod terminal_macros;
 pub use terminal_macros::{TerminalMacro, TerminalMacroInput, TerminalMacroStep, TerminalMacroWrite};
 mod terminal_snippets;
