@@ -53,6 +53,7 @@ pub struct DataSearchReport {
     pub scanned_tables: usize,
     pub skipped_tables: usize,
     pub skipped_columns: usize,
+    pub oversized_cells: usize,
     pub truncated: bool,
 }
 

@@ -1059,11 +1059,16 @@ impl Store {
     }
 
     fn object_columns_in(db: &Connection, schema: &str, name: &str) -> Result<Vec<ColumnInfo>> {
-        let mut statement = db.prepare(
-            "SELECT cid, name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1, ?2) ORDER BY cid",
-        ).map_err(db_error)?;
+        // Direct PRAGMA syntax cannot be shadowed by a table named pragma_table_xinfo.
+        let mut statement = db
+            .prepare(&format!(
+                "PRAGMA {}.table_xinfo({})",
+                quote_identifier(schema),
+                quote_identifier(name)
+            ))
+            .map_err(db_error)?;
         let columns = statement
-            .query_map([name, schema], |row| {
+            .query_map([], |row| {
                 Ok(ColumnInfo {
                     position: row.get(0)?,
                     name: row.get(1)?,

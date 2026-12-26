@@ -123,6 +123,92 @@ fn skips_non_scalar_or_computed_values_and_never_returns_partial_keys() {
 }
 
 #[test]
+fn pragma_names_cannot_replace_the_catalog_or_expose_views_and_shadow_tables() {
+    let f = Fixture::new(
+        r#"
+        CREATE TABLE pragma_table_list(schema TEXT, type TEXT, name TEXT);
+        INSERT INTO pragma_table_list VALUES('main','table','fake_view');
+        CREATE TABLE pragma_table_xinfo(label TEXT);
+        INSERT INTO pragma_table_xinfo VALUES('needle');
+        CREATE TABLE "a'""b"(id INTEGER PRIMARY KEY, label TEXT);
+        INSERT INTO "a'""b" VALUES(42,'needle');
+        CREATE VIEW fake_view AS SELECT 'needle' AS label;
+        CREATE VIRTUAL TABLE docs USING fts5(label);
+        INSERT INTO docs VALUES('needle');
+    "#,
+    );
+    let result = f.run(search("needle")).unwrap();
+    assert_eq!(result.scanned_tables, 3);
+    assert_eq!(result.skipped_tables, 0);
+    assert_eq!(result.hits.len(), 2);
+    assert_eq!(result.hits[0].table, "a'\"b");
+    assert_eq!(result.hits[0].keys[0].value, "42");
+    assert_eq!(result.hits[1].table, "pragma_table_xinfo");
+}
+
+#[test]
+fn large_blobs_and_text_never_discard_searchable_siblings() {
+    let f = Fixture::new(
+        r#"
+        CREATE TABLE large_blob(id INTEGER PRIMARY KEY, payload, sibling TEXT);
+        INSERT INTO large_blob VALUES(1, zeroblob(16777217), 'needle');
+        CREATE TABLE large_text(id INTEGER PRIMARY KEY, payload, sibling TEXT);
+        INSERT INTO large_text VALUES(1, printf('%01048570d',0) || 'needle', NULL);
+        INSERT INTO large_text VALUES(2, 'needle' || printf('%01048571d',0), 'needle');
+        INSERT INTO large_text VALUES(3, NULL, 'needle');
+    "#,
+    );
+    let mut input = search("needle");
+    input.table = "large_blob".into();
+    let blobs = f.run(input.clone()).unwrap();
+    assert_eq!(blobs.skipped_tables, 0);
+    assert_eq!(blobs.hits.len(), 1);
+    assert_eq!(blobs.hits[0].column, "sibling");
+    assert!(!blobs.truncated);
+
+    input.table = "large_text".into();
+    let text = f.run(input.clone()).unwrap();
+    assert_eq!(text.skipped_tables, 0);
+    assert_eq!(text.oversized_cells, 1);
+    assert!(text.truncated);
+    assert_eq!(text.hits.len(), 3);
+    assert_eq!(text.hits[0].column, "payload");
+    assert_eq!(text.hits[0].keys[0].value, "1");
+    assert_eq!(text.hits[1].column, "sibling");
+    assert_eq!(text.hits[1].keys[0].value, "2");
+    assert_eq!(text.hits[2].keys[0].value, "3");
+    input.column = "sibling".into();
+    let scoped = f.run(input).unwrap();
+    assert!(!scoped.truncated);
+    assert_eq!(scoped.hits.len(), 2);
+}
+
+#[test]
+fn wide_tables_share_a_sixteen_mib_read_budget_between_projected_columns() {
+    let columns = (0..30)
+        .map(|i| format!("c{i} TEXT"))
+        .collect::<Vec<_>>()
+        .join(",");
+    // 32 projected fields allow exactly 512 KiB each. The two Unicode values
+    // differ by a byte and both fit when the search is scoped to the payload.
+    let f = Fixture::new(&format!(
+        "CREATE TABLE wide(id INTEGER PRIMARY KEY, payload TEXT, {columns});
+         INSERT INTO wide(id,payload) VALUES(1, printf('%0524285d',0) || '끝'),
+         (2, printf('%0524286d',0) || '끝');"
+    ));
+    let mut input = search("끝");
+    let all = f.run(input.clone()).unwrap();
+    assert!(all.truncated);
+    assert_eq!(all.oversized_cells, 1);
+    assert_eq!(all.hits.len(), 1);
+    assert_eq!(all.hits[0].keys[0].value, "1");
+    input.column = "payload".into();
+    let scoped = f.run(input).unwrap();
+    assert!(!scoped.truncated);
+    assert_eq!(scoped.hits.len(), 2);
+}
+
+#[test]
 fn long_values_show_context_from_the_original_value_and_limit_results() {
     let f = Fixture::new(
         r#"

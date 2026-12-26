@@ -13,9 +13,13 @@ use regex::{Regex, RegexBuilder};
 use rusqlite::{limits::Limit, types::ValueRef, Connection, Row};
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     path::Path,
     time::{Duration, Instant},
 };
+
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_ROW_BYTES: usize = 16 * 1024 * 1024;
 
 fn interrupted(reason: QueryFailure) -> String {
     match reason {
@@ -57,7 +61,7 @@ impl Store {
         let db = open_schema_db(Path::new(&self.profile(id)?.path))?;
         db.busy_timeout(Duration::from_millis(500))
             .map_err(db_error)?;
-        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_ROW_BYTES as i32);
         configure_query(&db, &guard.control, deadline).map_err(interrupted)?;
         let mut report = DataSearchReport::default();
         let catalog = tables(&db, &input, &mut report);
@@ -92,32 +96,31 @@ fn tables(
     input: &DataSearchInput,
     report: &mut DataSearchReport,
 ) -> Result<Vec<String>> {
-    let mut stmt = db
-        .prepare(
-            "SELECT name FROM pragma_table_list WHERE schema='main' AND type='table'
-         AND substr(name,1,7) <> 'sqlite_' COLLATE NOCASE ORDER BY name COLLATE NOCASE",
-        )
-        .map_err(db_error)?;
-    let mut tables = Vec::new();
-    for name in stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(db_error)?
-    {
-        let name = name.map_err(db_error)?;
-        if !input.matches_table(&name) {
+    // Direct PRAGMAs cannot be shadowed by tables named pragma_table_list
+    // or pragma_table_xinfo. Keep only the first MAX_TABLES in NOCASE order.
+    let mut stmt = db.prepare("PRAGMA main.table_list").map_err(db_error)?;
+    let mut rows = stmt.query([]).map_err(db_error)?;
+    let mut tables = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if row.get::<_, String>("type").map_err(db_error)? != "table" {
             continue;
         }
+        let name: String = row.get("name").map_err(db_error)?;
         if name.len() > 512 || name.contains('\0') {
             report.skipped_tables += 1;
             continue;
         }
-        if tables.len() == MAX_TABLES {
-            report.truncated = true;
-            break;
+        let order = name.to_ascii_lowercase();
+        if order.starts_with("sqlite_") || !input.matches_table(&name) {
+            continue;
         }
-        tables.push(name);
+        tables.insert(order, name);
+        if tables.len() > MAX_TABLES {
+            tables.pop_last();
+            report.truncated = true;
+        }
     }
-    Ok(tables)
+    Ok(tables.into_values().collect())
 }
 
 enum Scan {
@@ -139,12 +142,13 @@ fn scan_table(
     let mut search = Vec::new();
     let mut keys = Vec::new();
     let mut complete = true;
-    for column in &columns {
-        let pk = column.primary_key_position > 0;
-        let wanted = input.matches_column(&column.name);
+    for info in &columns {
+        let column = info.name.as_str();
+        let pk = info.primary_key_position > 0;
+        let wanted = input.matches_column(column);
         // Generated columns may evaluate expressions when read. They and virtual
         // tables are intentionally outside this scan of ordinary stored values.
-        if column.hidden != 0 || column.name.len() > 512 || column.name.contains('\0') {
+        if info.hidden != 0 || column.len() > 512 || column.contains('\0') {
             if wanted {
                 report.skipped_columns += 1;
             }
@@ -156,19 +160,19 @@ fn scan_table(
         let index = projection.len();
         if pk {
             if keys.len() < 16 {
-                keys.push((index, column.name.as_str()));
+                keys.push((index, column));
             } else {
                 complete = false;
             }
         }
         let include = wanted && search.len() < MAX_COLUMNS;
         if include {
-            search.push((index, column.name.as_str()));
+            search.push((index, column));
         } else if wanted {
             report.skipped_columns += 1;
         }
         if include || (pk && complete) {
-            projection.push(format!("t.{}", quote_identifier(&column.name)));
+            projection.push(format!("t.{}", quote_identifier(column)));
         }
     }
     if search.is_empty() {
@@ -176,6 +180,17 @@ fn scan_table(
     }
     if !complete {
         keys.clear();
+    }
+    // SQLite can inspect typeof and octet_length on a direct column without
+    // fetching overflow pages. Real BLOBs become NULL, so an empty BLOB is an
+    // unambiguous marker for oversized text. Never match a partial value.
+    let limit = MAX_CELL_BYTES.min(MAX_ROW_BYTES / projection.len());
+    for field in &mut projection {
+        *field = format!(
+            "CASE typeof({field}) WHEN 'blob' THEN NULL
+             WHEN 'text' THEN CASE WHEN octet_length({field}) > {limit} THEN x'' ELSE {field} END
+             ELSE {field} END"
+        );
     }
     let sql = format!(
         "SELECT {} FROM main.{} AS t",
@@ -190,7 +205,13 @@ fn scan_table(
     while let Some(row) = rows.next().map_err(db_error)? {
         check()?;
         for &(index, column) in &search {
-            let Some((_, value)) = scalar(row.get_ref(index).map_err(db_error)?) else {
+            let cell = row.get_ref(index).map_err(db_error)?;
+            if matches!(cell, ValueRef::Blob(_)) {
+                report.oversized_cells += 1;
+                report.truncated = true;
+                continue;
+            }
+            let Some((_, value)) = scalar(cell) else {
                 continue;
             };
             if value.len() > 4096 {
