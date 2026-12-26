@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
+import { CellTextEditor } from "./CellTextEditor";
 import type { PostgresRowStamp } from "./PostgresEditDialog";
 import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 
@@ -167,11 +168,11 @@ export function RowChangeDialog({ request, onClose, onApplied, onUnknown, onBusy
             {!postgres && <><option value="integer">정수</option><option value="real">실수</option></>}
           </select></label>
           {input.kind === "default" && !column.auto_key && column.default_value != null && <code>{column.default_value}</code>}
-          {input.kind !== "default" && input.kind !== "null" && <label className="field">값
-            {input.kind === "text" ? <textarea aria-label={`${column.name} 값`} rows={2} value={input.value}
-              onChange={event => edit(column.name, { ...input, value: event.target.value })} />
-              : <input aria-label={`${column.name} 값`} inputMode={input.kind === "integer" ? "numeric" : "decimal"} value={input.value}
-                onChange={event => edit(column.name, { ...input, value: event.target.value })} />}
+          {input.kind === "text" ? <CellTextEditor insert label="값" type={column.declared_type}
+            ariaLabel={`${column.name} 값`} value={input.value} onChange={value => edit(column.name, { ...input, value })} />
+            : input.kind !== "default" && input.kind !== "null" && <label className="field">값
+              <input aria-label={`${column.name} 값`} inputMode={input.kind === "integer" ? "numeric" : "decimal"} value={input.value}
+                onChange={event => edit(column.name, { ...input, value: event.target.value })} />
           </label>}
           <ForeignKeyAction picker={picker} column={column.name} editable={editable} apply={changes => {
             const next = new Map(draft);

@@ -1,0 +1,31 @@
+.field.cell-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 5px;
+  align-content: start;
+}
+.cell-text-label, .cell-text-tools, .cell-date, .cell-text-tools button {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+}
+.cell-text-label { justify-content: space-between; }
+.cell-text-tools button {
+  min-height: 25px; padding: 3px 6px; border: 1px solid transparent; color: var(--text-muted);
+  background: transparent; border-radius: 4px; font-size: 12px; font-weight: 500; line-height: 1.3;
+}
+.cell-text-tools button:enabled:hover { background: var(--surface-hover); color: var(--text-accent); }
+.cell-text-tools button[aria-pressed="true"] {
+  background: var(--surface-selected); color: var(--text-accent); border-color: var(--border-accent);
+}
+.cell-text .cell-json-actions button { border-color: var(--border); background: var(--surface); }
+.field.cell-text textarea.edit-value {
+  width: 100%; min-width: 0; resize: vertical; white-space: pre-wrap; font-weight: 400;
+}
+.cell-text:has(.cell-json-actions) textarea.edit-value { font-family: Consolas, monospace; tab-size: 2; }
+.cell-text-result, .cell-date small { color: var(--text-muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
+.cell-text-result[role="alert"] { color: var(--danger-text); }
+.cell-text-result[role="status"] { color: var(--text-accent); }
+.cell-text .cell-date input { width: auto; flex: 1 0 130px; min-width: 0; max-width: 100%; height: 32px; padding: 0 6px; font-size: 12px; font-weight: 400; }
+.cell-date small { flex-basis: 100%; margin: 2px 0 0; }
+.mysql-edit-field > .cell-text { grid-column: 1 / -1; }
+.row-change-inputs fieldset .cell-text { flex: 2 1 240px; }

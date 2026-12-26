@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import { CellTextEditor } from "./CellTextEditor";
 import { ForeignKeyAction, useForeignKeys, type LinkedValue } from "./ForeignKeyPicker";
 import "./gridEditDialog.css";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
@@ -470,8 +471,8 @@ function EditInputFields({ draft, onChange }: { draft: Draft; onChange: (patch: 
       {draft.field.nullable && <option value="null">NULL</option>}
       {draft.field.default_sql !== null && <option value="default">서버 기본값</option>}
     </select></label>
-    {draft.kind === "text" && <label className="field">변경할 값<textarea className="edit-value" value={draft.value}
-      maxLength={8192} onChange={event => onChange({ value: event.target.value })} /></label>}
+    {draft.kind === "text" && <CellTextEditor key={draft.field.column} type={draft.field.data_type} value={draft.value}
+      label="변경할 값" maxLength={8192} onChange={value => onChange({ value })} />}
     {draft.kind === "default" && <EditValue label="서버 기본값 식" value={draft.field.default_sql} />}
   </>;
 }

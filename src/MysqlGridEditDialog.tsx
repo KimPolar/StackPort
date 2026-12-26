@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { CellTextEditor } from "./CellTextEditor";
 import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 import type { DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 
@@ -146,9 +147,9 @@ export function MysqlGridEditDialog({ target, environment, unavailable, onClose,
               <option value="keep">유지</option><option value="text">값 지정</option>
               {field.nullable && <option value="null">NULL</option>}<option value="default">서버 기본값</option>
             </select></label>
-            {input?.kind === "text" && <label className="field mysql-edit-input">새 값<textarea className="edit-value"
-              aria-label={`${field.name} 새 값`} maxLength={65536} value={input.value}
-              onChange={event => change(field, "text", event.target.value)} /></label>}
+            {input?.kind === "text" && <CellTextEditor mysql label="새 값" type={field.column_type}
+              ariaLabel={`${field.name} 새 값`} maxLength={65536} value={input.value}
+              onChange={value => change(field, "text", value)} />}
           </div>;
         })}
       </fieldset>}

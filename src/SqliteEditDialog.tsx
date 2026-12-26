@@ -2,17 +2,19 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import { BlobCellEditor } from "./BlobCellEditor";
+import { CellTextEditor } from "./CellTextEditor";
 import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 import "./gridEditDialog.css";
 
-type Kind = "text" | "integer" | "real" | "null";
+type Kind = "text" | "integer" | "real" | "null" | "blob";
 type Cell = { kind: string; display: string };
 type Input = { kind: Kind; value: string };
 export type EditKey = { name: string; kind: string; value: string };
 type SelectedRow = { number: number; keys: EditKey[] };
 export type SqliteEditRequest = { profileId: string; profileName: string; location: string; environment: string; table: string }
   & ({ keys: EditKey[]; rows?: never } | { rows: SelectedRow[]; keys?: never });
-type Field = { name: string; declared_type: string; current: Cell; editable: boolean; reason: string | null };
+type Field = { name: string; declared_type: string; current: Cell; editable: boolean; blob_allowed: boolean; reason: string | null };
 type Row = { keys: EditKey[]; fields: Field[] };
 type EditLimits = { token: string; environment: string; expires_seconds: number; max_changes: number };
 type Session = EditLimits & { rows: Row[]; max_total_changes: number };
@@ -23,11 +25,12 @@ type NativeGridResult = { rows: { row: number; cells: SavedCell[] }[]; audit_war
 export type SqliteEditResult = { rows: { number?: number; cells: SavedCell[] }[]; audit_warning: string | null };
 
 function fromCell(cell: Cell): Input {
-  const kind = cell.kind === "integer" || cell.kind === "real" || cell.kind === "null" ? cell.kind : "text";
+  const kind = cell.kind === "integer" || cell.kind === "real" || cell.kind === "null" || cell.kind === "blob" ? cell.kind : "text";
   return { kind, value: kind === "null" ? "" : cell.display };
 }
 
 export function sqliteEditValue(cell: Cell) {
+  if (cell.kind === "blob") return cell.display ? "HEX " + cell.display : "(빈 BLOB)";
   return cell.kind === "null" ? "NULL" : cell.display || "(빈 문자열)";
 }
 
@@ -122,7 +125,7 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
     const updated = new Map(drafts);
     for (const [index, next, name = column] of changes) {
       const field = session.rows[index].fields.find(field => field.name === name && field.editable);
-      if (!field) return false;
+      if (!field || (next.kind === "blob" && !field.blob_allowed)) return false;
       const original = fromCell(field.current);
       const same = original.kind === next.kind && (next.kind === "null" || next.value === original.value);
       const cells = new Map(updated.get(index));
@@ -223,9 +226,14 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
               <CellValue label="현재 값" cell={current.current} />
               <label className="field">새 값의 형식<select value={input.kind} onChange={event => update({ ...input, kind: event.target.value as Kind })}>
                 <option value="text">문자열</option><option value="integer">정수</option><option value="real">실수</option><option value="null">NULL</option>
+                {current.blob_allowed && <option value="blob">바이너리 (HEX)</option>}
               </select></label>
-              {input.kind !== "null" && <label className="field">변경할 값<textarea className="edit-value" value={input.value}
-                onChange={event => update({ ...input, value: event.target.value })} /></label>}
+              {input.kind === "blob" ? <BlobCellEditor key={JSON.stringify([row, column])} value={input.value}
+                onChange={value => update({ ...input, value })} />
+                : input.kind === "text" ? <CellTextEditor key={JSON.stringify([row, column])} type={current.declared_type}
+                  value={input.value} onChange={value => update({ ...input, value })} label="변경할 값" />
+                : input.kind !== "null" && <label className="field">변경할 값<textarea className="edit-value" value={input.value}
+                  onChange={event => update({ ...input, value: event.target.value })} /></label>}
               <ForeignKeyAction picker={picker} column={current.name} disabled={needsRestart}
                 editable={selected.fields.filter(field => field.editable).map(field => field.name)}
                 apply={changes => {
