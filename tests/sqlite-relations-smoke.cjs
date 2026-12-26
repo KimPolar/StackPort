@@ -1,0 +1,208 @@
+// Run only against a fresh isolated Windows app and WebView2 profile.
+const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
+const { DatabaseSync } = require('node:sqlite');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.env.STACKPORT_TEST_ROOT;
+const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
+const button = (scope, name) => role(scope, 'button', name);
+const big = '9007199254740993';
+const key = { kind: 'integer', value: big };
+
+function prepareFile() {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'rel-')), '참조.sqlite');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec([
+      'PRAGMA foreign_keys = ON;',
+      'CREATE TABLE company(tenant TEXT COLLATE NOCASE, id INTEGER, title TEXT, PRIMARY KEY(id, tenant)) WITHOUT ROWID;',
+      "INSERT INTO company VALUES ('East',9007199254740993,'동부 물류'), ('West',9007199254740993,'서부 물류'),",
+      "  (printf('%4500s','긴 값'),42,'긴 참조 키');",
+      'CREATE TABLE orders(id INTEGER PRIMARY KEY, tenant TEXT, company_id INTEGER, title TEXT,',
+      '  FOREIGN KEY (company_id, tenant) REFERENCES company);',
+      'WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<125)',
+      "INSERT INTO orders SELECT i, CASE WHEN i<=5 THEN 'west' ELSE 'east' END, 9007199254740993, printf('주문 %03d', i) FROM ids;",
+      "INSERT INTO orders VALUES (126,NULL,9007199254740993,'미배정 주문'), (127,printf('%4500s','긴 값'),42,'긴 키 주문');",
+      'CREATE TABLE deliveries(order_id INTEGER REFERENCES orders(id), note TEXT);',
+      "INSERT INTO deliveries VALUES (111,'출고 확인'), (111,'배송 중'), (112,'다른 주문');",
+    ].join('\n'));
+  } finally { db.close(); }
+  return file;
+}
+
+async function checkNative(invoke, id) {
+  const links = await invoke('sqlite_relations', { id, table: 'company' });
+  assert.equal(links.length, 1);
+  const [child] = links;
+  assert.deepEqual(child.columns, ['id', 'tenant']);
+  assert.deepEqual(child.target_columns, ['company_id', 'tenant']);
+  const read = (relation, request) => invoke('sqlite_related_page', {
+    id, table: 'company', request, input: { relation, values: [key, { kind: 'text', value: 'East' }], page: 2 },
+  });
+  const token = await invoke('prepare_query');
+  assert.equal(await invoke('cancel_query', { token }), true);
+  await assert.rejects(read(child, token), /중단|취소/);
+  await assert.rejects(read({ ...child, table: 'deliveries' }, await invoke('prepare_query')));
+  const last = await read(child, await invoke('prepare_query'));
+  assert.equal(last.rows.length, 20);
+  assert.ok(!last.has_next);
+  assert.equal(last.rows[0][2].display, big);
+  assert.equal(last.rows[0][3].display, '주문 106');
+}
+
+async function verify(page, invoke) {
+  const desktop = { width: 1500, height: 940 };
+  await page.setViewportSize(desktop);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const file = prepareFile();
+  const project = await invoke('create_project', { name: '참조 탐색 검증' });
+  const profile = await invoke('create_sqlite_profile', {
+    projectId: project.id, name: '물류', path: file, environment: 'PROD',
+  });
+  await checkNative(invoke, profile.id);
+  await page.reload();
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(project.id);
+  const explorer = role(page, 'complementary', '작업 공간 탐색기');
+  await button(explorer, '물류 PROD').click();
+  await button(explorer, 'orders').click();
+  const original = page.locator('.database-results:visible .table-wrap table');
+  const filters = page.locator('.table-query-controls:visible');
+  await original.getByText('주문 001', { exact: true }).waitFor();
+  await filters.getByText('필터 및 정렬', { exact: true }).click();
+  await button(filters, '조건 추가').click();
+  await filters.getByLabel('필터 1 열').selectOption('id');
+  await filters.getByLabel('필터 1 연산자').selectOption('ge');
+  await filters.getByLabel('필터 1 값 형식').selectOption('integer');
+  const filterValue = filters.getByLabel('필터 1 값', { exact: true });
+  await filterValue.fill('11');
+  await button(filters, '적용').click();
+  const first = original.locator('tbody tr').first();
+  await first.getByText('주문 011', { exact: true }).waitFor();
+  await button(page, '다음 페이지').click();
+  await first.getByText('주문 111', { exact: true }).waitFor();
+  // Preserve both the applied filter and the separately edited draft.
+  await filterValue.fill('92');
+  const trigger = button(first, '101행 참조 탐색');
+  const dialog = role(page, 'dialog', '참조 탐색');
+  const tabs = role(dialog, 'tablist', '참조 탭');
+  const tab = name => role(tabs, 'tab', name).first();
+  const parent = button(dialog, '부모 main.company 열기');
+  const child = button(dialog, '자식 main.orders 열기');
+  const linked = name => role(dialog, 'table', 'main.' + name + ' 관련 행');
+  const company = linked('company');
+  const orders = linked('orders');
+  const forward = button(dialog, '다음 관련 행 페이지');
+  const back = button(dialog, '이전 관련 행 페이지');
+
+  async function capture(name) {
+    await page.waitForFunction(() => document.fonts.status === 'loaded');
+    assert.ok(await dialog.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.left >= -1 && rect.top >= -1 && rect.right <= innerWidth + 1
+        && rect.bottom <= innerHeight + 1 && el.scrollWidth <= el.clientWidth + 1;
+    }), 'Dialog clipped at ' + name);
+    await dialog.screenshot({ path: path.join(root, 'relations-' + name + '.png') });
+  }
+
+  await trigger.click();
+  await parent.waitFor();
+  await button(dialog, '자식 main.deliveries 열기').waitFor();
+  assert.equal(await tab('관계 목록').getAttribute('aria-selected'), 'true');
+  await capture('list');
+  await parent.click();
+  await company.getByText('동부 물류', { exact: true }).waitFor();
+  assert.equal(await company.locator('tbody tr').count(), 1);
+  await company.getByText(big, { exact: true }).waitFor();
+  await tab('main.company').press('Home');
+  await parent.click();
+  assert.equal(await tabs.getByRole('tab').count(), 2, 'Opening the same link reused its tab');
+  await button(company, '1행 참조 탐색').click();
+  await child.click();
+  await orders.getByText('주문 006', { exact: true }).waitFor();
+  assert.equal(await orders.locator('tbody tr').count(), 50);
+  assert.ok(await back.isDisabled());
+  await capture('result');
+  await forward.click();
+  await orders.getByText('주문 056', { exact: true }).waitFor();
+  await forward.click();
+  await orders.getByText('주문 125', { exact: true }).waitFor();
+  assert.equal(await orders.locator('tbody tr').count(), 20);
+  assert.ok(await forward.isDisabled());
+  await page.setViewportSize({ width: 480, height: 560 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+  await capture('narrow');
+  await back.click();
+  await orders.getByText('주문 056', { exact: true }).waitFor();
+  await page.setViewportSize(desktop);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await tab('main.orders').press('ArrowLeft');
+  await company.getByText('동부 물류', { exact: true }).waitFor();
+  const db = new DatabaseSync(file);
+  try { db.exec("UPDATE company SET title='동부 물류센터' WHERE tenant='East';"); }
+  finally { db.close(); }
+  await button(dialog, '새로 고침').click();
+  await company.getByText('동부 물류센터', { exact: true }).waitFor();
+  await tab('main.company').press('End');
+  await orders.getByText('주문 056', { exact: true }).waitFor();
+  await button(dialog, 'main.company 탭 닫기').click();
+  assert.equal(await tab('main.company').count(), 0);
+  await tab('main.orders').press('Delete');
+  await child.waitFor();
+  await button(dialog, '원본 행').click();
+  await parent.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '101행 참조 탐색');
+  assert.equal(await filterValue.inputValue(), '92');
+  await first.getByText('주문 111', { exact: true }).waitFor();
+  assert.equal(await original.locator('tbody tr').count(), 17);
+
+  await trigger.click();
+  await button(dialog, '자식 main.deliveries 열기').click();
+  const delivery = linked('deliveries');
+  await delivery.getByText('출고 확인', { exact: true }).waitFor();
+  await delivery.getByText('배송 중', { exact: true }).waitFor();
+  assert.equal(await delivery.locator('tbody tr').count(), 2);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  for (const number of [116, 117]) {
+    await button(original, number + '행 참조 탐색').click();
+    await parent.waitFor();
+    assert.ok(await parent.isDisabled(), 'NULL and truncated keys must not open incomplete matches');
+    assert.match(await parent.innerText(), number === 116 ? /NULL/ : /잘렸거나|넘습니다/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  await button(page, '이전 페이지').click();
+  await first.getByText('주문 011', { exact: true }).waitFor();
+  assert.equal(await filterValue.inputValue(), '92');
+}
+
+async function main() {
+  assert.equal(process.platform, 'win32');
+  assert.ok(root && /^[a-z]:[\\/]/i.test(root) && path.resolve(root) !== path.parse(root).root);
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.STACKPORT_CDP_URL));
+  const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
+  try {
+    const [page] = browser.contexts().flatMap(context => context.pages());
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await button(page, '명령 팔레트').waitFor();
+    const invoke = (command, args) => page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
+    const runtime = await invoke('get_runtime_info');
+    const data = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(runtime.data_directory));
+    assert.ok(data && !path.isAbsolute(data) && data !== '..' && !data.startsWith('..' + path.sep));
+    try { await verify(page, invoke); }
+    catch (error) {
+      await page.screenshot({ path: path.join(root, 'relations-failure.png') }).catch(() => {});
+      throw error;
+    }
+    assert.deepEqual(errors, []);
+    console.log('SQLite relationship tabs, composite keys, reverse paging, disabled keys, refresh and original view preservation passed.');
+  } finally { await browser.close(); }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -303,6 +303,7 @@ async function verify(page, server, scope = 'full') {
   if (scope === 'fk') {
     const [profile] = await command('list_mysql_profiles', { projectId: project.id });
     await verifyForeignKeyPicker(page, workspace, command, profile, server.port);
+    await verifyMysqlRelations(page, workspace, command, project.id, profile, server.port, connectWorkspace);
     assert.deepEqual(errors, []);
     return;
   }
@@ -1622,8 +1623,15 @@ async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
     assert.deepEqual(textRows.rows.map(row => row.values[0].value), ['0009  ']);
     await verifyForeignKeyCancellation(port, command, id, request => lookup(fk, '', 0, fields.table, request));
     assert.equal((await lookup(fk, large)).rows.length, 1);
+    const [relation] = await command('mysql_relations', { id, ...fields });
+    assert.equal(relation.direction, 'parent');
     admin(port, "REVOKE SELECT (sku) ON linked_db.fk_lookup FROM 'catalog_reader'@'%';");
-    try { await assert.rejects(lookup(fk), /외래 키|권한/); }
+    try {
+      await assert.rejects(lookup(fk), /외래 키|권한/);
+      await assert.rejects(command('mysql_related_page', {
+        id, ...fields, request: randomUUID(), input: { relation, page: 0, values: match.rows[0].values },
+      }), /외래 키|권한/);
+    }
     finally {
       // This disposable Windows MySQL server still denies SELECT on sku
       // after re-granting the column until its ACL cache is reloaded.
@@ -1683,6 +1691,100 @@ async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
   await grid.getByText(large, { exact: true }).waitFor();
   assert.equal(stored(), '7\t' + large);
   await workspace.getByRole('button', { name: 'MySQL 연결 끊기', exact: true }).click();
+}
+
+async function verifyMysqlRelations(page, workspace, command, projectId, profile, port, connectWorkspace) {
+  const large = '18446744073709551615';
+  const child = { database: 'visible_db', table: 'fk_picker' };
+  const parent = { database: 'linked_db', table: 'fk_lookup' };
+  const text = value => ({ kind: 'text', value });
+  // Reconnect without opting into grid writes. The selected keys now contain
+  // the maximal unsigned integer saved by the approval flow above.
+  await connectWorkspace();
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const objects = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰' });
+  await objects.getByRole('button', { name: /fk_picker/ }).click();
+  await button(workspace, '데이터 미리보기').click();
+  const grid = workspace.getByRole('table', { name: 'MySQL 데이터 미리보기', exact: true });
+  await grid.getByText(large, { exact: true }).waitFor();
+  assert.equal(await grid.getByRole('button', { name: /행 편집/ }).count(), 0);
+  const dialog = page.getByRole('dialog', { name: '참조 탐색', exact: true });
+  const tabs = dialog.getByRole('tablist', { name: '참조 탭', exact: true });
+  const related = name => dialog.getByRole('table', { name: name + ' 관련 행', exact: true });
+  const parentRows = related('linked_db.fk_lookup');
+  const childRows = related('visible_db.fk_picker');
+  const explore = scope => button(scope, '1행 참조 탐색').click();
+  try {
+    await explore(grid);
+    await button(dialog, '부모 linked_db.fk_lookup 열기').click();
+    await parentRows.getByText('choose-me', { exact: true }).waitFor();
+    await parentRows.getByText(large, { exact: true }).waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /password_hint|secret-probe|private_note|private-probe|hidden_db/);
+    await explore(parentRows);
+    await button(dialog, '자식 visible_db.fk_picker 열기').click();
+    await childRows.getByText('101', { exact: true }).waitFor();
+    await childRows.getByText(large, { exact: true }).waitFor();
+    await tabs.getByRole('tab', { name: 'linked_db.fk_lookup', exact: true }).click();
+    await parentRows.getByText('choose-me', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await grid.getByText(large, { exact: true }).waitFor();
+  } catch (error) {
+    await page.screenshot({ path: path.join(root, 'mysql-relation-failure.png') });
+    throw error;
+  }
+  await button(workspace, 'MySQL 연결 끊기').click();
+
+  // Add a neighbouring key that would collide if compared via double, and
+  // enough matching children to exercise page boundaries and primary ordering.
+  const neighbour = '18446744073709551614';
+  admin(port, `INSERT INTO linked_db.fk_lookup (tenant,sku,name) VALUES (7,${neighbour},'adjacent');
+    INSERT INTO visible_db.fk_picker (id,ref_item,ref_tenant) VALUES
+      (102,${neighbour},7),(103,NULL,7),
+      ${Array.from({ length: 50 }, (_, i) => `(${200 + i},${large},7)`).join(',')};
+    GRANT SELECT ON visible_db.fk_picker TO 'column_reader'@'%';
+    GRANT SELECT (tenant,sku,name,code) ON linked_db.fk_lookup TO 'column_reader'@'%';`);
+  const reader = await command('create_mysql_profile', { projectId, input: {
+    ...profile.settings, name: '조회 전용 참조 탐색', username: 'column_reader',
+  } });
+  const { id, grid_edit } = await command('open_mysql', {
+    profileId: reader.id, revision: reader.revision, password: secret, confirmation: 'PROD', gridEdit: false,
+  });
+  assert.equal(grid_edit, false);
+  const relations = source => command('mysql_relations', { id, ...source });
+  const fetchRows = (source, relation, page = 0, request = randomUUID()) => command('mysql_related_page', {
+    id, ...source, request, input: { relation, page, values: [text('7'), text(large)] },
+  });
+  try {
+    const parents = await relations(child);
+    const children = await relations(parent);
+    assert.equal(parents.length, 1);
+    assert.equal(children.length, 1);
+    const [up] = parents;
+    const [down] = children;
+    assert.deepEqual([up.direction, up.schema, up.table], ['parent', parent.database, parent.table]);
+    assert.deepEqual([down.direction, down.schema, down.table], ['child', child.database, child.table]);
+    assert.deepEqual(up.columns, ['ref_tenant', 'ref_item']);
+    assert.deepEqual(up.target_columns, ['tenant', 'sku']);
+    assert.deepEqual(down.columns, up.target_columns);
+    assert.deepEqual(down.target_columns, up.columns);
+    const hit = await fetchRows(child, up);
+    assert.deepEqual(hit.columns, ['tenant', 'sku', 'name', 'code']);
+    assert.deepEqual(hit.rows.map(row => row[1].display), [large]);
+    const first = await fetchRows(parent, down);
+    const last = await fetchRows(parent, down, 1);
+    assert.equal(first.has_next, true);
+    assert.equal(last.has_next, false);
+    assert.equal(first.rows.length, 50);
+    assert.deepEqual(first.rows.map(row => row[0].display), ['101', ...Array.from({length: 49}, (_, i) => String(200 + i))]);
+    assert.deepEqual(last.rows.map(row => row[0].display), ['249']);
+    await assert.rejects(fetchRows(child, { ...up, table: 'catalog_parent' }), /외래 키/);
+    await assert.rejects(fetchRows(parent, { ...down, target_columns: ['ref_item', 'ref_tenant'] }), /외래 키/);
+    await verifyForeignKeyCancellation(port, command, id, request => fetchRows(child, up, 0, request));
+    assert.equal((await fetchRows(child, up)).rows.length, 1);
+    admin(port, 'ALTER TABLE visible_db.fk_picker DROP FOREIGN KEY fk_picker_parent;');
+    await assert.rejects(fetchRows(parent, down), /외래 키/);
+  } finally { await command('close_mysql', { id }); }
 }
 
 async function verifyForeignKeyCancellation(port, command, id, lookup) {
@@ -3080,7 +3182,7 @@ async function main() {
     }
     if (process.env.STACKPORT_MYSQL_FK_ONLY === '1') {
       await verify(page, server, 'fk');
-      console.log(engine + ' Windows foreign-key picker passed (permissions, cancellation, literal search, paging, composite draft and PROD apply).');
+      console.log(engine + ' Windows foreign-key picker and read-only relationship tabs passed (permissions, cancellation, paging, exact composite keys, PROD apply and stale mappings).');
       return;
     }
     if (process.env.STACKPORT_MYSQL_DIAGRAM_ONLY === '1') {

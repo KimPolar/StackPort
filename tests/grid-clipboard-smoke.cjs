@@ -1,6 +1,7 @@
 // Run via postgres-smoke.cjs with STACKPORT_GRID_CLIPBOARD_ONLY=1.
 // All mutations are confined to the newly initialized TLS fixture and SQLite test file.
 const { DatabaseSync } = require('node:sqlite');
+const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -62,6 +63,23 @@ async function verify(page, fixture, root, password) {
     INSERT INTO report.fk_grid_child VALUES
       (1, '지점-1', 9007199254740993), (2, '지점-2', 9007199254740994);
     GRANT SELECT, UPDATE, INSERT ON report.fk_grid_child TO fixture_reader;
+    CREATE TABLE report.fk_read_parent (
+      location text, amount numeric(20,3), id int, detail text, tags text[],
+      PRIMARY KEY (id, amount, location)
+    );
+    INSERT INTO report.fk_read_parent VALUES ( 'O''Brien %_', 1.2, 123, repeat('가', 700), ARRAY['x']);
+    CREATE TABLE report.fk_read_child (
+      number int, branch text, price numeric(20,5), parent_id bigint,
+      FOREIGN KEY (parent_id, price, branch) REFERENCES report.fk_read_parent
+    );
+    INSERT INTO report.fk_read_child SELECT n, 'O''Brien %_', 1.2, 123 FROM generate_series(1,52) n;
+    INSERT INTO report.fk_read_child VALUES (53, NULL, 1.2, 123);
+    CREATE TABLE report.fk_read_policy (
+      branch text, price numeric(20,5), parent_id bigint,
+      FOREIGN KEY (parent_id, price, branch) REFERENCES report.fk_read_parent
+    );
+    ALTER TABLE report.fk_read_policy ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT ON report.fk_read_parent, report.fk_read_child, report.fk_read_policy TO fixture_reader;
   `, { flag: 'wx' });
   fixture.runScript(references);
   const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
@@ -93,10 +111,11 @@ async function verify(page, fixture, root, password) {
     for (const row of original) sqlite.prepare('INSERT INTO original VALUES (?,?,?,?)').run(...row);
     const { id: projectId } = await invoke('create_project', { name: '행 복사 검증' });
     await invoke('create_sqlite_profile', { projectId, name: '재고', path: file, environment: 'DEV' });
-    await invoke('create_postgres_profile', { projectId, input: {
+    const profile = await invoke('create_postgres_profile', { projectId, input: {
       name: '이동 대상', host: 'localhost', port: fixture.port, database: 'postgres',
       username: 'fixture_reader', ca_path: fixture.ca, environment: 'PROD',
     } });
+    await readPostgresRelations();
     await page.reload();
     await field(page, '프로젝트').selectOption(projectId);
     // Intercept writes to keep the user's real Windows clipboard untouched.
@@ -267,6 +286,62 @@ async function verify(page, fixture, root, password) {
       await data.getByText('9007199254740993.125', { exact: true }).waitFor();
       await controls.getByText('필터 및 정렬', { exact: true }).click();
     }
+    async function readPostgresRelations() {
+      const { id } = await invoke('open_postgres', { profile, password, confirmation: 'PROD', gridEdit: false });
+      const resolve = name => invoke('resolve_postgres_catalog_object', { id, profileId: profile.id, schema: 'report', name });
+      const list = object => invoke('postgres_relations', { id, object });
+      const read = (object, relation, values, page = 0) => invoke('postgres_related_page', {
+        id, object, request: randomUUID(),
+        input: { relation, page, values: values.map(value => ({ kind: 'text', value })) },
+      });
+      try {
+        const child = await resolve('fk_read_child');
+        const parent = await resolve('fk_read_parent');
+        const [up] = await list(child.id);
+        assert.equal(up.direction, 'parent');
+        assert.equal(up.object, parent.id);
+        assert.deepEqual(up.columns, ['parent_id', 'price', 'branch']);
+        assert.deepEqual(up.target_columns, ['id', 'amount', 'location']);
+        const fromChild = ['123', '1.20000', "O'Brien %_"];
+        const selected = await read(child.id, up, fromChild);
+        assert.deepEqual(selected.columns, ['location', 'amount', 'id', 'detail']);
+        assert.equal(selected.more_columns, true, 'Unsupported arrays must be omitted');
+        assert.equal(selected.rows.length, 1);
+        assert.deepEqual(selected.rows[0].slice(0, 3).map(cell => cell.display), ["O'Brien %_", '1.200', '123']);
+        assert.equal(selected.rows[0][3].truncated, true);
+        assert.equal(selected.rows[0][3].display.length, 512);
+        // Preserve the source bigint type even when a different integer width is referenced.
+        assert.equal((await read(child.id, up, ['3000000000', ...fromChild.slice(1)])).rows.length, 0);
+        await assert.rejects(read(child.id, { ...up, object: child.id }, fromChild), /외래 키/);
+        await assert.rejects(read(child.id, { ...up, target_columns: ['id', 'amount', 'detail'] }, fromChild), /외래 키/);
+        const relations = await list(parent.id);
+        assert.equal(relations.length, 1, 'RLS-protected children must not be advertised');
+        const [down] = relations;
+        assert.equal(down.direction, 'child');
+        assert.equal(down.object, child.id);
+        assert.deepEqual(down.target_columns, up.columns);
+        assert.deepEqual(down.columns, up.target_columns);
+        const fromParent = ['123', '1.200', "O'Brien %_"];
+        const first = await read(parent.id, down, fromParent);
+        const second = await read(parent.id, down, fromParent, 1);
+        assert.equal(first.has_next, true);
+        assert.equal(first.rows.length, 50);
+        assert.equal(second.has_next, false);
+        assert.equal(second.rows.length, 2);
+        assert.deepEqual(first.rows.concat(second.rows).map(row => Number(row[0].display)).sort((a, b) => a - b),
+          Array.from({ length: 52 }, (_, i) => i + 1));
+        const revoke = path.join(root, 'postgres-relation-revoke.sql');
+        const restore = path.join(root, 'postgres-relation-restore.sql');
+        fs.writeFileSync(revoke, 'REVOKE SELECT ON report.fk_read_child FROM fixture_reader;', { flag: 'wx' });
+        fs.writeFileSync(restore, 'GRANT SELECT ON report.fk_read_child TO fixture_reader;', { flag: 'wx' });
+        fixture.runScript(revoke);
+        try {
+          await assert.rejects(read(parent.id, down, fromParent), /조회 권한/);
+          assert.deepEqual(await list(parent.id), []);
+        } finally { fixture.runScript(restore); }
+        assert.deepEqual(await list(parent.id), relations);
+      } finally { await invoke('close_postgres', { id }); }
+    }
     async function choosePostgresReference(catalog, data) {
       await button(catalog, 'fk_choice_child 테이블').click();
       await button(data, '1행 branch 편집').click();
@@ -337,6 +412,50 @@ async function verify(page, fixture, root, password) {
       await button(edit, '변경 적용').click();
       await edit.waitFor({ state: 'hidden' });
       await data.getByText('지점-35', { exact: true }).waitFor();
+      await data.getByText('9007199254741027', { exact: true }).waitFor();
+    }
+    async function browsePostgresRelations(data) {
+      // Start at the row just saved through the composite picker. The declared
+      // parent has a quoted name, and only its partition contains actual rows.
+      const source = button(data, '1행 참조 탐색');
+      await source.click();
+      const dialog = role(page, 'dialog', '참조 탐색');
+      const tabs = role(dialog, 'tablist', '참조 탭');
+      const parent = 'report.fk "catalog"';
+      const child = 'report.fk_choice_child';
+      const up = role(dialog, 'table', parent + ' 관련 행');
+      const down = role(dialog, 'table', child + ' 관련 행');
+      await button(dialog, '부모 ' + parent + ' 열기').click();
+      await up.getByText("O'Brien %_ 서울", { exact: true }).waitFor();
+      assert.doesNotMatch(await up.innerText(), /access_token|do-not-display/);
+      assert.equal(await up.locator('tbody tr').count(), 1);
+      assert.equal(await role(tabs, 'tab', parent).getAttribute('aria-selected'), 'true');
+      await button(up, '1행 참조 탐색').click();
+      await button(dialog, '자식 ' + child + ' 열기').click();
+      await down.getByText('9007199254741027', { exact: true }).waitFor();
+      assert.equal(await down.locator('tbody tr').count(), 1);
+      assert.equal(await role(tabs, 'tab', child).getAttribute('aria-selected'), 'true');
+      assert.equal(await tabs.getByRole('tab').count(), 3);
+      await role(tabs, 'tab', parent).click();
+      await up.getByText('지점-35', { exact: true }).waitFor();
+      await picture(dialog, 'postgres-relation-tabs');
+      await role(tabs, 'tab', child).click();
+      await down.getByText('지점-35', { exact: true }).waitFor();
+      const revoke = path.join(root, 'postgres-relation-ui-revoke.sql');
+      const restore = path.join(root, 'postgres-relation-ui-restore.sql');
+      fs.writeFileSync(revoke, 'REVOKE SELECT ON report.fk_choice_child FROM fixture_reader;', { flag: 'wx' });
+      fs.writeFileSync(restore, 'GRANT SELECT ON report.fk_choice_child TO fixture_reader;', { flag: 'wx' });
+      fixture.runScript(revoke);
+      try {
+        await button(dialog, '새로 고침').click();
+        await dialog.getByRole('alert').filter({ hasText: '조회 권한' }).waitFor();
+        assert.equal(await down.count(), 0);
+      } finally { fixture.runScript(restore); }
+      await button(dialog, '새로 고침').click();
+      await down.getByText('지점-35', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await source.and(page.locator(':focus')).waitFor();
       await data.getByText('9007199254741027', { exact: true }).waitFor();
     }
     async function previewPostgresReferences(catalog, data) {
@@ -551,6 +670,7 @@ async function verify(page, fixture, root, password) {
     await pgEdit.waitFor({ state: 'hidden' });
     fixture.runScript(unchanged);
     await choosePostgresReference(catalog, data);
+    await browsePostgresRelations(data);
     await previewPostgresReferences(catalog, data);
     await button(page, 'PostgreSQL 연결 끊기').click();
     await button(explorer, '재고 DEV').click();
@@ -586,7 +706,7 @@ async function verify(page, fixture, root, password) {
     await grid.getByText('첫[$&]', { exact: true }).waitFor();
     assert.deepEqual(check('typed_rows'), [[2n, '둘[$&]', null, null], [9007199254740993n, '첫[$&]', '기본값', '1234567890.123456789']]);
     assert.deepEqual(errors, []);
-    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, locked-table value search, composite references for row, grid and insert edits, grid search and reviewed replacements passed.');
+    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, locked-table value search, composite references for row, grid and insert edits, read-only parent and child navigation, grid search and reviewed replacements passed.');
   } catch (error) {
     await page.screenshot({ path: path.join(root, 'clipboard-failure.png') }).catch(() => {});
     throw error;
