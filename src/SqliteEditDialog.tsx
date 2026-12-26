@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import "./gridEditDialog.css";
 
 type Kind = "text" | "integer" | "real" | "null";
 type Cell = { kind: string; display: string };
@@ -179,7 +180,7 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
     }
   }
 
-  return <Dialog title={multiple ? "SQLite 여러 행 편집" : "SQLite 행 편집"} onClose={requestClose} busy={busy} interceptEscape className="row-change-dialog">
+  return <Dialog title={multiple ? "SQLite 여러 행 편집" : "SQLite 행 편집"} onClose={requestClose} busy={busy} interceptEscape className="row-change-dialog grid-value-editor">
     <form onSubmit={submit} aria-busy={busy} aria-describedby={error ? errorId : undefined}>
       <p className="confirm-copy"><strong>{request.profileName} · {request.table}</strong>{" "}
         <span className={`environment ${request.environment.toLowerCase()}`}>{request.environment}</span><br />{request.location}</p>
@@ -195,24 +196,26 @@ export function SqliteEditDialog({ request, onClose, onApplied, onBusy, onExitGu
           <p className="form-note">편집 가능 시간 {session.expires_seconds / 60}분 · 행마다 최대 {session.max_changes}개 열
             {multiple && ` · 전체 최대 ${session.max_total_changes}개 셀`}</p>
           {!preview && <>
-            {listedRows && <label className="field">편집할 행<select value={row} disabled={busy}
-              onChange={event => selectRow(Number(event.target.value))}>
-              {listedRows.map((item, index) => <option key={item.number} value={index}>
-                {item.number}행{drafts.has(index) && ` · 변경된 열 ${drafts.get(index)?.size}개`}
-              </option>)}
-            </select></label>}
+            <div className="grid-edit-coordinates">
+              {listedRows && <label className="field">편집할 행<select value={row} disabled={busy}
+                onChange={event => selectRow(Number(event.target.value))}>
+                {listedRows.map((item, index) => <option key={item.number} value={index}>
+                  {item.number}행{drafts.has(index) && ` · 변경된 열 ${drafts.get(index)?.size}개`}
+                </option>)}
+              </select></label>}
+              <label className="field">변경할 열<select value={column} disabled={busy} onChange={event => { setColumn(event.target.value); setError(""); }}>
+                {selected.fields.map(field => <option key={field.name} value={field.name} disabled={!field.editable}>
+                  {field.name}{field.editable ? rowDrafts?.has(field.name) ? " · 변경됨" : "" : ` — ${field.reason}`}
+                </option>)}
+              </select></label>
+            </div>
             <p className="form-note">기본 키 · {selected.keys.map(key => `${key.name} = ${key.value}`).join(", ")}</p>
             {multiple && dirty && <p className="form-note">{drafts.size}행 · {totalChanges}개 셀 변경됨</p>}
             {rowDrafts && <div className="grid-edit-drafts" role="group" aria-label={`변경된 열 ${rowDrafts.size}개`}>
               {[...rowDrafts.keys()].map(name => <button key={name} type="button" className="secondary small"
                 aria-pressed={name === column} disabled={busy} onClick={() => { setColumn(name); setError(""); }}>{name}</button>)}
             </div>}
-            <label className="field">변경할 열<select value={column} disabled={busy} onChange={event => { setColumn(event.target.value); setError(""); }}>
-              {selected.fields.map(field => <option key={field.name} value={field.name} disabled={!field.editable}>
-                {field.name}{field.editable ? rowDrafts?.has(field.name) ? " · 변경됨" : "" : ` — ${field.reason}`}
-              </option>)}
-            </select></label>
-            {current && input && <fieldset className="sqlite-edit-fields" disabled={busy || atLimit}>
+            {current && input && <fieldset className="sqlite-edit-fields" disabled={busy || atLimit} data-changed={Boolean(currentDraft)}>
               <legend>{current.name}{current.declared_type && ` · ${current.declared_type}`}{currentDraft && " · 변경됨"}</legend>
               <CellValue label="현재 값" cell={current.current} />
               <label className="field">새 값의 형식<select value={input.kind} onChange={event => update({ ...input, kind: event.target.value as Kind })}>

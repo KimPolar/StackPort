@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { GridDraftReplace } from "./GridDraftReplace";
+import "./gridEditDialog.css";
 import type { PostgresCell } from "./PostgresSqlWorkspace";
 
 export type PostgresRowStamp = { tuple: string; version: string; keys: string[] };
@@ -338,7 +339,7 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
     }
   }
 
-  return <Dialog title="PostgreSQL 여러 행 편집" onClose={requestClose} busy={busy} interceptEscape className="row-change-dialog">
+  return <Dialog title="PostgreSQL 여러 행 편집" onClose={requestClose} busy={busy} interceptEscape className="row-change-dialog grid-value-editor">
     <form onSubmit={event => void submit(event)} aria-busy={busy} aria-describedby={error ? errorId : undefined}>
       <p className="confirm-copy"><strong>{profile.name}{session && ` · ${session.table}`}</strong>{" "}
         <span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span></p>
@@ -354,17 +355,19 @@ export function PostgresGridEditDialog({ id, object, selected, profile, unavaila
         {session && <>
           {!preview && <>
             <p className="form-note">편집 가능 시간 5분 · 행마다 최대 {session.max_cells_per_row}개 열 · 전체 최대 {session.max_total_cells}개 셀</p>
-            <label className="field">편집할 행<select value={row} disabled={busy || Boolean(unavailable)}
-              onChange={event => { setRow(Number(event.target.value)); setError(""); }}>
-              {selected.map((item, index) => <option key={item.number} value={index}>
-                {item.number}행{drafts.has(index) && ` · 변경된 열 ${drafts.get(index)?.size}개`}
-              </option>)}
-            </select></label>
+            <div className="grid-edit-coordinates">
+              <label className="field">편집할 행<select value={row} disabled={busy || Boolean(unavailable)}
+                onChange={event => { setRow(Number(event.target.value)); setError(""); }}>
+                {selected.map((item, index) => <option key={item.number} value={index}>
+                  {item.number}행{drafts.has(index) && ` · 변경된 열 ${drafts.get(index)?.size}개`}
+                </option>)}
+              </select></label>
+              <label className="field">변경할 열<select value={column} disabled={busy || Boolean(unavailable)} onChange={event => setColumn(event.target.value)}>
+                {session.columns.map(name => <option key={name} value={name}>{name}{rowDrafts?.has(name) && " · 변경됨"}</option>)}
+              </select></label>
+            </div>
             <p className="form-note">기본 키 · {session.keys[row].map(([name, value]) => `${name} = ${value}`).join(", ")}</p>
             {dirty && <p className="form-note">{drafts.size}행 · {count}개 셀 변경됨</p>}
-            <label className="field">변경할 열<select value={column} disabled={busy || Boolean(unavailable)} onChange={event => setColumn(event.target.value)}>
-              {session.columns.map(name => <option key={name} value={name}>{name}{rowDrafts?.has(name) && " · 변경됨"}</option>)}
-            </select></label>
             {busy && !fields && <p className="form-note" role="status">열의 현재 값을 읽는 중…</p>}
             {fields && !field && <p className="form-note">이 행의 값은 4,096자를 초과합니다. 다른 행이나 열을 선택하세요.</p>}
             {atLimit && <p className="form-note" role="status">변경 한도에 도달했습니다. 기존 변경을 취소하면 다른 열을 편집할 수 있습니다.</p>}

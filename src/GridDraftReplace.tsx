@@ -21,15 +21,15 @@ export function GridDraftReplace({ column, values, disabled, onApply }: {
   return <details className="grid-draft-replace">
     <summary><Replace size={14} aria-hidden /> 찾기 및 바꾸기</summary>
     <div>
-      <p className="form-note">선택한 행의 <strong>{column}</strong> 열에서 편집 가능한 문자열 {eligible}개를 찾습니다.
-        대소문자를 구분하며 바꿀 값을 비우면 해당 부분을 지웁니다.</p>
+      <p className="form-note"><strong>{column}</strong> 열 · 문자열 {eligible}개 · 대소문자 구분
+        {eligible > 0 ? " · 바꿀 문자열을 비우면 일치한 부분을 지웁니다." : " · 편집할 수 있는 문자열이 없습니다."}</p>
       <div className="grid-draft-inputs" onKeyDown={event => {
         // Enter must not submit the containing edit form with a partial replacement.
         if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
       }}>
-        <label className="field">찾을 문자열<input aria-label="찾을 문자열" autoComplete="off" disabled={disabled}
+        <label className="field">찾을 문자열<input aria-label="찾을 문자열" autoComplete="off" disabled={disabled || !eligible}
           value={find} maxLength={512} onChange={event => { setFind(event.target.value); setNotice(""); }} /></label>
-        <label className="field">바꿀 문자열<input aria-label="바꿀 문자열" autoComplete="off" disabled={disabled}
+        <label className="field">바꿀 문자열<input aria-label="바꿀 문자열" autoComplete="off" disabled={disabled || !eligible}
           value={next} maxLength={4096} onChange={event => { setNext(event.target.value); setNotice(""); }} /></label>
       </div>
       <div className="grid-draft-action">

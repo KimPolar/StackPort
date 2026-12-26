@@ -167,7 +167,21 @@ async function verify(page, fixture, root, password) {
       await replacementText.press('Enter');
       assert.equal(await replacementText.inputValue(), '[$&]');
       assert.equal(await value.inputValue(), pg ? "접수 O'Brien / O'Brien" : '둘째');
-      if (!pg) await picture(edit, 'replace-draft');
+      await picture(edit, pg ? 'replace-postgres' : 'replace-draft');
+      const footer = edit.locator('.dialog-actions');
+      const footerVisible = () => footer.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1;
+      });
+      assert.ok(await footerVisible(), 'Edit actions are outside the dialog');
+      if (!pg) {
+        await page.setViewportSize({ width: 540, height: 580 });
+        await replacementText.focus();
+        await replacementText.scrollIntoViewIfNeeded();
+        await picture(edit, 'replace-narrow');
+        assert.ok(await footerVisible(), 'Edit actions disappeared in the short window');
+        await page.setViewportSize({ width: 1580, height: 940 });
+      }
       await button(edit, '초안에 반영').click();
       const expected = pg ? ['접수 [$&] / [$&]', '=[$&]'] : ['둘[$&]', '첫[$&]'];
       for (const [i, replacement] of expected.entries()) {
@@ -176,6 +190,7 @@ async function verify(page, fixture, root, password) {
       }
       await button(edit, '변경 미리보기').click();
       await edit.getByText('변경 미리보기 · 2행 / 2셀', { exact: true }).waitFor();
+      await picture(edit, pg ? 'replace-preview-postgres' : 'replace-preview');
       for (const [i, replacement] of expected.entries()) {
         await role(edit, 'region', (i + 1) + '행 label 변경 비교').getByText(replacement, { exact: true }).waitFor();
       }
