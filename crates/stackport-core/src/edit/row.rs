@@ -296,7 +296,7 @@ impl Store {
         columns: Vec<String>,
         rows: Vec<Vec<RowInsertField>>,
     ) -> Result<RowPastePreview> {
-        self.preview_rows(token, columns, rows, false)
+        self.preview_rows(token, columns, rows, None)
     }
 
     pub fn preview_json_import(
@@ -305,7 +305,16 @@ impl Store {
         columns: Vec<String>,
         rows: Vec<Vec<RowInsertField>>,
     ) -> Result<RowPastePreview> {
-        self.preview_rows(token, columns, rows, true)
+        self.preview_rows(token, columns, rows, Some(RowBatchSource::File))
+    }
+
+    pub fn preview_json_paste(
+        &self,
+        token: &str,
+        columns: Vec<String>,
+        rows: Vec<Vec<RowInsertField>>,
+    ) -> Result<RowPastePreview> {
+        self.preview_rows(token, columns, rows, Some(RowBatchSource::Clipboard))
     }
 
     fn preview_rows(
@@ -313,7 +322,7 @@ impl Store {
         token: &str,
         columns: Vec<String>,
         rows: Vec<Vec<RowInsertField>>,
-        exact_types: bool,
+        typed_source: Option<RowBatchSource>,
     ) -> Result<RowPastePreview> {
         let mut state = self.edits.lock()?;
         let plan = active_plan(&mut state.rows, token)?;
@@ -326,11 +335,19 @@ impl Store {
             return Err("여러 행 추가 작업을 다시 여세요.".into());
         };
         let source = *source;
-        if exact_types && !matches!(source, RowBatchSource::File) {
-            return Err("JSON 파일 가져오기를 다시 여세요.".into());
-        }
+        // Every preview attempt invalidates the previous approval, even if
+        // the caller chose the wrong source or the replacement is invalid.
         plan.approval = None;
         existing.clear();
+        if let Some(expected) = typed_source {
+            if source != expected {
+                return Err(match expected {
+                    RowBatchSource::File => "JSON 파일 가져오기를 다시 여세요.".into(),
+                    RowBatchSource::Clipboard => "JSON 붙여넣기를 다시 여세요.".into(),
+                });
+            }
+        }
+        let exact_types = typed_source.is_some();
         source.validate(
             rows.len(),
             columns.len(),

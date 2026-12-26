@@ -11,7 +11,7 @@ pub use row::{
     RowChangeValue, RowInsertField, RowPastePreview, RowPasteResult,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowBatchSource {
     Clipboard,
     File,
@@ -24,6 +24,8 @@ pub(crate) struct RowBatchLimits {
 }
 
 impl RowBatchSource {
+    pub(crate) const MAX_COLUMNS: usize = 64;
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Clipboard => "붙여넣기",
@@ -48,13 +50,12 @@ impl RowBatchSource {
 
     pub(crate) fn validate(self, rows: usize, columns: usize, bytes: usize) -> Result<()> {
         // 1,000 × 64 also stays within PostgreSQL's 65,535 parameters per statement.
-        const MAX_COLUMNS: usize = 64;
         let limits = self.limits();
         let operation = self.name();
-        if !(1..=limits.rows).contains(&rows) || !(1..=MAX_COLUMNS).contains(&columns) {
+        if !(1..=limits.rows).contains(&rows) || !(1..=Self::MAX_COLUMNS).contains(&columns) {
             return Err(format!(
-                "{operation} 범위는 1~{}행, 1~{MAX_COLUMNS}열입니다.",
-                limits.rows
+                "{operation} 범위는 1~{}행, 1~{}열입니다.",
+                limits.rows, Self::MAX_COLUMNS
             ));
         }
         if bytes > limits.bytes {

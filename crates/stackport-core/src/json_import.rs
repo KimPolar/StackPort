@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-const COLUMNS: usize = 64;
+const COLUMNS: usize = RowBatchSource::MAX_COLUMNS;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,9 +95,25 @@ impl<'de, const LIMIT: usize> Deserialize<'de> for Properties<'de, LIMIT> {
 }
 
 pub fn parse_json_import(source: &str) -> Result<JsonImportTable> {
-    let limits = RowBatchSource::File.limits();
+    parse_json(source, RowBatchSource::File)
+}
+
+pub fn parse_json_paste(source: &str) -> Result<JsonImportTable> {
+    parse_json(source, RowBatchSource::Clipboard)
+}
+
+fn parse_json(source: &str, batch: RowBatchSource) -> Result<JsonImportTable> {
+    let limits = batch.limits();
     if source.len() > limits.bytes {
-        return Err("UTF-8로 변환한 JSON을 4 MiB 이하로 줄이세요.".into());
+        return Err(match batch {
+            RowBatchSource::File => "UTF-8로 변환한 JSON을 4 MiB 이하로 줄이세요.".into(),
+            RowBatchSource::Clipboard => {
+                format!(
+                    "붙여넣을 JSON을 UTF-8 기준 {} KiB 이하로 줄이세요.",
+                    limits.bytes / 1024
+                )
+            }
+        });
     }
     let root: &RawValue = serde_json::from_str(source).map_err(|error| {
         format!(
@@ -107,27 +123,33 @@ pub fn parse_json_import(source: &str) -> Result<JsonImportTable> {
         )
     })?;
     match root.get().as_bytes()[0] {
-        b'[' => read_records(root),
-        b'{' => read_export(root),
+        b'[' => read_records(root, batch),
+        b'{' => read_export(root, batch),
+        _ if batch == RowBatchSource::Clipboard => {
+            Err("JSON 객체 배열 또는 StackPort 결과 JSON을 붙여넣으세요.".into())
+        }
         _ => Err("JSON 객체 배열 또는 StackPort 결과 파일을 선택하세요.".into()),
     }
 }
 
-fn check_records(total: usize) -> Result<()> {
-    let limit = RowBatchSource::File.limits().rows;
+fn check_records(total: usize, batch: RowBatchSource) -> Result<()> {
+    let limit = batch.limits().rows;
     if total == 0 {
         return Err("가져올 JSON 레코드가 없습니다.".into());
     }
     if total > limit {
-        return Err(format!("JSON 파일을 데이터 {limit}행 이내로 나누세요."));
+        return Err(match batch {
+            RowBatchSource::File => format!("JSON 파일을 데이터 {limit}행 이내로 나누세요."),
+            RowBatchSource::Clipboard => format!("붙여넣을 JSON을 {limit}행 이내로 나누세요."),
+        });
     }
     Ok(())
 }
 
-fn read_records(root: &RawValue) -> Result<JsonImportTable> {
+fn read_records(root: &RawValue, batch: RowBatchSource) -> Result<JsonImportTable> {
     let records: Vec<&RawValue> =
         serde_json::from_str(root.get()).map_err(|_| "JSON 객체 배열을 읽지 못했습니다.")?;
-    check_records(records.len())?;
+    check_records(records.len(), batch)?;
 
     let mut headers = Vec::new();
     let mut positions = HashMap::new();
@@ -185,7 +207,7 @@ fn read_records(root: &RawValue) -> Result<JsonImportTable> {
     })
 }
 
-fn read_export(root: &RawValue) -> Result<JsonImportTable> {
+fn read_export(root: &RawValue, batch: RowBatchSource) -> Result<JsonImportTable> {
     let result: ExportEnvelope = serde_json::from_str(root.get()).map_err(|_| {
         "StackPort 결과 JSON의 열과 행을 확인하세요. 일반 JSON은 객체 배열을 사용하세요."
     })?;
@@ -194,7 +216,7 @@ fn read_export(root: &RawValue) -> Result<JsonImportTable> {
         ("stackport.postgres-results", 1) => ("StackPort PostgreSQL JSON", true),
         _ => return Err("지원하는 StackPort 결과 JSON 버전은 1입니다.".into()),
     };
-    check_records(result.rows.len())?;
+    check_records(result.rows.len(), batch)?;
     let column_count = result.columns.len();
     if !(1..=COLUMNS).contains(&column_count) {
         return Err("결과 JSON의 열 수를 1~64개로 줄이세요.".into());

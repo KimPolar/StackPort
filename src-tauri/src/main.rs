@@ -32,7 +32,7 @@ use stackport_core::{
     ArchivedProject, AuditPage, BackupReport, CsvOptions, DatabaseObject, DiagramTable, EditInput, EditKey, EditPreview, EditResult, ExportQuery,
     EditCellChange, EditRowPreview, EditRowResult,
     EditGridChange, EditGridPreview, EditGridResult, EditGridSession,
-    parse_json_import, JsonImportTable,
+    parse_json_import, parse_json_paste, JsonImportTable,
     list_local_directory, list_local_tree, local_ports, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, EditSession, FileContentComparison, FilePreview, FolderTree, NetworkDiagnostics, NetworkManager,
     ObjectDetails, PortSnapshot, Profile, Project, QueryOutcome, RemotePath, SchemaComparison, SchemaComparisonConnection, SchemaDocumentFormat, SchemaDocumentReport, SchemaSyncPreview, SchemaSyncReport,
     RdpAvailability, RdpManager, RdpRequest, RdpSession,
@@ -1129,6 +1129,22 @@ async fn begin_row_change(store: State<'_, Store>, profile_id: String, table: St
 #[tauri::command]
 async fn inspect_json_import(source: String) -> Result<JsonImportTable, String> {
     worker(move || parse_json_import(&source)).await
+}
+
+#[tauri::command]
+async fn inspect_json_paste(source: String) -> Result<JsonImportTable, String> {
+    worker(move || parse_json_paste(&source)).await
+}
+
+#[tauri::command]
+async fn preview_sqlite_json_paste(
+    store: State<'_, Store>,
+    token: String,
+    columns: Vec<String>,
+    rows: Vec<Vec<RowInsertField>>,
+) -> Result<RowPastePreview, String> {
+    let store = store.inner().clone();
+    worker(move || store.preview_json_paste(&token, columns, rows)).await
 }
 
 #[tauri::command]
@@ -4697,6 +4713,8 @@ fn main() {
             apply_sqlite_grid_edit,
             begin_row_change,
             inspect_json_import,
+            inspect_json_paste,
+            preview_sqlite_json_paste,
             preview_sqlite_json_import,
             preview_row_insert,
             apply_row_change,

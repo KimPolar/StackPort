@@ -1,8 +1,11 @@
 use serde_json::{json, Value};
-use stackport_core::parse_json_import;
+use stackport_core::{parse_json_import, parse_json_paste};
 
 fn parsed(source: &str) -> Value {
-    serde_json::to_value(parse_json_import(source).unwrap()).unwrap()
+    let file = serde_json::to_value(parse_json_import(source).unwrap()).unwrap();
+    let clipboard = serde_json::to_value(parse_json_paste(source).unwrap()).unwrap();
+    assert_eq!(clipboard, file);
+    file
 }
 
 #[test]
@@ -101,6 +104,7 @@ fn rejects_invalid_records_versions_and_values_without_echoing_file_data() {
         ),
     ] {
         let error = parse_json_import(source).unwrap_err();
+        assert_eq!(parse_json_paste(source).unwrap_err(), error);
         assert!(error.contains(diagnostic), "{error}");
         assert!(
             !error.contains("private") && !error.contains("secret"),
@@ -111,4 +115,46 @@ fn rejects_invalid_records_versions_and_values_without_echoing_file_data() {
     assert!(parse_json_import(&too_many_rows)
         .unwrap_err()
         .contains("1000행"));
+}
+
+#[test]
+fn clipboard_limits_are_checked_on_both_record_arrays_and_result_envelopes() {
+    let records = |n| json!(vec![json!({"id":1}); n]).to_string();
+    let typed = |n| {
+        json!({
+            "format":"stackport.sqlite-results", "version":1,
+            "columns":["v"], "rows":vec![json!([{"integer":"1"}]); n]
+        })
+        .to_string()
+    };
+    let postgres = |n| {
+        json!({
+            "format":"stackport.postgres-results", "version":1,
+            "columns":[{"name":"v","data_type":"bigint"}], "rows":vec![json!(["1"]); n]
+        })
+        .to_string()
+    };
+    for build in [records as fn(usize) -> String, typed, postgres] {
+        let at_limit = build(100);
+        assert_eq!(parsed(&at_limit)["rows"].as_array().unwrap().len(), 100);
+        let over_limit = build(101);
+        assert!(parse_json_import(&over_limit).is_ok());
+        assert!(parse_json_paste(&over_limit).unwrap_err().contains("100행"));
+    }
+    let mut text = json!([{"note": "한글"}]).to_string();
+    text.push_str(&" ".repeat(256 * 1024 - text.len()));
+    assert!(parse_json_paste(&text).is_ok());
+    text.push(' ');
+    assert!(parse_json_import(&text).is_ok());
+    assert!(parse_json_paste(&text).unwrap_err().contains("256 KiB"));
+
+    let mut sparse: Vec<_> = (0..64).map(|i| json!({(i.to_string()):true})).collect();
+    assert_eq!(parsed(&json!(sparse).to_string())["columnCount"], 64);
+    sparse.push(json!({"extra":true}));
+    assert!(parse_json_paste(&json!(sparse).to_string()).is_err());
+    let typed_wide = json!({
+        "format":"stackport.sqlite-results", "version":1,
+        "columns":vec!["v";65], "rows":[vec![Value::Null;65]]
+    });
+    assert!(parse_json_paste(&typed_wide.to_string()).is_err());
 }
