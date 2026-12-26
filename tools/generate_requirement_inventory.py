@@ -167,6 +167,7 @@ PARTIAL = {
     "SP-DT-020": "SQLite·PostgreSQL의 행 변경·추가·삭제·붙여넣기·가져오기 및 MySQL·MariaDB 그리드 변경의 세션 기록. 입력값을 제외한 실행 SQL, 처리 행 수, 실패 범위, 커밋·롤백·결과 미확정 상태를 앱 메모리에 최대 100건 보관. 필터와 선택 범위 삭제 지원",
     "SP-DT-021": "SQLite 행 전체 지문과 PostgreSQL 행 버전을 이용한 동시 수정 감지, MySQL 계열 조회 가능 열 지문과 구조 재확인",
     "SP-DT-022": "SQLite·PostgreSQL 다중 셀·행 수정과 붙여넣기, MySQL·MariaDB 한 행 다중 셀 수정의 명시적 트랜잭션. 행 편집 기록에서 자동 커밋 여부, 적용 범위, 커밋·롤백과 응답 미확정 상태 구분",
+    "SP-DT-023": "관계형 7개 엔진에서 실행 환경의 고정 목록과 작업 공간별 열 이름 설정에 따라 표·SQL 결과와 CSV·JSON 파일 마스킹. SQLite·PostgreSQL의 선택 행 복사도 동일한 표시값 사용. 앱 재시작 후 적용. 원본 열 추적, 조직 역할별 관리와 다른 엔진은 제외",
     "SP-DT-024": "SQLite·PostgreSQL·MySQL·MariaDB 행 편집의 제약·형식·권한·충돌·교착 등 오류 분류와 롤백 확인. 실패 행 또는 SQL 처리 범위와 재검토 안내. 부분 재실행은 지원하지 않음",
     "SP-SQ-001": "7개 관계형 엔진의 연결별 다중 SQL 탭, 방언별 구문 강조, 줄 번호·커서 위치, 찾기·바꾸기, 재시작 후 파일 탭 복원, 선택형 Windows 암호화 초안 자동 저장과 닫기 확인",
     "SP-SQ-002": "현재 SQLite 연결의 main 스키마, 테이블·뷰·열·기본 함수와 키워드, 쿼리 별칭 및 CTE 이름 후보, Ctrl+Space·점 입력과 되돌리기",
@@ -670,6 +671,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/table_query.rs; tests/desktop-smoke.cjs; src/TableQueryControls.tsx; src-tauri/"
             elif requirement_id in {"SP-SEC-003", "SP-SEC-015"}:
                 evidence = "crates/stackport-core/tests/edit.rs; crates/stackport-core/src/sftp/delete.rs; crates/stackport-core/src/sftp/editor.rs; tests/desktop-smoke.cjs; tests/sftp-smoke.cjs; src/SftpDeleteDialog.tsx; src/SftpEditorDialog.tsx"
+            elif requirement_id == "SP-DT-023":
+                evidence = "crates/stackport-core/src/column_mask.rs; crates/stackport-core/src/result_export.rs; crates/stackport-core/src/result_export/masking.rs; crates/stackport-core/src/query.rs; crates/stackport-core/tests/column_mask.rs; crates/stackport-core/tests/migration.rs"
+                evidence += "; crates/stackport-core/src/postgres/session.rs; crates/stackport-core/src/mysql.rs; crates/stackport-core/src/oracle/catalog.rs; crates/stackport-core/src/sql_server/catalog.rs; crates/stackport-core/src/snowflake/catalog.rs"
+                evidence += "; src-tauri/src/main.rs; src/AppearanceDialog.tsx; src/ColumnMaskPanel.tsx; src/columnMask.css; src/GridRowSelection.tsx; tests/column-mask.cjs; tests/column-mask-native.cjs"
             elif (requirement_id.startswith("SP-DT-") and requirement_id != "SP-DT-001") or requirement_id == "SP-AT-010":
                 evidence = "crates/stackport-core/tests/edit.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             else:

@@ -960,6 +960,19 @@ SQLite 행 편집은 5분 동안 한 행의 최대 16개 열에 입력한 값을
 - SQLite 기본 키·고유 키·외래 키 열과 기존 값이 한도를 넘는 셀에서는 BLOB을 입력할 수 없습니다. 미리보기에서 HEX를 검토하고 **변경 적용** 또는 **행 추가 적용**을 누릅니다. SQLite가 반환한 바이너리의 타입이나 바이트가 달라지면 롤백합니다.
 - SQLite·PostgreSQL의 행 추가 미리보기에서 NULL, 빈 문자열, DB 기본값, 자동 키는 별도 표시로 구분합니다. 예를 들어 문자열 `NULL`은 일반 텍스트로 보이고 SQL NULL에는 테두리가 표시됩니다. SQLite의 빈 BLOB도 구분됩니다.
 
+**화면 설정 → 열 마스킹**(SP-DT-023)은 명령 팔레트에서도 열 수 있습니다. 가릴 결과 열 이름을 한 줄에 하나씩 입력하고 **마스킹 저장**을 누릅니다. 열린 작업을 저장한 뒤 StackPort 창을 모두 종료하고 앱을 다시 시작합니다. 실행 중인 앱은 시작할 때 읽은 규칙으로 기존 결과 탭과 진행 중인 내보내기를 일관되게 처리합니다.
+
+- 작업 공간 하나에서 모든 프로젝트의 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 연결에 적용합니다. 초기 목록은 비어 있습니다. 이름은 각 256자, 목록은 128개까지이며 양쪽 공백과 대소문자를 무시합니다. SQL 결과에 같은 이름의 열이 여러 개 있으면 모두 가립니다. SQLite의 중복 열 구분용 숫자 접미사도 처리합니다.
+- 실행 환경에서 `STACKPORT_MASK_COLUMNS`에 JSON 배열을 지정하면 해당 이름은 설정 창에서 해제할 수 없습니다. 예를 들어 PowerShell에서 `$env:STACKPORT_MASK_COLUMNS='["email","전화번호"]'`로 설정한 뒤 앱을 실행합니다. 잘못된 배열은 시작 단계에서 오류로 처리합니다. 작업 공간의 설정과 고정 목록은 합쳐서 적용합니다.
+- 표와 행 보기, SQL 결과, SQLite·PostgreSQL 선택 행 복사(TSV·CSV·JSON·SQL INSERT), 관계형 결과 파일(CSV·JSON), PostgreSQL 스크립트 JSON에서 일치하는 값은 NULL과 바이너리를 포함해 텍스트 `••••`로 표시합니다. 파일 저장 결과에 가린 필드 수를 표시합니다. 복사본을 가져오면 해당 문자가 실제 값으로 들어갈 수 있습니다.
+- 마스킹한 열이 있는 테이블은 그리드 편집을 제한합니다. 값 검색에서는 해당 열을 제외하고, 해당 키가 포함된 참조 탐색을 제한합니다. SQLite의 원본 열 통계, PostgreSQL의 셀 원본 보기·저장 및 일부 데이터 비교·전송도 제한합니다.
+- **적용 범위**는 결과 열 이름 기준입니다. 별칭과 계산식, 뷰에서 이름이 바뀐 열은 그 이름을 따로 등록해야 합니다. SQL 본문·오류 메시지·백업·덤프·MongoDB·Redis에는 이 규칙이 적용되지 않습니다. 앱을 실행하는 사용자가 환경 자체를 변경할 수 있습니다. 데이터 접근 제어가 필요하면 DB의 계정 권한과 뷰를 별도로 구성하세요. 원본 DB의 값은 변경하지 않습니다.
+
+작업 공간 형식 79에서 열 마스킹 설정을 추가했습니다. 이전 형식은 첫 실행 시 이관 전에 원본 사본을 남깁니다. 형식 79를 지원하지 않는 이전 버전은 이관된 작업 공간을 열 수 없습니다.
+
+- `crates/stackport-core/tests/column_mask.rs`는 SQLite 조회·검색·내보내기와 원본 보존을 검사합니다. `tests/column-mask.cjs`는 격리한 Windows 테스트 앱에서 `STACKPORT_MASK_COLUMNS=["account_key"]`와 `STACKPORT_MASK_PHASE=save`로 저장하고, 같은 작업 공간을 다시 열어 `STACKPORT_MASK_PHASE=restore`로 확인합니다.
+- PostgreSQL·MySQL·MariaDB의 Windows 테스트에서는 앱을 시작하기 전에 `STACKPORT_MASK_COLUMNS=["mask_email","mask_blob","mask_id"]`와 `STACKPORT_MASK_TEST=1`을 설정하고 각 엔진의 `postgres-smoke.cjs` 또는 `mysql-smoke.cjs`를 실행합니다. SQL Server·Oracle·Snowflake는 마스킹 관련 단위 테스트를 실행했으며 실서버 검증이 남아 있습니다.
+
 **작업 기록 → 행 편집 기록**(SP-DT-020, SP-DT-022, SP-DT-024)은 명령 팔레트에서도 열 수 있습니다. 테이블, 연결, 작업 이름을 검색하거나 DB 종류와 편집 결과로 필터링합니다. 현재 프로젝트의 연결은 이름으로, 다른 프로젝트나 삭제된 연결은 ID로 식별할 수 있습니다.
 
 - SQLite·PostgreSQL의 셀·행 변경, 추가·삭제·붙여넣기·파일 가져오기, SQLite에서 PostgreSQL로 전송하는 작업과 MySQL·MariaDB의 그리드 행 변경이 대상입니다. 적용을 승인한 작업의 쓰기 SQL, 소요 시간, 대상 및 반영 행 수, 트랜잭션 상태를 표시합니다. 미리보기, 취소한 초안, 운영 환경 확인 실패와 SQL 편집기에서 직접 실행한 문장은 포함하지 않습니다.
