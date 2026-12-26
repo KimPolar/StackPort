@@ -1059,6 +1059,9 @@ pub(super) fn open_edit_db(path: &str) -> Result<Connection> {
 
 fn editable_table(db: &Connection, table: &str) -> Result<ObjectDetails> {
     let details = Store::describe_object_on(db, table)?;
+    if crate::column_mask::ColumnMask::current().any(details.columns.iter().map(|c| c.name.as_str())) {
+        return Err("마스킹한 열이 있는 테이블은 그리드에서 편집할 수 없습니다.".into());
+    }
     if details.object.kind != "table" {
         return Err("테이블만 편집할 수 있습니다.".into());
     }

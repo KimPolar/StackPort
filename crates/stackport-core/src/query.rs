@@ -904,12 +904,26 @@ impl Store {
                 .map(|name| name.len() + size_of::<String>())
                 .sum(),
         )?;
+        let policy = crate::column_mask::ColumnMask::current();
+        let masked: Vec<_> = columns.iter().map(|name| policy.matches(name)).collect();
         let mut rows = Vec::with_capacity(PAGE_SIZE + 1);
         while let Some(row) = cursor.next().map_err(|e| control.sqlite_error(e))? {
             control.check_deadline(deadline)?;
             let mut cells = Vec::with_capacity(row.as_ref().column_count());
-            for index in 0..row.as_ref().column_count() {
-                let cell = display_value(row.get_ref(index).map_err(|e| control.sqlite_error(e))?);
+            if row.as_ref().column_count() != columns.len() {
+                return Err(QueryFailure::Error("결과 열이 변경되었습니다. 다시 조회하세요.".into()));
+            }
+            for (index, &hide) in masked.iter().enumerate() {
+                let cell = if hide {
+                    crate::Cell {
+                        kind: "text",
+                        display: crate::column_mask::MASKED.into(),
+                        truncated: false,
+                        lossy_text: false,
+                    }
+                } else {
+                    display_value(row.get_ref(index).map_err(|e| control.sqlite_error(e))?)
+                };
                 charge_batch_result(&mut budget, cell.display.len() + size_of::<crate::Cell>())?;
                 cells.push(cell);
             }
@@ -925,6 +939,7 @@ impl Store {
         let count = |status| u32::try_from(stmt.get_status(status)).ok();
         Ok(QueryOutput::Rows(QueryPage {
             columns,
+            masked_columns: masked.iter().enumerate().filter_map(|(index, hide)| hide.then_some(index)).collect(),
             rows,
             page: page.unwrap_or_default(),
             has_more,

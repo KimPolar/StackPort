@@ -394,6 +394,8 @@ pub struct QueryMetrics {
 #[derive(Debug, Clone, Serialize)]
 pub struct QueryPage {
     pub columns: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub masked_columns: Vec<usize>,
     pub rows: Vec<Vec<Cell>>,
     pub page: u32,
     pub has_more: bool,

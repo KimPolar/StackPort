@@ -188,6 +188,11 @@ pub(super) fn table_references(
         let Some(target_columns) = resolve_columns(&parent, names.into_iter()) else {
             continue;
         };
+        if crate::column_mask::ColumnMask::current()
+            .any(columns.iter().chain(&target_columns).map(String::as_str))
+        {
+            continue;
+        }
         let is_primary = primary.len() == target_columns.len()
             && primary.iter().all(|c| target_columns.contains(&c.name));
         if !is_primary && !has_unique_index(db, &table, &target_columns)? {

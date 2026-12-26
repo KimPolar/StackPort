@@ -12,6 +12,9 @@ pub const LABEL_CHARS: usize = 120;
 // Cosmetic ranking only. Server permissions and the FK mapping remain the
 // authority for every projection. Avoid suggesting secret-like display fields.
 pub(crate) fn label_rank(name: &str) -> Option<u8> {
+    if crate::column_mask::ColumnMask::current().matches(name) {
+        return None;
+    }
     let compact: String = name
         .to_lowercase()
         .chars()
@@ -93,6 +96,11 @@ impl ForeignKeyInput {
                 .any(|(i, s)| fk.columns[..i].contains(s))
         {
             return Err("외래 키 정보가 올바르지 않습니다. 편집 창을 다시 여세요.".into());
+        }
+        if crate::column_mask::ColumnMask::current()
+            .any(fk.columns.iter().chain(&fk.target_columns).map(String::as_str))
+        {
+            return Err("마스킹한 키를 사용하는 외래 키는 조회할 수 없습니다.".into());
         }
         if self.term.contains('\0') || self.term.chars().take(129).count() > 128 {
             return Err("참조 행 검색어는 128자까지 입력하세요.".into());

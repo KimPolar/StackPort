@@ -9,7 +9,11 @@ pub const MAX_COLUMNS: usize = 64;
 // Keep the key needed for navigation, but do not pull secret-like columns
 // into a related preview just because the account can read the whole table.
 pub(crate) fn preview_column(name: &str, keys: &[String]) -> bool {
-    keys.iter().any(|key| key == name) || crate::foreign_key_picker::label_rank(name).is_some()
+    if keys.iter().any(|key| key == name) {
+        !crate::column_mask::ColumnMask::current().matches(name)
+    } else {
+        crate::foreign_key_picker::label_rank(name).is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +62,11 @@ impl RelationInput {
             || bad_columns(&relation.target_columns)
         {
             return Err("참조 관계가 올바르지 않습니다. 관계 목록을 다시 불러오세요.".into());
+        }
+        if crate::column_mask::ColumnMask::current()
+            .any(relation.columns.iter().chain(&relation.target_columns).map(String::as_str))
+        {
+            return Err("마스킹한 키를 사용하는 참조 행은 조회할 수 없습니다.".into());
         }
         if self.page > 100_000 {
             return Err("관련 행의 조회 범위를 초과했습니다.".into());

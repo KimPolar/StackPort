@@ -92,6 +92,9 @@ impl Store {
         collect: impl FnOnce(&mut Rows<'_>, &dyn Fn() -> Result<()>) -> Result<T>,
     ) -> Result<T> {
         let guard = self.queries.claim(token)?;
+        if column.is_some_and(|name| crate::column_mask::ColumnMask::current().matches(name)) {
+            return Err("마스킹한 열의 원본 통계는 조회할 수 없습니다.".into());
+        }
         let deadline = Instant::now() + QUERY_TIMEOUT;
         let task = if column.is_some() {
             "열 통계"

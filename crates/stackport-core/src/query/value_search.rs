@@ -148,7 +148,9 @@ fn scan_table(
         let wanted = input.matches_column(column);
         // Generated columns may evaluate expressions when read. They and virtual
         // tables are intentionally outside this scan of ordinary stored values.
-        if info.hidden != 0 || column.len() > 512 || column.contains('\0') {
+        if info.hidden != 0 || column.len() > 512 || column.contains('\0')
+            || crate::column_mask::ColumnMask::current().matches(column)
+        {
             if wanted {
                 report.skipped_columns += 1;
             }

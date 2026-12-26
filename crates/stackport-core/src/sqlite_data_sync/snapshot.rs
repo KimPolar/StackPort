@@ -66,6 +66,11 @@ impl Snapshot {
                 "키는 1~{MAX_KEYS}개, 비교 대상 열은 키를 포함해 최대 {MAX_COLUMNS}개 선택하세요."
             ));
         }
+        if crate::column_mask::ColumnMask::current()
+            .any(keys.iter().chain(columns).map(String::as_str))
+        {
+            return Err("마스킹한 열은 데이터 비교와 동기화에서 제외하세요.".into());
+        }
         let distinct: HashSet<_> = keys.iter().chain(columns).collect();
         if distinct.len() != keys.len() + columns.len() {
             return Err("비교할 열과 키는 중복 없이 선택하세요.".into());
