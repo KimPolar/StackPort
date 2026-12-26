@@ -331,6 +331,16 @@ PostgreSQL 14 이상에서 시스템 스키마를 제외한 스키마와 테이�
 
 **필터 및 정렬**은 현재 열 페이지 밖의 열도 사용할 수 있습니다. 비교·범위·문자열 포함·NULL 조건을 최대 16개까지 AND 또는 OR로 결합합니다. 입력값은 PostgreSQL이 추론한 타입으로 바인딩합니다. 날짜 범위를 입력할 때는 날짜 선택기를 사용할 수 있습니다. 최대 8개 열에 방향과 NULL 순서를 지정할 수 있으며, 기본 키가 있으면 정렬 목록에 없는 키 열을 마지막에 적용해 동률을 구분합니다. 조건을 적용하거나 초기화하면 첫 행 페이지로 이동합니다. **조회 SQL**과 **SQL로 열기**는 필터 값 대신 `$1` 같은 매개변수를 표시합니다. SQL 편집기에서 문장을 별도로 실행할 때는 값을 입력합니다. [PostgreSQL 매개변수 타입 추론](https://www.postgresql.org/docs/18/sql-prepare.html) · [PostgreSQL 정렬](https://www.postgresql.org/docs/18/queries-order.html)
 
+**참조 행 선택**(SP-DT-009)은 행을 편집할 때 외래 키 값을 찾는 기능입니다. SQLite와 PostgreSQL에서는 행을 추가하거나 여러 행을 편집할 때도 사용할 수 있습니다. MySQL과 MariaDB에서는 한 행을 편집할 때 사용합니다.
+
+1. 편집할 외래 키 열에서 **참조 행 선택**을 누릅니다. 같은 열에 외래 키가 여러 개면 먼저 참조 관계를 고릅니다. 화살표 왼쪽은 참조 테이블의 열이고 오른쪽은 값을 받을 열입니다.
+2. 키나 목록에 표시되는 설명 열의 일부를 입력한 뒤 Enter를 누릅니다. 검색어는 최대 128자이며 `%`와 `_`도 문자 그대로 찾습니다. 한 번에 30행씩 조회합니다. **중단**으로 조회를 멈추거나 Esc로 선택 창만 닫을 수 있습니다.
+3. **선택**을 누르면 현재 행의 초안에 키가 들어갑니다. 복합 키는 구성 열을 모두 함께 채웁니다. 다른 행의 초안은 유지됩니다. 미리보기에서 변경 내용을 확인한 뒤 적용하세요. 운영 환경에서는 `PROD` 확인이 필요합니다.
+
+편집 가능한 열과 DB에 선언된 외래 키를 대조하고, 페이지를 읽을 때마다 참조 관계를 다시 확인합니다. 구성 열은 최대 16개입니다. 키 한 부분이 4,096바이트를 넘거나 손실 없이 옮길 수 없는 경우 해당 행을 건너뜁니다. 설명 열은 이름·코드 등을 우선해 최대 3개를 보여줍니다. 비밀번호나 토큰처럼 보이는 열 이름은 설명 후보에서 제외합니다. 열 이름만으로 민감한 데이터를 모두 식별할 수는 없습니다.
+
+SQLite는 일반 테이블을 지원합니다. PostgreSQL에서는 편집 가능한 일반 힙 테이블에서 읽기 권한이 있는 일반 테이블 또는 지원되는 파티션 테이블을 참조할 수 있습니다. 행 수준 보안이나 규칙이 설정된 참조 테이블은 제외합니다. MySQL·MariaDB는 지원되는 키 타입을 사용하는 InnoDB 테이블에 한합니다. SQL Server·Oracle·Snowflake에는 이 편집 기능을 제공하지 않습니다.
+
 **결과 찾기**(SP-DT-012)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표의 **찾기** 버튼 또는 표 안에서 `Ctrl+F`로 엽니다. SQL 편집기 안에서 같은 키를 누르면 SQL 본문을 검색합니다.
 
 - 현재 페이지에서 표시 중인 모든 열 또는 한 열을 고릅니다. 열 이름이 같아도 순서로 구분합니다. SQLite와 PostgreSQL에서는 **선택 행**으로 범위를 좁힐 수 있습니다. 숫자와 날짜는 표시 형식을 적용하기 전의 값, 잘린 값은 불러온 부분만 검색합니다. SQL NULL과 크기만 표시하는 SQLite BLOB은 제외합니다.
@@ -1344,6 +1354,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
 - `tests/grid-search.test.mjs`와 `tests/grid-replace.test.mjs`는 범위 제한, 워커 취소, 유니코드와 치환 결과 크기를 검사합니다. `tests/grid-search-smoke.cjs`는 Windows 앱에서 한글 검색, 선택 행, 행·열 이동, 시간 초과 후 복구와 페이지 전환을 검사합니다. `tests/grid-clipboard-smoke.cjs`는 PostgreSQL 선택 행 검색과 편집 취소, SQLite 저장 전후 실제 값을 비교합니다.
+- `tests/database-search-request.test.mjs`는 조회 등록 전 중단, 재시도 및 지연된 응답 처리를 검사합니다. `tests/sqlite-foreign-key-smoke.cjs`는 Windows에서 복합 외래 키의 정확한 입력, 여러 행 편집, 행 추가와 운영 환경 확인을 검사합니다. PostgreSQL은 `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하고 MySQL·MariaDB는 `STACKPORT_MYSQL_FK_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행합니다. 임시 서버에서 조회 권한을 회수한 경우와 재부여한 경우를 모두 확인합니다.
 - `tests/database-value-search-smoke.cjs`는 SQLite의 페이지 밖 행 이동, 큰 셀 제외, 중단 후 재검색과 좁은 창을 확인합니다. `STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하면 PostgreSQL 잠금·행 수준 보안·상속 결과와 기본 키 필터를 확인합니다. `STACKPORT_MYSQL_SEARCH_ONLY=1`로 `tests/mysql-smoke.cjs`를 실행하면 MySQL 또는 MariaDB에서 권한, 복합 키, JSON, 리터럴 검색과 테이블 이동을 확인합니다.
 - `tests/relational-value-search-smoke.cjs`는 격리한 Windows 앱에서 SQL Server·Oracle·Snowflake의 닫힌 연결 거부를 확인합니다. 이어서 로컬 모의 응답으로 검색 중단과 재시도, 같은 테이블의 연속 행 이동, 다른 스키마의 동명 테이블, 좁은 창을 검증합니다. Snowflake Rust 테스트는 로컬 TLS 서버로 요청 바인딩과 취소, 접근 권한 변경 및 메타데이터 페이지 경계를 확인합니다.
 - 실서버 검증에는 `tests/sql-server-smoke.cjs`와 `tests/oracle-smoke.cjs`의 전용 테스트 DB가 필요합니다. `tests/snowflake-smoke.cjs`는 대상 테이블에 있는 열과 값을 `STACKPORT_SNOWFLAKE_TEST_SEARCH_COLUMN`, `STACKPORT_SNOWFLAKE_TEST_SEARCH_VALUE`에 모두 지정한 경우에만 데이터 검색을 실행합니다. 세 엔진의 실서버 검색 검증은 아직 완료하지 않았습니다.
