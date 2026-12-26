@@ -134,10 +134,10 @@ export function RelationalScriptWorkspace({ id, projectId, database, connection,
     try {
       const result = await invoke<Outcome>(`run_${engine}_query`, { id, requestId, input });
       finish({ status: sqlHistoryStatus(result.status), elapsedMs: result.elapsed_ms, database,
+        transaction: result.transaction, interrupted: result.server_interrupted, errorLine: result.error?.line,
         displayedRows: sumHistoryCounts(result.statements.map(statement => statement.data?.rows.length)),
-        affectedRows: sumHistoryCounts(result.statements.flatMap(({ rows_affected, stats }) => [
-          rows_affected, stats?.num_rows_inserted, stats?.num_rows_updated, stats?.num_rows_deleted,
-        ])),
+        affectedRows: sumHistoryCounts(result.statements.map(({ rows_affected, stats }) =>
+          rows_affected ?? sumHistoryCounts([stats?.num_rows_inserted, stats?.num_rows_updated, stats?.num_rows_deleted]))),
       });
       setOutcome(result);
     } catch (cause) { finish({ status: "error", database }); setError(String(cause)); }

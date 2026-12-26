@@ -150,6 +150,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
         } });
         const sets = outcome.statements.flatMap(item => item.sets);
         finish({ status: sqlHistoryStatus(outcome.status), elapsedMs: outcome.elapsed_ms, database: statement.database,
+          transaction: outcome.transaction, interrupted: outcome.server_interrupted, errorLine: outcome.error?.line,
           displayedRows: sumHistoryCounts(sets.map(set => set.columns.length ? set.rows.length : undefined)),
           affectedRows: sumHistoryCounts(sets.map(set => set.affected_rows)),
         });

@@ -126,6 +126,8 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
     try {
       const result = await invoke<Outcome>("run_sql_server_query", { id, requestId, input });
       finish({ status: sqlHistoryStatus(result.status), elapsedMs: result.elapsed_ms, database,
+        transaction: result.transaction, errorLine: result.error?.line,
+        interrupted: result.attention === "confirmed" ? true : result.attention === "unconfirmed" ? false : null,
         displayedRows: sumHistoryCounts(result.result_sets.map(set => set.rows.length)) });
       setOutcome(result);
     } catch (cause) {

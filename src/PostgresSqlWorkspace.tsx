@@ -44,10 +44,11 @@ function historyOutcome(outcome: Outcome, database: string): SqlHistoryOutcome |
     case "completed": return { status: "completed", elapsedMs: outcome.elapsed_ms, database, displayedRows: outcome.rows.length };
     case "plan": return { status: "planned", database };
     case "failed": return { status: "error", database };
-    case "interrupted": return { status: outcome.timed_out ? "timed_out" : "cancelled", database };
+    case "interrupted": return { status: outcome.timed_out ? "timed_out" : "cancelled", database, interrupted: outcome.server_confirmed };
     case "script": return {
       status: sqlHistoryStatus(outcome.script.status),
       elapsedMs: outcome.script.elapsed_ms,
+      transaction: outcome.script.transaction, interrupted: outcome.script.server_confirmed, errorLine: outcome.script.error?.line,
       database,
       displayedRows: sumHistoryCounts(outcome.script.statements.map(part => part.total_columns ? part.rows.length : undefined)),
       affectedRows: sumHistoryCounts(outcome.script.statements.map(part => part.total_columns ? undefined : part.affected_rows)),
