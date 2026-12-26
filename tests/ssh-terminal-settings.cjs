@@ -150,6 +150,7 @@ async function verifySshTerminalSettings(page, command, profile, server, passwor
   await reviewPaste(0, '한글갂');
   await decidePaste('붙여넣기');
   await expectBytes(0, korean);
+  await require('./terminal-ssh-snippets.cjs')({ page, command, streams, korean, expectBytes, pasteDialog, decidePaste });
   const tools = role(page, 'group', '파일 탐색 작업');
   await button(tools, '파일 비교').waitFor();
   await button(remote, '새 폴더').waitFor();
