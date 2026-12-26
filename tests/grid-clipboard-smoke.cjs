@@ -34,6 +34,36 @@ async function verify(page, fixture, root, password) {
     'ALTER TABLE report.scan_policy ENABLE ROW LEVEL SECURITY;\n' +
     'GRANT SELECT ON report.scan_parent, report.scan_child, report.scan_policy TO fixture_reader;\n', { flag: 'wx' });
   fixture.runScript(seed);
+  // The referenced key starts with a bigint beyond JS's exact integer range.
+  // Both tables store the columns in the opposite order to the FK declaration.
+  const references = path.join(root, 'postgres-references.sql');
+  fs.writeFileSync(references, `
+    CREATE TABLE report."fk ""catalog""" (
+      branch text NOT NULL, serial_no bigint NOT NULL, access_token text, title text,
+      PRIMARY KEY (serial_no, branch)
+    ) PARTITION BY RANGE (serial_no);
+    CREATE TABLE report.fk_catalog_default PARTITION OF report."fk ""catalog""" DEFAULT;
+    INSERT INTO report."fk ""catalog"""
+      SELECT '지점-' || n, 9007199254740992::bigint + n, 'do-not-display',
+             CASE WHEN n = 35 THEN 'O''Brien %_ 서울' WHEN n = 34 THEN 'O''Brien XYZ 서울'
+                  ELSE '참조 대상 ' || n END
+      FROM generate_series(1,35) n;
+    CREATE TABLE report.fk_choice_child (
+      id integer PRIMARY KEY, branch text NOT NULL, parent_no bigint NOT NULL,
+      FOREIGN KEY (parent_no, branch) REFERENCES report."fk ""catalog"""(serial_no, branch)
+    );
+    INSERT INTO report.fk_choice_child VALUES (1, '지점-1', 9007199254740993);
+    GRANT SELECT ON report."fk ""catalog""" TO fixture_reader;
+    GRANT SELECT, UPDATE ON report.fk_choice_child TO fixture_reader;
+    CREATE TABLE report.fk_grid_child (
+      id integer PRIMARY KEY, branch text NOT NULL, parent_no bigint NOT NULL,
+      FOREIGN KEY (parent_no, branch) REFERENCES report."fk ""catalog"""(serial_no, branch)
+    );
+    INSERT INTO report.fk_grid_child VALUES
+      (1, '지점-1', 9007199254740993), (2, '지점-2', 9007199254740994);
+    GRANT SELECT, UPDATE, INSERT ON report.fk_grid_child TO fixture_reader;
+  `, { flag: 'wx' });
+  fixture.runScript(references);
   const file = path.join(fs.mkdtempSync(path.join(root, 'copy-')), 'source.sqlite');
   const sqlite = new DatabaseSync(file);
   const original = [
@@ -237,6 +267,158 @@ async function verify(page, fixture, root, password) {
       await data.getByText('9007199254740993.125', { exact: true }).waitFor();
       await controls.getByText('필터 및 정렬', { exact: true }).click();
     }
+    async function choosePostgresReference(catalog, data) {
+      await button(catalog, 'fk_choice_child 테이블').click();
+      await button(data, '1행 branch 편집').click();
+      const edit = role(page, 'dialog', 'PostgreSQL 행 편집');
+      const launch = button(edit, 'branch 참조 행 선택');
+      const dialog = role(page, 'dialog', '참조 행 선택');
+      const rows = role(dialog, 'table', '참조 행 목록').locator('tbody tr');
+      const first = rows.filter({ hasText: '지점-1' }).first();
+      const last = rows.filter({ hasText: "O'Brien %_ 서울" });
+      const query = role(dialog, 'searchbox', '참조 행 검색');
+      const preview = button(edit, '변경 미리보기');
+      await launch.click();
+      await first.waitFor();
+      assert.equal(await rows.count(), 30);
+      assert.doesNotMatch(await dialog.innerText(), /do-not-display|access_token/);
+      await button(dialog, '다음 참조 행 페이지').click();
+      await last.waitFor();
+      assert.equal(await rows.count(), 5);
+      assert.ok(await button(dialog, '다음 참조 행 페이지').isDisabled());
+      await button(dialog, '이전 참조 행 페이지').click();
+      await first.waitFor();
+      await button(first, '선택').click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await preview.isDisabled(), 'Reselecting the same reference should keep the editor clean');
+
+      await launch.click();
+      await first.waitFor();
+      // Changing privileges after opening the editor must block subsequent reads.
+      const revoke = path.join(root, 'postgres-reference-revoke.sql');
+      const restore = path.join(root, 'postgres-reference-restore.sql');
+      fs.writeFileSync(revoke, 'REVOKE SELECT ON report."fk ""catalog""" FROM fixture_reader;', { flag: 'wx' });
+      fs.writeFileSync(restore, 'GRANT SELECT ON report."fk ""catalog""" TO fixture_reader;', { flag: 'wx' });
+      fixture.runScript(revoke);
+      try {
+        await button(dialog, '검색').click();
+        await dialog.getByRole('alert').filter({ hasText: '조회 권한' }).waitFor();
+        assert.equal(await rows.count(), 0);
+      } finally {
+        fixture.runScript(restore);
+      }
+      await query.fill("o'BRIEN %_");
+      await query.press('Enter');
+      await last.waitFor();
+      assert.equal(await rows.count(), 1, 'Search must treat % and _ literally');
+      await page.setViewportSize({ width: 540, height: 580 });
+      await picture(dialog, 'postgres-reference-narrow');
+      await page.setViewportSize({ width: 1580, height: 940 });
+      await button(last, '선택').click();
+      await dialog.waitFor({ state: 'hidden' });
+      const pending = async column => role(edit.getByRole('group').filter({
+        has: button(page, column + ' 참조 행 선택'),
+      }), 'textbox', '변경할 값').inputValue();
+      assert.equal(await pending('branch'), '지점-35');
+      assert.equal(await pending('parent_no'), '9007199254741027');
+      await launch.click();
+      await first.waitFor();
+      await query.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await pending('branch'), '지점-35');
+      assert.equal(await pending('parent_no'), '9007199254741027');
+      await preview.click();
+      await edit.getByText('변경 미리보기 · 1행 / 2열', { exact: true }).waitFor();
+      await role(edit, 'region', 'branch 변경 비교').getByText('지점-35', { exact: true }).waitFor();
+      await role(edit, 'region', 'parent_no 변경 비교').getByText('9007199254741027', { exact: true }).waitFor();
+      const confirmation = field(edit, '운영 환경 확인');
+      assert.equal(await confirmation.inputValue(), '');
+      await confirmation.fill('PROD');
+      await button(edit, '변경 적용').click();
+      await edit.waitFor({ state: 'hidden' });
+      await data.getByText('지점-35', { exact: true }).waitFor();
+      await data.getByText('9007199254741027', { exact: true }).waitFor();
+    }
+    async function previewPostgresReferences(catalog, data) {
+      await button(catalog, 'fk_grid_child 테이블').click();
+      await data.getByText('지점-2', { exact: true }).waitFor();
+      const toggle = button(page, '행 선택');
+      if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+      await field(data, '이 페이지의 행 모두 선택').check();
+      await button(page, '선택한 행 편집').click();
+      const edit = role(page, 'dialog', 'PostgreSQL 여러 행 편집');
+      const row = role(edit, 'combobox', '편집할 행');
+      const column = role(edit, 'combobox', '변경할 열');
+      const value = role(edit, 'textbox', '변경할 값');
+      async function selectReference(editor, name, title) {
+        await button(editor, name + ' 참조 행 선택').click();
+        const picker = role(page, 'dialog', '참조 행 선택');
+        const result = role(picker, 'table', '참조 행 목록').locator('tbody tr').filter({
+          has: page.getByText(title, { exact: true }),
+        });
+        await button(result, '선택').click();
+        await picker.waitFor({ state: 'hidden' });
+      }
+      // Capture the displayed order instead of assuming a physical heap order.
+      const before = [];
+      for (const index of ['0', '1']) {
+        await row.selectOption(index);
+        await column.selectOption('branch');
+        const branch = await value.inputValue();
+        await column.selectOption('parent_no');
+        before.push([branch, await value.inputValue()]);
+      }
+      assert.notDeepEqual(before[0], before[1]);
+      await selectReference(edit, 'parent_no', '참조 대상 3');
+      const after = ['지점-3', '9007199254740995'];
+      for (const [index, expected] of [before[0], after].entries()) {
+        await row.selectOption(String(index));
+        await column.selectOption('branch');
+        assert.equal(await value.inputValue(), expected[0]);
+        await column.selectOption('parent_no');
+        assert.equal(await value.inputValue(), expected[1]);
+      }
+      await button(edit, '변경 미리보기').click();
+      await edit.getByText('변경 미리보기 · 1행 / 2셀', { exact: true }).waitFor();
+      for (const [index, name] of ['branch', 'parent_no'].entries()) {
+        const diff = role(edit, 'region', '2행 ' + name + ' 변경 비교');
+        await diff.getByText(before[1][index], { exact: true }).waitFor();
+        await diff.getByText(after[index], { exact: true }).waitFor();
+        assert.equal(await role(edit, 'region', '1행 ' + name + ' 변경 비교').count(), 0);
+      }
+      assert.equal(await field(edit, '운영 환경 확인').inputValue(), '');
+      await button(edit, '닫기').last().click();
+      await button(edit, '변경 버리기').click();
+      await edit.waitFor({ state: 'hidden' });
+      await toggle.click();
+
+      await button(page, '행 추가').click();
+      const insert = role(page, 'dialog', 'PostgreSQL 행 추가');
+      await field(insert, 'id 값').fill('3');
+      await selectReference(insert, 'branch', '참조 대상 4');
+      assert.equal(await field(insert, 'id 값').inputValue(), '3');
+      assert.equal(await field(insert, 'branch 값').inputValue(), '지점-4');
+      assert.equal(await field(insert, 'parent_no 값').inputValue(), '9007199254740996');
+      await button(insert, '행 추가 미리보기').click();
+      const preview = role(insert, 'region', '추가할 행');
+      await preview.getByText('지점-4', { exact: true }).waitFor();
+      await preview.getByText('9007199254740996', { exact: true }).waitFor();
+      await button(insert, '취소').click();
+      await button(insert, '변경 버리기').click();
+      await insert.waitFor({ state: 'hidden' });
+
+      const unchanged = path.join(root, 'check-postgres-reference-drafts.sql');
+      fs.writeFileSync(unchanged, `
+        DO $check$ BEGIN
+          IF (SELECT count(*) FROM report.fk_grid_child) <> 2 OR EXISTS (
+            SELECT 1 FROM report.fk_grid_child
+            WHERE (id, branch, parent_no) NOT IN
+              ((1, '지점-1', 9007199254740993), (2, '지점-2', 9007199254740994))
+          ) THEN RAISE EXCEPTION 'A discarded FK draft changed table contents'; END IF;
+        END $check$;
+      `, { flag: 'wx' });
+      fixture.runScript(unchanged);
+    }
     async function previewReplacement(engine) {
       const pg = engine === 'PostgreSQL';
       await button(page, '선택한 행 편집').click();
@@ -368,6 +550,8 @@ async function verify(page, fixture, root, password) {
     await button(pgEdit, '변경 버리기').click();
     await pgEdit.waitFor({ state: 'hidden' });
     fixture.runScript(unchanged);
+    await choosePostgresReference(catalog, data);
+    await previewPostgresReferences(catalog, data);
     await button(page, 'PostgreSQL 연결 끊기').click();
     await button(explorer, '재고 DEV').click();
     await button(explorer, 'json_replay').click();
@@ -402,7 +586,7 @@ async function verify(page, fixture, root, password) {
     await grid.getByText('첫[$&]', { exact: true }).waitFor();
     assert.deepEqual(check('typed_rows'), [[2n, '둘[$&]', null, null], [9007199254740993n, '첫[$&]', '기본값', '1234567890.123456789']]);
     assert.deepEqual(errors, []);
-    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, locked-table value search, grid search and reviewed replacements passed.');
+    console.log('SQLite TSV, CSV, typed JSON and SQL copy, TLS PostgreSQL transfer, statistics, PROD approval, locked-table value search, composite references for row, grid and insert edits, grid search and reviewed replacements passed.');
   } catch (error) {
     await page.screenshot({ path: path.join(root, 'clipboard-failure.png') }).catch(() => {});
     throw error;
