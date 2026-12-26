@@ -331,6 +331,13 @@ PostgreSQL 14 이상에서 시스템 스키마를 제외한 스키마와 테이�
 
 **필터 및 정렬**은 현재 열 페이지 밖의 열도 사용할 수 있습니다. 비교·범위·문자열 포함·NULL 조건을 최대 16개까지 AND 또는 OR로 결합합니다. 입력값은 PostgreSQL이 추론한 타입으로 바인딩합니다. 날짜 범위를 입력할 때는 날짜 선택기를 사용할 수 있습니다. 최대 8개 열에 방향과 NULL 순서를 지정할 수 있으며, 기본 키가 있으면 정렬 목록에 없는 키 열을 마지막에 적용해 동률을 구분합니다. 조건을 적용하거나 초기화하면 첫 행 페이지로 이동합니다. **조회 SQL**과 **SQL로 열기**는 필터 값 대신 `$1` 같은 매개변수를 표시합니다. SQL 편집기에서 문장을 별도로 실행할 때는 값을 입력합니다. [PostgreSQL 매개변수 타입 추론](https://www.postgresql.org/docs/18/sql-prepare.html) · [PostgreSQL 정렬](https://www.postgresql.org/docs/18/queries-order.html)
 
+**결과 찾기**(SP-DT-012)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표의 **찾기** 버튼 또는 표 안에서 `Ctrl+F`로 엽니다. SQL 편집기 안에서 같은 키를 누르면 SQL 본문을 검색합니다.
+
+- 현재 페이지에서 표시 중인 모든 열 또는 한 열을 고릅니다. 열 이름이 같아도 순서로 구분합니다. SQLite와 PostgreSQL에서는 **선택 행**으로 범위를 좁힐 수 있습니다. 숫자와 날짜는 표시 형식을 적용하기 전의 값, 잘린 값은 불러온 부분만 검색합니다. SQL NULL과 크기만 표시하는 SQLite BLOB은 제외합니다.
+- 일치하는 셀마다 한 번씩 표시합니다. `Enter`나 `F3`로 다음 셀로 이동하며 `Shift`를 함께 누르면 반대로 이동합니다. `Esc`로 닫으면 표로 돌아갑니다. 페이지가 바뀌거나 결과가 교체되면 검색을 초기화합니다.
+- 대소문자 구분, 셀 전체 일치, 정규식을 조합할 수 있습니다. 검색어는 UTF-16 기준 512자, 범위는 1,000행·65,536셀·8,388,608자까지입니다. 정규식은 별도 워커에서 실행하고 1.5초가 지나면 중단합니다. 검색은 서버로 요청을 보내지 않으며 데이터베이스 전체의 값은 검색하지 않습니다.
+- SQLite·PostgreSQL에서 **선택한 행 편집 → 변경할 열 → 찾기 및 바꾸기**를 엽니다. 현재 초안에서 대소문자가 같은 문자열을 모두 바꿉니다. 정규식과 치환 기호는 해석하지 않으며 바꿀 문자열을 비우면 일치한 부분을 지웁니다. NULL, 기본값, 읽기 전용 셀은 건너뜁니다. PostgreSQL에서는 문자형 열만 지원합니다. 바뀐 셀 하나라도 4,096자를 넘으면 전체 변경을 보류합니다. **초안에 반영** 후 변경 미리보기와 적용을 거쳐야 저장되며 기존 운영 환경 확인과 동시 수정 검사가 적용됩니다.
+
 **열 통계**(SP-DT-014, SP-DT-015)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표에서 사용할 수 있습니다. 기본 범위는 **현재 페이지**입니다. SQLite와 PostgreSQL에서 행을 선택했다면 **선택한 행**으로 열리고, 페이지 전체와 전환할 수 있습니다. SQL을 다시 실행하지 않고 불러온 값으로 계산합니다.
 
 - **분석할 열**에서 표시 중인 열을 고릅니다. 같은 이름의 열은 위치로 구분합니다. 합계·평균·최솟값·최댓값과 구간별 분포에는 숫자 타입만 사용합니다. 페이지 안에서는 숫자의 원래 십진수 표기를 기준으로 계산하고, 나누어떨어지지 않는 평균은 입력 자릿수보다 소수점 아래 8자리 더 계산한 뒤 반올림합니다. 표시용 자릿수 설정은 계산에 영향을 주지 않습니다.
@@ -1082,7 +1089,9 @@ POST 본문에는 `backup.batch.finished` 이벤트, 배치 ID, 결과 상태, �
 
 계획 즐겨찾기는 연결이 속한 프로젝트에 저장합니다. 여러 프로젝트의 계획을 묶은 배치 템플릿은 개인 즐겨찾기에 추가할 수 있습니다. 프로젝트 즐겨찾기는 모든 단계가 해당 프로젝트의 현재 계획을 가리킬 때 표시되며, 열 때 최신 버전의 범위를 다시 확인합니다. 기존 프로젝트 복제 정책에 따라 백업 계획·배치 템플릿과 그 즐겨찾기는 복제 대상에서 제외됩니다.
 
-Windows 앱에서 `STACKPORT_BACKUP_FAVORITE_ONLY=1`로 `tests/backup-batch-smoke.cjs`를 실행해 빈 목록, 키보드 탐색, 좁은 창에서 목록과 하단 버튼 표시, 즐겨찾기의 범위 변경과 백업 파일 미생성을 검사합니다.
+템플릿 목록을 불러오지 못하면 **목록 다시 불러오기**로 재시도합니다. 편집 중인 배치에 저장하지 않은 변경이 있으면 템플릿을 적용하기 전에 확인합니다. **현재 배치 유지**나 `Esc`를 누르면 기존 초안과 설정이 유지됩니다. 템플릿을 적용하면 배치 이름으로 포커스가 이동합니다.
+
+격리한 Windows 앱에서 `STACKPORT_BACKUP_FAVORITE_ONLY=1`로 `tests/backup-batch-smoke.cjs`를 실행해 목록 조회 실패와 복구, 빈 목록, 키보드 탐색, 좁은 창에서 목록과 하단 버튼 표시, 미저장 변경 보호, 즐겨찾기의 범위 변경과 백업 파일 미생성을 검사합니다.
 
 새 배치에서 계획을 선택한 뒤 **템플릿으로 저장**을 누르면 선택 순서, 선행 조건, 계획 버전, 단계별 파일 이름 접두어 설정 및 배치 동시 실행 한도를 보존합니다. **배치 템플릿**에서 목록과 선택한 버전의 계획을 함께 확인합니다. **버전 이력**에서 이전 버전을 골라 배치에 불러오거나 복제할 수 있습니다. **새 버전 저장**은 기존 이력을 보존합니다. 다른 창에서 최신 버전이 바뀌면 다시 열어 검토해야 합니다.
 
@@ -1321,6 +1330,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/terminal_startup.rs`에서 CMD·PowerShell의 인용 부호, 한글 출력, 종료 코드와 세션 정리를 확인합니다. `tests/terminal-startup.test.mjs`와 `tests/terminal-startup-smoke.cjs`에서 한 번만 실행하는 검토 절차, 탭 유지·자동 닫기, 복원 시 재실행 방지와 비저장을 검사합니다.
 - `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
 - `tests/quick-terminal.test.mjs`와 `src-tauri/src/quick_terminal.rs`에서 팝업 전환과 모니터 영역 계산을 검사합니다. `tests/quick-terminal-smoke.cjs`는 Windows에서 창 위치·크기·항상 위 상태와 분할 배치 복원, CMD 세션 유지, 트레이 메뉴 이벤트 처리와 테마를 검사합니다. `STACKPORT_SFTP_POPUP_ONLY=1`로 `tests/sftp-smoke.cjs`를 실행하면 로컬 SSH 서버에서 팝업 파일 패널을 접고 복원해도 인증과 SFTP 채널 요청이 반복되지 않는지 확인합니다.
+- `tests/grid-search.test.mjs`와 `tests/grid-replace.test.mjs`는 범위 제한, 워커 취소, 유니코드와 치환 결과 크기를 검사합니다. `tests/grid-search-smoke.cjs`는 Windows 앱에서 한글 검색, 선택 행, 행·열 이동, 시간 초과 후 복구와 페이지 전환을 검사합니다. `tests/grid-clipboard-smoke.cjs`는 PostgreSQL 선택 행 검색과 편집 취소, SQLite 저장 전후 실제 값을 비교합니다.
 - `tests/grid-statistics.test.mjs`와 `tests/database-stat-cell.test.mjs`는 원본 타입, 큰 수와 소수, 구간 경계와 열 관계를 검사합니다. `tests/grid-statistics-smoke.cjs`는 격리된 Windows 앱에서 SQLite 150행을 만들고 편집 중인 필터와 적용한 필터, 선택 행과 페이지, 중복 열 이름, 좁은 화면과 다크 모드를 검사합니다. `crates/stackport-core/tests/sqlite_column_statistics.rs`는 조회 중단과 자원 한도, 뷰, 정수와 실수, 바이너리, 잘못된 입력을 검사합니다.
 - `tests/workspace-shortcuts.test.mjs`는 조합 충돌, 예약 키, IME 및 설정 복구를 검사합니다. `tests/keyboard-shortcuts-smoke.cjs`는 Windows에서 단축키 검색·변경·복원과 두 CMD 탭의 전환을 검사합니다. `tests/keyboard-shortcuts-sql.cjs`는 임시 SQLite 연결 두 개로 미저장 SQL 문서를 열고 분할 화면에서 터미널과 편집기의 단축키가 서로 영향을 주지 않는지 검사합니다.
 - `tests/quick-terminal-tray.cjs`는 테스트 폴더에 복사한 실행 파일의 경로와 PID를 `STACKPORT_TEST_APP_EXE`와 `STACKPORT_TEST_WINDOW_PID`에 지정한 뒤 별도 앱에서 실행합니다. `STACKPORT_TEST_REGISTER_SHORTCUT=1`이면 전역 키를 임시 등록하고 해제합니다. 실제 키 입력은 보내지 않습니다. 테스트 창이 숨겨진 상태로 끝나므로 실행한 테스트 프로세스를 정리하세요.
