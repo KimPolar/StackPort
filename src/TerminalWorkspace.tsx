@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { PanelTopOpen } from "lucide-react";
+import { Highlighter, PanelTopOpen } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
@@ -12,6 +12,11 @@ import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./Ss
 import { TerminalOutputDialog, type TerminalOutputFormat } from "./TerminalOutputDialog";
 import { terminalText } from "./terminalText";
 import { TerminalFilterDialog } from "./TerminalFilterDialog";
+import { TerminalHighlightDialog } from "./TerminalHighlightDialog";
+import { TerminalLinkDialog } from "./TerminalLinkDialog";
+import { attachTerminalLinks } from "./terminalLinks";
+import { attachTerminalHighlights } from "./terminalHighlights";
+import { noHighlights, readTerminalHighlights, type TerminalHighlightSettings } from "./terminalHighlightSettings";
 import { maxFilterTextLength } from "./terminalFilter";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
@@ -175,7 +180,8 @@ const searchDecorations = {
 
 function displayOptions(appearance: TerminalAppearance, theme: TerminalColors) {
   const { font, fontSize, lineHeight, cursorStyle, cursorBlink } = appearance;
-  return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink, theme };
+  return { fontFamily: terminalFontFamily(font), fontSize, lineHeight, cursorStyle, cursorBlink,
+    theme: { ...theme, selectionForeground: theme.foreground } };
 }
 
 export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, filesVisible, onShowFiles, onReturnToFiles }: {
@@ -205,6 +211,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
 }) {
   const [settings, setSettings] = useState<{ target: SettingsTarget; initial: SshTerminalOverrides } | null>(null);
   const [tabs, setTabs] = useState<Tab[]>(() => initialResume?.tabs.map(restoreTab) ?? []);
+  const [highlights, setHighlights] = useState(readTerminalHighlights);
   const [selectedId, setActiveId] = useState(() => initialResume?.active_number ? restoredId(initialResume.active_number) : "");
   const [recentTabs, setRecentTabs] = useState<ClosedTab[]>([]);
   const [tabDialogOpen, setTabDialogOpen] = useState(false);
@@ -694,6 +701,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
       </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
+        highlights={highlights} onHighlights={setHighlights}
         onOpenSettings={openSettings} inputSettings={inputSettings} snippetInput={snippetInput} history={history}
         broadcastPorts={broadcastPorts} macroPorts={macros.ports}
         visible={visible && tab.id === activeId} onExit={reportExit}
@@ -751,8 +759,10 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   </section>;
 }
 
-function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, highlights, onHighlights, inputSettings, snippetInput, history, broadcastPorts, macroPorts, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
+  highlights: TerminalHighlightSettings;
+  onHighlights: (settings: TerminalHighlightSettings) => void;
   visible: boolean;
   colorScheme: ColorScheme;
   defaults: TerminalAppearance;
@@ -804,6 +814,11 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   const [matches, setMatches] = useState<ISearchResultChangeEvent | null>(null);
   const searchActive = useRef(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const [highlightOpen, setHighlightOpen] = useState(false);
+  const [highlightError, setHighlightError] = useState("");
+  const highlighter = useRef<ReturnType<typeof attachTerminalHighlights> | null>(null);
+  const highlightEnabled = highlights.errors || highlights.warnings || highlights.rules.length > 0;
   const [outputDialog, setOutputDialog] = useState(false);
   const [savedOutput, setSavedOutput] = useState<{ path: string; bytes: number } | null>(null);
   visibleRef.current = visible;
@@ -934,6 +949,12 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
     }
   }, [appearance, colors]);
 
+  useLayoutEffect(() => {
+    if (!visible) { setHighlightOpen(false); setLink(null); }
+    setHighlightError("");
+    highlighter.current?.update(visible ? highlights : noHighlights);
+  }, [highlights, visible]);
+
   useEffect(() => {
     if (!visible) { setFilterOpen(false); setHistoryOpen(false); return; }
     const frame = requestAnimationFrame(() => { fit.current?.(); });
@@ -965,6 +986,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       const emulator = new Terminal({
         ...displayOptions(appearance, colors),
         scrollback: appearance.scrollback,
+        // ConPTY redraws the visible rows on growth. Pulling history back into
+        // those rows loses it on the repaint. Raw SSH has no local process.
+        windowsPty: tab.process_id !== null ? { backend: "conpty" } : undefined,
         allowProposedApi: true, // Character joiners and search decorations in xterm 6.
       });
       const addon = new FitAddon();
@@ -977,6 +1001,12 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       });
       emulator.loadAddon(serializer);
       emulator.open(host);
+      const links = attachTerminalLinks(emulator, url => {
+        if (visibleRef.current && !document.querySelector("dialog[open]")) setLink(url);
+      });
+      const marks = attachTerminalHighlights(emulator, setHighlightError);
+      highlighter.current = marks;
+      marks.update(visibleRef.current ? highlights : noHighlights);
       if (appearance.ligatures) joiner.current = emulator.registerCharacterJoiner(terminalLigatureRanges);
       let bellTimeout: number | undefined;
       const bell = emulator.onBell(() => {
@@ -1132,6 +1162,9 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         binaryInput.dispose();
         window.clearTimeout(bellTimeout);
         searchResults.dispose();
+        highlighter.current = null;
+        marks.dispose();
+        links.dispose();
         bell.dispose();
         joiner.current = null;
         observer.disconnect(); input.dispose(); resized.dispose(); directoryUpdates.dispose(); emulator.dispose();
@@ -1151,6 +1184,15 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
   function closeSearch() {
     clearSearch(); setSearchText(""); setCaseSensitive(false); setSearchOpen(false);
     terminal.current?.focus();
+  }
+
+  function closeHighlights() {
+    setHighlightOpen(false);
+    requestAnimationFrame(() => {
+      if (!visibleRef.current || document.querySelector("dialog[open]")) return;
+      if (searchInput.current) searchInput.current.focus();
+      else terminal.current?.focus();
+    });
   }
 
   function find(direction: "next" | "previous") {
@@ -1221,6 +1263,10 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
           onChange={event => { setCaseSensitive(event.target.checked); clearSearch(); }} /> 대소문자 구분</label>
         <button type="button" className="terminal-filter-trigger" aria-haspopup="dialog" title="정규식 필터"
           aria-label="정규식 필터" onClick={() => setFilterOpen(true)}><ListFilter size={15} aria-hidden /><span>정규식 필터</span></button>
+        <button type="button" className="terminal-filter-trigger" aria-haspopup="dialog" title="출력 강조"
+          data-enabled={highlightEnabled && !highlightError} aria-label="출력 강조" onClick={() => setHighlightOpen(true)}>
+          <Highlighter size={15} aria-hidden /><span>강조</span>
+        </button>
         <button type="button" aria-label="이전 결과" title="이전 결과 (Shift+Enter)" disabled={!searchText} onClick={() => find("previous")}><ChevronUp size={16} /></button>
         <button type="submit" aria-label="다음 결과" title="다음 결과 (Enter)" disabled={!searchText}><ChevronDown size={16} /></button>
         <button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={closeSearch}><X size={16} /></button>
@@ -1234,6 +1280,17 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       onClose={() => finishPaste(false)} onConfirm={() => finishPaste(true)} />}
     {filterOpen && visible && <TerminalFilterDialog tab={tabName(tab)} capture={captureFilterText} initialPattern={searchText}
       initialCaseSensitive={caseSensitive} onClose={() => setFilterOpen(false)} />}
+    {link && visible && <TerminalLinkDialog url={link} onClose={() => {
+      setLink(null);
+      requestAnimationFrame(() => { if (visibleRef.current && !document.querySelector("dialog[open]")) terminal.current?.focus(); });
+    }} />}
+    {highlightOpen && visible && <TerminalHighlightDialog settings={highlights}
+      onApply={next => { onHighlights({ ...next }); closeHighlights(); }}
+      onClose={closeHighlights} />}
+    {highlightError && <div role="alert" className="terminal-error terminal-highlight-error">
+      {highlightError}
+      <button type="button" className="secondary small" onClick={() => setHighlightOpen(true)}>강조 설정</button>
+    </div>}
     {tab.startup && !tab.exit && <div className="terminal-exit" role="status">시작 명령 실행 중 · {tab.startup === "keep" || tab.pinned ? "종료 후 탭 유지" : "성공하면 탭 닫기"}</div>}
     {tab.exit && <div className="terminal-exit" role="status">{tab.exit.error ?? `셸이 종료되었습니다. 종료 코드: ${tab.exit.code ?? "확인 불가"}`} {tab.startupNotice}</div>}
     {tab.credential_warning && <div className="terminal-exit" role="status">{tab.credential_warning}</div>}
