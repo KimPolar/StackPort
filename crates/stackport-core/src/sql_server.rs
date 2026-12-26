@@ -6,6 +6,7 @@ mod export;
 mod model_sync;
 mod profiles;
 mod query;
+mod relations;
 mod structure;
 pub(crate) mod diagram;
 

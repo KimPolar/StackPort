@@ -143,6 +143,7 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.equal(first.rows[0][4].truncated, true);
     assert.equal(first.rows[0][5].text, '2026-09-18T04:12:33.123456');
     assert.equal(first.rows[1][3], null);
+    await verifyRelatedRows(command, id, table.id, first.rows[0], hiddenObject);
     const last = await data(table.id, 1);
     assert.equal(last.rows.length, 11);
     assert.equal(last.rows[0][0].text, '9223372036854775757');
@@ -558,6 +559,50 @@ async function verifyExportCommands(command, id, profile, folder, { table, view,
   assert.equal(events.some(event => event.correlation_id === cancelled), false);
   assert.deepEqual(fs.readdirSync(folder).sort(), ['all-columns.json', 'empty.json', 'protected.csv', 'table.json', 'view.json']);
   assert.equal((await exportFile(wide, 'after-cancel.json')).report.rows, 121);
+}
+
+async function verifyRelatedRows(command, id, object, first, hiddenObject) {
+  const list = target => command('sql_server_relations', { id, object: target });
+  assert.deepEqual(await list(hiddenObject), []);
+  const links = await list(object);
+  assert.equal(links.length, 4);
+  assert.doesNotMatch(JSON.stringify(links), /private|hidden_data|hidden_order_detail/);
+  const accounts = links.find(link => link.table === 'accounts');
+  assert.equal(accounts.schema, 'archive');
+  assert.deepEqual(accounts.columns, ['account_region', 'account_id']);
+  assert.deepEqual(accounts.target_columns, ['tenant', 'account']);
+  const inverse = (await list(accounts.object)).find(link => link.id === accounts.id);
+  assert.equal(inverse.direction, 'child');
+  assert.equal(inverse.object, object);
+  assert.deepEqual(inverse.target_columns, accounts.columns);
+  const parent = links.find(link => link.object === object && link.direction === 'parent');
+  const child = links.find(link => link.object === object && link.direction === 'child');
+  assert.equal(parent.id, child.id);
+  assert.deepEqual(parent.columns, ['related_id', 'related_seq']);
+  assert.deepEqual(child.columns, ['id', 'seq']);
+  const values = first.slice(0, 2).map(({ text }) => ({ kind: 'text', value: text }));
+  const read = (relation, changes = {}) => command('sql_server_related_page', {
+    id, object, request: randomUUID(), input: { relation, values, page: 0, ...changes },
+  });
+  const result = await read(parent);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.has_next, false);
+  assert.equal(result.more_columns, true);
+  assert.ok(!result.columns.includes('payload'));
+  const cell = name => result.rows[0][result.columns.indexOf(name)];
+  assert.equal(cell('id').display, first[0].text);
+  assert.equal(cell('exact_value').display, first[2].text);
+  assert.equal(cell('title').display, first[4].text);
+  assert.equal(cell('title').truncated, true);
+  assert.equal(cell('related_seq').kind, 'null');
+  assert.deepEqual((await read(parent, { page: 1 })).rows, []);
+  assert.deepEqual((await read(parent, { values: [values[0], { kind: 'text', value: '2' }] })).rows, []);
+  assert.deepEqual((await read(child)).rows, []);
+  const detail = links.find(link => link.table === 'order_detail');
+  assert.deepEqual((await read(detail)).columns, ['base_id', 'base_seq']);
+  await assert.rejects(read({ ...parent, target_columns: ['id', 'badge'] }), /외래 키/);
+  await assert.rejects(read({ ...parent, object: accounts.object }), /외래 키/);
+  await assert.rejects(read(parent, { values: [{ kind: 'integer', value: '1' }, values[1]] }), /원본/);
 }
 
 async function verifyStructureCommands(command, id, table, metadataOnly, hiddenObject) {

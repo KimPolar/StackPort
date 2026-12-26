@@ -2,7 +2,7 @@ mod batches;
 pub(crate) use batches::split_tsql_batches;
 mod file;
 mod parameters;
-mod value_search;
+pub(super) mod value_search;
 
 pub use file::{FileInput, FileProgress, FileReport};
 use super::{connect, Manager, Session, SqlClient, TIMEOUT};

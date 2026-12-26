@@ -20,7 +20,7 @@ use tokio::time::timeout;
 
 const CANCELLED: &str = "SQL Server 데이터 검색을 중단했습니다.";
 const TIMED_OUT: &str = "SQL Server 데이터 검색이 30초를 초과했습니다. 검색 범위를 줄이세요.";
-const META_LIMIT: usize = 4096;
+pub(in crate::sql_server) const META_LIMIT: usize = 4096;
 const UNICODE: &str = "Latin1_General_100_CI_AS_SC";
 const ORDINAL: &str = "Latin1_General_100_BIN2";
 
@@ -39,6 +39,16 @@ impl Manager {
         {
             return Err("SQL Server 스키마 이름을 확인하세요.".into());
         }
+        self.cancellable_read(id, request, async |client| scan(client, &input).await)
+            .await
+    }
+
+    pub(in crate::sql_server) async fn cancellable_read<T>(
+        &self,
+        id: &str,
+        request: &str,
+        read: impl AsyncFnOnce(&mut SqlClient) -> Result<T>,
+    ) -> Result<T> {
         let session = self.session(id)?;
         let (registration, stop) = Registration::claim(&session, query_id(request)?)?;
         let auth = session.operation_auth()?.ok_or(CANCELLED)?;
@@ -51,7 +61,7 @@ impl Manager {
         let outcome = tokio::select! {
             biased;
             _ = stop.cancelled() => Err(CANCELLED),
-            result = timeout(QUERY_TIMEOUT, scan(&mut client, &input)) =>
+            result = timeout(QUERY_TIMEOUT, read(&mut client)) =>
                 result.map_err(|_| TIMED_OUT),
         };
         let cancelled = registration.stop_accepting_cancel();
@@ -96,7 +106,7 @@ fn tables_sql() -> String {
 
 // Keep all key attributes, including unsupported ones, to prevent a partial
 // composite key from turning into a misleading single-row link.
-const COLUMNS: &str = "
+pub(in crate::sql_server) const COLUMNS: &str = "
     SELECT TOP (@P2) c.name, COALESCE(TYPE_NAME(c.system_type_id), N''), c.is_hidden,
            CONVERT(int, COALESCE(ic.key_ordinal, 0)),
            CONVERT(bit, CASE WHEN c.is_hidden = 0 AND c.is_computed = 0 AND c.is_masked = 0
@@ -128,16 +138,16 @@ impl Table {
     }
 }
 
-struct Column {
-    name: String,
-    native: String,
-    hidden: bool,
-    key: i32,
-    allowed: bool,
+pub(in crate::sql_server) struct Column {
+    pub(in crate::sql_server) name: String,
+    pub(in crate::sql_server) native: String,
+    pub(in crate::sql_server) hidden: bool,
+    pub(in crate::sql_server) key: i32,
+    pub(in crate::sql_server) allowed: bool,
 }
 
 impl Column {
-    fn decode(row: &Row) -> Result<Self> {
+    pub(in crate::sql_server) fn decode(row: &Row) -> Result<Self> {
         Ok(Self {
             name: required_text(row, 0)?.into(),
             native: required_text(row, 1)?.into(),
@@ -147,7 +157,7 @@ impl Column {
         })
     }
 
-    fn expression(&self) -> Option<String> {
+    pub(in crate::sql_server) fn expression(&self) -> Option<String> {
         if !self.allowed
             || self.hidden
             || !valid_identifier(&self.name)
@@ -311,7 +321,7 @@ impl<'a> Projection<'a> {
     }
 }
 
-async fn rows(
+pub(in crate::sql_server) async fn rows(
     client: &mut SqlClient,
     sql: &str,
     params: &[&dyn ToSql],
