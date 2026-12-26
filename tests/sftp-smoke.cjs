@@ -1003,12 +1003,12 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
-    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1') {
+    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1') {
       await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
       const { data_directory } = await command('get_runtime_info');
       const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
       assert.ok(relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep),
-        'The reconnect test requires a disposable app under STACKPORT_TEST_ROOT.');
+        'The SSH test requires a disposable app under STACKPORT_TEST_ROOT.');
     }
     if (process.env.STACKPORT_SFTP_RESUME_ONLY === '1') {
       assert.notEqual(process.env.STACKPORT_SFTP_ROUTE_CREDENTIALS, '1');
@@ -1060,6 +1060,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SSH_GRID_ONLY === '1') {
+      await require('./ssh-terminal-grid.cjs')({ page, command, profile, server, password, root });
+      assert.deepEqual(errors, []);
+      console.log('Split SSH terminals, per-pane SFTP paths, input isolation and foreground/background recovery passed.');
+      return;
+    }
     if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1') {
       const replacement = makeHost();
       await require('./ssh-reconnect.cjs')({ page, command, profile, server, password, root,
