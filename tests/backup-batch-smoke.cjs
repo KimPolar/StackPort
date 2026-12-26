@@ -573,6 +573,13 @@ async function verifyBackupFavorites(page, command, define) {
     }
   }
   await verifyNarrowLibrary(createBatch, 'backup-template-empty-narrow.png');
+  try {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+    await verifyNarrowLibrary(createBatch, 'backup-template-empty-narrow-dark.png');
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+  }
   await page.keyboard.press('Escape');
   await library.waitFor({ state: 'hidden' });
   assert.equal(await openLibrary.evaluate(trigger => trigger === document.activeElement), true);
@@ -693,11 +700,42 @@ async function verifyBackupFavorites(page, command, define) {
     assert.deepEqual(await picker.boundingBox(), select, 'The template picker stays visible while scrolling.');
     assert.deepEqual(await applyTemplate.boundingBox(), action, 'The apply button stays visible while scrolling.');
     await catalog.evaluate(pane => { pane.parentElement.scrollTop = 0; });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
-      await page.emulateMedia({ colorScheme: 'dark' });
-      await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
       await library.screenshot({ path: path.join(root, 'backup-template-narrow.png') });
     }
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 350, height: 420, deviceScaleFactor: 1, mobile: false,
+    });
+    await picker.selectOption(longTemplate.id);
+    await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
+    for (const control of [library, picker, closeLibrary, importTemplate, applyTemplate]) {
+      assert.ok(await control.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 16 && box.right <= innerWidth - 16 && box.top >= 0 && box.bottom <= innerHeight &&
+          el.scrollWidth <= el.clientWidth + 1;
+      }), 'A long template name should leave the close, import and apply controls inside the narrow dialog.');
+    }
+    const [savedAt, historyField] = await Promise.all([
+      recordedAt.boundingBox(), preview.locator('label.field').boundingBox(),
+    ]);
+    assert.ok(savedAt && historyField && savedAt.x + savedAt.width <= historyField.x &&
+      savedAt.y >= historyField.y && savedAt.y + savedAt.height <= historyField.y + historyField.height,
+      'The save time and version selector share one row below the template title.');
+    assert.ok(await preview.getByRole('heading', { name: longTemplateName, exact: true }).evaluate(heading => {
+      const range = document.createRange();
+      const name = heading.firstChild;
+      const index = name.textContent.indexOf('데이터베이스');
+      range.setStart(name, index);
+      range.setEnd(name, index + '데이터베이스'.length);
+      return range.getClientRects().length === 1;
+    }), 'A Korean word that fits stays on a single line.');
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await library.screenshot({ path: path.join(root, 'backup-template-long-dark.png') });
+    }
+    await picker.selectOption(template.id);
+    await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   } finally {
     await page.emulateMedia({ colorScheme: null });
     await client.send('Emulation.clearDeviceMetricsOverride');
