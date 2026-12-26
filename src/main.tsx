@@ -74,6 +74,7 @@ import { SqlFormatDialog } from "./SqlFormatDialog";
 import { SqlAliasRenameDialog } from "./SqlAliasRenameDialog";
 import { SchemaDetails, type DatabaseObject, type ObjectDetails } from "./SqlSchemaDetails";
 import { RelationalObjectSearchDialog } from "./RelationalObjectSearchDialog";
+import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import { revealEditorRange } from "./editorSearch";
 import type { EditorHoverInfo } from "./editorHover";
 import { addSqlHistoryEntry, createSqlHistoryEntry, type SqlHistoryEntry, type SqlHistoryLanguage, type SqlHistoryScope, type StartSqlHistory } from "./sqlHistory";
@@ -404,6 +405,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [favoriteObject, setFavoriteObject] = useState<{ projectId: string; profileId: string; name: string } | null>(null);
   const objects = catalog?.profileId === profileId ? catalog.objects : [];
   const [selectedObject, setSelectedObject] = useState<DatabaseObject | null>(null);
+  const [initialTableQuery, setInitialTableQuery] = useState<TableQuery>();
+  const sqliteResults = useRef<HTMLElement>(null);
   const [schemaDetailsOpen, setSchemaDetailsOpen] = useState(false);
   const [sqliteSearchProfile, setSqliteSearchProfile] = useState<string | null>(null);
   const sqliteSearchTrigger = useRef<HTMLButtonElement>(null);
@@ -1373,7 +1376,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setRecoveryTarget({ projectId: target.projectId, profileId: target.profileId, engine: resolved.engine });
   }
 
-  function openObject(object: DatabaseObject, revealSchema = false) {
+  function openObject(object: DatabaseObject, revealSchema = false, request = defaultTableQuery(object.name)) {
     setFavoriteObject(null);
     setNetworkProfile(null);
     setEditReport(null);
@@ -1381,12 +1384,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setSqlEditorOpen(false);
     if (revealSchema || selectedObject?.name !== object.name) setSchemaDetailsOpen(revealSchema);
     const generation = ++detailsGeneration.current;
+    setInitialTableQuery(request);
     setSelectedObject(object); setObjectDetails(null); setDetailsError(""); setDetailsLoading(true);
     call<ObjectDetails>("describe_object", { profileId, name: object.name })
       .then(details => { if (detailsGeneration.current === generation) setObjectDetails(details); })
       .catch(e => { if (detailsGeneration.current === generation) setDetailsError(errorText(e)); })
       .finally(() => { if (detailsGeneration.current === generation) setDetailsLoading(false); });
-    void executeQuery({ kind: "table", request: defaultTableQuery(object.name) });
+    void executeQuery({ kind: "table", request });
   }
 
   const openFavoriteFromCatalog = useEffectEvent((name: string, items: DatabaseObject[]) => {
@@ -2504,6 +2508,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         <div className="header-actions"><span className="readonly"><ShieldCheck size={15} /> SQL 조회 전용</span>
           <button type="button" ref={sqliteSearchTrigger} className="secondary" aria-haspopup="dialog"
             onClick={() => setSqliteSearchProfile(profile.id)}><Search size={14} aria-hidden /> 객체 검색</button>
+          <DatabaseValueSearch key={profile.id} engine="sqlite" id={profile.id} connection={`SQLite · ${profile.name}`}
+            onOpen={(hit, clauses) => {
+              openObject(objects.find(item => item.name === hit.table) ?? { name: hit.table, kind: "table", ddl: null },
+                false, { object: hit.table, ...clauses });
+              requestAnimationFrame(() => sqliteResults.current?.focus());
+            }} />
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDiagramProfile(profile.id)}><Workflow size={14} aria-hidden /> 관계도</button>
           <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setDataComparisonSource(profile.id)}><ArrowLeftRight size={14} aria-hidden /> 데이터 비교</button>
           <button className="secondary" onClick={() => openModal("backup")}><Archive size={14} /> 백업</button><button className="icon-button" aria-label="연결 삭제" onClick={() => openModal("deleteProfile")}><Trash2 size={16} /></button></div>
@@ -2621,7 +2631,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         summaryRef={sqliteSearchSummary} ddlRef={sqliteSearchDefinition} />}
       {sqlEditorOpen && sqlDraft && queryPlan?.sql === sql && <SqliteQueryPlan plan={queryPlan.data}
         dismiss={() => editSqlQueryView(sqlDraft.id, { plan: null })} />}
-      <section className="results-card database-results" aria-label={resultMode === "sql" && sqlDraft ? `${sqlTabTitle(sqlDraft)} 쿼리 결과` : "쿼리 결과"}
+      <section ref={sqliteResults} tabIndex={-1} className="results-card database-results" aria-label={resultMode === "sql" && sqlDraft ? `${sqlTabTitle(sqlDraft)} 쿼리 결과` : "쿼리 결과"}
         aria-busy={querying && activeQuery.current?.kind === resultMode}><div className="panel-heading">
         <div className="result-identity">
           <Table2 size={16} aria-hidden />
@@ -2719,6 +2729,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           </div>}
         </div>}
         {profile && selectedObject && objectDetails && <TableQueryControls key={detailsGeneration.current}
+          initialClauses={initialTableQuery?.object === selectedObject.name ? initialTableQuery : undefined}
           target={{ engine: "sqlite", profile_id: profile.id, object: selectedObject.name }}
           columns={objectDetails.columns.filter(column => column.hidden !== 1).map(column => column.name)} busy={querying}
           apply={clauses => void executeQuery({ kind: "table", request: { object: selectedObject.name, ...clauses } })} />}

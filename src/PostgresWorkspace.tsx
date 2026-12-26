@@ -13,6 +13,7 @@ import type { ProfileAction } from "./profileActions";
 import { PostgresObjectStructure, postgresObjectLabels as kindLabels, type PostgresObjectKind, type PostgresRelationLink,
   type PostgresStructureSection } from "./PostgresObjectStructure";
 import { PostgresSearchDialog, type PostgresSearchHit } from "./PostgresSearchDialog";
+import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import type { PostgresDiagramTable } from "./postgresDiagram";
 import { PostgresServerMonitor } from "./PostgresServerMonitor";
 import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin } from "./DatabasePasswordField";
@@ -626,9 +627,18 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
 
   return <><div className="postgres-layout" hidden={Boolean(unavailable)}>
     <aside className="postgres-catalog results-card" aria-label="PostgreSQL 객체 탐색">
-      <div className="panel-heading"><strong>스키마</strong>
+      <div className="catalog-search-actions">
         <button className="secondary small" type="button" onClick={() => setSearchOpen(true)}><Search size={14} aria-hidden /> 객체 검색</button>
+        {!unavailable && <DatabaseValueSearch key={id} id={id} engine="postgres" current={schema?.name}
+          connection={`PostgreSQL · ${profile.settings.name} / ${profile.settings.database}`}
+          onOpen={(hit, clauses) => {
+            if (!hit.schema_id || !hit.object_id) return;
+            openObjectData({ id: hit.object_id, name: hit.table, schema_id: hit.schema_id, schema: hit.schema,
+              kind: hit.kind === "partitioned" ? "partitioned" : "table" });
+            setTableQuery(clauses);
+          }} />}
       </div>
+      <div className="panel-heading"><strong>스키마</strong></div>
       {schemas.error && <p className="error-banner" role="alert">{schemas.error}</p>}
       {schemas.loading && <p className="result-empty" role="status">스키마를 읽는 중…</p>}
       {schemas.data && <>
@@ -736,7 +746,8 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             {rowReport.audit_warning && <strong className="audit-warning">{rowReport.audit_warning}</strong>}</p>
           {!!rowReport.fields.length && <details><summary>저장된 행 보기</summary><RowChangeFields fields={rowReport.fields} /></details>}
         </div>}
-        {schema && object && filterColumns && filterColumns.length > 0 && <TableQueryControls key={object.id} columns={filterColumns}
+        {schema && object && filterColumns && filterColumns.length > 0 && <TableQueryControls key={structureStart.version}
+          columns={filterColumns} initialClauses={tableQuery}
           target={{ engine: "postgres", profile_id: profile.id, revision: profile.revision, schema: schema.name, object: object.name }}
           busy={page.loading} errorId={page.error ? errorId : undefined} apply={next => {
             if (next === tableQuery) setRefresh(value => value + 1);

@@ -8,6 +8,7 @@ import { DatabasePasswordField, useDatabaseCredentials, useInitialDatabaseLogin 
 import type { ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { useGridFind, type GridFindRef } from "./GridFindBar";
+import { DatabaseValueSearch } from "./DatabaseValueSearch";
 import { LiveSchemaDictionaryDialog, type LiveSchemaDictionaryTarget } from "./LiveSchemaDictionaryDialog";
 import { MysqlBackupDialog, type MysqlBackupTarget } from "./MysqlBackupDialog";
 import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
@@ -87,6 +88,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   const [objectPage, setObjectPage] = useState(0);
   const [rowPage, setRowPage] = useState(0);
   const [tableQuery, setTableQuery] = useState(emptyTableQueryClauses);
+  const [objectVersion, setObjectVersion] = useState(0);
   const [backupTarget, setBackupTarget] = useState<MysqlBackupTarget | null>(null);
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -176,6 +178,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
   }
 
   function chooseObject(next: MysqlObjectInfo | null) {
+    setObjectVersion(version => version + 1);
     setObject(next);
     showView("columns");
     setTableQuery(emptyTableQueryClauses);
@@ -316,11 +319,17 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     {session && <div hidden={monitorOpen}><div className="mysql-layout">
       <div className="mysql-catalog">
         <section className="results-card" aria-label="MySQL 데이터베이스 목록">
-          <div className="panel-heading"><h2>데이터베이스</h2>
+          <div className="catalog-search-actions">
             <button type="button" ref={searchTrigger} className="secondary small" aria-haspopup="dialog" onClick={() => setSearchOpen(true)}>
               <SearchIcon size={14} aria-hidden /> 객체 검색
             </button>
+            <DatabaseValueSearch key={session.id} id={session.id} engine="mysql" current={database ?? undefined}
+              connection={`${session.engine} · ${settings.name}`} onOpen={(hit, clauses) => {
+                openSelectedObject(hit.schema, { name: hit.table, kind: hit.kind, engine: hit.engine }, "rows");
+                setTableQuery(clauses);
+              }} />
           </div>
+          <div className="panel-heading"><h2>데이터베이스</h2></div>
           <Search label="데이터베이스 검색" onSearch={value => { setSchemaSearch(value); setSchemaPage(0); }} />
           <ReadNotice loading={schemas.loading} error={schemas.error} empty={schemas.data?.items.length === 0} />
           <ul className="mysql-catalog-items">{schemas.data?.items.map(name => <li key={name}>
@@ -387,7 +396,8 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
           </section>}
           <div hidden={view !== "rows"}>
             {database && structure.data?.filter_columns && <TableQueryControls
-              key={JSON.stringify([session.id, database, object.name])} columns={structure.data.filter_columns} busy={rows.loading}
+              key={JSON.stringify([session.id, database, object.name, objectVersion])}
+              columns={structure.data.filter_columns} busy={rows.loading} initialClauses={tableQuery}
               target={{ engine: "mysql", profile_id: profile.id, revision: profile.revision, schema: database, object: object.name }}
               apply={clauses => { setTableQuery(clauses); setRowPage(0); }} />}
             <ReadNotice loading={rows.loading} error={rows.error} />

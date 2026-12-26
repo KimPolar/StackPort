@@ -936,6 +936,28 @@ async fn validate_sql_alias_rename(
 }
 
 #[tauri::command]
+async fn search_sqlite_values(
+    store: State<'_, Store>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.search_sqlite_values(&id, &request, input)).await
+}
+
+#[tauri::command]
+async fn search_postgres_values(
+    postgres: State<'_, PostgresManager>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    postgres.search_values(&id, &request, input).await
+}
+
+#[tauri::command]
+async fn search_mysql_values(
+    mysql: State<'_, stackport_core::MysqlManager>, id: String, request: String, input: stackport_core::DataSearchInput,
+) -> Result<stackport_core::DataSearchReport, String> {
+    mysql.search_values(&id, &request, input).await
+}
+
+#[tauri::command]
 fn prepare_query(store: State<'_, Store>) -> Result<String, String> {
     store.prepare_query()
 }
@@ -4693,6 +4715,9 @@ fn main() {
             diagnose_sql,
             validate_sql_alias_rename,
             prepare_query,
+            search_sqlite_values,
+            search_postgres_values,
+            search_mysql_values,
             execute_sqlite_sql_file,
             current_sql_statement,
             cancel_query,
