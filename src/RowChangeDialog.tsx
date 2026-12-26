@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { CellTextEditor } from "./CellTextEditor";
+import { BlobCellEditor } from "./BlobCellEditor";
+import "./gridEditDialog.css";
 import type { PostgresRowStamp } from "./PostgresEditDialog";
 import { ForeignKeyAction, useForeignKeys } from "./ForeignKeyPicker";
 
@@ -18,26 +20,35 @@ export type RowChangeRequest = Target & {
 type Cell = { kind: string; display: string; truncated: boolean };
 type Field = { name: string } & ({ kind: "explicit"; cell: Cell } | { kind: "default"; expression: string | null; auto_key: boolean });
 type InsertColumn = { name: string; declared_type: string; nullable: boolean; required: boolean; auto_key: boolean; default_value: string | null;
-  editable: boolean };
+  editable: boolean; blob_allowed: boolean };
 type Preview = { approval: string; fields: Field[] };
 type Session = { token: string; columns: InsertColumn[]; preview: Preview | null };
 export type RowChangeResult = { fields: Field[]; audit_warning: string | null };
 type PostgresOutcome = { status: "applied"; result: RowChangeResult } | { status: "unknown" };
-type InputKind = "default" | "null" | "text" | "integer" | "real";
+type InputKind = "default" | "null" | "text" | "integer" | "real" | "blob";
 type Input = { kind: InputKind; value: string };
 
 function initialInput(column: InsertColumn, postgres: boolean): Input {
   const type = column.declared_type.toUpperCase();
+  if (!postgres && column.required && column.blob_allowed && type.trim() === "BLOB") return { kind: "blob", value: "" };
   const kind = !column.required ? "default" : postgres ? "text" : type.includes("INT") ? "integer" : /REAL|FLOA|DOUB/.test(type) ? "real" : "text";
   return { kind, value: "" };
 }
 
 function renderField(field: Field, autoLabel: string) {
+  const state = (label: string) => <span className="row-value-state">{label}</span>;
   if (field.kind === "default") {
-    if (field.auto_key) return autoLabel;
-    return field.expression == null ? "기본값 없음 · NULL" : `DB 기본값 · ${field.expression}`;
+    if (field.auto_key) return state(autoLabel);
+    return state(field.expression == null ? "기본값 없음 · NULL" : `DB 기본값 · ${field.expression}`);
   }
-  if (field.cell.kind === "text" && field.cell.display === "") return "빈 문자열";
+  if (field.cell.kind === "null") return state("NULL");
+  if (field.cell.kind === "text" && field.cell.display === "") return state("빈 문자열");
+  if (field.cell.kind === "blob") {
+    const hex = field.cell.display;
+    if (!hex) return state("빈 BLOB");
+    if (/^[0-9A-F]+$/.test(hex)) return <>{state(`HEX · ${hex.length / 2} B`)}<code className="row-value-hex">{hex}</code></>;
+    return state(hex);
+  }
   return field.cell.display + (field.cell.truncated ? "…" : "");
 }
 
@@ -166,9 +177,12 @@ export function RowChangeDialog({ request, onClose, onApplied, onUnknown, onBusy
             {column.nullable && <option value="null">NULL</option>}
             <option value="text">{postgres ? "값 입력" : "문자열"}</option>
             {!postgres && <><option value="integer">정수</option><option value="real">실수</option></>}
+            {!postgres && column.blob_allowed && <option value="blob">바이너리 (HEX)</option>}
           </select></label>
           {input.kind === "default" && !column.auto_key && column.default_value != null && <code>{column.default_value}</code>}
-          {input.kind === "text" ? <CellTextEditor insert label="값" type={column.declared_type}
+          {input.kind === "blob" ? <BlobCellEditor column={column.name} value={input.value}
+            onChange={value => edit(column.name, { ...input, value })} />
+            : input.kind === "text" ? <CellTextEditor insert label="값" type={column.declared_type}
             ariaLabel={`${column.name} 값`} value={input.value} onChange={value => edit(column.name, { ...input, value })} />
             : input.kind !== "default" && input.kind !== "null" && <label className="field">값
               <input aria-label={`${column.name} 값`} inputMode={input.kind === "integer" ? "numeric" : "decimal"} value={input.value}

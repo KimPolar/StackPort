@@ -1,4 +1,4 @@
-.dialog.grid-value-editor {
+.dialog.row-change-dialog {
   --edit-inset: 20px;
   width: min(720px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
@@ -6,22 +6,42 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.dialog.grid-value-editor[open] { display: flex; flex-direction: column; }
-.grid-value-editor .dialog-heading {
+.dialog.row-change-dialog[open] { display: flex; flex-direction: column; }
+.row-change-dialog .dialog-heading {
   flex: none;
   border-bottom: 1px solid var(--divider);
   padding: 11px var(--edit-inset);
 }
-.dialog.grid-value-editor > form {
+.dialog.row-change-dialog > form {
   min-height: 0;
   overflow: auto;
   scroll-padding-block: 10px 76px;
   padding: 12px var(--edit-inset) 0;
 }
-.grid-value-editor > form > .confirm-copy { margin: 0 0 5px; }
+.row-change-dialog > form > .confirm-copy { margin: 0 0 5px; }
 .grid-value-editor > form > .form-note { margin: 5px 0 10px; }
-.grid-value-editor .field { min-width: 0; margin-bottom: 0; gap: 5px; }
-.grid-value-editor .field :is(input, select) { height: 33px; }
+.row-change-dialog .field { min-width: 0; margin-bottom: 0; gap: 5px; }
+.row-change-dialog .field :is(input, select) { height: 33px; }
+.row-change-inputs fieldset { align-items: start; }
+.row-change-inputs .blob-editor { flex: 2 1 240px; }
+.row-change-values .row-value-state {
+  display: inline-block;
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border: 1px solid var(--border-accent);
+  border-radius: 4px;
+  background: var(--surface-selected);
+  color: var(--text-accent);
+}
+.row-change-values .row-value-hex {
+  display: block;
+  max-height: 8em;
+  overflow: auto;
+  margin-top: 4px;
+  font: 12px/1.5 Consolas, monospace;
+}
 .grid-value-editor .grid-edit-coordinates {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
@@ -52,7 +72,7 @@
 .grid-value-editor .grid-edit-drafts { margin: 0 0 8px; }
 .grid-value-editor fieldset .grid-edit-drafts { grid-column: 1 / -1; margin: 0; }
 .grid-value-editor .grid-edit-drafts button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-.grid-value-editor .edit-preview { margin: 12px 0; font-size: 12px; }
+.row-change-dialog .edit-preview { margin: 12px 0; font-size: 12px; }
 .grid-value-editor .edit-preview section {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -61,7 +81,7 @@
 .grid-value-editor .edit-preview section > strong { grid-column: 1 / -1; }
 .grid-value-editor .edit-preview .edit-current { background: var(--surface); margin: 0; }
 .grid-value-editor .edit-preview .edit-current:last-child { border-color: var(--border-accent); background: var(--surface-selected); }
-.grid-value-editor .dialog-actions {
+.row-change-dialog > form > .dialog-actions {
   position: sticky;
   bottom: 0;
   flex-wrap: wrap;
@@ -71,7 +91,7 @@
   border-top: 1px solid var(--divider);
 }
 @media (max-width: 590px) {
-  .dialog.grid-value-editor { --edit-inset: 12px; }
+  .dialog.row-change-dialog { --edit-inset: 12px; }
   .grid-value-editor fieldset, .grid-value-editor .edit-preview section { grid-template-columns: minmax(0, 1fr); }
   .grid-value-editor fieldset .edit-current:first-of-type { grid-row: auto; }
 }

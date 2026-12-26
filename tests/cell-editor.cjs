@@ -34,8 +34,8 @@ async function verifySqlite(page, invoke, root) {
   const location = path.join(fs.mkdtempSync(path.join(root, 'cell-')), '검증.sqlite');
   const db = new DatabaseSync(location);
   try {
-    db.exec('CREATE TABLE products(id INTEGER PRIMARY KEY, detail JSON, updated DATETIME, icon BLOB, large_blob BLOB)');
-    db.prepare("INSERT INTO products VALUES(1, ?, ?, x'00FF10', zeroblob(8193))").run(text, when);
+    db.exec('CREATE TABLE products(id INTEGER PRIMARY KEY, detail JSON, updated DATETIME, icon BLOB, large_blob BLOB, label TEXT, note TEXT, flag TEXT, description TEXT)');
+    db.prepare("INSERT INTO products(id,detail,updated,icon,large_blob) VALUES(1, ?, ?, x'00FF10', zeroblob(8193))").run(text, when);
     const stored = () => db.prepare('SELECT detail, updated, hex(icon) AS icon, typeof(icon) AS storage FROM products WHERE id=1').get();
     const project = await invoke('create_project', { name: '셀 편집 검증' });
     await invoke('create_sqlite_profile', {
@@ -128,6 +128,54 @@ async function verifySqlite(page, invoke, root) {
     await action('변경 적용').click();
     await editor.waitFor({ state: 'hidden' });
     assert.deepEqual({ ...stored() }, { detail: pretty, updated: when.replace('2024', '2028'), icon: hex, storage: 'blob' });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await button(page, '행 추가').click();
+    const insert = role(page, 'dialog', 'SQLite 행 추가');
+    const select = (name, kind) => field(insert, name + ' 값 형식').selectOption(kind);
+    await field(insert, 'id 값 형식').waitFor();
+    assert.equal(await field(insert, 'id 값 형식').locator('option[value=blob]').count(), 0);
+    await select('detail', 'text');
+    await field(insert, 'detail 값').fill(text);
+    await button(insert, 'JSON 들여쓰기').click();
+    await select('updated', 'text');
+    await field(insert, 'updated 값').fill(when);
+    await field(insert, 'updated 값 날짜 선택').fill('2028-02-29');
+    await select('icon', 'blob');
+    await field(insert, 'icon BLOB 파일').setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer: png });
+    await role(insert, 'img', '셀 PNG 미리보기').waitFor();
+    await select('large_blob', 'blob');
+    assert.equal(await field(insert, 'icon 값').inputValue(), hex);
+    assert.equal(await field(insert, 'large_blob 값').inputValue(), '');
+    await select('label', 'text');
+    await field(insert, 'label 값').fill('NULL');
+    await select('note', 'null');
+    await select('flag', 'text');
+    await select('description', 'text');
+    await field(insert, 'description 값').fill('빈 문자열');
+    await page.setViewportSize({ width: 455, height: 580 });
+    await insert.locator('.blob-editor').first().evaluate(el => el.scrollIntoView({ block: 'start' }));
+    assert.ok(await insert.evaluate(el => {
+      const footer = el.querySelector('.dialog-actions').getBoundingClientRect();
+      return footer.bottom <= innerHeight && footer.top > el.querySelector('.dialog-heading').getBoundingClientRect().bottom
+        && [...el.querySelectorAll('form,fieldset,.blob-editor')].every(node => node.scrollWidth <= node.clientWidth + 1);
+    }), 'narrow row form clipped');
+    await insert.screenshot({ path: path.join(root, 'cell-insert-narrow.png') });
+    await page.setViewportSize({ width: 1450, height: 930 });
+    await button(insert, '행 추가 미리보기').click();
+    const preview = role(insert, 'region', '추가할 행');
+    await preview.getByText(hex, { exact: true }).waitFor();
+    await preview.getByText('빈 BLOB', { exact: true }).waitFor();
+    for (const label of ['NULL', '빈 문자열']) {
+      assert.equal(await preview.getByText(label, { exact: true }).count(), 2);
+      assert.equal(await preview.getByText(label, { exact: true }).and(preview.locator('.row-value-state')).count(), 1);
+    }
+    await insert.screenshot({ path: path.join(root, 'cell-insert-preview.png') });
+    assert.equal(db.prepare('SELECT count(*) AS count FROM products').get().count, 1);
+    await field(insert, '운영 환경 확인 · PROD 입력').fill('PROD');
+    await button(insert, '행 추가 적용').click();
+    await insert.waitFor({ state: 'hidden' });
+    const inserted = db.prepare('SELECT detail, updated, hex(icon) AS icon, typeof(icon) AS storage, typeof(large_blob) AS empty, length(large_blob) AS size, label,note,flag,description FROM products WHERE id=2').get();
+    assert.deepEqual({ ...inserted }, { ...stored(), empty: 'blob', size: 0, label: 'NULL', note: null, flag: '', description: '빈 문자열' });
   } finally { db.close(); }
 }
 
@@ -156,7 +204,7 @@ async function main() {
       throw error;
     }
     assert.deepEqual(errors, []);
-    console.log('SQLite JSON precision, timestamp timezone, HEX validation, PNG, file limit and confirmed BLOB round trip passed.');
+    console.log('SQLite JSON precision, timestamp timezone, HEX validation, PNG, file limit, NULL distinction and confirmed BLOB edit and insert passed.');
   } finally { await browser.close(); }
 }
 

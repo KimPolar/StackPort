@@ -3,7 +3,9 @@ import { FolderOpen } from "lucide-react";
 import { blobHexError, blobLimitMessage, normalizeBlobHex, readBlobFile, staticPngSource } from "./blobCell";
 import "./blobCellEditor.css";
 
-export function BlobCellEditor({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+type Props = { column?: string; value: string; onChange: (value: string) => void };
+
+export function BlobCellEditor({ column, value, onChange }: Props) {
   const field = useId();
   const picker = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -55,8 +57,8 @@ export function BlobCellEditor({ value, onChange }: { value: string; onChange: (
 
   return <div className="blob-editor">
     <div className="blob-toolbar">
-      <label htmlFor={field}>변경할 값</label>
-      <input ref={picker} type="file" hidden aria-label="BLOB 파일" onChange={event => {
+      <label htmlFor={field}>{column ? "값" : "변경할 값"}</label>
+      <input ref={picker} type="file" hidden aria-label={column ? column + " BLOB 파일" : "BLOB 파일"} onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         if (file) void chooseFile(file);
@@ -66,6 +68,7 @@ export function BlobCellEditor({ value, onChange }: { value: string; onChange: (
       </button>
     </div>
     <textarea id={field} ref={editor} className="edit-value" value={value} rows={4} aria-invalid={!!error}
+      aria-label={column ? column + " 값" : undefined}
       aria-describedby={field + "-note"} placeholder="00 1A FF" readOnly={reading} spellCheck={false}
       onChange={event => edit(event.currentTarget.value, event.currentTarget.selectionStart)} />
     <div className="blob-note" id={field + "-note"}>
