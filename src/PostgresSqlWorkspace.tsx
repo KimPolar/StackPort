@@ -415,7 +415,7 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
       미리보기 {outcome.more_rows && "100행"}{outcome.more_rows && outcome.total_columns > outcome.columns.length && " · "}
       {outcome.total_columns > outcome.columns.length && `전체 ${outcome.total_columns}열 중 ${outcome.columns.length}열`}
     </p>}
-    {rowSelection.active && rows.length > 0 && <GridCopyControls selection={rowSelection} startRow={start + 1}
+    {rowSelection.active && rows.length > 0 && <GridCopyControls engine="postgres" selection={rowSelection} startRow={start + 1}
       columns={outcome.columns.map(column => column.name)} readCell={(row, column) => postgresCopyCell(rows[row][column], outcome.columns[column].data_type)} />}
     {rows.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="PostgreSQL SQL 데이터 스크롤">
       <table aria-label="PostgreSQL SQL 데이터"><thead><tr>{rowSelection.active && <th scope="col" className="grid-row-select"><GridSelectPage selection={rowSelection} /></th>}

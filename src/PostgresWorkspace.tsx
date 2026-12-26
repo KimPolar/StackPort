@@ -756,6 +756,7 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
             {result.parameter_types.length > 0 && <p>필터 값은 $1부터 순서대로 바인딩됩니다.</p>}
           </details>}
           {rowSelection.active && Boolean(result.rows.length) && <GridCopyControls selection={rowSelection}
+            engine="postgres" table={result.name} schema={result.schema}
             columns={result.columns.map(column => column.name)} startRow={rowPage * 100 + 1} disabled={page.loading}
             readCell={(row, column) => postgresCopyCell(result.rows[row][column], result.columns[column].data_type)} />}
           {rowSelection.active && result.row_update && rowSelection.rows.size > selectedRowsForEdit.length &&

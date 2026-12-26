@@ -1162,9 +1162,16 @@ dialog.database-exchange-dialog { width: min(640px, calc(100vw - 32px)); }
 .paste-sample { flex-basis: 100%; color: var(--text-muted); margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid-paste-preview { max-height: 42vh; margin-block: 12px; }
 .grid-paste-preview td { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
-.grid-copy-controls { padding: 10px 12px; border-block: 1px solid var(--divider); }
-.grid-copy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.grid-copy-controls { padding: 8px 12px; border-block: 1px solid var(--divider); background: var(--surface-inset); }
+.grid-copy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; color: var(--text-subtle); }
+.grid-copy-actions strong { color: var(--text-accent); font-weight: 600; }
 .grid-copy-actions label { display: inline-flex; align-items: center; gap: 5px; }
+.grid-copy-actions :is(select, input[type=text]) {
+  min-width: 0; height: 30px; padding-inline: 8px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--control-border); border-radius: 5px;
+}
+.grid-copy-actions input[type=text] { width: 144px; }
+.grid-copy-actions button { margin-inline-start: auto; }
 .grid-copy-controls p { margin-bottom: 0; }
 .table-wrap .with-row-selection .row-number { width: 76px; min-width: 76px; }
 .with-row-selection .row-number input { margin-inline-end: 6px; vertical-align: middle; }

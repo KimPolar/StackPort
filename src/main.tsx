@@ -2737,6 +2737,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         {rowSelection.active && rowChangeTable && rowSelection.rows.size > selectedRowsForEdit.length &&
           <p className="form-note">편집할 행마다 전체 기본 키 값이 필요합니다.</p>}
         {result && rowSelection.active && Boolean(result.rows.length) && <GridCopyControls selection={rowSelection} disabled={querying}
+          engine="sqlite" table={executedQuery?.kind === "table" ? executedQuery.request.object : undefined}
           columns={displayColumns.map(column => column.name)} startRow={result.page * 100 + 1}
           readCell={(row, column) => sqliteCopyCell(result.rows[row][displayColumns[column].index])} />}
         {result ? <><div className="table-wrap"><table className={rowSelection.active ? "with-row-selection" : undefined}
