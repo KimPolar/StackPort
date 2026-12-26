@@ -225,7 +225,15 @@ test("legacy encoding must accept every rendered command including CR before the
 function buffer(...rows) {
   const lines = rows.map(row => ({
     isWrapped: Array.isArray(row),
-    translateToString: trim => trim ? String(row).trimEnd() : String(row),
+    length: String(row).length,
+    getCell: n => ({
+      getCode: () => String(row).charCodeAt(n),
+      getWidth: () => /[가-힣]/.test(String(row)[n]) ? 2 : 1,
+    }),
+    translateToString: (trim, start, end) => {
+      const text = String(row).slice(start, end).replaceAll("\0", " ");
+      return trim ? text.trimEnd() : text;
+    },
   }));
   return { baseY: 1, cursorY: rows.length - 2, getLine: n => lines[n] };
 }
@@ -246,6 +254,9 @@ test("waits match across soft wraps with real spaces, never across hard line bre
   assert.equal(inspectMacroOutput(rows, 0, "첫 번째 출력").matched, true);
   assert.equal(inspectMacroOutput(rows, 0, "첫번째 출력").matched, false);
   assert.equal(inspectMacroOutput(rows, 0, "출력다음").matched, false);
+  const padded = buffer("$ command", "완\0", ["료"], "$ ");
+  assert.equal(inspectMacroOutput(padded, 0, "완료").matched, true);
+  assert.equal(inspectMacroOutput(padded, 0, "완 료").matched, false);
 });
 
 test("shell errors stop playback even when wrapped and no wait text is configured", () => {
@@ -255,4 +266,18 @@ test("shell errors stop playback even when wrapped and no wait text is configure
   ]) assert.equal(inspectMacroOutput(rows, 0, "").failed, true);
   const old = buffer("bash: missing: command not found", "$ echo", "ok", "$ ");
   assert.equal(inspectMacroOutput(old, 1, "").failed, false);
+});
+
+test("a failed directory change stops the next step even if the wait text appears", () => {
+  for (const diagnostic of [
+    "bash: cd: missing: No such file or directory", "-bash: cd: /private: Permission denied",
+    "cd: no such file or directory: missing", "sh: cd: can't cd to missing",
+    "지정된 경로를 찾을 수 없습니다.", "The system cannot find the path specified.",
+    "Set-Location : Cannot find path 'missing' because it does not exist.",
+    "Set-Location: 'missing' 경로는 존재하지 않으므로 찾을 수 없습니다.",
+  ]) {
+    const output = buffer("$ cd missing", diagnostic.slice(0, 9), [diagnostic.slice(9)], "READY", "$ ");
+    assert.equal(inspectMacroOutput(output, 0, "READY").failed, true, diagnostic);
+  }
+  assert.equal(inspectMacroOutput(buffer("$ cd home", "$ "), 0, "").failed, false);
 });

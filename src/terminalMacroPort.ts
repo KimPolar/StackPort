@@ -2,6 +2,15 @@ import type { IBuffer, Terminal } from "@xterm/xterm";
 import type { BroadcastPort } from "./terminalBroadcast";
 import { MacroPlaybackError, type MacroPort, type MacroStep } from "./terminalMacros";
 
+// Shells without OSC 133 often return to a normal prompt after a failed cd.
+// Stop on their diagnostics before the next command can use the old directory.
+function shellDiagnostic(line: string) {
+  return /^(?:-?(?:bash|sh|zsh|dash|ksh): (?:line \d+: )?)?(?:cd|pushd|popd): /i.test(line)
+    || /^(?:Set-Location|Push-Location|Pop-Location|chdir|sl)\s*:\s/i.test(line)
+    || /^(?:The system cannot find the (?:path|drive|file) specified|The directory name is invalid|Access is denied|지정된 (?:경로를|드라이브를|파일을) 찾을 수 없습니다|디렉터리 이름이 올바르지 않습니다|액세스가 거부되었습니다)\./i.test(line)
+    || /^(?:(?:bash|sh|zsh|cmd|powershell)(?:: [^\r\n]{0,256})?: (?:command not found|not found|permission denied)|[^:\r\n]{1,128}: command not found|'.+' is not recognized as an internal or external command|'.+'은\(는\) 내부 또는 외부 명령|[^:\r\n]{1,256} : (?:The term '.+' is not recognized|'.+' 용어가 .*인식되지 않습니다))/i.test(line);
+}
+
 // Only complete output rows between the submitted command and the new prompt.
 // Wrapped continuations of either prompt cannot satisfy a wait condition.
 export function inspectMacroOutput(buffer: IBuffer, marker: number, waitFor: string) {
@@ -18,11 +27,15 @@ export function inspectMacroOutput(buffer: IBuffer, marker: number, waitFor: str
       const current = buffer.getLine(row);
       if (!current || (echo && current.isWrapped)) continue;
       echo = false;
-      const wrapped = buffer.getLine(row + 1)?.isWrapped;
+      const next = buffer.getLine(row + 1);
+      const wrapped = next?.isWrapped;
+      // A wide character may leave the last cell empty. Preserve typed spaces.
+      const padding = wrapped && current.getCell(current.length - 1)?.getCode() === 0 &&
+        next.getCell(0)?.getWidth() === 2;
       // Keep a bounded tail for wait text and shell diagnostics across wraps.
-      const chunk = line + current.translateToString(!wrapped);
+      const chunk = line + current.translateToString(!wrapped, 0, padding ? current.length - 1 : current.length);
       if (waitFor && chunk.includes(waitFor)) matched = true;
-      if (/^(?:(?:bash|sh|zsh|cmd|powershell)(?:: [^\r\n]{0,256})?: (?:command not found|not found|permission denied)|[^:\r\n]{1,128}: command not found|'.+' is not recognized as an internal or external command|'.+'은\(는\) 내부 또는 외부 명령|.* : (?:The term '.+' is not recognized|'.+' 용어가 .*인식되지 않습니다))/i.test(chunk)) failed = true;
+      if (shellDiagnostic(chunk)) failed = true;
       line = wrapped ? chunk.slice(-Math.max(512, waitFor.length)) : "";
     }
     return { advanced: true, matched, failed };
