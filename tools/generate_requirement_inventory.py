@@ -73,6 +73,7 @@ PARTIAL = {
     "SP-TM-008": "글꼴·크기·줄 높이, 연산자 합자, 색상표, 커서 모양·깜박임, 활성 탭의 시각적 벨 표시",
     "SP-TM-009": "개인·프로젝트 명령 스니펫, 변수·기본값과 셸별 인수 처리, 입력 미리보기와 수동 JSON 공유",
     "SP-TM-010": "선택한 셸·SSH 프로필의 표시된 명령을 메모리에 기록, 검색·세션 필터·재입력, 민감 명령 가림과 삭제",
+    "SP-TM-011": "열린 CMD·PowerShell·SSH 탭이나 가상 그룹을 선택해 한 줄씩 동시 입력, 호스트·환경·권한 경고 및 전송 직전 재검사",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
@@ -270,6 +271,7 @@ PARTIAL = {
     "SP-AT-011": "SQLite 바인딩·실행 계획·페이지·취소·시간 초과, PostgreSQL 타입별 바인딩·예상/실제 계획·SSH 경유 서버 취소, MySQL·MariaDB 매개변수 계획·실제 분석·요청 중단 확인",
     "SP-AT-012": "Windows 앱의 SQLite→PostgreSQL 기존·새 테이블 전송에서 값과 타입 대조, 길이·정밀도 오류, 복합 기본 키와 생성 SQL 확인, 중복 키의 새 테이블 롤백 및 미리보기 이후 이름 충돌 검증",
     "SP-AT-014": "Windows SQLite 단방향·양방향, 13번째 행 이동, 수동 선택·대상 우선, 범위 충돌과 제외 열 보존, 운영 확인·양쪽 백업·재검증. 코어에서 제약 오류 시 두 파일 롤백과 WAL 처리 검증",
+    "SP-AT-005": "Windows 앱에서 선택 대상과 운영 확인, 암호 질문 전환 시 전체 중단, Enter 포함 여부와 SSH 인코딩별 전송 결과 검증",
     "SP-AT-007": "Windows 로컬 CMD·PowerShell 입출력과 종료 정리",
     "SP-AT-001": "SSH 동일 알고리즘 키 변경 차단·명시적 재확인·교체 후 이전 키 차단",
     "SP-AT-002": "저장된 SSH 접속과 인증을 공유하는 SFTP 파일 창에서 UTF-8 원격 파일 편집·저장·재조회",
@@ -389,6 +391,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id == "SP-TM-010":
                 evidence = "src/terminalHistory.ts; src/terminalHistoryCapture.ts; src/TerminalHistoryDialog.tsx; src/TerminalWorkspace.tsx; tests/terminal-history.test.mjs; tests/terminal-history-capture.test.mjs; tests/terminal-history-smoke.cjs; tests/terminal-ssh-history.cjs"
+            elif requirement_id in {"SP-TM-011", "SP-AT-005"}:
+                evidence = "src/TerminalWorkspace.tsx; src/TerminalBroadcastDialog.tsx; src/terminalBroadcast.ts; src/terminalInputQueue.ts; src/terminalHistoryCapture.ts; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/terminal-broadcast.test.mjs; tests/terminal-input-queue.test.mjs; tests/terminal-broadcast-smoke.cjs; tests/terminal-ssh-broadcast.cjs; tests/ssh-terminal-settings.cjs"
             elif requirement_id in {"SP-CN-019", "SP-TM-003"}:
                 evidence = "src/SshTerminalSettingsDialog.tsx; src/sshTerminalSettings.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal.rs; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/ssh-terminal-settings.test.mjs; tests/ssh-terminal-settings.cjs; tests/sftp-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-CN-020":
