@@ -8,7 +8,7 @@ export type ExportSource =
   | { kind: "sql"; sql: string; parameters?: SqlParameterValue[] }
   | { kind: "table"; request: TableQuery };
 type ExportFormat = "CSV" | "JSON";
-export type ExportReport = { format: ExportFormat; path: string; rows: number; size_bytes: number; protected_fields: number; audit_warning: string | null };
+export type ExportReport = { format: ExportFormat; path: string; rows: number; size_bytes: number; protected_fields: number; masked_fields: number; audit_warning: string | null };
 export type ExportOutcome = { status: "exported"; report: ExportReport } | { status: "cancelled" | "timed_out" };
 export type ExportFileOptions = { destination: string; format: ExportFormat; include_header: boolean; spreadsheet_safe: boolean };
 export type ExportDriver = {
@@ -23,6 +23,7 @@ export function ResultFileReport({ report, onDismiss }: { report: ExportReport; 
   return <div className="mysql-export-report" role="status">
     <div>{report.format} 저장 완료 · {number.format(report.rows)}행 · {number.format(report.size_bytes)} B
       {report.protected_fields > 0 && ` · 수식 보호 ${number.format(report.protected_fields)}개`}
+      {report.masked_fields > 0 && ` · 마스킹 ${number.format(report.masked_fields)}개`}
       <code>{report.path}</code>
       {report.audit_warning && <span>{report.audit_warning}</span>}
     </div>

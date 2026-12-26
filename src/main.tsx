@@ -217,7 +217,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
-  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | null>(null);
+  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | "mask" | null>(null);
   const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
   const [terminalInput, setTerminalInput] = useState(readTerminalInput);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
@@ -2196,6 +2196,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: shortcuts.quickTerminal, keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
           run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
+        { id: "open:column-mask", title: "열 마스킹", group: "작업", detail: "화면 설정", keywords: "개인정보 가리기 보호 데이터베이스 열 이름 column mask privacy", Icon: ShieldCheck, run: () => setAppearanceSection("mask") },
         { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
           showTool("terminal");
           setSnippetsOpen(true);
@@ -2363,7 +2364,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     executedQuery?.kind === "table" ? executedQuery.request.object === selectedObject.name
       : executedQuery?.kind === "sql" && executedQuery.sql === objectSelectSql(selectedObject.name) && sql === executedQuery.sql
   );
-  const canEditRows = Boolean(!pinned && profile && selectedObject?.kind === "table" && objectDetails && primaryKeys.length && result && resultForObject);
+  const maskedColumns = new Set(result?.masked_columns);
+  const canEditRows = Boolean(!pinned && profile && selectedObject?.kind === "table" && objectDetails && primaryKeys.length && result && resultForObject && !maskedColumns.size);
   const tableLayoutTarget = profile && resultForObject && result && !pinned && executedQuery?.kind === "table"
     ? { engine: "sqlite" as const, profile: profile.id, object: executedQuery.request.object } : null;
   const rowChangeTable = canEditRows && tableLayoutTarget && !objectDetails?.columns.some(column => column.hidden !== 0)
@@ -2425,7 +2427,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     });
   }
   const editUnavailableReason = !pinned && selectedObject && objectDetails && result && !canEditRows
-    ? selectedObject.kind !== "table" ? "뷰는 편집할 수 없습니다."
+    ? maskedColumns.size && resultForObject ? "마스킹한 열이 있어 이 표는 읽기 전용입니다."
+      : selectedObject.kind !== "table" ? "뷰는 편집할 수 없습니다."
       : !primaryKeys.length ? "기본 키가 없는 테이블은 편집할 수 없습니다."
       : "행 편집은 선택한 테이블의 조회 결과에서 사용할 수 있습니다."
     : null;
@@ -2540,6 +2543,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         <strong>{exportReport.format} 내보내기 완료</strong>
         <span>{displayPath(exportReport.path)} · {exportReport.rows.toLocaleString("ko-KR")}행 · {exportReport.size_bytes.toLocaleString("ko-KR")} bytes</span>
         {exportReport.protected_fields > 0 && <span>수식처럼 보이는 텍스트 {exportReport.protected_fields.toLocaleString("ko-KR")}개를 보호했습니다.</span>}
+        {exportReport.masked_fields > 0 && <span>마스킹 {exportReport.masked_fields.toLocaleString("ko-KR")}개</span>}
         {exportReport.audit_warning && <strong className="audit-warning">{exportReport.audit_warning}</strong>}
       </div>}
       {editReport && <div className="sqlite-edit-report">
@@ -2789,12 +2793,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
               {rowSelection.active && <GridSelectRow selection={rowSelection} index={rowIndex} rowNumber={rowNumber} disabled={querying} />}{rowNumber}</td>
               {displayColumns.map((column, position) => {
                 const cell = row[column.index];
-                const display = gridDisplay(cell.display, cell.truncated, column.format);
+                const masked = maskedColumns.has(column.index);
+                const display = masked ? cell.display : gridDisplay(cell.display, cell.truncated, column.format);
                 const type = tableLayoutTarget && sqliteGrid.layout.typeColors
                   ? sqliteGridValueType(cell.kind, declaredTypes.get(column.name) ?? "", cell.display) : undefined;
                 const classes = [cell.kind === "null" && "null-cell", column.pinned && "grid-sticky-column"].filter(Boolean).join(" ");
                 return <td key={column.index} className={classes} style={{ insetInlineStart: sqliteGeometry?.pins[position] }}
-                  data-grid-value-type={type} title={cell.truncated ? "표시 길이를 초과하여 일부만 표시됩니다."
+                  data-grid-value-type={masked ? undefined : type} title={masked ? "마스킹된 값" : cell.truncated ? "표시 길이를 초과하여 일부만 표시됩니다."
                     : display !== cell.display ? `원본 ${cell.display}` : type ? gridTypeLabels[type] : undefined}>{display}{cell.truncated ? "…" : ""}</td>;
               })}
               {(canEditRows || relationTable) && <td><span className="sqlite-row-actions">

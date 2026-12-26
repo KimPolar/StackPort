@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, Keyboard, RotateCcw, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { FolderOpen, Keyboard, RotateCcw, ShieldCheck, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { ColumnMaskPanel } from "./ColumnMaskPanel";
 import { Dialog } from "./Dialog";
 import type { ColorScheme, ThemePreference, WorkspaceDensity } from "./appearance";
 import { defaultTerminalAppearance, terminalFontFamily, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
@@ -12,6 +13,7 @@ const sections = [
   { key: "general", name: "일반", Icon: SlidersHorizontal },
   { key: "terminal", name: "터미널", Icon: SquareTerminal },
   { key: "input", name: "입력", Icon: Keyboard },
+  { key: "mask", name: "열 마스킹", Icon: ShieldCheck },
 ] as const;
 type Section = typeof sections[number]["key"];
 
@@ -38,6 +40,9 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
   const [inputError, setInputError] = useState(false);
   const [directory, setDirectory] = useState(readTerminalOutputDirectory);
   const [choosing, setChoosing] = useState(false);
+  const [savingMask, setSavingMask] = useState(false);
+  const [dirtyMask, setDirtyMask] = useState(false);
+  const [discardMask, setDiscardMask] = useState(false);
   const [directoryError, setDirectoryError] = useState("");
   const folderField = useRef<HTMLInputElement>(null);
 
@@ -96,7 +101,14 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
     }
   }
 
-  return <Dialog title="화면 설정" className="appearance-dialog" initialFocus={initialTab} busy={choosing} onClose={onClose}>
+  function closeSettings() {
+    if (!dirtyMask) return onClose();
+    setSection("mask");
+    setDiscardMask(true);
+  }
+
+  return <Dialog title="화면 설정" className="appearance-dialog" initialFocus={initialTab}
+    busy={choosing || savingMask} interceptEscape={dirtyMask} onClose={closeSettings}>
     {onTerminal && <div className="appearance-tabs" role="tablist" aria-label="화면 설정 항목" onKeyDown={moveTab}>
       {sections.map(({ key, name, Icon }) => <button key={key} type="button" role="tab" id={id + "-tab-" + key}
         ref={key === initialSection ? initialTab : undefined} aria-controls={id + "-" + key} aria-selected={section === key}
@@ -240,6 +252,8 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
         </select>
       </label>
     </div>}
+    {onTerminal && <ColumnMaskPanel id={id} visible={section === "mask"} busy={savingMask} setBusy={setSavingMask}
+      onDirty={setDirtyMask} discard={discardMask} onResume={() => setDiscardMask(false)} onDiscard={onClose} />}
     {section === "input" && <div className="appearance-footer">
       {inputError
         ? <p className="form-error" role="alert">입력 설정을 저장할 수 없어 현재 창에만 적용됩니다.</p>

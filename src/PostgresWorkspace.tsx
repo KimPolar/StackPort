@@ -210,6 +210,7 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
       <strong>{exportReport.format} 저장 완료 · {number.format(exportReport.rows)}행</strong>
       <span>{exportReport.path} · {number.format(exportReport.size_bytes)} B</span>
       {exportReport.protected_fields > 0 && <span>수식으로 해석될 수 있는 필드 {number.format(exportReport.protected_fields)}개 보호</span>}
+      {exportReport.masked_fields > 0 && <span>마스킹 {number.format(exportReport.masked_fields)}개</span>}
       {exportReport.audit_warning && <strong className="audit-warning">{exportReport.audit_warning}</strong>}
     </div>}
     {backupReport && <div className="success-banner" role="status">

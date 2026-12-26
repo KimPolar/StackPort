@@ -1,0 +1,48 @@
+.appearance-dialog .mask-panel:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mask-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  color: var(--text-accent);
+  border: 1px solid var(--divider);
+  background: var(--surface-inset);
+  border-radius: 7px;
+  margin-bottom: 2px;
+}
+.mask-status > svg { flex-shrink: 0; }
+.mask-status > div { min-width: 0; }
+.mask-status p { margin-top: 2px; }
+.mask-status .mask-locked { margin-top: 5px; color: var(--text); }
+.mask-locked svg { vertical-align: -2px; margin-right: 4px; }
+.mask-panel label span { display: flex; align-items: baseline; justify-content: space-between; }
+.mask-panel small { font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.mask-panel textarea {
+  padding: 7px 10px;
+  min-height: 70px;
+  resize: vertical;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  font: 13px/1.5 Consolas, "Malgun Gothic", monospace;
+  color: var(--text);
+  width: 100%;
+  border-radius: 6px;
+}
+.mask-panel textarea[aria-invalid="true"] { border-color: var(--danger-text); }
+.mask-add { display: flex; gap: 5px; flex-wrap: wrap; }
+.mask-add .secondary.small { display: inline-flex; gap: 3px; align-items: center; min-height: 26px; padding: 3px 7px; font-size: 12px; }
+.mask-panel .mask-retry button { margin-top: 6px; }
+.mask-footer { color: var(--text-muted); }
+.mask-footer > :first-child { flex: 1; min-width: 132px; word-break: keep-all; }
+.mask-footer strong { color: var(--text-strong); }
+@media (max-width: 440px) {
+  .appearance-dialog .appearance-tabs { gap: 0; }
+  .appearance-dialog .appearance-tabs button { flex: 1; justify-content: center; padding-inline: 3px; white-space: nowrap; }
+  .appearance-dialog .appearance-tabs button svg { display: none; }
+  .appearance-dialog .mask-footer button { margin-inline-start: 0; }
+  .appearance-dialog .mask-panel { font-size: 12px; }
+}

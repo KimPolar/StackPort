@@ -7,7 +7,7 @@ export type QueryMetrics = {
   autoindex_rows: number | null;
   vm_steps: number | null;
 };
-export type QueryPage = { columns: string[]; rows: Cell[][]; page: number; has_more: boolean; generated_sql?: string; metrics?: QueryMetrics };
+export type QueryPage = { columns: string[]; masked_columns?: number[]; rows: Cell[][]; page: number; has_more: boolean; generated_sql?: string; metrics?: QueryMetrics };
 
 type ResultDifference =
   | { kind: "cell"; row: number; column: number; before: Cell; after: Cell; uncertain: boolean }

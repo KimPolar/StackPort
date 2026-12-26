@@ -71,7 +71,8 @@ export function sqliteCopyCell(cell: Cell): CopyCell {
   return { value: cell.kind === "null" ? null : cell.display, textual: cell.kind === "text", kind: cell.kind };
 }
 
-export function postgresCopyCell(cell: { value: string | null; truncated: boolean }, dataType: string): CopyCell {
+export function postgresCopyCell(cell: { value: string | null; truncated: boolean; masked?: boolean }, dataType: string): CopyCell {
+  if (cell.masked) return { value: "••••", textual: true, dataType: "text" };
   if (cell.truncated) return null;
   const type = postgresGridValueType(dataType, cell.value === null);
   return { value: cell.value, textual: type === "text", dataType };

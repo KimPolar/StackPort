@@ -68,6 +68,7 @@ export function PostgresScriptResults({ outcome, jump }: {
     </div>}
     {outcome.export_report && <p className="form-note postgres-page-note" role="status">
       JSON 저장 완료 · {number.format(outcome.export_report.rows)}행 · {number.format(outcome.export_report.size_bytes)} B{" "}
+      {outcome.export_report.masked_fields > 0 && <>· 마스킹 {number.format(outcome.export_report.masked_fields)}개 </>}
       <code>{outcome.export_report.path}</code>
     </p>}
     {outcome.export_error && <p className="error-banner" role="alert">{outcome.export_error}</p>}
