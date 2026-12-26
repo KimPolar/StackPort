@@ -25,6 +25,8 @@ import { bindTerminalClipboard } from "./terminalClipboard";
 import { isCurrentSnippet, TerminalSnippetLibrary, type SnippetSource } from "./TerminalSnippetLibrary";
 import { TerminalHistoryDialog } from "./TerminalHistoryDialog";
 import { TerminalStartupDialog } from "./TerminalStartupDialog";
+import { LocalTerminalDialog } from "./LocalTerminalDialog";
+import { emptyLocalOptions, localShellNames, validateLocalOptions, type ConfiguredLaunch, type LocalOptions } from "./localTerminal";
 import { canCloseStartup, takeStartup, type StartupPlan } from "./terminalStartup";
 import { TerminalHistoryStore, historyScopeKey, type HistoryEntry } from "./terminalHistory";
 import { bindTerminalHistory, historyPromptReady } from "./terminalHistoryCapture";
@@ -48,7 +50,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./terminalDisplay.css";
 
 type LocalShell = "powershell" | "cmd";
-type Shell = LocalShell | "ssh";
+type Shell = LocalOptions["shell"] | "ssh";
 type TerminalInfo = { id: string; shell: Shell; process_id: number | null; target: string | null; environment: SshProfile["environment"] | null; cwd_authority: string | null; credential_warning?: string };
 type TerminalExit = { code: number | null; error: string | null };
 type TerminalRead = { data: number[]; exit: TerminalExit | null; output_closed: boolean; output_error: string | null };
@@ -60,6 +62,7 @@ const historyBlocked = "빈 셸 프롬프트를 확인할 수 없어 기록 입�
 const historyOutdated = "선택한 명령이 기록에서 삭제되어 입력을 취소했습니다.";
 type PasteSource = { kind: "snippet"; revision: SnippetSource } | { kind: "history"; id: number };
 type TerminalLaunch = { kind: "local"; shell: LocalShell }
+  | ConfiguredLaunch
   | { kind: "saved_ssh"; projectId: string; profileId: string; name: string; revision: number; authentication: SshAuthenticationMode; withFiles: boolean }
   | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
@@ -70,6 +73,7 @@ type LiveTab = TerminalInfo & {
   startup?: "keep" | "closeOnSuccess";
   returnTo?: string;
   startupNotice?: string;
+  localName?: string;
   overrides?: SshTerminalOverrides; encoding?: SshTerminalEncoding;
 };
 type SettingsTarget = SshTerminalIdentity & { name: string };
@@ -120,8 +124,12 @@ type SshHost = { status: "trusted" | "unknown" | "replacement"; host: string; po
 
 const call = <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args);
 const errorText = (error: unknown) => typeof error === "string" ? error : String(error);
-const shellName = (shell: Shell) => shell === "powershell" ? "PowerShell" : shell === "cmd" ? "CMD" : "SSH";
-const tabName = (tab: Tab) => `${shellName(tab.shell)} ${tab.number}${tab.target ? ` · ${tab.target}` : ""}`;
+const shellName = (shell: Shell) => shell === "ssh" ? "SSH" : localShellNames[shell];
+const commandShell = (shell: Shell): MacroTarget["shell"] => shell === "powershell" || shell === "cmd" ? shell : "posix";
+function tabName(tab: Tab) {
+  const detail = tab.target ?? (!tab.restored && tab.localName);
+  return `${shellName(tab.shell)} ${tab.number}${detail ? ` · ${detail}` : ""}`;
+}
 
 function nativeSsh(launch: TerminalLaunch) {
   return launch.kind === "routed_ssh" || (launch.kind === "direct_ssh" && launch.withFiles)
@@ -130,13 +138,13 @@ function nativeSsh(launch: TerminalLaunch) {
 
 function broadcastTarget(tab: LiveTab, closing: string[]): BroadcastTarget {
   const ssh = tab.shell === "ssh";
-  const suffix = ssh ? ` · ${settingsTarget(tab.launch)?.name ?? "임시 연결"}` : "";
+  const suffix = ssh ? ` · ${settingsTarget(tab.launch)?.name ?? "임시 연결"}` : tab.localName ? ` · ${tab.localName}` : "";
   return {
     id: tab.id, label: `${shellName(tab.shell)} ${tab.number}${suffix}`,
     endpoint: ssh ? tab.target ?? "호스트 미확인" : "이 컴퓨터",
     environment: tab.environment, encoding: encodingLabel(tab.encoding), nativeSsh: nativeSsh(tab.launch),
     privileged: ssh && !!tab.target && privilegedEndpoint(tab.target),
-    available: !tab.startup && !tab.exit && !closing.includes(tab.id) && (!ssh || !!tab.target),
+    available: tab.shell !== "custom" && !tab.startup && !tab.exit && !closing.includes(tab.id) && (!ssh || !!tab.target),
   };
 }
 const restoredId = (number: number) => `restored-${number}`;
@@ -144,11 +152,12 @@ const restoredId = (number: number) => `restored-${number}`;
 function restoreTab(tab: ResumeTerminalTab): RestoredTab {
   const { launch } = tab;
   return { ...tab, id: restoredId(tab.number), restored: true,
-    shell: launch.kind === "local" ? launch.shell : "ssh", target: launch.kind === "ssh" ? launch.name : null };
+    shell: launch.kind === "ssh" ? "ssh" : launch.shell, target: launch.kind === "ssh" ? launch.name : null };
 }
 
 function saveTerminalTab({ number, pinned, launch }: Tab): ResumeTerminalTab[] {
   if (launch.kind === "direct_ssh") return [];
+  if (launch.kind === "configured") return [{ number, pinned, launch: { kind: "configured", shell: launch.shell } }];
   if (launch.kind === "local" || launch.kind === "ssh") return [{ number, pinned, launch }];
   return [{ number, pinned, launch: {
     kind: "ssh", project_id: launch.projectId, profile_id: launch.profileId, name: launch.name,
@@ -198,6 +207,8 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const [dropTarget, setDropTarget] = useState("");
   const [opening, setOpening] = useState(false);
   const [startup, setStartup] = useState<LocalShell | null>(null);
+  const [localDialog, setLocalDialog] = useState<{ initial: LocalOptions | null; reopened?: ReopenTab } | null>(null);
+  const [localError, setLocalError] = useState("");
   const [startupError, setStartupError] = useState("");
   const [sshDialog, setSshDialog] = useState<SshDialogRequest | null>(null);
   const [group, setGroup] = useState<SshGroup | null>(null);
@@ -222,9 +233,9 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
-  const snippetTarget = activeTab && !activeTab.restored && !activeTab.startup && !activeTab.exit ? {
+  const snippetTarget = activeTab && !activeTab.restored && activeTab.shell !== "custom" && !activeTab.startup && !activeTab.exit ? {
     id: activeTab.id, label: tabName(activeTab), environment: activeTab.environment,
-    shell: activeTab.shell === "ssh" ? "posix" as const : activeTab.shell,
+    shell: commandShell(activeTab.shell),
   } : null;
   const sessionProject = activeLaunch && settingsTarget(activeLaunch)?.projectId;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
@@ -232,7 +243,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
   const broadcastTargets = useMemo(() => tabs.flatMap(tab => tab.restored ? [] : [broadcastTarget(tab, closing)]), [tabs, closing]);
   const broadcastEnabled = broadcastTargets.filter(target => target.available).length >= 2;
   const macroTargets = useMemo(() => tabs.flatMap<MacroTarget>(tab => tab.restored ? [] : [{
-    ...broadcastTarget(tab, closing), shell: tab.shell === "ssh" ? "posix" : tab.shell,
+    ...broadcastTarget(tab, closing), shell: commandShell(tab.shell),
   }]), [tabs, closing]);
   const macros = useTerminalMacros(macroTargets, activeId, visible, setActiveId);
   const broadcastGroups = useMemo(() => {
@@ -299,7 +310,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     onFilesChange({ active: activeFiles ?? null, liveIds: new Set(tabs.flatMap(tab => tab.files && !tab.exit ? [tab.id] : [])) });
   }, [activeFiles, tabs, onFilesChange]);
   useEffect(() => {
-    if (activeDirectory && activeLaunch?.kind === "local") {
+    if (activeDirectory && (activeLaunch?.kind === "local" || activeLaunch?.kind === "configured")) {
       onDirectoryChange({ kind: "local", path: activeDirectory });
     } else if (activeDirectory && (activeLaunch?.kind === "saved_ssh" || activeLaunch?.kind === "routed_ssh")) {
       onDirectoryChange({ kind: "ssh", path: activeDirectory, profileId: activeLaunch.profileId, revision: activeLaunch.revision, terminalId: activeId });
@@ -351,7 +362,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     setGroup(current => current === group ? advanceGroup(group, outcome) : current);
   }
 
-  function addTerminal(terminal: TerminalInfo & Pick<LiveTab, "startup" | "returnTo">, launch: TerminalLaunch, reopened?: ReopenTab, profile?: SshProfile, route: SshProfile[] = []) {
+  function addTerminal(terminal: TerminalInfo & Pick<LiveTab, "startup" | "returnTo" | "localName">, launch: TerminalLaunch, reopened?: ReopenTab, profile?: SshProfile, route: SshProfile[] = []) {
     const number = reopened?.kind === "restored" ? reopened.number : nextNumber.current++;
     let files: TerminalFiles | undefined;
     if (terminal.target && "withFiles" in launch && launch.withFiles) {
@@ -371,6 +382,28 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     if (reopened?.kind === "recent") setRecentTabs(current => current.filter(tab => tab.number !== reopened.number));
     setActiveId(terminal.id);
     if (files) onShowFiles();
+  }
+
+  async function launchLocal(input: LocalOptions) {
+    if (!localDialog || !visible || openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    setError("");
+    setLocalError("");
+    try {
+      const options = validateLocalOptions(input);
+      const terminal = await call<TerminalInfo>("open_local_terminal", { options, rows: 24, cols: 80 });
+      const localName = options.shell === "custom" ? options.executable?.split("\\").pop()
+        : options.distribution ?? undefined;
+      // Never put the full options in a tab, a history key, or a resume record.
+      addTerminal({ ...terminal, localName }, { kind: "configured", shell: options.shell }, localDialog.reopened);
+      setLocalDialog(null);
+    } catch (reason) {
+      setLocalError(typeof reason === "string" ? reason : "로컬 셸을 열 수 없습니다. 실행 파일과 시작 폴더를 확인하세요.");
+    } finally {
+      openingRef.current = false;
+      setOpening(false);
+    }
   }
 
   async function launchStartup(plan: StartupPlan) {
@@ -396,6 +429,11 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     if (openingRef.current) return;
     setTabDialogOpen(false);
     setError("");
+    if (launch.kind === "configured") {
+      setLocalError("");
+      setLocalDialog({ initial: emptyLocalOptions(launch.shell), reopened });
+      return;
+    }
     if (launch.kind === "direct_ssh") {
       setSshDialog({ profile: null, target: launch.target, authentication: launch.authentication, withFiles: launch.withFiles, reopen: reopened });
       return;
@@ -435,7 +473,9 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
     const closed = available.filter((_, index) => results[index].status === "fulfilled");
     const closedIds = new Set(closed.map(tab => tab.id));
     for (const tab of closed) {
-      if (!tab.restored && tab.launch.kind === "direct_ssh") history.forget(historyScopeKey(tab.launch, tab.id));
+      if (!tab.restored && (tab.launch.kind === "direct_ssh" || tab.launch.kind === "configured")) {
+        history.forget(historyScopeKey(tab.launch, tab.id));
+      }
     }
     setTabs(current => current.filter(tab => !closedIds.has(tab.id)));
     setRecentTabs(current => [...closed.map(tab => ({ number: tab.number, name: tabName(tab), launch: tab.launch })), ...current].slice(0, 12));
@@ -546,8 +586,17 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
             setStartupError("");
             setStartup(activeTab?.shell === "cmd" ? "cmd" : "powershell");
           }}><SquarePlay size={14} aria-hidden /><span>시작 명령</span></button>
-        <button type="button" className="primary small" disabled={opening} onClick={() => void openTerminal({ kind: "local", shell: "powershell" })}><Plus size={14} aria-hidden /> PowerShell 열기</button>
-        <button type="button" className="secondary small" disabled={opening} onClick={() => void openTerminal({ kind: "local", shell: "cmd" })}><Plus size={14} aria-hidden /> CMD 열기</button>
+        <div className="terminal-local-actions" role="group" aria-label="로컬 셸">
+          <button type="button" className="primary small" disabled={opening} aria-label="PowerShell 열기" title="PowerShell 열기"
+            onClick={() => void openTerminal({ kind: "local", shell: "powershell" })}><Plus size={14} aria-hidden /> PowerShell</button>
+          <button type="button" className="secondary small" disabled={opening} aria-label="CMD 열기" title="CMD 열기"
+            onClick={() => void openTerminal({ kind: "local", shell: "cmd" })}>CMD</button>
+          <button type="button" className="secondary small" disabled={opening} aria-haspopup="dialog"
+            title="로컬 터미널 열기 · Git Bash, WSL, 시작 폴더와 환경 변수" aria-label="로컬 터미널 열기"
+            onClick={() => { setLocalError(""); setLocalDialog({ initial: null }); }}>
+            다른 셸<ChevronDown size={14} aria-hidden />
+          </button>
+        </div>
         <button type="button" className="secondary small" disabled={opening}
           onClick={() => setSshDialog({ profile: null })}><Plug size={14} aria-hidden /> SSH 연결</button>
       </div>
@@ -616,7 +665,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
       {tabs.map(tab => tab.restored ? <div key={tab.id} role="tabpanel" id={`terminal-panel-${tab.id}`} aria-labelledby={`terminal-tab-${tab.id}`}
         className="terminal-empty terminal-resume" hidden={!visible || tab.id !== activeId}>
         <TerminalSquare size={26} aria-hidden /><strong>{tab.target ?? shellName(tab.shell)}</strong>
-        <button type="button" className="primary small" disabled={opening || closing.includes(tab.id)} aria-haspopup={tab.shell === "ssh" ? "dialog" : undefined}
+        <button type="button" className="primary small" disabled={opening || closing.includes(tab.id)} aria-haspopup={tab.launch.kind !== "local" ? "dialog" : undefined}
           onClick={() => void openTerminal(tab.launch, { kind: "restored", number: tab.number })}>
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
@@ -629,6 +678,8 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, inputSetti
         onActivity={reportActivity} onDirectory={reportDirectory} />)}
     </div>}
     {macros.dialog}
+    {localDialog && visible && <LocalTerminalDialog initial={localDialog.initial} busy={opening} error={localError}
+      onClose={() => setLocalDialog(null)} onOpen={launchLocal} />}
     {startup && visible && <TerminalStartupDialog initialShell={startup} busy={opening} error={startupError}
       onClose={() => setStartup(null)} onLaunch={launchStartup} />}
     {broadcastOpen && visible && <TerminalBroadcastDialog targets={broadcastTargets} groups={broadcastGroups}
@@ -954,7 +1005,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       const lineAdvanced = emulator.onLineFeed(queue.rendered);
       let recordStep: Recorder | null = null;
       const capture = bindTerminalHistory(emulator, {
-        shell: tab.shell, active: acceptingInput, enabled: () => !tab.startup && (!!recordStep || history.get(historyKey).enabled),
+        shell: tab.shell, active: acceptingInput, enabled: () => tab.shell !== "custom" && !tab.startup && (!!recordStep || history.get(historyKey).enabled),
         record(command, sensitive) {
           history.record(historyKey, tab.id, command, sensitive);
           if (recordStep && acceptingInput()) recordStep(recordedCommand(command, sensitive));
@@ -1107,7 +1158,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
         <SlidersHorizontal size={14} aria-hidden /><span>{encodingLabel(tab.encoding)} · 세션 설정</span>
       </button>}
       {ringing && appearance.visualBell && <span className="terminal-bell" role="status"><Bell size={14} aria-hidden />터미널 알림</span>}
-      {!tab.startup && <button className="terminal-tool-button terminal-history-trigger" aria-haspopup="dialog" aria-label="터미널 명령 기록"
+      {!tab.startup && tab.shell !== "custom" && <button className="terminal-tool-button terminal-history-trigger" aria-haspopup="dialog" aria-label="터미널 명령 기록"
         title={historyEnabled ? "터미널 명령 기록 사용 중" : "터미널 명령 기록"} data-enabled={historyEnabled}
         onClick={() => setHistoryOpen(true)}><History size={14} aria-hidden /><span>명령 기록</span></button>}
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}><FileDown size={14} /> 출력 저장</button>
@@ -1149,7 +1200,7 @@ function TerminalPane({ tab, visible, colorScheme, defaults, inputSettings, snip
       </div>
     </form>}
     {historyOpen && visible && <TerminalHistoryDialog store={history} scopeKey={historyKey} session={tab.id}
-      scopeLabel={target ? target.name : tab.shell === "ssh" ? "이 SSH 탭" : shellName(tab.shell)}
+      scopeLabel={target ? target.name : tab.shell === "ssh" ? "이 SSH 탭" : tab.launch.kind === "configured" ? tabName(tab) : shellName(tab.shell)}
       target={tabName(tab)} production={tab.environment === "PROD"} available={!tab.exit && acceptingInput()}
       onInsert={insertHistory} onClose={() => setHistoryOpen(false)} />}
     {review && visible && !tab.exit && <TerminalPasteDialog target={tabName(tab)} review={review}

@@ -17,6 +17,18 @@
   min-width: 0;
 }
 
+.terminal-local-actions {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 0;
+}
+.terminal-local-actions button.small { white-space: nowrap; padding-inline: 9px; }
+.terminal-local-actions button:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.terminal-local-actions button:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.terminal-local-actions button + button { margin-left: -1px; }
+.terminal-local-actions button:focus-visible { z-index: 1; }
+
 /* FitAddon reads this parent's computed width and height as the usable grid area. */
 .terminal-panel .terminal-screen { box-sizing: content-box; min-width: 0; }
 .macro-recorder, .macro-recorder > span {
