@@ -10,6 +10,7 @@ mod pdf_export;
 mod quick_shortcut;
 mod quick_terminal;
 mod terminal_link;
+mod terminal_window;
 mod tool_packages;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
@@ -4538,7 +4539,7 @@ fn main() {
             quick_shortcut::setup(app);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(terminal_window::restrict_commands(tauri::generate_handler![
             list_projects,
             get_runtime_info,
             get_workspace_resume,
@@ -4694,6 +4695,10 @@ fn main() {
             quick_terminal::hide_quick_terminal,
             quick_shortcut::set_quick_shortcut,
             terminal_link::open_terminal_link,
+            terminal_window::open_terminal_window,
+            terminal_window::focus_terminal_window,
+            terminal_window::close_terminal_window,
+            terminal_window::toggle_terminal_fullscreen,
             local_terminal_catalog,
             tool_packages::list_terminal_tools,
             tool_packages::choose_terminal_tool,
@@ -5225,10 +5230,13 @@ fn main() {
             preview_sqlite_restore,
             choose_sqlite_restore_destination,
             restore_sqlite
-        ])
+        ]))
         .build(tauri::generate_context!());
     match run {
         Ok(app) => app.run(|handle, event| {
+            if let RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+                terminal_window::destroyed(handle, label);
+            }
             if matches!(event, RunEvent::Exit) {
                 quick_shortcut::shutdown(handle);
                 handle.state::<backup_schedule::Scheduler>().stop();
