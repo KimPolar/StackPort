@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchResultChangeEvent } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, TerminalSquare, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Ellipsis, FileDown, FolderOpen, ListFilter, Pin, Plug, Plus, Search, Settings, SlidersHorizontal, TerminalSquare, X } from "lucide-react";
 import { resolveSshRoute, type SshOpenRequest, type SshProfile } from "./ssh-profile-types";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
@@ -19,6 +19,11 @@ import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type T
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
 import { terminalFontFamily, terminalLigatureRanges, terminalPalette, type TerminalAppearance } from "./terminalAppearance";
+import { SshTerminalSettingsDialog } from "./SshTerminalSettingsDialog";
+import {
+  createSshOutputDecoder, effectiveTerminalAppearance, readSshTerminalOverrides, saveSshTerminalOverrides,
+  type SshTerminalEncoding, type SshTerminalIdentity, type SshTerminalOverrides,
+} from "./sshTerminalSettings";
 import "@xterm/xterm/css/xterm.css";
 import "./terminalDisplay.css";
 
@@ -33,7 +38,21 @@ type TerminalLaunch = { kind: "local"; shell: LocalShell }
   | { kind: "routed_ssh"; projectId: string; profileId: string; name: string; revision: number; hops: Pick<SshProfile, "id" | "name">[]; withFiles: boolean }
   | { kind: "direct_ssh"; target: SshEndpoint; authentication: SshAuthenticationMode; withFiles: boolean };
 type ClosedTab = { number: number; name: string; launch: TerminalLaunch | ResumeTerminalLaunch };
-type LiveTab = TerminalInfo & { number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean; launch: TerminalLaunch; files?: TerminalFiles; restored?: false };
+type LiveTab = TerminalInfo & {
+  number: number; exit: TerminalExit | null; directory: string | null; unreadOutput: boolean; pinned: boolean;
+  launch: TerminalLaunch; files?: TerminalFiles; restored?: false;
+  overrides?: SshTerminalOverrides; encoding?: SshTerminalEncoding;
+};
+type SettingsTarget = SshTerminalIdentity & { name: string };
+
+function settingsTarget(launch: TerminalLaunch): SettingsTarget | undefined {
+  if (launch.kind !== "saved_ssh" && launch.kind !== "routed_ssh") return;
+  return { projectId: launch.projectId, profileId: launch.profileId, name: launch.name };
+}
+
+function encodingLabel(encoding?: SshTerminalEncoding) {
+  return encoding === "windows-949" ? "Windows-949" : encoding === "windows-1252" ? "Windows-1252" : "UTF-8";
+}
 type RestoredTab = ResumeTerminalTab & { id: string; shell: Shell; target: string | null; restored: true; exit?: never; directory?: never; unreadOutput?: never; files?: never };
 type Tab = LiveTab | RestoredTab;
 type ReopenTab = { kind: "recent" | "restored"; number: number };
@@ -105,7 +124,7 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   filesVisible: boolean;
   onShowFiles: () => void;
 }) {
-  const colors = useMemo(() => terminalPalette(appearance.palette, colorScheme), [appearance.palette, colorScheme]);
+  const [settings, setSettings] = useState<{ target: SettingsTarget; initial: SshTerminalOverrides } | null>(null);
   const [tabs, setTabs] = useState<Tab[]>(() => initialResume?.tabs.map(restoreTab) ?? []);
   const [selectedId, setActiveId] = useState(() => initialResume?.active_number ? restoredId(initialResume.active_number) : "");
   const [recentTabs, setRecentTabs] = useState<ClosedTab[]>([]);
@@ -125,6 +144,8 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   const activeId = tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? "";
   const activeIndex = tabs.findIndex(tab => tab.id === activeId);
   const activeTab = tabs[activeIndex];
+  const palette = (!activeTab?.restored && activeTab?.overrides?.palette) || appearance.palette;
+  const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
   const activeFiles = !activeTab?.exit ? activeTab?.files : undefined;
@@ -136,6 +157,26 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
   const connectionDialog: SshDialogRequest | null = sshDialog ??
     (groupProfile && (groupProfileCurrent || sshOpening) ? { profile: groupProfile } : null);
   const groupDialogKey = group && groupProfile ? `${group.sequence}:${groupIndex}` : "single";
+  const connectingProfile = connectionDialog?.profile;
+  const connectionSettings = useMemo(() => connectingProfile && readSshTerminalOverrides({
+    projectId: connectingProfile.project_id, profileId: connectingProfile.id,
+  }), [connectingProfile, settings]);
+
+  function openSettings(target: SettingsTarget) {
+    setSettings({ target, initial: readSshTerminalOverrides(target) });
+  }
+
+  function saveSettings(overrides: SshTerminalOverrides) {
+    if (!settings || !saveSshTerminalOverrides(settings.target, overrides)) return false;
+    // Apply the visual overrides to all live copies. Each stream keeps its original codec.
+    setTabs(current => current.map(tab => {
+      if (tab.restored) return tab;
+      const target = settingsTarget(tab.launch);
+      return target && target.projectId === settings.target.projectId && target.profileId === settings.target.profileId
+        ? { ...tab, overrides } : tab;
+    }));
+    return true;
+  }
 
   const pendingCount = Number(opening) + Number(sshOpening);
   const liveCount = tabs.filter(tab => !tab.restored).length;
@@ -202,7 +243,13 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
       if (launch.kind === "direct_ssh") files = { ...endpoint, target: launch.target, route: [] };
       else if (profile) files = { ...endpoint, profile, route };
     }
-    const tab: LiveTab = { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files };
+    const target = settingsTarget(launch);
+    const overrides = target && readSshTerminalOverrides(target);
+    // OpenSSH on Windows goes through ConPTY, which already produces UTF-8.
+    const native = launch.kind === "routed_ssh" || (launch.kind === "saved_ssh"
+      && (launch.withFiles || launch.authentication === "profile_password"));
+    const tab: LiveTab = { ...terminal, launch, number, exit: null, directory: null, unreadOutput: false, pinned: false, files,
+      overrides, encoding: native ? overrides?.encoding : undefined };
     setTabs(current => reopened?.kind === "restored"
       ? current.map(item => item.id === restoredId(number) ? { ...tab, pinned: item.pinned } : item)
       : [...current, tab]);
@@ -404,7 +451,8 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
           onClick={() => void openTerminal(tab.launch, { kind: "restored", number: tab.number })}>
           {tab.shell === "ssh" ? "SSH 다시 연결" : `${shellName(tab.shell)} 다시 열기`}
         </button>
-      </div> : <TerminalPane key={tab.id} tab={tab} colors={colors} appearance={appearance} onOpenAppearance={onOpenAppearance}
+      </div> : <TerminalPane key={tab.id} tab={tab} colorScheme={colorScheme} defaults={appearance} onOpenAppearance={onOpenAppearance}
+        onOpenSettings={openSettings}
         visible={visible && tab.id === activeId} onExit={reportExit}
         closingRef={closingRef} directoryInputRef={visible && filesVisible && tab.id === activeId && tab.shell === "ssh"
           && tab.files?.terminalId === tab.id && !tab.exit && !closing.includes(tab.id) ? directoryInputRef : undefined}
@@ -431,27 +479,35 @@ export function TerminalWorkspace({ visible, colorScheme, appearance, onOpenAppe
           name: profile.name, revision: profile.revision, hops: hops.map(({ id, name }) => ({ id, name })), withFiles }, connectionDialog.reopen, profile, hops);
         finishSshStep("opened");
       }} /> : connectionDialog && <SshDialog key={groupDialogKey} profile={connectionDialog.profile} target={connectionDialog.target}
+      onOpenSettings={openSettings} encoding={connectionSettings?.encoding}
       initialAuthentication={connectionDialog.authentication} initialFiles={connectionDialog.withFiles}
       groupStep={group && groupProfile ? { position: groupIndex + 1, total: group.profiles.length, skip: () => finishSshStep("skipped") } : undefined}
       onRoute={connectionDialog.profile && (connectionDialog.profiles ?? sshProfiles).some(item => item.host !== connectionDialog.profile?.host || item.port !== connectionDialog.profile?.port)
         ? withFiles => setSshDialog({ ...connectionDialog, withFiles, route: { ids: [], returnToConnection: true } }) : undefined}
       onClose={() => finishSshStep("stopped")} onOpeningChange={setSshOpening}
       onOpened={(terminal, launch) => { addTerminal(terminal, launch, connectionDialog.reopen, connectionDialog.profile ?? undefined); finishSshStep("opened"); }} />}
+    {settings && <SshTerminalSettingsDialog profileName={settings.target.name} defaults={appearance} initial={settings.initial}
+      colorScheme={colorScheme} onSave={saveSettings} onClose={() => setSettings(null)} />}
   </section>;
 }
 
-function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
+function TerminalPane({ tab, visible, colorScheme, defaults, onOpenAppearance, onOpenSettings, onExit, onActivity, onDirectory, closingRef, directoryInputRef }: {
   tab: LiveTab;
   visible: boolean;
-  colors: TerminalColors;
-  appearance: TerminalAppearance;
+  colorScheme: ColorScheme;
+  defaults: TerminalAppearance;
   onOpenAppearance: () => void;
+  onOpenSettings: (target: SettingsTarget) => void;
   onExit: (id: string, exit: TerminalExit) => void;
   onActivity: (id: string) => void;
   onDirectory: (id: string, directory: string | null) => void;
   closingRef: RefObject<ReadonlySet<string>>;
   directoryInputRef?: DirectoryInputRef;
 }) {
+  const target = settingsTarget(tab.launch);
+  const appearance = useMemo(() => tab.overrides ? effectiveTerminalAppearance(defaults, tab.overrides) : defaults,
+    [defaults, tab.overrides]);
+  const colors = useMemo(() => terminalPalette(appearance.palette, colorScheme), [appearance.palette, colorScheme]);
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const outputOpen = useRef(false);
@@ -582,10 +638,16 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
         return true;
       });
       const encoder = new TextEncoder();
+      const decoder = tab.encoding && createSshOutputDecoder(tab.encoding);
       const input = emulator.onData(value => {
         if (reportedExit) return;
-        const data = encoder.encode(value);
         inputQueue = inputQueue.then(async () => {
+          if (stopped) return;
+          if (tab.encoding) {
+            await call("write_encoded_terminal", { id: tab.id, text: value, encoding: tab.encoding });
+            return;
+          }
+          const data = encoder.encode(value);
           for (let start = 0; start < data.length && !stopped; start += 16384) {
             await call("write_terminal", { id: tab.id, data: Array.from(data.subarray(start, start + 16384)) });
           }
@@ -620,9 +682,12 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
             const output = await call<TerminalRead>("read_terminal", { id: tab.id });
             if (stopped) break;
             if (output.exit || output.output_closed || output.output_error) outputOpen.current = false;
-            if (output.data.length) {
+            const endOfStream = output.output_closed || Boolean(output.output_error);
+            if (output.data.length || (decoder && endOfStream)) {
+              const bytes = new Uint8Array(output.data);
+              const rendered = decoder ? decoder.decode(bytes, { stream: !endOfStream }) : bytes;
               if (!visibleRef.current) activityCallback.current(tab.id);
-              await new Promise<void>(resolve => emulator.write(new Uint8Array(output.data), resolve));
+              if (rendered.length) await new Promise<void>(resolve => emulator.write(rendered, resolve));
             }
             if (output.exit && !reportedExit) { reportedExit = true; emulator.options.disableStdin = true; exitCallback.current(tab.id, output.exit); }
             if (output.output_error) { setError(output.output_error); break; }
@@ -686,6 +751,11 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
       <span>{tab.launch.kind === "routed_ssh" ? `경유 ${tab.launch.hops.map(hop => hop.name).join(" → ")}` : "이 터미널의 명령은 원격 서버에서 실행됩니다."}</span>
     </div>}
     <div className="terminal-tools">
+      {target && <button type="button" className="terminal-tool-button ssh-session-settings" aria-haspopup="dialog"
+        title={`${target.name} SSH 세션 설정 · ${encodingLabel(tab.encoding)}`}
+        aria-label={`${target.name} SSH 세션 설정`} onClick={() => onOpenSettings(target)}>
+        <SlidersHorizontal size={14} aria-hidden /><span>{encodingLabel(tab.encoding)} · 세션 설정</span>
+      </button>}
       {ringing && appearance.visualBell && <span className="terminal-bell" role="status"><Bell size={14} aria-hidden />터미널 알림</span>}
       <button className="terminal-tool-button" aria-haspopup="dialog" onClick={() => { setSavedOutput(null); setOutputDialog(true); }}><FileDown size={14} /> 출력 저장</button>
       <button className="terminal-tool-button" aria-expanded={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); } }}><Search size={14} /> 출력 찾기 <span>Ctrl+Shift+F</span></button>
@@ -737,8 +807,10 @@ function TerminalPane({ tab, visible, colors, appearance, onOpenAppearance, onEx
   </div>;
 }
 
-function SshDialog({ profile, target, initialAuthentication = "automatic", initialFiles = true, groupStep, onRoute, onClose, onOpened, onOpeningChange }: {
+function SshDialog({ profile, target, initialAuthentication = "automatic", initialFiles = true, groupStep, onRoute, onClose, onOpened, onOpeningChange, onOpenSettings, encoding }: {
   profile: SshProfile | null;
+  encoding?: SshTerminalEncoding;
+  onOpenSettings: (target: SettingsTarget) => void;
   target?: SshEndpoint;
   initialAuthentication?: SshAuthenticationMode;
   initialFiles?: boolean;
@@ -870,8 +942,14 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
     <form onSubmit={inspect} aria-busy={Boolean(busy)}>
       {groupStep && <p className="form-note ssh-group-progress" role="status">SSH 그룹 접속 {groupStep.position} / {groupStep.total}</p>}
       {profile && <p className="ssh-profile-context"><strong>{profile.name}</strong> <span className={`environment ${profile.environment.toLowerCase()}`}>{profile.environment}</span>
+        <button type="button" className="secondary small" aria-haspopup="dialog" disabled={Boolean(busy)}
+          onClick={() => onOpenSettings({ projectId: profile.project_id, profileId: profile.id, name: profile.name })}>
+          <Settings size={13} aria-hidden />세션 설정
+        </button>
         {onRoute && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => onRoute(withFiles)}>경유 서버 사용</button>}
       </p>}
+      {encoding && <p className="form-note">{native ? `터미널 인코딩 · ${encodingLabel(encoding)}`
+        : `Windows OpenSSH에서는 UTF-8을 사용합니다. ${encodingLabel(encoding)} 연결은 파일 탐색을 함께 열거나 프로필 암호를 선택하세요.`}</p>}
       <label className="files-check"><input type="checkbox" checked={withFiles} disabled={Boolean(busy)} onChange={event => {
         setWithFiles(event.target.checked); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
       }} /> 파일 탐색 함께 열기</label>

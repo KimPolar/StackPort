@@ -106,6 +106,7 @@ import {
   subscribeSystemTheme, systemTheme,
 } from "./appearance";
 import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppearance";
+import { saveSshTerminalOverrides } from "./sshTerminalSettings";
 import { AppearanceDialog } from "./AppearanceDialog";
 import "./theme.css";
 import "./styles.css";
@@ -3058,7 +3059,10 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
       const input = { name, host, port: Number(port), username, environment };
       if (mode === "create" || mode === "duplicate") await call("create_ssh_profile", { projectId, input });
       else if (mode === "edit" && profile) await call("update_ssh_profile", { id: profile.id, revision: profile.revision, input });
-      else if (mode === "delete" && profile) await call("delete_ssh_profile", { id: profile.id, revision: profile.revision });
+      else if (mode === "delete" && profile) {
+        await call("delete_ssh_profile", { id: profile.id, revision: profile.revision });
+        saveSshTerminalOverrides({ projectId: profile.project_id, profileId: profile.id }, {});
+      }
       else throw new Error("변경할 SSH 연결을 찾을 수 없습니다.");
       onChanged();
     } catch (e) { setError(errorText(e)); }

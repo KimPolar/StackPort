@@ -17,6 +17,19 @@
   min-width: 0;
 }
 
+.ssh-dialog .ssh-profile-context {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.ssh-dialog .ssh-profile-context .environment { margin-inline-end: auto; }
+.ssh-dialog .ssh-profile-context button { white-space: nowrap; }
+.terminal-card .terminal-remote { align-items: center; gap: 4px 12px; }
+.terminal-tools .ssh-session-settings { margin-inline-end: auto; }
+.terminal-tools .ssh-session-settings span { margin: 0; color: var(--text-accent); }
+
 .terminal-bell {
   display: inline-flex;
   align-items: center;
@@ -113,9 +126,13 @@
   .terminal-search-case { margin-inline-end: auto; }
 }
 
-@container terminal (max-width: 410px) {
-  .terminal-tool-button span { display: none; }
+@container terminal (max-width: 470px) {
+  .terminal-tool-button:not(.ssh-session-settings) span { display: none; }
   .terminal-bell { font-size: 0; gap: 0; }
+}
+
+@container terminal (max-width: 355px) {
+  .ssh-session-settings span { display: none; }
 }
 
 @container terminal (max-width: 295px) {

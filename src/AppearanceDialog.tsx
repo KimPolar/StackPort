@@ -159,7 +159,7 @@ function NumericSetting({ label, unit, hint, min, max, step = 1, value, onChange
   </div>;
 }
 
-function TerminalPreview({ terminal, colorScheme }: { terminal: TerminalAppearance; colorScheme: ColorScheme }) {
+export function TerminalPreview({ terminal, colorScheme }: { terminal: TerminalAppearance; colorScheme: ColorScheme }) {
   const colors = terminalPalette(terminal.palette, colorScheme);
   const prompt = <><span style={{ color: colors.brightBlue }}>~/app</span> <span style={{ color: colors.brightGreen }}>$</span> </>;
   return <div className="appearance-preview" role="region" aria-label="터미널 미리보기" style={{
