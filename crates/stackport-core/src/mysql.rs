@@ -9,6 +9,7 @@ mod model_sync;
 mod monitor;
 mod plan;
 pub(crate) mod profiles;
+mod relations;
 mod restore;
 mod schedule;
 mod search;

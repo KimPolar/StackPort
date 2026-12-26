@@ -24,7 +24,9 @@ impl MysqlManager {
         require_identifier(table)?;
         let (database, table) = (database.to_owned(), table.to_owned());
         self.read(id, |connection| {
-            Box::pin(async move { discover(connection, &database, &table).await })
+            Box::pin(
+                async move { discover(connection, &database, &table, Direction::Parent).await },
+            )
         })
         .await
     }
@@ -98,10 +100,17 @@ fn reference(parts: &[Part]) -> Option<ForeignKeyReference> {
     Some(fk)
 }
 
-async fn discover(
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Parent,
+    Child,
+}
+
+pub(super) async fn discover(
     connection: &mut Conn,
     database: &str,
     table: &str,
+    direction: Direction,
 ) -> ReadResult<Vec<ForeignKeyReference>> {
     if system_schema(database) {
         return Ok(Vec::new());
@@ -122,10 +131,13 @@ async fn discover(
         String,
         String,
     );
-    let rows: Vec<CatalogRow> = query(
-        connection,
+    let (source, target) = match direction {
+        Direction::Parent => ("k.", "k.REFERENCED_"),
+        Direction::Child => ("k.REFERENCED_", "k."),
+    };
+    let sql = format!(
         "SELECT k.CONSTRAINT_NAME, k.ORDINAL_POSITION,
-                k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME,
+                {target}TABLE_SCHEMA, {target}TABLE_NAME,
                 COALESCE(c.COLUMN_NAME, ''), COALESCE(c.DATA_TYPE, ''),
                 COALESCE(c.EXTRA, ''), COALESCE(c.PRIVILEGES, ''),
                 COALESCE(p.COLUMN_NAME, ''), COALESCE(p.DATA_TYPE, ''),
@@ -151,13 +163,13 @@ async fn discover(
           AND CAST(p.TABLE_SCHEMA AS BINARY) = CAST(t.TABLE_SCHEMA AS BINARY)
           AND CAST(p.TABLE_NAME AS BINARY) = CAST(t.TABLE_NAME AS BINARY)
           AND CAST(p.COLUMN_NAME AS BINARY) = CAST(k.REFERENCED_COLUMN_NAME AS BINARY)
-         WHERE k.TABLE_SCHEMA = ? AND CAST(k.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-           AND k.TABLE_NAME = ? AND CAST(k.TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+         WHERE {source}TABLE_SCHEMA = ? AND CAST({source}TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND {source}TABLE_NAME = ? AND CAST({source}TABLE_NAME AS BINARY) = CAST(? AS BINARY)
            AND k.REFERENCED_TABLE_NAME IS NOT NULL
-         ORDER BY CAST(k.CONSTRAINT_NAME AS BINARY), k.ORDINAL_POSITION LIMIT 4097",
-        (database, database, table, table),
-    )
-    .await?;
+         ORDER BY CAST(k.TABLE_SCHEMA AS BINARY), CAST(k.TABLE_NAME AS BINARY),
+                  CAST(k.CONSTRAINT_NAME AS BINARY), k.ORDINAL_POSITION LIMIT 4097"
+    );
+    let rows: Vec<CatalogRow> = query(connection, &sql, (database, database, table, table)).await?;
     if rows.len() > 4096 {
         return Err(ReadError::Shape);
     }
@@ -175,8 +187,14 @@ async fn discover(
         )
         .collect();
     Ok(parts
-        .chunk_by(|a, b| a.id == b.id)
+        .chunk_by(|a, b| a.id == b.id && a.schema == b.schema && a.table == b.table)
         .filter_map(reference)
+        .map(|mut fk| {
+            if matches!(direction, Direction::Child) {
+                std::mem::swap(&mut fk.columns, &mut fk.target_columns);
+            }
+            fk
+        })
         .collect())
 }
 
@@ -212,50 +230,27 @@ async fn page(
             "외래 키 정보나 읽기 권한이 바뀌었습니다. 테이블을 다시 여세요.".into(),
         )
     };
-    let fk = discover(connection, database, table)
+    let fk = discover(connection, database, table, Direction::Parent)
         .await?
         .into_iter()
         .find(|candidate| candidate == &input.reference)
         .ok_or_else(stale)?;
-    // Lock both table definitions without fetching values. Require a readable
-    // source row, since column-level grants may hide the final FK part.
-    connection
-        .query_drop(format!(
-            "SELECT * FROM {}.{} LIMIT 0",
-            quoted(database),
-            quoted(table)
-        ))
-        .await?;
-    connection
-        .query_drop(format!(
-            "SELECT {} FROM {}.{} LIMIT 0",
-            fk.target_columns
-                .iter()
-                .map(|name| quoted(name))
-                .collect::<Vec<_>>()
-                .join(", "),
-            quoted(&fk.schema),
-            quoted(&fk.table)
-        ))
-        .await?;
-    if !discover(connection, database, table).await?.contains(&fk) {
-        return Err(stale());
-    }
-    let columns: Vec<Metadata> = query(
+    lock_tables(
         connection,
-        "SELECT COLUMN_NAME, DATA_TYPE, EXTRA, PRIVILEGES
-         FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = ? AND CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
-           AND TABLE_NAME = ? AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
-         ORDER BY ORDINAL_POSITION LIMIT 4096",
-        (
-            fk.schema.as_str(),
-            fk.schema.as_str(),
-            fk.table.as_str(),
-            fk.table.as_str(),
-        ),
+        database,
+        table,
+        &fk.schema,
+        &fk.table,
+        &fk.target_columns,
     )
     .await?;
+    if !discover(connection, database, table, Direction::Parent)
+        .await?
+        .contains(&fk)
+    {
+        return Err(stale());
+    }
+    let columns = target_columns(connection, &fk.schema, &fk.table).await?;
     let labels = label_columns(&columns, &fk.target_columns);
     let (sql, params) = select(&fk, &labels, &input.term, input.page);
     let rows: Vec<Row> = connection.exec(sql, params).await?;
@@ -271,6 +266,55 @@ async fn page(
         }
     }
     Ok(result)
+}
+
+// Lock both table definitions without fetching values. Require a readable
+// child row, since column-level grants may hide the final FK part.
+pub(super) async fn lock_tables(
+    connection: &mut Conn,
+    database: &str,
+    table: &str,
+    parent_schema: &str,
+    parent_table: &str,
+    parent_keys: &[String],
+) -> ReadResult<()> {
+    connection
+        .query_drop(format!(
+            "SELECT * FROM {}.{} LIMIT 0",
+            quoted(database),
+            quoted(table)
+        ))
+        .await?;
+    connection
+        .query_drop(format!(
+            "SELECT {} FROM {}.{} LIMIT 0",
+            parent_keys
+                .iter()
+                .map(|name| quoted(name))
+                .collect::<Vec<_>>()
+                .join(", "),
+            quoted(parent_schema),
+            quoted(parent_table)
+        ))
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn target_columns(
+    connection: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> ReadResult<Vec<Metadata>> {
+    query(
+        connection,
+        "SELECT COLUMN_NAME, DATA_TYPE, EXTRA, PRIVILEGES
+         FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND CAST(TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+           AND TABLE_NAME = ? AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+         ORDER BY ORDINAL_POSITION LIMIT 4096",
+        (schema, schema, table, table),
+    )
+    .await
 }
 
 fn select(fk: &ForeignKeyReference, labels: &[String], term: &str, page: u32) -> (String, Params) {
