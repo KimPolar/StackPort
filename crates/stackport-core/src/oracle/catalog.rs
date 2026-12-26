@@ -366,6 +366,15 @@ pub(super) fn data_suffix(
         .map(|row| row.get::<&str>(0).map_err(query_error))
         .collect::<Result<Vec<_>>>()?;
     let stable_order = !keys.is_empty();
+    let (suffix, parameters) = filtered_suffix(columns, clauses, keys)?;
+    Ok((suffix, parameters, stable_order))
+}
+
+fn filtered_suffix(
+    columns: &[Column],
+    clauses: &TableQueryClauses,
+    keys: Vec<&str>,
+) -> Result<(String, Vec<Parameter>)> {
     let mut parameters = Vec::new();
     clauses.validate_sort(|name| {
         columns
@@ -385,7 +394,28 @@ pub(super) fn data_suffix(
             filter_binding(&column.native_type, value, operation, &mut parameters)
         },
     )?;
-    Ok((suffix, parameters, stable_order))
+    Ok((suffix, parameters))
+}
+
+pub(super) fn count_statement(
+    connection: &Connection,
+    object: i64,
+    clauses: TableQueryClauses,
+) -> Result<(String, Vec<Parameter>)> {
+    let target = find_object(connection, object)?;
+    let columns = columns(connection, &target)?.items;
+    if columns.is_empty() {
+        return Err("Oracle 계정에 공개된 열이 없습니다.".into());
+    }
+    clauses.validate_sort(|name| {
+        columns.iter().any(|c| c.name == name && sortable(&c.native_type))
+    })?;
+    let (suffix, parameters) = filtered_suffix(&columns, &clauses.without_sort(), Vec::new())?;
+    let table = format!("{}.{}", ident(&target.schema), ident(&target.name));
+    Ok((
+        format!("SELECT TO_CHAR(COUNT(*), 'TM9') FROM {table} sp_source{suffix}"),
+        parameters,
+    ))
 }
 
 pub(super) enum Parameter {

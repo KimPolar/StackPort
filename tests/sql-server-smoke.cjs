@@ -148,6 +148,12 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.equal(last.rows.length, 11);
     assert.equal(last.rows[0][0].text, '9223372036854775757');
     assert.equal(last.has_next, false);
+    const count = (filters, object = table.id) => command('sql_server_record_count', {
+      id, object, request: randomUUID(), clauses: { conjunction: 'all', filters, sort: [sort('id', 'desc')] },
+    });
+    assert.equal(await count([]), '61');
+    assert.equal(await count([comparison('id', 'ge', '9223372036854775757')]), '51');
+    await assert.rejects(count([], hiddenObject));
     const view = objects.items.find(row => row.kind === 'view');
     const definition = object => command('sql_server_definition', { id, object });
     assert.equal(await definition(view.id),

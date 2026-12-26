@@ -204,6 +204,42 @@ impl Manager {
         Ok(CatalogPage { items, has_next })
     }
 
+    pub async fn record_count(
+        &self,
+        id: &str,
+        object: i32,
+        request: &str,
+        clauses: TableQueryClauses,
+    ) -> Result<String> {
+        use super::query::value_search::rows;
+        clauses.validate_saved(false)?;
+        self.cancellable_read(id, request, async |client| {
+            let target = lookup_object(
+                &rows(client, &object_sql(), &[&object]).await.map_err(query_error)?,
+            )?;
+            let columns = rows(client, &columns_sql(COLUMN_LIMIT), &[&object])
+                .await
+                .map_err(query_error)?
+                .iter()
+                .map(decode_column)
+                .collect::<Result<Vec<_>>>()?;
+            if columns.is_empty() {
+                return Err("SQL Server 계정에 공개된 열이 없습니다.".into());
+            }
+            clauses.validate_sort(|name| {
+                columns.iter().any(|c| c.name == name && sortable(&c.native_type))
+            })?;
+            let (suffix, params) = data_suffix(&columns, &[], &clauses.without_sort())?;
+            let table = format!("{}.{}", ident(&target.schema), ident(&target.name));
+            let sql = format!("SELECT COUNT_BIG(*) FROM {table} AS sp_source{suffix}");
+            let bindings: Vec<_> = params.iter().map(|value| value as &dyn ToSql).collect();
+            let result = rows(client, &sql, &bindings).await.map_err(query_error)?;
+            let row = result.first().ok_or("행 수를 확인할 수 없습니다.")?;
+            Ok(get::<i64>(row, 0)?.to_string())
+        })
+        .await
+    }
+
     pub async fn data(
         &self,
         id: &str,

@@ -22,6 +22,25 @@ const TIMEOUT: &str =
     "Oracle 데이터 검색 시간이 초과되었습니다. 테이블이나 열 이름으로 범위를 줄이세요.";
 
 impl Manager {
+    pub async fn record_count(
+        &self,
+        id: &str,
+        object: i64,
+        request: &str,
+        clauses: crate::TableQueryClauses,
+    ) -> Result<String> {
+        use crate::oracle::catalog::{count_statement, Parameter};
+        clauses.validate_saved(false)?;
+        self.read_only(id, request, move |reader| {
+            let (sql, params) = count_statement(reader.connection, object, clauses)?;
+            let bindings: Vec<_> = params.iter().map(Parameter::bound).collect();
+            let result = reader.rows(&sql, &bindings)?;
+            let row = result.first().ok_or("행 수를 확인할 수 없습니다.")?;
+            Ok(row.get::<&str>(0).map_err(query_error)?.to_owned())
+        })
+        .await
+    }
+
     pub async fn search_values(
         &self,
         id: &str,

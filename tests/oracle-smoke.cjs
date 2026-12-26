@@ -761,6 +761,12 @@ async function verifyMockModelImport(page, workspace) {
 }
 
 async function verifyOracleRelations(command, id, child, parent, hiddenObject) {
+  const count = (filters, object = child) => command('oracle_record_count', {
+    id, object, request: randomUUID(), clauses: { conjunction: 'all', filters, sort: [sort('TENANT_REF', 'desc')] },
+  });
+  assert.equal(await count([]), '52');
+  assert.equal(await count([comparison('REVISION_REF', 'eq', '41')]), '51');
+  await assert.rejects(count([], hiddenObject));
   const links = object => command('oracle_relations', { id, object });
   const related = (object, relation, page = 0, key = ['7', '41']) => command('oracle_related_page', {
     id, object, request: randomUUID(), input: { relation, page, values: key.map(value => ({ kind: 'text', value })) },
