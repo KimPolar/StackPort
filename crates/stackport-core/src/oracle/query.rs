@@ -1,6 +1,6 @@
 mod parameters;
 mod script;
-mod value_search;
+pub(super) mod value_search;
 pub(crate) use script::{split_ddl, sql_plus_directive};
 
 use super::{connect, Manager, Session, IO_TIMEOUT};

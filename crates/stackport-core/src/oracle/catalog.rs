@@ -567,7 +567,7 @@ fn is_binary(column: &Column) -> bool {
     matches!(column.native_type.as_str(), "RAW" | "BLOB")
 }
 
-fn value_expression(column: &Column, index: usize) -> String {
+pub(super) fn value_expression(column: &Column, index: usize) -> String {
     let name = ident(&column.name);
     let unknown = || "CAST(NULL AS NUMBER)".to_owned();
     let limit = |length: &str| format!("{length} > {VALUE_LIMIT}");
@@ -605,8 +605,10 @@ fn value_expression(column: &Column, index: usize) -> String {
             unknown(),
             None,
         ),
+        // Preserve the sign of BC years. The typed filter rejects those
+        // values instead of resolving a different row in the same AD year.
         "DATE" => (
-            format!("TO_CHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS')"),
+            format!("LTRIM(TO_CHAR({name}, 'SYYYY-MM-DD\"T\"HH24:MI:SS'))"),
             unknown(),
             None,
         ),
@@ -617,7 +619,7 @@ fn value_expression(column: &Column, index: usize) -> String {
                 ""
             };
             (
-                format!("TO_CHAR({name}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF{zone}')"),
+                format!("LTRIM(TO_CHAR({name}, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF{zone}'))"),
                 unknown(),
                 None,
             )
@@ -637,6 +639,20 @@ fn value_expression(column: &Column, index: usize) -> String {
     format!(
         "{value} AS sp_value_{index}, {bytes} AS sp_bytes_{index}, {truncated} AS sp_trim_{index}"
     )
+}
+
+pub(super) fn related_cell(row: &Row, index: usize, column: &Column) -> Result<crate::Cell> {
+    let value = decode_value(row, index, column)?;
+    Ok(crate::Cell {
+        kind: match &value {
+            None => "null",
+            Some(value) if value.encoding == "hex" => "blob",
+            Some(_) => "text",
+        },
+        truncated: value.as_ref().is_some_and(|v| v.truncated),
+        display: value.map(|v| v.text).unwrap_or_default(),
+        lossy_text: false,
+    })
 }
 
 fn decode_value(row: &Row, index: usize, column: &Column) -> Result<Option<Value>> {

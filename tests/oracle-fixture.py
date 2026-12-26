@@ -54,6 +54,10 @@ with oracledb.connect(user='sys', password=os.environ['STACKPORT_ORACLE_SYS_PASS
         ''')
         cur.execute(f'COMMENT ON COLUMN {reader}."Diagram Parent".label IS \'계정 메모\'')
         cur.execute(f'CREATE INDEX {reader}.ix_diagram_label ON {reader}."Diagram Parent" (label)')
+        cur.execute(f'''INSERT INTO {reader}."Diagram Parent" (tenant, revision, label)
+            VALUES (7, 41, 'linked row')''')
+        cur.execute(f'''INSERT INTO {reader}."Diagram Parent" (tenant, revision, label)
+            VALUES (7, 42, 'same tenant')''')
         cur.execute(f'GRANT REFERENCES ON {reader}."Diagram Parent" TO {owner}')
 
 with oracledb.connect(user=owner, password=owner_password, params=dsn) as connection:
@@ -70,6 +74,9 @@ with oracledb.connect(user=owner, password=owner_password, params=dsn) as connec
                     REFERENCES hidden_data (id) DISABLE NOVALIDATE
             )
         ''')
+        cur.execute('''INSERT INTO "Diagram Child" (tenant_ref, revision_ref)
+            SELECT 7, 41 FROM dual CONNECT BY LEVEL <= 51''')
+        cur.execute('INSERT INTO "Diagram Child" (tenant_ref, revision_ref) VALUES (7, 42)')
         cur.execute(f'GRANT SELECT ON "Diagram Child" TO {reader}')
         cur.execute('CREATE TABLE "Execution Fixture" (id NUMBER PRIMARY KEY)')
         cur.execute(f'GRANT SELECT, INSERT ON "Execution Fixture" TO {reader}')

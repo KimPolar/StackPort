@@ -120,6 +120,7 @@ async function verify(page, hiddenObject, exportFolder) {
     assert.equal(child.reference_states[restricted.id].disabled, true);
     assert.doesNotMatch(JSON.stringify(await diagram(owner)), /Recent View|Daily Summary|HIDDEN_DATA/);
     assert.ok((await diagram(reader, parent.id)).some(item => item.id === childId), 'Incoming cross-schema key must be visible.');
+    await verifyOracleRelations(command, id, childId, parent.id, hiddenObject);
     const readOnlyBaseline = await command('oracle_model_baseline', { id, projectId: profile.project_id, schema: owner });
     assert.deepEqual(readOnlyBaseline.tables, await diagram(owner));
     assert.equal(readOnlyBaseline.scope, null);
@@ -200,6 +201,9 @@ async function verify(page, hiddenObject, exportFolder) {
   const owned = await open(await other({ name: '소유자 정의 확인', username: owner }), ownerPassword);
   try {
     const objects = await command('oracle_objects', { id: owned.id, schema: owner, search: '', page: 0 });
+    const child = objects.items.find(object => object.name === 'Diagram Child');
+    assert.deepEqual(await command('oracle_relations', { id: owned.id, object: child.id }), [],
+      'REFERENCES alone must not permit row navigation.');
     const definition = async name => command('oracle_definition', { id: owned.id,
       object: objects.items.find(object => object.name === name).id });
     const table = await definition('Order Daily');
@@ -754,6 +758,40 @@ async function verifyMockModelImport(page, workspace) {
   assert.equal(saved.revision, 1);
   assert.equal(comment(saved.document), '계정 메모');
   assert.equal(comment(saved.draft.document), 'DB에서 수정한 메모');
+}
+
+async function verifyOracleRelations(command, id, child, parent, hiddenObject) {
+  const links = object => command('oracle_relations', { id, object });
+  const related = (object, relation, page = 0, key = ['7', '41']) => command('oracle_related_page', {
+    id, object, request: randomUUID(), input: { relation, page, values: key.map(value => ({ kind: 'text', value })) },
+  });
+  const parents = await links(child);
+  assert.equal(parents.length, 2);
+  assert.ok(parents.every(link => link.object === parent && link.direction === 'parent' && link.schema === reader));
+  const forward = parents.find(link => link.columns.length === 2);
+  assert.deepEqual(forward.columns, ['TENANT_REF', 'REVISION_REF']);
+  assert.deepEqual(forward.target_columns, ['TENANT', 'REVISION']);
+  const preview = await related(child, forward);
+  assert.deepEqual(preview.rows.map(row => row[preview.columns.indexOf('LABEL')].display), ['linked row']);
+  assert.equal(preview.has_next, false);
+  assert.deepEqual((await related(child, forward, 0, ['8', '41'])).rows, []);
+  const reverse = (await links(parent)).find(link => link.id === forward.id);
+  assert.equal(reverse.direction, 'child');
+  assert.equal(reverse.object, child);
+  assert.deepEqual(reverse.columns, forward.target_columns);
+  assert.deepEqual(reverse.target_columns, forward.columns);
+  const first = await related(parent, reverse);
+  assert.equal(first.rows.length, 50);
+  assert.equal(first.has_next, true);
+  assert.equal(first.more_columns, true);
+  assert.ok(!first.columns.includes('SECRET_REF'));
+  const last = await related(parent, reverse, 1);
+  assert.equal(last.rows.length, 1);
+  assert.equal(last.has_next, false);
+  assert.equal(last.rows[0][last.columns.indexOf('REVISION_REF')].display, '41');
+  assert.deepEqual(await links(hiddenObject), []);
+  await assert.rejects(related(child, { ...forward, object: hiddenObject }), /관계 목록/);
+  await assert.rejects(related(child, { ...forward, target_columns: ['REVISION', 'TENANT'] }), /관계 목록/);
 }
 
 async function verifyOracleModelDefault(command, id, projectId, firstBaseline) {

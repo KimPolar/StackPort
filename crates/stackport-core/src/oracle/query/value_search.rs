@@ -29,10 +29,22 @@ impl Manager {
         input: DataSearchInput,
     ) -> Result<DataSearchReport> {
         input.validate()?;
+        self.read_only(id, request, move |reader| {
+            scan(reader.connection, reader.job, &input).map_err(message)
+        })
+        .await
+    }
+
+    pub(in crate::oracle) async fn read_only<T: Send + 'static>(
+        &self,
+        id: &str,
+        request: &str,
+        read: impl FnOnce(&ReadOnly<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let (registration, job) =
             Registration::claim(self.session(id)?, query_id(request)?, Instant::now())?;
         tokio::task::spawn_blocking(move || {
-            let result = run(&registration.0, &job, &input);
+            let result = run(&registration.0, &job, read);
             // Unregister before the last check, so any accepted cancellation
             // (even while closing the dedicated connection) wins over results.
             drop(registration);
@@ -43,6 +55,27 @@ impl Manager {
         })
         .await
         .map_err(|_| "Oracle 검색 작업을 마치지 못했습니다.")?
+    }
+}
+
+pub(in crate::oracle) struct ReadOnly<'a> {
+    connection: &'a Connection,
+    job: &'a Job,
+}
+
+impl ReadOnly<'_> {
+    pub(in crate::oracle) fn rows(&self, sql: &str, params: &[&dyn ToDbValue]) -> Result<Vec<Row>> {
+        let mut rows = Vec::new();
+        query(self.connection, self.job, sql, params, 8, |row| {
+            rows.push(row);
+            Ok(true)
+        })
+        .map_err(message)?;
+        Ok(rows)
+    }
+
+    pub(in crate::oracle) fn major(&self) -> Result<usize> {
+        Ok(self.connection.version().map_err(query_error)?.0)
     }
 }
 
@@ -59,14 +92,20 @@ fn message(error: Failure) -> String {
     }
 }
 
-fn run(session: &Session, job: &Job, input: &DataSearchInput) -> Read<DataSearchReport> {
+fn run<T>(session: &Session, job: &Job, read: impl FnOnce(&ReadOnly<'_>) -> Result<T>) -> Read<T> {
     if let Some(status) = job.stopped() {
         return Err(Failure::Stopped(status));
     }
     let config = session.operation_config().map_err(Failure::Value)?;
     let (connection, wallet) =
         connect(&session.profile.settings, config).map_err(Failure::Value)?;
-    let result = scan(&connection, job, input);
+    job.prepare_call(&connection)?;
+    connection.execute("SET TRANSACTION READ ONLY", &[])?;
+    let result = read(&ReadOnly {
+        connection: &connection,
+        job,
+    })
+    .map_err(Failure::Value);
     let rollback = connection
         .set_call_timeout(Some(IO_TIMEOUT))
         .and_then(|()| connection.rollback());
@@ -77,7 +116,7 @@ fn run(session: &Session, job: &Job, input: &DataSearchInput) -> Read<DataSearch
     Ok(report)
 }
 
-fn tables_sql(major: usize) -> String {
+pub(in crate::oracle) fn local_tables(major: usize) -> String {
     // Hybrid tables can contain external partitions starting in 19c.
     let local = if major >= 19 {
         "AND t.hybrid = 'NO'"
@@ -96,7 +135,14 @@ fn tables_sql(major: usize) -> String {
            AND NOT EXISTS (SELECT 1 FROM sys.all_mviews m
                            WHERE m.owner = t.owner AND m.mview_name = t.table_name)
            AND NOT EXISTS (SELECT 1 FROM sys.all_external_tables e
-                           WHERE e.owner = t.owner AND e.table_name = t.table_name)
+                           WHERE e.owner = t.owner AND e.table_name = t.table_name)"
+    )
+}
+
+fn tables_sql(major: usize) -> String {
+    let tables = local_tables(major);
+    format!(
+        "{tables}
            AND t.owner = NVL(:sp_owner, t.owner)
            AND INSTR(LOWER(t.table_name), LOWER(NVL(:sp_table, t.table_name))) > 0
          ORDER BY t.owner, t.table_name, o.object_id FETCH FIRST :sp_limit ROWS ONLY"
@@ -362,8 +408,6 @@ fn query(
 }
 
 fn scan(connection: &Connection, job: &Job, input: &DataSearchInput) -> Read<DataSearchReport> {
-    job.prepare_call(connection)?;
-    connection.execute("SET TRANSACTION READ ONLY", &[])?;
     let mut report = DataSearchReport::default();
     let mut tables = Vec::new();
     let owner = input.schema.as_deref().unwrap_or("");
