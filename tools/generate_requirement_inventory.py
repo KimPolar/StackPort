@@ -29,7 +29,8 @@ PARTIAL = {
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
     "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기",
     "SP-UI-003": "개별·그룹으로 연 DB 연결별 탭과 세션 유지·종료, DB 탭 고정·순서 변경·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
-    "SP-UI-004": "두 도구의 좌우·상하 분할, 2×2 프리셋과 최대 네 영역의 개별 분할·크기 조절, 작업 상태를 유지하는 도구 교체·이동",
+    "SP-UI-004": "도구 간 좌우·상하 및 최대 네 영역 분할·크기 조절, 터미널 탭 간 2·3·4분할, 영역별 교체·확대·복귀와 비율 복원",
+    "SP-AT-004": "Windows에서 실행 중인 터미널의 분할·크기 조절·확대·교체·동시 입력·종료, SSH 재연결과 SFTP 경로 분리, 프로세스 재시작 후 영역 복원. 독립 창 분리·재결합은 미구현",
     "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·SFTP·FTP·FTPS·RDP 및 9종 DBMS 주소·SQLite 경로 판별, 프로젝트의 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록, 파일 연결의 원격 시작 폴더 열기",
@@ -441,8 +442,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/sshTerminalSettings.ts; src/terminalInput.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; src/TerminalWorkspace.tsx; src/terminalOutputPath.ts; src/TerminalOutputDialog.tsx; tests/terminal-appearance-smoke.cjs; tests/ssh-terminal-settings.cjs; tests/terminal-input.test.mjs; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-output-path.test.mjs; tests/terminal-output-folder-smoke.cjs; tests/terminal-tool-picker.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-016"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
-            elif requirement_id == "SP-UI-004":
-                evidence = "src/WorkspaceLayout.ts; src/WorkspaceSplit.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id in {"SP-UI-004", "SP-AT-004"}:
+                evidence = "src/TerminalWorkspace.tsx; src/TerminalGrid.tsx; src/terminalGrid.css; src/terminalCells.css; src/terminalLayout.ts; src/TerminalBroadcastDialog.tsx; src/WorkspaceResume.ts; crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/terminal-layout.test.mjs; tests/terminal-grid-smoke.cjs; tests/terminal-grid-resume-smoke.cjs; tests/sftp-smoke.cjs; tests/ssh-terminal-grid.cjs"
+                if requirement_id == "SP-UI-004":
+                    evidence += "; src/WorkspaceLayout.ts; src/WorkspaceSplit.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-UI-019":
                 evidence = "src/WorkspaceExitDialog.tsx; src/SqlRecoveryDialog.tsx; src/SqlTabs.tsx; src/main.tsx; src/SftpEditorDialog.tsx; src/SftpRecoveryDialog.tsx; src/ModelDocumentEditor.tsx; tests/schema-model-smoke.cjs; tests/sftp-smoke.cjs; tests/sql-file-smoke.cjs; tests/sql-draft-recovery-smoke.cjs"
             elif requirement_id == "SP-UI-003":
