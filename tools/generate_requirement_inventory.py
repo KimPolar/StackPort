@@ -47,6 +47,7 @@ PARTIAL = {
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
     "SP-CN-002": "SSH·SFTP의 DNS·TCP·키 교환·지문 검증·인증·채널 또는 폴더 접근 단계 검사와 주소 계열별 호스트 키 재조회, 지원 DBMS 9종의 저장 전 파일 또는 네트워크 검사·드라이버 연결·기본 읽기",
     "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, 개별·그룹 DB 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
+    "SP-CN-004": "내장 SSH 암호 연결에 한해 세션별 동의, 네트워크 단절 시 1~5회 누적 한도와 지수 백오프, 수동 중지·실패 이유 표시, 인증 실패 시 중단, 새 탭에서 명령·전송 재실행 방지",
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
     "SP-CN-008": "Windows SSH 세션에서 키 파일 1~8개 선택과 암호화된 키의 터미널 암호 입력",
@@ -245,6 +246,7 @@ PARTIAL = {
     "SP-NS-015": "단독 서버의 RDB·AOF 상태와 경로 조회, 세션별 허용·권한·승인으로 RDB 스냅샷과 AOF 재작성 요청과 완료 확인, 로컬 RDB 및 단일·다중 AOF 검사",
     "SP-NS-017": "접속 때 Redis 호환 주·부 버전과 Cluster 여부 확인, JSON.GET·JSON.SET 확인과 권한으로 명령 정보를 읽을 수 없는 상태 처리, 서버 지원 여부에 따른 JSON 필터·편집 UI",
     "SP-NS-018": "Redis 개별 키 또는 선택한 최대 50개 키의 미리보기와 동시 변경 차단, MongoDB 단일 문서·인덱스·일반 컬렉션 삭제 검토, 인덱스 영향 또는 전체 문서·인덱스·의존 뷰 표시, 컬렉션 UUID와 검토 정보 재확인, DELETE·DROP 및 PROD 승인",
+    "SP-ST-004": "내장 SSH에서 유휴 연결 확인과 탭별 자동 재연결 횟수 설정, DNS·프록시·대역폭의 통합 설정은 미지원",
     "SP-ST-006": "프로젝트·연결 정의·즐겨찾기·열린 DB 연결 탭과 SQL 파일 탭·작업 공간 배치 저장, 이전 배치 스냅샷 복원, 메타데이터 이관 전 검증 백업",
     "SP-ST-009": "로컬 독립 실행형 도구의 설치·업데이트·직전 버전 전환·삭제·정리 재시도, 기존 PATH 우선 및 탭별 선택",
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
@@ -261,6 +263,7 @@ PARTIAL = {
     "SP-SEC-015": "운영 SQL 실행에서 PostgreSQL·MySQL 계열 스크립트 및 SQL Server·Oracle·Snowflake의 식별된 변경에 PROD 확인. SQLite·PostgreSQL·MySQL 계열 그리드 변경, Redis 키·MongoDB 문서 변경, SFTP 삭제·원격 편집 저장에도 확인",
     "SP-NFR-001": "SQLite 작업을 별도 스레드에서 실행",
     "SP-NFR-002": "한 번에 최대 100행 표시",
+    "SP-NFR-004": "내장 SSH 네트워크 단절과 정상 종료 구분, 수동·선택형 자동 재연결, 이전 출력과 로그 보존, 연결된 SFTP와 수동 해제 상태 복구",
     "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 로컬 모델 초안과 비정상 종료 뒤 복구",
     "SP-NFR-006": "v1~v4 작업 공간을 백업한 뒤 트랜잭션으로 v5 이관, 손상된 배치의 이전 스냅샷 복원",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
@@ -417,6 +420,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/SshTerminalSettingsDialog.tsx; src/sshTerminalSettings.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal.rs; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/ssh-terminal-settings.test.mjs; tests/ssh-terminal-settings.cjs; tests/sftp-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-CN-020":
                 evidence = "src/main.tsx; src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; src/sshGroupPlan.ts; src/SshGroupPlanDialog.tsx; tests/ssh-group-plan.test.mjs; tests/sftp-smoke.cjs; tests/database-group-smoke.cjs"
+            elif requirement_id in {"SP-CN-004", "SP-ST-004", "SP-NFR-004"}:
+                evidence = "crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/ssh/credentials.rs; crates/stackport-core/src/terminal/routed/recovery.rs; crates/stackport-core/src/terminal/routed.rs; src-tauri/src/main.rs; src/TerminalWorkspace.tsx; src/SshRecovery.tsx; src/SftpWorkspace.tsx; src/terminalDirectory.ts; src/QuickTerminalBar.tsx; src/main.tsx; tests/terminal-directory.test.mjs; tests/ssh-reconnect.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-001":
                 evidence = "crates/stackport-core/src/terminal/routed.rs; crates/stackport-core/src/sftp.rs; src/main.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-TM-002":
