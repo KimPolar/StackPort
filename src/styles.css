@@ -345,19 +345,6 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .sql-template-editor-field { grid-column: 1 / -1; }
 @media (max-width: 580px) { .sql-template-browser { grid-template-columns: 1fr; } .sql-template-list { max-height: 22vh; } }
 @media (forced-colors: active) { .sql-template-list button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -1px; } }
-.dialog.sql-history { width: min(840px, calc(100vw - 32px)); }
-.sql-history-body { padding: 0 21px 21px; color: var(--text-subtle); font-size: 12px; }
-.sql-history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; }
-.sql-history-controls > strong { flex: 1; min-width: min(100%, 140px); overflow-wrap: anywhere; }
-.sql-history-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 13px; }
-.sql-history-list { display: grid; align-content: start; gap: 4px; max-height: 45vh; overflow: auto; padding: 4px; margin: 0; list-style: none; border: 1px solid var(--border); border-radius: 5px; }
-.sql-history-list button { display: grid; gap: 4px; width: 100%; padding: 7px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--text); text-align: start; overflow-wrap: anywhere; }
-.sql-history-list button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--surface-selected); }
-.sql-history-list time { color: var(--text-muted); }
-.sql-history-detail { min-width: 0; }
-.sql-history-detail pre { min-height: 64px; max-height: 35vh; padding: 9px; overflow: auto; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-inset); font: 12px/1.6 Consolas, monospace; }
-@media (max-width: 580px) { .sql-history-layout { grid-template-columns: 1fr; } .sql-history-list { max-height: 24vh; } }
-@media (forced-colors: active) { .sql-history-list button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -1px; } }
 .dialog.sql-query-builder { width: min(1020px, calc(100vw - 32px)); }
 .dialog.sqlite-view-save { width: min(620px, calc(100vw - 32px)); }
 .sqlite-view-save .sql-builder-body form { padding: 0; }

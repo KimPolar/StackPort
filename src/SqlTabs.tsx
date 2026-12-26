@@ -210,7 +210,7 @@ export function SqlWorkspaceTabs({ editor: { tabs, select, add, close, edit, ope
         const input = draft && document.getElementById(sqlDocumentEditorId(draft.id));
         openTemplates(input instanceof HTMLTextAreaElement ? input : null);
       }}><FileCode2 size={14} aria-hidden /> SQL 템플릿</button>
-      <button type="button" className="secondary small" disabled={busy} onClick={openHistory}><History size={14} aria-hidden /> 최근 SQL</button>
+      <button type="button" className="secondary small" id={"sql-history-" + tabs.activeId} disabled={busy} onClick={openHistory}><History size={14} aria-hidden /> 최근 SQL</button>
     </div>
     {!draft && <p className="sql-tabs-empty">새 SQL 탭을 만들거나 파일을 여세요.</p>}
     {tabs.tabs.map(item => <div key={item.id} role="tabpanel" id={sqlTabPanelId(item.id)}

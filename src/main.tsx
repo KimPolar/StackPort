@@ -81,7 +81,8 @@ import { RecordFormButton } from "./RecordForm";
 import { sqliteRecords } from "./recordData";
 import { revealEditorRange } from "./editorSearch";
 import type { EditorHoverInfo } from "./editorHover";
-import { addSqlHistoryEntry, createSqlHistoryEntry, type SqlHistoryEntry, type SqlHistoryLanguage, type SqlHistoryScope, type StartSqlHistory } from "./sqlHistory";
+import { sumHistoryCounts, type SqlHistoryLanguage, type SqlHistoryScope } from "./sqlHistory";
+import { SqlHistorySession } from "./sqlHistorySession";
 import type { ResultComparisonSource } from "./SqlResultComparison";
 import { SqlQueryMetrics } from "./SqlQueryMetrics";
 import { resultPageBytes, type QueryPage, type Cell } from "./sqlResults";
@@ -450,16 +451,23 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     projectId: string; profileId: string | null; source: string; selection: boolean; dialect: SqlTemplateDialect;
     initialTemplateId?: string;
   } | null>(null);
-  const [sqlHistory, setSqlHistory] = useState<SqlHistoryEntry[]>([]);
+  const [historySession] = useState(() => new SqlHistorySession());
+  const { entries: sqlHistory, nextExpiry } = useSyncExternalStore(historySession.subscribe, historySession.snapshot);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(historySession.expire, Math.max(0, nextExpiry - Date.now()) + 5);
+    document.addEventListener("visibilitychange", historySession.expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", historySession.expire);
+    };
+  }, [historySession, nextExpiry]);
   const [sqlHistoryProfile, setSqlHistoryProfile] = useState<string | null>(null);
   const [sqlBuilderProfile, setSqlBuilderProfile] = useState<string | null>(null);
   const [diagramProfile, setDiagramProfile] = useState<string | null>(null);
   const [schemaDocumentRequest, setSchemaDocumentRequest] = useState<{ profileId: string; object: string | null } | null>(null);
   const [schemaComparisonSource, setSchemaComparisonSource] = useState<string | null>(null);
   const [dataComparisonSource, setDataComparisonSource] = useState<string | null>(null);
-  const nextSqlHistoryId = useRef(0);
-  const pendingSqlHistory = useRef(new Map<number, { profileId: string; keepSource: boolean }>());
-  const maskedOnlyHistory = useRef(new Set<string>());
   const [definition, setDefinition] = useState<SqlDefinitionRequest | null>(null);
   const [formatSelection, setFormatSelection] = useState<SqlFormatSelection | null>(null);
   const [aliasRename, setAliasRename] = useState<SqlAliasRenameRequest | null>(null);
@@ -1098,8 +1106,11 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       reopenFile: draft => reopenSqlFile(draft, target),
       saveFile: draft => { if (!draft.awaitingFile) setSqlFileAction({ mode: "save", draft: { ...draft, ...target } }); },
       openTemplates: editor => showSqlTemplates(editor, target, language),
-      openHistory: () => setSqlHistoryProfile(target.profileId),
-      startHistory: (scope, sql) => startSqlHistory(target.profileId, language, scope, sql),
+      openHistory: () => {
+        historySession.expire();
+        setSqlHistoryProfile(target.profileId);
+      },
+      startHistory: (scope, sql) => historySession.start(target.profileId, language, scope, sql),
     };
   }
 
@@ -1148,8 +1159,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     const tabs = [...ids].flatMap(id => sqlTabSets[id]?.tabs ?? []);
     setSqlTabSets(current => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     forgetSqlQueryViews(new Set(tabs.map(draft => draft.id)));
-    clearSqlHistory(ids);
-    for (const id of ids) maskedOnlyHistory.current.delete(id);
+    historySession.clear(ids, true);
   }
 
   function applyDeletedConnections(project: string, targets: ConnectionDeleteTarget[]) {
@@ -1188,42 +1198,6 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
     }
     void refreshFavorites();
-  }
-
-  function clearSqlHistory(ids: Set<string>) {
-    for (const [id, pending] of pendingSqlHistory.current) {
-      if (ids.has(pending.profileId)) pendingSqlHistory.current.delete(id);
-    }
-    setSqlHistory(current => current.filter(entry => !ids.has(entry.profileId)));
-  }
-
-  function keepSqlHistorySource(id: string, keep: boolean) {
-    if (keep) maskedOnlyHistory.current.delete(id);
-    else {
-      maskedOnlyHistory.current.add(id);
-      for (const pending of pendingSqlHistory.current.values()) {
-        if (pending.profileId === id) pending.keepSource = false;
-      }
-    }
-    setSqlHistory(current => current.map(entry => !keep && entry.profileId === id && entry.sql !== null
-      ? { ...entry, sql: null, withheld: "masked_only" } : entry));
-  }
-
-  function startSqlHistory(profileId: string, language: SqlHistoryLanguage, scope: SqlHistoryScope, sql?: string): ReturnType<StartSqlHistory> {
-    const id = ++nextSqlHistoryId.current;
-    const startedAt = Date.now();
-    const started = performance.now();
-    pendingSqlHistory.current.set(id, { profileId, keepSource: !maskedOnlyHistory.current.has(profileId) });
-    return (outcome, resolvedSql) => {
-      const pending = pendingSqlHistory.current.get(id);
-      if (!pending) return;
-      pendingSqlHistory.current.delete(id);
-      if (!outcome) return;
-      const elapsedMs = outcome.elapsedMs ?? Math.round(performance.now() - started);
-      const entry = createSqlHistoryEntry(id, profileId, scope, resolvedSql ?? sql, startedAt,
-        { ...outcome, elapsedMs }, language, pending.keepSource);
-      setSqlHistory(current => addSqlHistoryEntry(current, entry));
-    };
   }
 
   function activateSqlView() {
@@ -1310,12 +1284,17 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
 
   function openSqlTemplate(template: { name: string; sql: string }) {
     if (!templateTarget) return;
-    if (networkSqlEditor) networkSqlEditor.add(template.sql.replace(/\r\n?/g, "\n"), template.name);
-    else openSqlDraft(template.sql, template.name);
+    openSqlDraft(template.sql.replace(/\r\n?/g, "\n"), template.name);
     setTemplateLibrary(null);
   }
 
   function openSqlDraft(text: string, templateName?: string) {
+    if (networkSqlEditor && networkSqlTarget) {
+      showTool("workspace");
+      networkSqlEditor.add(text, templateName);
+      setSqlScriptReveal({ profileId: networkSqlTarget.profileId, request: ++sqlScriptGeneration.current });
+      return;
+    }
     if (!sqlTarget) return;
     showTool("workspace");
     setSqlEditorOpen(true);
@@ -1327,7 +1306,16 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   }
 
   function openSqlHistory() {
-    if (desktop && profile) setSqlHistoryProfile(profile.id);
+    if (!desktop || !historyTarget) return;
+    historySession.expire();
+    if (networkSqlEditor) {
+      const button = document.getElementById("sql-history-" + networkSqlEditor.tabs.activeId);
+      if (button instanceof HTMLButtonElement && button.disabled) {
+        setError("현재 SQL 작업을 마친 뒤 실행 기록을 여세요.");
+        return;
+      }
+    }
+    setSqlHistoryProfile(historyTarget.profileId);
   }
 
   function openSqlBuilder() {
@@ -1499,7 +1487,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     abandonQuery();
     const generation = ++queryGeneration.current;
     const task: ActiveQuery = { kind: target.kind, token: null, cancelRequested: false, cancellation: null };
-    const finishHistory = scope && target.kind === "sql" ? startSqlHistory(profileId, "sqlite", scope, target.sql) : () => {};
+    const finishHistory = scope && target.kind === "sql" ? historySession.start(profileId, "sqlite", scope, target.sql) : () => {};
     activeQuery.current = task;
     setQuerying(true); setCancelling(false); setQueryNotice(""); setError("");
     const planning = target.kind === "sql" && target.planSource !== undefined;
@@ -1519,6 +1507,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       else if (response.status === "completed") finishHistory({ status: "completed", displayedRows: response.result.rows.length });
       else if (response.status === "plan") finishHistory({ status: "planned" });
       else if (response.status === "batch") finishHistory({ status: response.stopped?.status ?? "completed",
+        displayedRows: sumHistoryCounts(response.items.map(item => item.result.rows.length)),
         batch: { finished: response.items.length, total: response.total } });
       else finishHistory({ status: response.status });
       if (queryGeneration.current === generation) {
@@ -2287,8 +2276,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       id: workspaceTargetCommandId({ kind: "ssh", profile_id: item.id }), title: item.name, group: "SSH 연결", detail: item.environment,
       Icon: TerminalSquare, run: () => openSavedSsh(item),
     });
-    if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:sql-history", title: "최근 SQL", group: "작업",
-      keywords: "query history recent sql", Icon: History, run: openSqlHistory });
+    if (desktop && historyTarget) commands.push({ id: "open:sql-history", title: "최근 SQL", group: "작업",
+      detail: historyTarget.profileName, keywords: "실행 기록 원문 보관 query history recent sql", Icon: History, run: openSqlHistory });
     if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:sql-builder", title: "쿼리 빌더", group: "작업",
       keywords: "query builder join group select sql", Icon: Table2, run: openSqlBuilder });
     if (desktop && profile && sqliteWorkspace) commands.push({ id: "open:schema-diagram", title: "SQLite 관계도", group: "작업",
@@ -2344,7 +2333,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       } else if (modal === "deleteProject" && project) {
         await call("delete_project", { id: project.id });
         const removedProfiles = Object.entries(sqlTabSets).filter(([, group]) => group.tabs[0]?.projectId === project.id).map(([id]) => id);
-        removeSqlConnections(new Set([...removedProfiles, ...profiles.map(item => item.id)]));
+        removeSqlConnections(new Set([...removedProfiles, ...profiles.map(item => item.id), ...networkDatabases.keys()]));
         await reloadProjects();
       } else if (modal === "deleteProfile" && project && profile) {
         await call("delete_profile", { id: profile.id });
@@ -3126,13 +3115,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {historyTarget && sqlHistoryProfile === historyTarget.profileId && <React.Suspense fallback={null}>
       <SqlHistoryDialog key={historyTarget.profileId} connection={`${historyTarget.profileName} · ${historyEnvironment}`}
         entries={sqlHistory.filter(entry => entry.profileId === historyTarget.profileId)}
-        keepSource={!maskedOnlyHistory.current.has(historyTarget.profileId)}
-        onKeepSource={keep => keepSqlHistorySource(historyTarget.profileId, keep)}
-        onClear={() => clearSqlHistory(new Set([historyTarget.profileId]))}
+        policy={historySession.policy(historyTarget.profileId)}
+        onPolicy={policy => historySession.configure(historyTarget.profileId, policy)}
+        onClear={() => historySession.clear(new Set([historyTarget.profileId]))}
+        onRemove={id => historySession.remove(historyTarget.profileId, id)}
         onOpen={text => {
           setSqlHistoryProfile(null);
-          if (networkSqlEditor) networkSqlEditor.add(text);
-          else openSqlDraft(text);
+          openSqlDraft(text);
         }}
         onClose={() => setSqlHistoryProfile(null)} />
     </React.Suspense>}

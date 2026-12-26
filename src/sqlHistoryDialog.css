@@ -1,0 +1,131 @@
+.dialog.sql-history {
+  --history-inset: 20px;
+  width: min(866px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.dialog.sql-history .dialog-heading { padding: 13px var(--history-inset) 5px; }
+.sql-history p { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; word-break: keep-all; }
+.sql-history-connection, .sql-history-settings, .sql-history-buttons, .sql-history-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+}
+.sql-history-connection { padding: 0 var(--history-inset) 12px; color: var(--text-muted); }
+.sql-history-connection strong { color: var(--text-accent); overflow-wrap: anywhere; }
+.sql-history-connection button { margin-inline-start: auto; }
+.sql-history-settings {
+  background: var(--surface-inset);
+  padding: 10px var(--history-inset);
+  border-block: 1px solid var(--divider);
+  column-gap: 20px;
+}
+.sql-history-settings label { display: inline-flex; align-items: center; gap: 6px; }
+.sql-history-settings input { margin: 0; accent-color: var(--primary); }
+.sql-history-settings label:last-of-type { margin-inline-start: auto; }
+.sql-history-settings p { flex: 1 0 100%; }
+.sql-history select, .sql-history-filter input {
+  height: 31px;
+  min-width: 0;
+  padding-inline: 8px;
+  color: var(--text);
+  font: inherit;
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+}
+.sql-history-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 9px;
+  align-items: center;
+  color: var(--text-muted);
+  padding: 13px var(--history-inset) 10px;
+}
+.sql-history-filter label { position: relative; }
+.sql-history-filter svg { position: absolute; top: 8px; left: 9px; pointer-events: none; }
+.sql-history-filter input { width: 100%; padding-inline-start: 31px; }
+.sql-history-filter span { min-width: 3ch; text-align: end; }
+.sql-history-empty { padding: 42px var(--history-inset); text-align: center; }
+.sql-history-empty button { margin-top: 11px; }
+.sql-history-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 38%) minmax(0, 1fr);
+  padding: 0 var(--history-inset) var(--history-inset);
+  gap: 17px;
+}
+.sql-history-list {
+  display: grid;
+  align-content: start;
+  max-height: clamp(210px, 41dvh, 420px);
+  min-height: 200px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  list-style: none;
+}
+.sql-history-list li { min-width: 0; }
+.sql-history-list li + li { border-top: 1px solid var(--divider); }
+.sql-history-list button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+.sql-history-list button:hover { background: var(--surface-hover); }
+.sql-history-list button[aria-pressed="true"] {
+  background: var(--surface-selected);
+  box-shadow: inset 3px 0 var(--primary);
+}
+.sql-history-list button:focus-visible { outline-offset: -3px; }
+.sql-history-list time, .sql-history-meta { color: var(--text-muted); }
+.sql-history-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sql-history [data-result="error"], .sql-history [data-result="timed_out"] { color: var(--danger-text); }
+.sql-history-detail { min-width: 0; overflow-wrap: anywhere; }
+.sql-history-top { justify-content: space-between; font-size: 14px; }
+.sql-history-meta { display: flex; flex-wrap: wrap; gap: 3px 12px; margin-block: 4px 10px; }
+.sql-history-detail pre {
+  min-height: 94px;
+  max-height: 23dvh;
+  padding: 12px;
+  margin: 0 0 12px;
+  overflow: auto;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.65 Consolas, "Malgun Gothic", monospace;
+  user-select: text;
+}
+.sql-history-buttons { justify-content: space-between; margin-bottom: 8px; }
+.dialog.sql-history[role="alertdialog"] { width: min(440px, calc(100vw - 32px)); }
+.sql-history-confirm { padding: 10px var(--history-inset) var(--history-inset); }
+.sql-history-confirm strong { color: var(--text); }
+@media (max-width: 680px) {
+  .dialog.sql-history { --history-inset: 14px; }
+  .sql-history-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sql-history-list { min-height: auto; max-height: 23dvh; }
+  .sql-history-settings label:last-of-type { margin-inline-start: 0; }
+  .sql-history-detail pre { min-height: 60px; }
+}
+@media (max-width: 460px) {
+  .sql-history-filter { grid-template-columns: minmax(0, 1fr) auto; }
+  .sql-history-filter label { grid-column: 1 / -1; }
+  .sql-history-settings { gap: 8px 12px; }
+}
+@media (forced-colors: active) {
+  .sql-history-list button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
+}
