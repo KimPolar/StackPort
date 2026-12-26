@@ -249,12 +249,21 @@ textarea:focus { outline-offset: -2px; }
 .table-query-actions { justify-content: flex-end; }
 .table-query-sql pre { margin: 0 14px 10px; padding: 8px; overflow: auto; background: var(--surface-hover); color: var(--text-subtle); }
 .table-query-sql p { margin: 0 14px 10px; }
-.query-preset-section { display: grid; gap: 10px; margin-top: 12px; }
+.query-presets-dialog > p { margin: 0 21px 10px; overflow-wrap: anywhere; }
+.query-presets-dialog > .result-empty { padding: 12px 0; }
+.query-preset-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.query-presets-dialog > div.query-preset-section { margin: 12px 21px 0; }
+.query-presets-dialog > form.query-preset-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--divider); }
+.query-preset-section > .field { grid-template-columns: minmax(0, 1fr); margin: 0; }
+.query-preset-section > .form-note { margin: 0; }
 .query-preset-confirm { border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+.query-preset-confirm > .form-note { margin: 0 0 10px; }
 .dialog-error { margin: 0 21px 21px; }
+.dialog-report { padding: 5px 21px 21px; overflow-wrap: anywhere; }
+.dialog-report > :first-child { margin-top: 0; }
 .offline-sql-workspace { padding: 12px; }
 .offline-sql-workspace > .form-note { margin: 0 0 10px; }
-.restore-dialog { width: min(560px, calc(100vw - 32px)); }
+dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .restore-summary { display: grid; grid-template-columns: minmax(105px, auto) minmax(0, 1fr); gap: 8px 14px; font-size: 12px; line-height: 1.5; }
 .restore-summary dt { color: var(--text-muted); }
 .restore-summary dd { margin: 0; overflow-wrap: anywhere; }
@@ -889,18 +898,19 @@ button.files-entry[data-transfer-drop] { border-radius: 4px; outline: 2px solid 
 .ssh-probe-failure { border-top: 1px solid var(--divider); padding-top: 8px; }
 .dialog.database-test-dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
 .profile-test-trigger { margin-inline-end: auto; }
-.ssh-exchange-dialog { width: min(580px, calc(100vw - 32px)); }
+dialog.ssh-exchange-dialog { width: min(580px, calc(100vw - 32px)); }
 .exchange-list { border: 1px solid var(--border); border-radius: 6px; margin: 12px 0; padding: 8px 12px; max-height: 240px; overflow: auto; }
 .exchange-list legend { font-size: 12px; font-weight: 700; color: var(--text-subtle); }
 .exchange-item { display: flex; align-items: flex-start; gap: 9px; padding: 8px 0; font-size: 12px; color: var(--text-subtle); cursor: pointer; }
 .exchange-item > span { display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
 .exchange-item > span > span { color: var(--text-muted); }
-.database-exchange-dialog { width: min(640px, calc(100vw - 32px)); }
+dialog.database-exchange-dialog { width: min(640px, calc(100vw - 32px)); }
 .database-exchange-dialog .exchange-list { max-height: min(360px, 42vh); }
 .database-exchange-entry + .database-exchange-entry { border-top: 1px solid var(--border); }
 .database-exchange-fields { min-width: 0; margin: 0 0 10px 22px; padding: 10px 12px 0; border: 1px solid var(--border); border-radius: 5px; }
 .database-exchange-fields .field { margin-bottom: 10px; }
-.exchange-result { display: grid; gap: 8px; padding: 12px 0; font-size: 13px; color: var(--text-subtle); overflow-wrap: anywhere; }
+.exchange-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-size: 13px; line-height: 1.5; color: var(--text-subtle); }
+.exchange-result strong { color: var(--success-text); }
 .success-banner { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--border); background: var(--surface-inset); color: var(--success-text); border-radius: 6px; font-size: 12px; display: grid; gap: 5px; overflow-wrap: anywhere; }
 .audit-warning { color: var(--warning-text); }
 .row-edit { border: 1px solid var(--border); background: var(--surface-inset); border-radius: 4px; color: var(--text-accent); padding: 4px 8px; font-size: 11px; font-weight: 600; }.row-edit:not(:disabled):hover { background: var(--surface-selected); }.dialog { max-height: calc(100vh - 32px); overflow: auto; }.field textarea.edit-value { min-height: 75px; border: 1px solid var(--border); border-radius: 5px; padding: 9px 10px; font-family: inherit; font-size: 12px; line-height: 1.5; }.edit-current, .edit-preview { margin: 0 0 16px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-inset); font-size: 11px; color: var(--text-muted); }.edit-current pre, .edit-preview pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); font-family: inherit; font-size: 12px; }.edit-preview > div { margin-top: 10px; }.edit-preview p { margin: 12px 0 0; line-height: 1.6; color: var(--warning-text); }

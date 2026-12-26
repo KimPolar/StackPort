@@ -74,7 +74,14 @@ export function SshProfileExchange({ mode, projectId, profiles, selection, onClo
   const title = mode === "import" ? "SSH 연결 가져오기" : "SSH 연결 내보내기";
   return <dialog ref={dialog} className="dialog ssh-exchange-dialog" aria-labelledby={titleId} onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id={titleId}>{title}</h2><button className="icon-button" aria-label="닫기" disabled={busy} onClick={onClose}><X size={18} /></button></div>
-    {report ? <><div className="exchange-result" role="status"><strong>{report.message}</strong>{report.path && <span>{report.path}</span>}{report.warning && <span className="audit-warning">{report.warning}</span>}</div><div className="dialog-actions"><button className="primary" onClick={onClose}>완료</button></div></> : <form onSubmit={submit} aria-busy={busy}>
+    {report ? <div className="dialog-report">
+      <div className="exchange-result" role="status">
+        <strong>{report.message}</strong>
+        {report.path && <span>{report.path}</span>}
+        {report.warning && <span className="audit-warning">{report.warning}</span>}
+      </div>
+      <div className="dialog-actions"><button type="button" className="primary" onClick={onClose}>완료</button></div>
+    </div> : <form onSubmit={submit} aria-busy={busy}>
       <p className="form-note">파일에는 호스트와 사용자 이름이 포함됩니다. 암호·개인 키·호스트 키 신뢰 기록은 포함하지 않습니다.</p>
       <label className="field">{mode === "import" ? "가져올 JSON 파일 경로" : "새 JSON 파일 경로"}<span className="file-input"><input autoFocus required disabled={busy} value={path} onChange={event => updatePath(event.target.value)} placeholder="절대 경로를 입력하세요" /><button type="button" className="secondary" disabled={busy} onClick={() => void choosePath()}>찾아보기</button></span></label>
       {mode === "import" && preview && <p className="form-note">미리 확인한 파일만 가져옵니다. 같은 이름이 있어도 새 연결로 추가하며 기존 연결은 변경하지 않습니다.</p>}

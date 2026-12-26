@@ -2954,7 +2954,7 @@ function App() {
       <p className="dialog-error form-error" role="alert">{queryPresetError}</p>
     </Dialog>}
     {favoriteTaskError?.projectId === projectId && <Dialog title="백업 즐겨찾기" busy={false} onClose={() => setFavoriteTaskError(null)}>
-      <p className="form-error" role="alert">{favoriteTaskError.message}</p>
+      <p className="dialog-error form-error" role="alert">{favoriteTaskError.message}</p>
     </Dialog>}
     {sqlServerBackupPlan && <BackupPlanDialog key={sqlServerBackupPlan.id} sqlServer={sqlServerBackupPlan} displayPath={displayPath}
       profile={{ id: sqlServerBackupPlan.id, name: sqlServerBackupPlan.settings.name, environment: sqlServerBackupPlan.settings.environment,

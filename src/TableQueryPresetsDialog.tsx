@@ -102,7 +102,7 @@ export function TableQueryPresetsDialog({ target, draft, valid, columns, initial
     });
   }
 
-  return <Dialog title="저장된 조회 조건" busy={busy} onClose={onClose}>
+  return <Dialog title="저장된 조회 조건" className="query-presets-dialog" busy={busy} onClose={onClose}>
     <p className="form-note">{"schema" in target ? target.schema + "." : ""}{target.object}</p>
     {error && <p className="form-error" id={errorId} role="alert">{error}</p>}
     {catalogError && <p className="form-error" role="alert">{catalogError}</p>}

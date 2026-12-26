@@ -56,6 +56,12 @@ async function main() {
     await input.press('Enter');
     await selection.waitFor();
     assert.equal(await selection.inputValue(), saved.id);
+    const [windowBox, selectBox, nameBox] = await Promise.all([
+      preset.boundingBox(), selection.boundingBox(), preset.getByLabel('새 조건 이름').boundingBox(),
+    ]);
+    assert.ok(selectBox.x - windowBox.x >= 16 && Math.abs(selectBox.x - nameBox.x) <= 1
+      && Math.abs(selectBox.width - nameBox.width) <= 1, 'The saved condition and the new name should align.');
+    if (process.env.STACKPORT_TEST_SCREENSHOT) await preset.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
     const summary = page.locator('.table-query-sql summary');
     await summary.waitFor();
     assert.equal(await summary.textContent(), 'people · 조회 SQL');

@@ -2,9 +2,23 @@
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 const fs = require('fs');
 const path = require('path');
+const assert = require('node:assert/strict');
 
 const root = process.env.STACKPORT_TEST_ROOT;
 if (!root || !path.isAbsolute(root)) throw new Error('Set STACKPORT_TEST_ROOT to the isolated test directory.');
+
+async function verifyReport(dialog) {
+  const box = await dialog.boundingBox();
+  const heading = await dialog.getByRole('heading').boundingBox();
+  const message = await dialog.getByRole('status').boundingBox();
+  const button = await dialog.getByRole('button', { name: '완료' }).boundingBox();
+  assert.ok(heading.x - box.x >= 16 && Math.abs(message.x - heading.x) <= 1,
+    'The report and the heading must share the same inset.');
+  assert.ok(box.x + box.width - button.x - button.width >= 16 && box.y + box.height - button.y - button.height >= 16,
+    'Keep the action away from the window edges.');
+  assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth),
+    'Long export paths should wrap.');
+}
 
 async function createProfile(page, name, host, environment) {
   await page.getByRole('button', { name: 'SSH 연결 추가' }).click();
@@ -36,6 +50,8 @@ async function main() {
   await dialog.getByRole('checkbox', { name: /공유 운영/ }).check();
   await dialog.getByRole('button', { name: '선택한 연결 내보내기' }).click();
   await dialog.getByRole('status').getByText('SSH 연결 1개를 내보냈습니다.').waitFor();
+  await verifyReport(dialog);
+  if (process.env.STACKPORT_TEST_SCREENSHOT) await dialog.screenshot({ path: process.env.STACKPORT_TEST_SCREENSHOT });
   await dialog.getByRole('button', { name: '완료' }).click();
   const contents = fs.readFileSync(file, 'utf8');
   const document = JSON.parse(contents);
@@ -72,6 +88,7 @@ async function main() {
   await dialog.getByRole('checkbox', { name: /공유 운영/ }).check();
   await dialog.getByRole('button', { name: '선택한 연결 가져오기' }).click();
   await dialog.getByRole('status').getByText('SSH 연결 1개를 가져왔습니다.').waitFor();
+  await verifyReport(dialog);
   await dialog.getByRole('button', { name: '완료' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('button[aria-label="SSH 공유 운영 연결"]')].length === 2);
   const profiles = await page.evaluate(async () => {

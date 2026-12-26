@@ -98,7 +98,7 @@ export function MysqlRestoreDialog({ id, engine, server, environment, onClose, o
   }
 
   return <Dialog title={`${engine} SQL 백업 복원`} className="restore-dialog" busy={Boolean(busy)} onClose={close}>
-    {report ? <>
+    {report ? <div className="dialog-report">
       <p className={report.status === "verified" ? "success-banner" : "form-error"} role={report.status === "verified" ? "status" : "alert"}>
         {statusText[report.status]} <strong>{report.database}</strong>
       </p>
@@ -110,7 +110,7 @@ export function MysqlRestoreDialog({ id, engine, server, environment, onClose, o
       {report.message && <p className="form-note">{report.message}</p>}
       {report.audit_warning && <p className="form-error" role="alert">작업 결과를 감사 기록에 저장할 수 없습니다.</p>}
       <div className="dialog-actions"><button type="button" className="primary" onClick={close}>닫기</button></div>
-    </> : <form onSubmit={submit} aria-busy={Boolean(busy)}>
+    </div> : <form onSubmit={submit} aria-busy={Boolean(busy)}>
       {!preview ? <>
         <p className="confirm-copy"><strong>{server} · {environment}</strong></p>
         <div className="field"><label htmlFor={`${fieldId}-source`}>SQL 백업 파일</label><span className="file-input">

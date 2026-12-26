@@ -1020,7 +1020,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       ? <SshRouteDialog<Session> tool="sftp" target={separate.terminal.profile} profiles={separate.terminal.route} fixedHops
         initialHops={separate.terminal.route.map(hop => hop.id)} onBusy={setConnecting} onClose={() => setSeparate(null)}
         onOpened={session => separateOpened(session, separate)} />
-      : <Dialog title="별도 SFTP 연결" busy={connecting} onClose={() => setSeparate(null)}>
+      : <Dialog title="별도 SFTP 연결" className="sftp-quick-dialog" busy={connecting} onClose={() => setSeparate(null)}>
         <p className="form-note">터미널을 유지한 채 같은 서버에서 파일 전용 연결을 엽니다.</p>
         <SftpConnect target={separate.terminal.profile ?? separate.terminal.target} profiles={[]} onConnecting={setConnecting}
           onOpened={session => separateOpened(session, separate)} />

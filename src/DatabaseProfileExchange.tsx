@@ -141,14 +141,14 @@ export function DatabaseProfileExchange({ mode, projectId, selection, onClose, o
   const reviewing = !importing || preview !== null;
   const buttonLabel = !importing ? "선택한 연결 내보내기" : preview ? "선택한 연결 가져오기" : "파일 확인";
   return <Dialog title={title} busy={busy} onClose={onClose} className="ssh-exchange-dialog database-exchange-dialog">
-    {report ? <>
+    {report ? <div className="dialog-report">
       <div className="exchange-result" role="status">
         <strong>{report.message}</strong>
         {report.path && <span>{report.path}</span>}
         {report.warning && <span className="audit-warning">{report.warning}</span>}
       </div>
       <div className="dialog-actions"><button type="button" className="primary" onClick={onClose}>완료</button></div>
-    </> : <form onSubmit={event => void submit(event)} aria-busy={busy || loading}>
+    </div> : <form onSubmit={event => void submit(event)} aria-busy={busy || loading}>
       <p className="form-note">{importing
         ? "연결과 대상 서버를 확인한 뒤 가져올 항목을 선택하세요. 필요한 로컬 파일은 여기서 지정합니다."
         : "JSON에는 선택한 연결의 설정과 SQLite 파일 이름을 담습니다. 암호, 토큰, 인증서와 개인 키 경로는 제외합니다."}</p>
