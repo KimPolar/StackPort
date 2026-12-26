@@ -526,7 +526,13 @@ MongoDB는 현재 선택한 데이터베이스의 컬렉션·뷰·시계열 이�
 
 데스크톱의 **화면 분할**은 현재 도구에 두 번째 도구를 더해 좌우 또는 상하로 표시합니다. **배치 설정**에서 2×2를 한 번에 적용하거나 원하는 영역을 좌우·상하로 다시 나눌 수 있습니다. 수동 분할은 네 영역까지 지원합니다. 네 영역이 이미 열려 있으면 SSH의 자동 파일 탐색은 터미널 영역을 위아래로 나눕니다. 이미 열린 도구를 다른 영역에 지정하면 두 도구의 위치를 바꿉니다. 분할선마다 마우스나 방향키로 비율을 조절할 수 있고 Home과 End는 현재 분할의 최소·최대 위치로 이동합니다. 탐색기에서 이미 표시 중인 도구의 연결이나 객체를 열면 그 위치에서 작업합니다. 영역을 이동하거나 닫아도 같은 앱 실행에서 터미널 세션, SQL 초안과 각 도구의 작업 상태가 유지됩니다. [WAI-ARIA 분할선](https://www.w3.org/WAI/ARIA/apg/patterns/windowsplitter/)
 
-Windows 로컬 터미널은 ConPTY와 xterm.js를 사용하며 PowerShell(`-NoProfile`) 또는 CMD(`/D`) 세션을 별도 탭으로 엽니다. 출력은 메모리에 유지하며 파일 저장은 사용자 요청으로 시작합니다. 셸과 실행 프로그램은 자체 기록 설정을 사용합니다. 화면을 숨겨도 세션을 유지하며 출력 대기열은 유한한 크기로 제한하고 밀리면 프로세스에 역압을 적용합니다. 창 크기는 PTY에 전달하고, 여러 줄 붙여넣기 및 탭·앱 종료 시 확인합니다. Windows 작업 개체에 연결된 프로세스는 탭이나 앱을 닫을 때 정리합니다. Windows 10 1809 이상의 ConPTY가 필요하며 WSL·사용자 지정 셸, 재연결과 다른 OS 검증은 아직 없습니다.
+Windows 로컬 터미널은 Windows 10 1809 이상의 ConPTY와 xterm.js를 사용하며 PowerShell(`-NoProfile`)과 CMD(`/D`)를 별도 탭으로 바로 엽니다. 출력은 메모리에 유지하며 파일 저장은 사용자 요청으로 시작합니다. 셸과 실행 프로그램은 자체 기록 설정을 사용합니다. 화면을 숨겨도 세션을 유지하며 출력 대기열은 유한한 크기로 제한하고 밀리면 프로세스에 역압을 적용합니다. 창 크기는 PTY에 전달하고, 여러 줄 붙여넣기 및 탭·앱 종료 시 확인합니다. Windows 작업 개체에 연결된 프로세스는 탭이나 앱을 닫을 때 정리합니다. 종료한 로컬 프로세스에 다시 연결할 수는 없습니다.
+
+**다른 셸**은 Git for Windows의 기본 설치 경로와 현재 사용자의 WSL 배포판 등록 정보를 확인합니다. Git Bash는 `--login -i`로 시작하므로 프로필이 실행되고 셸 자체의 명령 기록이 남을 수 있습니다. Unix 도구는 설치된 셸이 제공합니다. WSL은 선택한 등록 이름을 `wsl.exe -d`에 전달하고 해당 배포판의 환경 설정을 사용합니다. 사용자 지정 실행 파일은 Windows 파일 선택 창에서 고른 로컬 `.exe` 경로와 일치해야 합니다. 실행 전 동의를 받고 인수를 추가하지 않습니다. 실행에 실패하면 파일을 다시 선택해야 합니다.
+
+**시작 폴더**와 추가 PATH는 로컬 드라이브에 실제로 있는 폴더를 사용합니다. WSL을 제외한 셸에는 탭별 환경 변수 64개와 PATH 앞에 추가할 폴더 32개까지 지정할 수 있습니다. 셸 초기화 스크립트가 경로 순서를 바꿀 수 있습니다. **경로 변환**은 Git Bash의 `/c/`와 WSL 기본 마운트 `/mnt/c/` 형식을 지원합니다. **파일 탐색**에서 시작할 때에는 주소 입력란의 초안 대신 표시된 로컬 목록의 폴더를 사용합니다. 터미널이 보이지 않으면 파일 패널에서 검토하고, 취소하면 원래 패널을 복원합니다.
+
+위 설정으로 연 탭은 복원 정보에 셸 종류만 남깁니다. 탭을 다시 열면 시작 폴더, 환경 변수와 경로를 새로 입력합니다. StackPort의 명령 기록은 설정을 지정해 연 탭마다 분리하고 탭을 닫으면 지웁니다. 사용자 지정 실행 파일에서는 명령 기록·스니펫·매크로·동시 입력을 지원하지 않습니다.
 
 터미널 상단에 PowerShell·CMD 열기와 SSH 연결을 배치합니다. 직접 입력하는 SSH 연결은 별도 창에서 호스트·포트, 사용자·인증 방식을 각각 나란히 보여줍니다. 탐색기에서 저장된 SSH 연결을 열면 해당 서버와 환경을 연결 창에 표시합니다.
 
@@ -1238,6 +1244,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/terminal-batch.test.mjs`는 SSH 일괄 실행 검토와 재사용 차단을 검사합니다. 코어의 `terminal::batch` 테스트는 종료 코드와 채널 닫힘, 출력 상한, 인코딩, 중단·시간 초과를 검사합니다. `tests/terminal-ssh-batch.cjs`와 `tests/terminal-ssh-batch-group.cjs`는 로컬 SSH 서버를 사용하는 Windows 앱에서 호스트별 실행 결과, 실패 필터, 기존 셸과 SFTP 유지 여부를 검사합니다.
 - `crates/stackport-core/tests/terminal_macros.rs`는 이전 버전에서의 업그레이드와 저장·충돌·민감 정보 처리를 검사합니다. `tests/terminal-macros.test.mjs`는 검토와 출력 판별을, `tests/terminal-macros-smoke.cjs`는 Windows CMD 녹화·편집·다른 탭 재생을 검사합니다. `tests/terminal-ssh-macros.cjs`는 로컬 SSH 서버에서 실제 입력 바이트, 운영 환경 확인, 오류·시간 초과·중지·저장본 변경 후 추가 전송 차단을 검사합니다.
 - `crates/stackport-core/tests/terminal_startup.rs`에서 CMD·PowerShell의 인용 부호, 한글 출력, 종료 코드와 세션 정리를 확인합니다. `tests/terminal-startup.test.mjs`와 `tests/terminal-startup-smoke.cjs`에서 한 번만 실행하는 검토 절차, 탭 유지·자동 닫기, 복원 시 재실행 방지와 비저장을 검사합니다.
+- `crates/stackport-core/tests/local_terminal.rs`와 `tests/local-terminal.test.mjs`에서 로컬 셸 실행, 경로 변환, 입력 제한과 탭별 환경 격리를 확인합니다. `tests/local-terminal-smoke.cjs`에는 Git for Windows가 필요합니다. `tests/local-folder-terminal-smoke.cjs`에서 파일 탐색의 경로 초안과 현재 목록을 구분하고 단일·분할 화면에서 취소한 뒤 실제 PowerShell 작업 폴더를 확인합니다.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/ssh-smoke.cjs`: 루프백 SSH 서버에서 DNS·TCP 진단, 지문 대조, 암호 로그인, 대화형 인증의 서버 안내·다중 프롬프트·표시 정책, 인증 실패 제한, 키 변경 차단과 교체, 운영 연결 확인 및 신뢰 기록을 검사합니다.
 - `tests/ssh-key-smoke.cjs`: 합성 RSA 키와 루프백 SSH 서버에서 다중 키, 중복 경로 차단, 암호화 키의 암호 입력, 지정 키 실패 시 암호 인증 차단, 저장된 운영 연결 및 자격 증명 비저장을 검사합니다.

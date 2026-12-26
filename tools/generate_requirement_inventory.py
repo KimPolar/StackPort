@@ -63,7 +63,7 @@ PARTIAL = {
     "SP-CN-020": "선택한 연결 및 가상 그룹의 SSH 접속 순서·선행 연결·조합별 기억, 서버별 인증·연쇄 건너뛰기·중단과 DB 탭 함께 열기",
     "SP-CN-023": "저장된 SSH·PostgreSQL 연결의 DEV/STAGING/PROD 구분·표시와 PROD 연결 전 확인",
     "SP-CN-024": "SSH 암호·대화형 인증 시도 제한과 지정 방식의 대체 인증 차단",
-    "SP-TM-001": "Windows PowerShell·CMD 로컬 터미널과 셸별 바로 열기",
+    "SP-TM-001": "Windows PowerShell·CMD 바로 열기, 설치된 Git Bash·등록된 WSL 배포판 선택, 직접 선택하고 확인한 로컬 실행 파일을 한 번 실행",
     "SP-TM-002": "Windows OpenSSH의 대화형 원격 셸과 SSH 경유 PTY의 입출력·크기 변경·종료 코드",
     "SP-TM-003": "Windows ConPTY와 xterm.js 기반 입출력·크기 조절, UTF-8과 내장 SSH의 Windows-949·Windows-1252 입출력",
     "SP-TM-004": "Windows ConPTY에서 Vim 편집·저장, less 검색, nano 탐색과 화면 크기 변경·셸 복귀, 내장 SSH 대체 화면 및 마우스 보고",
@@ -80,6 +80,8 @@ PARTIAL = {
     "SP-TM-015": "로컬 CMD·PowerShell에서 검토한 한 줄을 새 탭에서 한 번 실행, 종료 후 탭 유지 또는 성공 시 닫기, 탭 복원 시 재실행 방지",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
+    "SP-TM-018": "Git for Windows의 로그인 셸에서 설치된 Unix 도구 사용, 등록된 WSL 배포판 선택, 별도 도구 번들 없음",
+    "SP-TM-019": "Windows와 Git Bash·WSL 기본 드라이브 경로 양방향 변환, 파일 탐색에서 현재 폴더 열기, 로컬 탭별 시작 폴더·환경 변수·PATH 지정",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
     "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
@@ -395,6 +397,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id == "SP-TM-010":
                 evidence = "src/terminalHistory.ts; src/terminalHistoryCapture.ts; src/TerminalHistoryDialog.tsx; src/TerminalWorkspace.tsx; tests/terminal-history.test.mjs; tests/terminal-history-capture.test.mjs; tests/terminal-history-smoke.cjs; tests/terminal-ssh-history.cjs"
+            elif requirement_id in {"SP-TM-001", "SP-TM-018", "SP-TM-019"}:
+                evidence = "src/TerminalWorkspace.tsx; src/LocalTerminalDialog.tsx; src/localTerminal.ts; src/SftpWorkspace.tsx; src-tauri/src/main.rs; crates/stackport-core/src/terminal/local.rs; crates/stackport-core/tests/local_terminal.rs; crates/stackport-core/tests/workspace_resume.rs; tests/local-terminal.test.mjs; tests/local-terminal-smoke.cjs; tests/local-folder-terminal-smoke.cjs"
             elif requirement_id == "SP-TM-015":
                 evidence = "src/TerminalWorkspace.tsx; src/terminalStartup.ts; src/TerminalStartupDialog.tsx; src-tauri/src/main.rs; crates/stackport-core/src/terminal/startup.rs; crates/stackport-core/tests/terminal_startup.rs; tests/terminal-startup.test.mjs; tests/terminal-startup-smoke.cjs"
             elif requirement_id in {"SP-TM-013", "SP-TM-014"}:
