@@ -1566,6 +1566,8 @@ async function verifyGridWrites(command, reader, profile, port) {
 async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
   const large = '18446744073709551615';
   const fields = { database: 'visible_db', table: 'fk_picker' };
+  const history = async () => (await command('list_edit_history')).filter(item =>
+    item.profile_id === profile.id && item.table === 'visible_db.fk_picker' && item.operation === 'mysql.grid.update');
   const term = "한글%_O'Reilly";
   const hex = text => 'CONVERT(0x' + Buffer.from(text).toString('hex') + ' USING utf8mb4)';
   admin(port, `SET NAMES utf8mb4;
@@ -1641,6 +1643,22 @@ async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
     }
     assert.deepEqual(await keys(fields.table), references);
     assert.equal((await lookup(fk, large)).rows.length, 1);
+    const before = await command('mysql_table', { id, ...fields, includeRows: true });
+    const missing = '18446744073709551614';
+    const failed = await command('preview_mysql_grid_edit', { id, ...fields, stamp: before.edit.rows[0],
+      changes: [{ column: 'ref_item', value: { kind: 'text', value: missing } }] });
+    await assert.rejects(command('apply_mysql_grid_edit', { id, token: failed.token, confirmation: '' }), /PROD/);
+    assert.deepEqual(await history(), []);
+    await assert.rejects(command('apply_mysql_grid_edit', { id, token: failed.token, confirmation: 'PROD' }), /제약/);
+    const [rollback] = await history();
+    assert.equal(rollback.status, 'rolled_back');
+    assert.deepEqual([rollback.issue, rollback.first_row, rollback.affected_rows], ['constraint', 1, 0]);
+    assert.equal(rollback.transaction_started, true);
+    assert.equal(rollback.commit_attempted, false);
+    assert.equal(rollback.statements.length, 1);
+    assert.equal(rollback.statements[0].sql, 'UPDATE `visible_db`.`fk_picker` SET `ref_item` = ? WHERE `id` = CAST(? AS DECIMAL(20,0))');
+    assert.ok(!JSON.stringify(rollback).includes(missing));
+    assert.ok(!JSON.stringify(rollback).includes(failed.token));
   } finally { await command('close_mysql', { id }); }
 
   const stored = () => admin(port, 'SELECT ref_tenant,ref_item FROM visible_db.fk_picker WHERE id=101;').trim();
@@ -1696,6 +1714,20 @@ async function verifyForeignKeyPicker(page, workspace, command, profile, port) {
   await grid.getByText(large, { exact: true }).waitFor();
   assert.equal(stored(), '7\t' + large);
   await workspace.getByRole('button', { name: 'MySQL 연결 끊기', exact: true }).click();
+  const result = await history();
+  assert.deepEqual(result.map(item => item.status), ['committed', 'rolled_back']);
+  const [entry] = result;
+  assert.deepEqual([entry.engine, entry.environment, entry.planned_rows, entry.affected_rows], [engine.toLowerCase(), 'PROD', 1, 1]);
+  assert.equal(entry.commit_attempted, true);
+  assert.equal(entry.statements.length, 1);
+  const [write] = entry.statements;
+  assert.match(write.sql, /^UPDATE `visible_db`\.`fk_picker` SET /);
+  assert.match(write.sql, /`ref_item` = \?/);
+  assert.match(write.sql, /`ref_tenant` = \?/);
+  assert.match(write.sql, / WHERE `id` = CAST\(\? AS DECIMAL\(20,0\)\)$/);
+  assert.deepEqual([write.first_row, write.rows, write.repetitions], [1, 1, 1]);
+  assert.ok(!JSON.stringify(result).includes(large));
+  assert.ok(!JSON.stringify(result).includes(secret));
 }
 
 async function verifyMysqlRelations(page, workspace, command, projectId, profile, port, connectWorkspace) {

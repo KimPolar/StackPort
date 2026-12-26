@@ -4,6 +4,7 @@ use super::{
     OptsBuilder, Params, Queryable, ReadError, ReadResult, Row, Session, Value, COLUMN_LIMIT,
 };
 use crate::{
+    edit_history::EditTrace,
     insert_audit,
     table_query::{FilterOperand, FilterValue},
     AuditRecord, Result,
@@ -222,35 +223,68 @@ impl MysqlManager {
         }
         let edit = slot.take().ok_or(EXPIRED)?;
         self.session(id)?;
-        self.audit_edit(&session, &edit, "started", None).await?;
+        let engine = if session.engine == "MariaDB" {
+            "mariadb"
+        } else {
+            "mysql"
+        };
+        let trace = self.store.trace_edit(
+            engine,
+            &session.environment,
+            &session.profile_id,
+            &format!("{}.{}", edit.database, edit.table),
+            "mysql.grid.update",
+            1,
+        );
+        self.audit_edit(&session, &edit, "started", None)
+            .await
+            .inspect_err(|error| trace.failed(error))?;
+        let mut rollback_confirmed = false;
         let updated = timeout(TIME_LIMIT, async {
             let mut conn =
                 open_request_connection(&session, OptsBuilder::from_opts(session.options.clone()))
                     .await?;
-            let affected = update(&mut conn, &edit).await?;
-            self.session(id)?;
-            Ok::<_, String>((conn, affected))
+            begin_update(&mut conn).await?;
+            trace.begin();
+            trace.row(1);
+            let result = update(&mut conn, &edit, &trace)
+                .await
+                .and_then(|affected| self.session(id).map(|_| affected));
+            if result.is_err() {
+                rollback_confirmed = conn
+                    .query_drop("ROLLBACK AND NO CHAIN NO RELEASE")
+                    .await
+                    .is_ok();
+            }
+            Ok::<_, String>((conn, result?))
         })
         .await;
         let (mut conn, affected) = match updated {
             Ok(Ok(result)) => result,
             result => {
-                let _ = self.audit_edit(&session, &edit, "failed", None).await;
-                return match result {
-                    Ok(Err(error)) => Err(error),
-                    _ => Err(
-                        "MySQL 변경을 기록하기 전에 시간이 초과되어 적용을 중단했습니다.".into(),
-                    ),
+                let error = match result {
+                    Ok(Err(error)) => error,
+                    _ => "MySQL 변경을 기록하기 전에 시간이 초과되어 적용을 중단했습니다.".into(),
                 };
+                if rollback_confirmed {
+                    trace.rolled_back(&error);
+                } else {
+                    trace.failed(&error);
+                }
+                let _ = self.audit_edit(&session, &edit, "failed", None).await;
+                return Err(error);
             }
         };
+        trace.commit_started();
         if !matches!(
             timeout(TIME_LIMIT, conn.query_drop("COMMIT")).await,
             Ok(Ok(()))
         ) {
+            trace.unknown();
             let _ = self.audit_edit(&session, &edit, "unknown", None).await;
             return Ok(MysqlEditOutcome::Unknown);
         }
+        trace.committed(affected as usize);
         let audit_warning = self
             .audit_edit(&session, &edit, "succeeded", Some(affected as i64))
             .await
@@ -573,7 +607,7 @@ async fn current_row(
     read_cells(&values, columns).map_err(|error| read_message(&error).to_owned())
 }
 
-async fn update(conn: &mut Conn, edit: &PendingEdit) -> Result<u64> {
+async fn begin_update(conn: &mut Conn) -> Result<()> {
     conn.query_drop("SET SESSION innodb_lock_wait_timeout = 5")
         .await
         .map_err(edit_error)?;
@@ -581,7 +615,10 @@ async fn update(conn: &mut Conn, edit: &PendingEdit) -> Result<u64> {
         .await.map_err(edit_error)?;
     conn.query_drop("START TRANSACTION READ WRITE")
         .await
-        .map_err(edit_error)?;
+        .map_err(edit_error)
+}
+
+async fn update(conn: &mut Conn, edit: &PendingEdit, trace: &EditTrace) -> Result<u64> {
     let (target, columns) = load_target(conn, &edit.database, &edit.table, &edit.stamp).await?;
     current_row(
         conn,
@@ -620,6 +657,7 @@ async fn update(conn: &mut Conn, edit: &PendingEdit) -> Result<u64> {
         quoted(&edit.table),
         assignments.join(", ")
     );
+    trace.statement(&sql, 1, 1);
     let result = conn
         .exec_iter(sql, Params::Positional(values))
         .await
@@ -643,9 +681,8 @@ fn edit_error(error: mysql_async::Error) -> String {
             1062 | 1451 | 1452 | 3819 | 4025 => {
                 "MySQL 고유 키, 외래 키 또는 CHECK 제약을 확인하세요. 모든 변경을 취소했습니다."
             }
-            1205 | 1213 => {
-                "다른 세션이 MySQL 행을 사용 중입니다. 데이터를 새로 읽고 다시 편집하세요."
-            }
+            1205 => "다른 세션이 MySQL 행을 사용 중입니다. 데이터를 새로 읽고 다시 편집하세요.",
+            1213 => "MySQL 교착 상태(데드락)가 발생했습니다. 데이터를 새로 읽고 다시 편집하세요.",
             _ => super::server_code_message(error.code),
         },
         _ => super::server_message(&error),
