@@ -160,6 +160,7 @@ PARTIAL = {
     "SP-DT-015": "표시된 열의 값 유형·문자열 패턴, 중복과 빈도, 이상치 후보와 선택한 두 열의 대응 관계. 현재 페이지 또는 선택 행 기준",
     "SP-DT-017": "MySQL·MariaDB 테이블·뷰 데이터의 처음·이전·다음 페이지 이동",
     "SP-DT-018": "SQLite 편집 셀의 문자열·정수·실수·NULL 형식별 입력",
+    "SP-DT-019": "SQLite·PostgreSQL의 표시 열과 선택 행을 TSV·CSV·StackPort JSON·SQL INSERT로 복사하고 TSV·CSV·JSON을 열 매핑·검토 후 추가. 잘린 값과 크기만 표시되는 SQLite BLOB은 복사 제외",
     "SP-DT-020": "SQLite·PostgreSQL의 셀 변경과 PostgreSQL 다중 셀 행 변경의 시작·성공·실패 감사 기록, MySQL 계열 다중 셀 적용 시작·성공·실패·결과 미확정 기록",
     "SP-DT-021": "SQLite 행 전체 지문과 PostgreSQL 행 버전을 이용한 동시 수정 감지, MySQL 계열 조회 가능 열 지문과 구조 재확인",
     "SP-DT-022": "SQLite·PostgreSQL 다중 셀·행 수정의 트랜잭션·전체 롤백·저장 값 검증, 여러 행 붙여넣기 롤백 및 PostgreSQL 커밋 결과 미확정 표시, MySQL 계열 한 행 다중 셀 트랜잭션과 커밋 결과 미확정 표시",
@@ -358,6 +359,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/postgres/value.rs; crates/stackport-core/src/local_file.rs; crates/stackport-core/src/png_preview.rs; src/PostgresValueDialog.tsx; src/StructuredPreviewView.tsx; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DT-013":
                 evidence = "src/GridColumnLayout.ts; src/GridColumnLayoutDialog.tsx; src/gridValuePresentation.ts; crates/stackport-core/src/postgres/grid_layout.rs; tests/grid-value-presentation.test.mjs; tests/desktop-smoke.cjs; tests/postgres-smoke.cjs"
+            elif requirement_id == "SP-DT-019":
+                evidence = "src/GridRowSelection.tsx; src/gridClipboard.ts; src/GridPasteDialog.tsx; src/structuredFilePreview.ts; src/main.tsx; src/PostgresWorkspace.tsx; src/PostgresSqlWorkspace.tsx; crates/stackport-core/src/json_import.rs; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/row/paste.rs; src-tauri/src/main.rs; crates/stackport-core/tests/json_import.rs; crates/stackport-core/tests/json_paste.rs; tests/structured-preview.test.mjs; tests/grid-clipboard.test.mjs; tests/grid-clipboard-smoke.cjs; tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-DT-014", "SP-DT-015"}:
                 evidence = "src/GridStatisticsDialog.tsx; src/gridStatisticsDialog.css; src/gridStatistics.ts; src/databaseStatCell.ts; src/DatabasePreviewGrid.tsx; src/main.tsx; src/PostgresWorkspace.tsx; src/MysqlWorkspace.tsx; src/RelationalWorkspace.tsx; tests/grid-statistics.test.mjs; tests/database-stat-cell.test.mjs; tests/grid-statistics-smoke.cjs"
                 if requirement_id == "SP-DT-014":

@@ -342,9 +342,13 @@ SQLite와 PostgreSQL 테이블·뷰의 **열 설정**에서 표시 여부, 왼�
 
 보기 프로필에는 타입별 색상과 열별 숫자·날짜 표시 형식도 저장합니다. PostgreSQL은 서버가 보고한 타입을 사용하고 SQLite는 값의 저장 타입과 선언된 열 타입을 함께 참고합니다. 숫자 표시는 천 단위로 구분하고, 소수 자릿수를 0~20으로 지정하면 절댓값 기준으로 반올림합니다. 자릿수를 비우면 소수 자릿수를 유지합니다. 날짜 형식은 ISO 날짜 부분의 순서와 구분자를 바꾸고 시간·소수 초·오프셋을 보존합니다. 다른 날짜 표현은 원래 문자열을 표시합니다. 행 식별, 편집과 내보내기는 원래 값을 사용합니다. [SQLite 날짜 저장 형식](https://sqlite.org/datatype3.html#date_and_time_datatype) [PostgreSQL 날짜 출력](https://www.postgresql.org/docs/18/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT)
 
-SQLite와 PostgreSQL의 테이블·뷰·SQL 결과에서 **행 선택**을 켜면 현재 페이지의 개별 행이나 전체 행을 선택할 수 있습니다. **선택한 행 복사**는 보이는 열을 화면 순서대로 탭으로 구분해 클립보드에 씁니다. 다시 조회하거나 페이지를 바꾸면 선택이 초기화됩니다. 숫자·날짜의 표시 서식은 제거하고 현재 조회 결과가 보관한 값을 사용합니다. 선택 범위에 잘린 값, 원문을 보존하지 못한 SQLite 값, SQLite BLOB 또는 NUL 문자가 있으면 해당 행과 열을 알리고 복사를 중단합니다. [Clipboard API](https://www.w3.org/TR/clipboard-apis/#dom-clipboard-writetext)
+SQLite와 PostgreSQL의 테이블·뷰·SQL 결과에서 **행 선택**을 켜면 현재 페이지의 개별 행이나 전체 행을 선택할 수 있습니다. **복사 형식**에서 TSV, CSV, JSON, SQL INSERT 중 하나를 선택하고 **선택한 행 복사**를 누르면 보이는 열만 화면 순서대로 복사합니다. 다시 조회하거나 페이지를 바꾸면 선택이 초기화됩니다. 숫자·날짜의 표시 서식은 제거하고 현재 조회 결과가 보관한 값을 사용합니다. 선택 범위에 잘린 값, 원문을 보존하지 못한 SQLite 값, SQLite BLOB 또는 NUL 문자가 있으면 해당 행과 열을 알리고 복사를 중단합니다. [Clipboard API](https://www.w3.org/TR/clipboard-apis/#dom-clipboard-writetext)
 
-열 이름 포함과 스프레드시트 수식 보호가 기본으로 켜져 있습니다. 수식처럼 보이는 열 이름이나 텍스트에는 작은따옴표를 덧붙입니다. 원래 텍스트를 StackPort에 다시 붙여넣을 때는 복사 전에 수식 보호를 끌 수 있습니다. 복사한 범위에서 NULL은 따옴표 없는 `\N`, 빈 문자열은 `""`, 실제 문자열 `\N`은 큰따옴표로 감싼 형태입니다. **행 붙여넣기**에서 **StackPort의 NULL과 빈 문자열 복원**을 켜면 두 값을 구분해 미리 볼 수 있습니다.
+TSV와 CSV는 열 이름 포함과 스프레드시트 수식 보호가 기본으로 켜져 있습니다. 수식처럼 보이는 열 이름이나 텍스트에는 작은따옴표를 덧붙입니다. 원래 텍스트를 StackPort에 다시 붙여넣을 때는 복사 전에 수식 보호를 끌 수 있습니다. 복사한 범위에서 NULL은 따옴표 없는 `\N`, 빈 문자열은 `""`, 실제 문자열 `\N`은 큰따옴표로 감싼 형태입니다. **행 붙여넣기**에서 **StackPort의 NULL과 빈 문자열 복원**을 켜면 두 값을 구분해 미리 볼 수 있습니다. 탭 구분이 기본이며 CSV를 붙여넣을 때는 **붙여넣기 형식**을 CSV로 맞추고 **첫 행에 열 이름이 있음**을 선택합니다.
+
+**JSON · StackPort**는 열 이름, 숫자 표기와 타입을 SQLite 또는 PostgreSQL의 결과 JSON v1 형식으로 보존합니다. **행 붙여넣기**에서 JSON을 선택하면 StackPort 결과와 일반 객체 배열을 읽을 수 있습니다. JSON의 `null`은 SQL NULL로, `""`는 빈 문자열로 저장합니다. 객체에서 속성을 생략하면 DB 기본값이 들어갑니다. TSV·CSV 입력란에서 줄바꿈이 바뀔 수 있으므로 원래 줄바꿈까지 유지하려면 JSON을 사용하세요. SQLite에 정밀 소수를 저장할 때는 문자열 열에 옮기거나 미리보기에서 실수 변환을 검토합니다. SQLite가 선택한 입력 타입을 바꾸면 JSON 붙여넣기 전체를 롤백합니다.
+
+**SQL INSERT**는 원본 DB의 문법으로 작성한 SQL을 클립보드에 복사합니다. 대상 테이블 이름과 PostgreSQL의 스키마 이름은 따로 입력합니다. SQL 결과에서 복사할 때는 대상 테이블을 지정하세요. 앱에서 자동 실행하지 않습니다. 이름이 중복된 열은 별칭을 지정한 뒤 복사할 수 있습니다. 큰 정수와 실수를 보존하기 위해 SQLite 실수는 계산식으로 표현될 수 있습니다. SQL과 JSON 복사 결과는 UTF-8 기준 4 MiB까지 허용하며, 붙여넣기는 100행·64열·256 KiB 이내로 제한됩니다.
 
 SQLite와 PostgreSQL의 **저장된 조건**에서 현재 편집 중인 필터 입력값과 정렬을 로컬 작업 공간에 이름을 붙여 저장합니다. 연결과 스키마·테이블 또는 뷰별로 최대 50개를 보관합니다. PostgreSQL에서는 연결의 호스트·포트·데이터베이스·사용자도 저장 범위에 포함합니다. 조건을 선택해 적용하면 첫 행 페이지로 이동하고 날짜 입력 형식과 정렬 우선순위까지 복원합니다. 객체에 필요한 열이 사라진 경우 적용할 때 해당 열을 표시합니다. 저장된 조건은 확인을 거쳐 갱신하거나 삭제할 수 있고, 연결을 삭제하면 그 연결의 조건도 함께 삭제됩니다. 작업 기록에는 작업 종류, 연결, 프로젝트와 환경을 남깁니다. [SQLite 외래 키의 삭제 처리](https://www.sqlite.org/foreignkeys.html)
 
@@ -354,7 +358,7 @@ PostgreSQL의 **선택한 행 편집**은 같은 편집 허용 연결에서 현�
 
 같은 연결에서 **행 추가**와 **행 삭제**도 사용할 수 있습니다. 테이블의 SELECT 권한과 해당 작업의 INSERT 또는 DELETE 권한을 확인합니다. 행 추가는 서버에서 입력 타입을 검증한 뒤 명시적 NULL, 빈 문자열, 숫자, 생략한 열의 기본값을 미리 보여줍니다. 기본값과 IDENTITY 값은 적용할 때 서버가 계산합니다. 저장 후 그리드에서 실제 값을 펼쳐 볼 수 있습니다. 삭제는 기본 키와 `ctid`·`xmin`을 함께 확인하므로 미리보기 뒤 갱신된 행은 삭제하지 않습니다. 연쇄 변경을 일으키는 외래 키가 있는 테이블은 그리드 삭제를 차단하며, 서버의 행 수준 보안과 제약조건도 적용됩니다. 운영 환경은 별도 `PROD` 입력이 필요합니다. [PostgreSQL INSERT](https://www.postgresql.org/docs/18/sql-insert.html) [PostgreSQL 트랜잭션 격리](https://www.postgresql.org/docs/18/transaction-iso.html)
 
-**행 붙여넣기**는 같은 편집 허용 연결에서 SELECT와 INSERT 권한이 있는 지원 테이블에 여러 행을 추가합니다. SQLite와 같이 탭 구분 범위를 최대 100행·64열·256 KiB까지 붙여넣고 제목 또는 직접 선택한 대상 열로 매핑합니다. 빈 문자열, NULL, 생략한 값을 구분합니다. PostgreSQL이 대상 열의 타입으로 입력값을 변환하고, 미리보기에서 확인한 값을 서버 형식으로 보관해 한 번의 다중 행 `INSERT`에 전달합니다. `now` 같은 상대 입력도 미리보기에서 확정한 시각을 저장하고, 생략한 열의 기본값과 IDENTITY 값은 적용할 때 계산합니다. 권한·행 수준 보안·제약조건에 걸리면 그 트랜잭션의 행 전체가 롤백됩니다. 커밋 결과가 불명확하면 다시 연결해 실제 데이터를 확인하도록 안내합니다. [PostgreSQL INSERT](https://www.postgresql.org/docs/18/sql-insert.html) [PostgreSQL 행 수준 보안](https://www.postgresql.org/docs/18/ddl-rowsecurity.html)
+**행 붙여넣기**는 같은 편집 허용 연결에서 SELECT와 INSERT 권한이 있는 지원 테이블에 여러 행을 추가합니다. SQLite와 같이 TSV·CSV 범위나 JSON 데이터를 최대 100행·64열·256 KiB까지 붙여넣고 제목 또는 직접 선택한 대상 열로 매핑합니다. 빈 문자열, NULL, 생략한 값을 구분합니다. PostgreSQL이 대상 열의 타입으로 입력값을 변환하고, 미리보기에서 확인한 값을 서버 형식으로 보관해 한 번의 다중 행 `INSERT`에 전달합니다. `now` 같은 상대 입력도 미리보기에서 확정한 시각을 저장하고, 생략한 열의 기본값과 IDENTITY 값은 적용할 때 계산합니다. 권한·행 수준 보안·제약조건에 걸리면 그 트랜잭션의 행 전체가 롤백됩니다. 커밋 결과가 불명확하면 다시 연결해 실제 데이터를 확인하도록 안내합니다. [PostgreSQL INSERT](https://www.postgresql.org/docs/18/sql-insert.html) [PostgreSQL 행 수준 보안](https://www.postgresql.org/docs/18/ddl-rowsecurity.html)
 
 SQLite와 PostgreSQL에서 여러 행을 추가할 수 있는 테이블의 **파일 가져오기**로 CSV·TSV·TXT를 읽습니다. 자동 인코딩은 UTF-8 또는 BOM이 있는 UTF-16을 사용합니다. UTF-16 LE·BE, 한국어 Windows-949와 Windows-1252도 선택할 수 있습니다. 쉼표·탭·세미콜론·세로줄 중 파일에 맞는 구분자를 제안하고, 여러 방식으로 읽을 수 있으면 직접 선택하도록 요청합니다. 따옴표 안의 구분자·줄바꿈·겹따옴표를 처리하며, 같은 열 수를 가진 레코드를 요구합니다. 가져올 파일과 디코딩한 텍스트는 각각 최대 4 MiB이며 데이터 1,000행·64열까지 읽습니다. [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180) [WHATWG 인코딩](https://encoding.spec.whatwg.org/#names-and-labels)
 
@@ -900,7 +904,7 @@ SQLite의 **선택한 행 편집**은 현재 페이지의 2~100행에서 행당 
 
 지원되는 SQLite 테이블의 그리드에서는 기본 키가 있는 일반 테이블을 대상으로 한 행을 추가하거나 삭제할 수 있습니다. 추가 미리보기는 명시적 NULL, 빈 문자열, 숫자와 생략한 열을 구분합니다. 적용 시 SQLite가 생략한 열의 기본값과 자동 기본 키를 계산하고, 그리드에서 저장된 행을 펼쳐 확인할 수 있습니다. 키 충돌은 다른 행을 대체하지 않고 중단합니다. 삭제 미리보기는 기본 키로 현재 행을 다시 읽고 적용 트랜잭션에서 전체 행을 재검증합니다. 삭제 시 연쇄 수정이 가능한 외래 키, 대상 테이블의 트리거와 생성 열은 지원 범위에서 제외합니다. `PROD`는 `PROD` 입력을 요구하고, 감사 기록에는 대상 테이블과 성공 여부·영향 행 수를 남깁니다. [SQLite INSERT](https://sqlite.org/lang_insert.html) [SQLite ROWID와 기본 키](https://sqlite.org/lang_createtable.html#rowid)
 
-**행 붙여넣기**에서 탭으로 구분된 범위를 최대 100행·64열·256 KiB까지 추가할 수 있습니다. 첫 행의 제목이나 입력 순서로 대상 열을 제안합니다. 사용자가 대상 열, 문자열·정수·실수 형식, 빈 셀의 빈 문자열·NULL·DB 기본값을 지정합니다. 큰 정수는 문자열로 전달해 64비트 정수로 검증하며, 따옴표로 묶인 셀 안의 탭과 줄바꿈도 유지합니다. 미리보기에는 매핑한 입력값과 생략한 열을 표시합니다. SQLite는 적용 시 열의 형식에 따라 값을 저장하고 기본값과 자동 키를 계산합니다. 한 트랜잭션에서 새 행을 추가하며 제약조건 위반 시 전체를 롤백합니다. 운영 환경에서는 `PROD` 확인을 요구합니다. [SQLite INSERT](https://sqlite.org/lang_insert.html)
+**행 붙여넣기**에서 TSV·CSV 범위나 JSON 데이터를 최대 100행·64열·256 KiB까지 추가할 수 있습니다. 첫 행의 제목이나 입력 순서로 대상 열을 제안합니다. 사용자가 대상 열, 문자열·정수·실수 형식, 빈 셀의 빈 문자열·NULL·DB 기본값을 지정합니다. 큰 정수는 문자열로 전달해 64비트 정수로 검증하며, 따옴표로 묶인 셀 안의 탭과 줄바꿈도 유지합니다. 미리보기에는 매핑한 입력값과 생략한 열을 표시합니다. SQLite는 적용 시 열의 형식에 따라 값을 저장하고 기본값과 자동 키를 계산합니다. 한 트랜잭션에서 새 행을 추가하며 제약조건 위반 시 전체를 롤백합니다. 운영 환경에서는 `PROD` 확인을 요구합니다. [SQLite INSERT](https://sqlite.org/lang_insert.html)
 
 테이블·뷰의 열, 복합 기본 키, 생성 열, 인덱스, 외래 키 및 생성 SQL을 확인할 수 있습니다. 구조 조회는 별도의 읽기 전용 연결에서 허용 목록에 있는 메타데이터 PRAGMA만 실행하며 객체 이름은 바인딩합니다. 일반 SQL 입력에는 이 권한을 부여하지 않습니다. 표시한 구조는 조회 시점의 값입니다.
 
@@ -1531,6 +1535,8 @@ node tests/postgres-smoke.cjs
 Windows 자격 증명 검사에서는 `STACKPORT_POSTGRES_CREDENTIAL_ONLY=1`, `STACKPORT_TEST_APP_EXE`에 격리 앱 실행 파일, `STACKPORT_POSTGRES_TOOLS_DIR`에 백업 도구 폴더를 지정합니다. 테스트용 암호만 저장해 별도 앱 프로세스에서 TLS 연결 및 모니터를 열고, 기존 앱에서 백업과 새 DB 복원을 수행한 뒤 저장 항목을 삭제합니다.
 
 `STACKPORT_POSTGRES_HISTORY_ONLY=1`과 `STACKPORT_POSTGRES_TOOLS_DIR`을 지정하면 백업 계획 검증, 이력에서 재실행, 서버 종료 후 SQL 변환을 검사합니다. 변환의 세 가지 범위, 파일과 이력 진입점, 원본·출력 지문, 기존 파일 보존 및 오류 시 임시 파일 정리를 확인합니다.
+
+`STACKPORT_GRID_CLIPBOARD_ONLY=1`로 `tests/postgres-smoke.cjs`를 실행하면 `tests/grid-clipboard-smoke.cjs`에서 임시 SQLite 파일과 TLS PostgreSQL 사이의 JSON 왕복, PostgreSQL 숫자 열 집계, 운영 확인과 CSV의 NULL 복원을 검사합니다. Windows 클립보드 쓰기는 테스트에서 가로챕니다. 생성한 SQLite와 PostgreSQL INSERT는 각각 격리된 DB에서 실행한 뒤 실제 저장된 값과 원본을 대조합니다.
 
 `STACKPORT_POSTGRES_SQL_FILE_ONLY=1`은 2 MiB가 넘는 SQL, 긴 `COPY` 행, 읽기 진행률, 운영 확인, 오류·취소 후 롤백과 다시 실행을 검사합니다. `STACKPORT_POSTGRES_TOOLS_DIR`을 함께 지정하면 실제 백업을 SQL로 변환한 뒤 다시 실행해 원본 행을 확인합니다.
 
