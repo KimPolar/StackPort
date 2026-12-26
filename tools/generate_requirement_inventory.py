@@ -74,6 +74,7 @@ PARTIAL = {
     "SP-TM-009": "개인·프로젝트 명령 스니펫, 변수·기본값과 셸별 인수 처리, 입력 미리보기와 수동 JSON 공유",
     "SP-TM-010": "선택한 셸·SSH 프로필의 표시된 명령을 메모리에 기록, 검색·세션 필터·재입력, 민감 명령 가림과 삭제",
     "SP-TM-011": "열린 CMD·PowerShell·SSH 탭이나 가상 그룹을 선택해 한 줄씩 동시 입력, 호스트·환경·권한 경고 및 전송 직전 재검사",
+    "SP-TM-012": "연결된 SSH 탭별 별도 채널에서 병렬 실행, 표준·오류 출력과 종료 코드·소요 시간·실패 필터, 제한 시간과 중단",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-022": "탭별 검색 결과 강조와 위치 표시, 정규식 줄 필터와 오류·경고 예시, 결과 줄의 첫 일치 강조",
@@ -391,6 +392,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/TerminalSnippetLibrary.tsx; src/TerminalSnippetFields.tsx; src/terminalSnippets.ts; src/TerminalWorkspace.tsx; crates/stackport-core/src/terminal_snippets.rs; crates/stackport-core/tests/terminal_snippets.rs; tests/terminal-snippets.test.mjs; tests/terminal-snippets-smoke.cjs; tests/terminal-ssh-snippets.cjs"
             elif requirement_id == "SP-TM-010":
                 evidence = "src/terminalHistory.ts; src/terminalHistoryCapture.ts; src/TerminalHistoryDialog.tsx; src/TerminalWorkspace.tsx; tests/terminal-history.test.mjs; tests/terminal-history-capture.test.mjs; tests/terminal-history-smoke.cjs; tests/terminal-ssh-history.cjs"
+            elif requirement_id == "SP-TM-012":
+                evidence = "src/TerminalWorkspace.tsx; src/TerminalBroadcastDialog.tsx; src/TerminalBatchResults.tsx; src/terminalBatch.ts; crates/stackport-core/src/terminal/batch.rs; crates/stackport-core/src/terminal/batch/channel.rs; src-tauri/src/main.rs; tests/terminal-batch.test.mjs; tests/terminal-ssh-batch.cjs; tests/terminal-ssh-batch-group.cjs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-TM-011", "SP-AT-005"}:
                 evidence = "src/TerminalWorkspace.tsx; src/TerminalBroadcastDialog.tsx; src/terminalBroadcast.ts; src/terminalInputQueue.ts; src/terminalHistoryCapture.ts; crates/stackport-core/src/terminal/encoded_input.rs; src-tauri/src/main.rs; tests/terminal-broadcast.test.mjs; tests/terminal-input-queue.test.mjs; tests/terminal-broadcast-smoke.cjs; tests/terminal-ssh-broadcast.cjs; tests/ssh-terminal-settings.cjs"
             elif requirement_id in {"SP-CN-019", "SP-TM-003"}:

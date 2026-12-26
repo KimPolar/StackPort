@@ -554,6 +554,12 @@ Windows-949·Windows-1252는 전송 전에 실제 SSH 입력 변환기로 문자
 
 사전 검사를 통과하면 각 탭의 키보드 입력과 같은 대기열을 사용하고, Enter를 선택한 경우에만 끝에 CR 하나를 붙입니다. 전송 중 연결이 끊기거나 대기열이 가득 차면 일부만 성공할 수 있습니다. 전송 여부는 입력 요청 처리 결과이며 종료 코드나 원격 실행 성공을 보장하지 않습니다. 자동 재시도는 없습니다. **다시 검토**는 전송이 확인된 탭을 제외하고 Enter와 확인 문구를 초기화합니다. 남은 탭이 하나라면 해당 탭을 직접 확인하세요.
 
+**SSH 일괄 실행**은 실행 전에 선택한 탭 2~32개의 호스트·계정·환경·인코딩과 한 줄 명령을 검토합니다. StackPort가 인증한 직접·저장·경유 SSH 연결에 별도 `exec` 채널을 요청합니다. Windows OpenSSH 프로세스나 로컬 셸은 이 채널을 제공하지 않습니다. 실행 요청은 진행 중인 다른 일괄 실행과 같은 탭을 쓸 수 없습니다. 코어는 실행 중이거나 최근 종료된 요청 128개의 ID 재사용을 막습니다. 실행을 마치면 명령과 출력을 저장하지 않습니다.
+
+코어는 각 탭의 실제 계정·호스트와 환경을 검토 내용에 대조하고 운영·관리자 확인 문구와 모든 대상의 문자 변환을 검증합니다. 통과하면 각 연결에 병렬로 명령을 보냅니다. 기존 터미널의 입력 줄·디렉터리·환경변수를 사용하지 않습니다. 대화형 입력이 필요한 명령은 지원하지 않습니다. 서버가 별도 채널을 거부해도 재인증하거나 셸에 명령을 입력하지 않습니다.
+
+제한 시간은 탭마다 채널 요청부터 종료까지 1~300초입니다. 중단하거나 시간이 초과되면 해당 실행 채널을 닫고 이미 받은 출력과 다른 탭의 결과를 보존합니다. 원격 작업의 종료는 보장하지 않습니다. 표준 출력과 오류 출력은 각각 최대 64 KiB를 유지하고 이후에도 채널을 계속 읽습니다. 잘린 출력은 표시하며 ANSI·OSC 등 터미널 제어 문자는 결과 화면에서 해석하지 않습니다. 정상적인 채널 종료와 종료 코드 0이 확인될 때만 성공입니다. 코드를 받지 못하거나 신호로 종료되면 오류를 표시합니다. 실행 결과는 검토한 탭 순으로 표시하며 첫 실패를 우선 선택합니다.
+
 **화면 설정 → 입력**은 열린 모든 터미널에 적용됩니다. `Ctrl+Shift+C`는 현재 선택 영역을 복사하고 `Ctrl+Shift+V`는 클립보드의 일반 텍스트를 붙여넣습니다. 자동 복사와 우클릭 붙여넣기는 기본으로 꺼져 있습니다. 자동 복사를 켜면 마우스로 선택한 내용을 시스템 클립보드에 씁니다. 검색 결과 강조에는 적용하지 않습니다. 마우스 보고를 요청한 터미널 프로그램은 우클릭을 그대로 받습니다. 기존 마우스 프로토콜의 좌표 바이트에는 문자 인코딩 변환을 적용하지 않습니다.
 
 Backspace는 기본 DEL 또는 BS, Delete는 기본 `ESC [3~` 또는 DEL을 선택할 수 있습니다. Home과 End는 기본 터미널 모드, `ESC [1~`·`ESC [4~`, `Ctrl+A`·`Ctrl+E` 중에서 지정합니다. 조합 키와 IME 조합 중인 입력은 기존 키 처리를 유지합니다.
@@ -1217,6 +1223,7 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `crates/stackport-core/tests/terminal_snippets.rs`와 `tests/terminal-snippets.test.mjs`는 저장소 이전, 범위·동시 편집, 변수 처리와 JSON을 검사합니다. `tests/terminal-snippets-smoke.cjs`는 격리 앱과 테스트 프로세스에 같은 `STACKPORT_TEST_ROOT`를 설정하고 실행합니다. CMD에서 직접 Enter를 누르기 전까지 입력을 이어 쓸 수 있는지 확인합니다. `tests/ssh-terminal-settings.cjs`는 `tests/terminal-ssh-snippets.cjs`를 호출해 로컬 SSH 서버에서 PROD 승인과 취소, 전체 화면 전환, 민감한 값 가림, 한글 바이트를 검사합니다.
 - `tests/terminal-history.test.mjs`와 `tests/terminal-history-capture.test.mjs`는 프로필 격리·보존 한도·가림, 화면 줄바꿈과 입력 제외 조건을 검사합니다. `tests/terminal-history-smoke.cjs`는 격리된 Windows 앱에서 CMD·PowerShell 수집과 검색, 재사용, 삭제를 검사합니다. `tests/ssh-terminal-settings.cjs`가 호출하는 `tests/terminal-ssh-history.cjs`는 같은 호스트의 SSH 프로필 분리, 화면에 표시되지 않은 응답 제외, Windows-1252 재입력을 검사합니다.
 - `tests/terminal-broadcast.test.mjs`와 `tests/terminal-input-queue.test.mjs`는 대상 변경, 중복 전송, 확인 문구와 입력 순서를 검사합니다. `tests/terminal-broadcast-smoke.cjs`는 Windows 앱의 CMD·PowerShell 동시 입력과 미선택 탭, 좁은 화면을 확인합니다. `tests/ssh-terminal-settings.cjs`에서 실행하는 `tests/terminal-ssh-broadcast.cjs`는 가상 그룹, 운영 확인, 암호 질문이 나타난 뒤 전체 차단, Enter 전송 여부와 인코딩별 수신 바이트를 검사합니다.
+- `tests/terminal-batch.test.mjs`는 SSH 일괄 실행 검토와 재사용 차단을 검사합니다. 코어의 `terminal::batch` 테스트는 종료 코드와 채널 닫힘, 출력 상한, 인코딩, 중단·시간 초과를 검사합니다. `tests/terminal-ssh-batch.cjs`와 `tests/terminal-ssh-batch-group.cjs`는 로컬 SSH 서버를 사용하는 Windows 앱에서 호스트별 실행 결과, 실패 필터, 기존 셸과 SFTP 유지 여부를 검사합니다.
 - `crates/stackport-core/tests/terminal_output.rs`와 `tests/terminal-smoke.cjs`에서 터미널 TXT/ANSI 내보내기의 UTF-8, 화면 줄바꿈 복원, 한글·색상·스크롤백, 탭 범위, 파일 크기 제한과 기존 파일 보존을 검사합니다.
 - `tests/ssh-smoke.cjs`: 루프백 SSH 서버에서 DNS·TCP 진단, 지문 대조, 암호 로그인, 대화형 인증의 서버 안내·다중 프롬프트·표시 정책, 인증 실패 제한, 키 변경 차단과 교체, 운영 연결 확인 및 신뢰 기록을 검사합니다.
 - `tests/ssh-key-smoke.cjs`: 합성 RSA 키와 루프백 SSH 서버에서 다중 키, 중복 경로 차단, 암호화 키의 암호 입력, 지정 키 실패 시 암호 인증 차단, 저장된 운영 연결 및 자격 증명 비저장을 검사합니다.
