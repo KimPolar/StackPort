@@ -415,6 +415,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
           });
           return;
         }
+        stats.onLinkedShell?.(stream);
         stream.write('SFTP_FOLLOW_SHELL_READY\r\n');
         stream.on('data', buffer => {
           for (const value of buffer.toString('utf8')) {
@@ -1063,7 +1064,7 @@ async function main() {
       await verifySftpConnectionTest(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
-      console.log('Quick SFTP, linked SSH connections, per-tab file sessions and history, standalone restoration, fallback transports, and manual recovery passed.');
+      console.log('Quick SFTP, linked SSH connections, per-tab file sessions and history, directory input without automatic Enter, standalone restoration, fallback transports, and manual recovery passed.');
       return;
     }
     const authentication = { kind: 'password', password };
@@ -2703,6 +2704,68 @@ async function verifySeparateSftp(page, command, server) {
   }
 }
 
+async function verifyDirectoryInput(page, remote, active, inactive, directory, screenshot) {
+  const open = remote.getByRole('button', { name: '터미널에 경로 입력', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'SSH 터미널에 경로 입력', exact: true });
+  const address = remote.getByLabel('원격 파일 경로', { exact: true });
+  const selected = await page.getByRole('tab', { selected: true }).getAttribute('aria-label');
+  const tabNumber = /^SSH (\d+) /.exec(selected)?.[1];
+  assert.ok(tabNumber);
+  const reports = page.locator('[role=tabpanel]:visible .xterm-rows').getByText('SFTP_FOLLOW_PATH_REPORTED', { exact: true });
+  const prior = await reports.count();
+  const command = `cd '${directory}'`;
+  const expected = Buffer.from(command + '\r');
+  // Compare raw chunks on the two loopback shell channels. Never retain or print their contents.
+  let received = 0;
+  let matches = true;
+  let otherBytes = 0;
+  const onActive = chunk => {
+    matches &&= chunk.equals(expected.subarray(received, received + chunk.length));
+    received += chunk.length;
+  };
+  const onInactive = chunk => { otherBytes += chunk.length; };
+  const verifyBytes = count => {
+    assert.equal(otherBytes, 0, 'No input may reach the other SSH tab on the same host.');
+    assert.equal(received, count, 'Unexpected byte count on the active SSH tab.');
+    assert.ok(matches, 'Only the reviewed UTF-8 command and an explicit Enter are allowed.');
+  };
+  active.on('data', onActive);
+  inactive.on('data', onInactive);
+  try {
+    await open.waitFor();
+    if (screenshot) await page.screenshot({ path: path.join(path.dirname(screenshot), 'directory-linked.png'), fullPage: true });
+    await open.click();
+    await dialog.waitFor();
+    await dialog.getByText(`SSH 탭 ${tabNumber}`, { exact: true }).waitFor();
+    assert.ok(await dialog.locator('code').textContent() === command);
+    if (screenshot) await dialog.screenshot({ path: screenshot });
+    await dialog.getByRole('button', { name: '취소', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await open.evaluate(button => button === document.activeElement), true);
+    verifyBytes(0);
+
+    // Editing the path field alone does not change the listed directory.
+    await address.fill('/home/stackport/정리');
+    await open.click();
+    await dialog.waitFor();
+    assert.ok(await dialog.locator('code').textContent() === command, 'The preview must ignore an unsubmitted path.');
+    verifyBytes(0);
+    await dialog.getByRole('button', { name: '명령 입력', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('[role=tabpanel]:visible .xterm-helper-textarea:focus').waitFor({ state: 'attached' });
+    for (let i = 0; received < expected.length - 1 && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(await reports.count(), prior, 'Inserting a command must not execute it.');
+    verifyBytes(expected.length - 1);
+    await page.keyboard.press('Enter');
+    await reports.nth(prior).waitFor();
+    verifyBytes(expected.length);
+    await address.fill(directory);
+  } finally {
+    active.off('data', onActive);
+    inactive.off('data', onInactive);
+  }
+}
+
 async function verifyDirectLinkedSftp(page, server) {
   const passwordsBefore = server.stats.passwords;
   const subsystemsBefore = server.stats.subsystem;
@@ -2711,6 +2774,7 @@ async function verifyDirectLinkedSftp(page, server) {
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
+  const shells = [];
   async function openDirect() {
     await page.getByRole('button', { name: 'SSH 연결', exact: true }).click();
     assert.equal(await ssh.getByLabel('파일 탐색 함께 열기').isChecked(), true);
@@ -2719,9 +2783,14 @@ async function verifyDirectLinkedSftp(page, server) {
     await ssh.getByLabel('사용자 이름').fill('stackport');
     await ssh.getByRole('button', { name: '지문 확인' }).click();
     await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
-    await ssh.getByRole('button', { name: '연결', exact: true }).click();
-    await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    server.stats.onLinkedShell = stream => shells.push(stream);
+    try {
+      await ssh.getByRole('button', { name: '연결', exact: true }).click();
+      await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+      await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    } finally {
+      delete server.stats.onLinkedShell;
+    }
     return page.getByRole('tab', { selected: true }).getAttribute('aria-label');
   }
 
@@ -2749,6 +2818,8 @@ async function verifyDirectLinkedSftp(page, server) {
   await workspace.getByText('터미널과 별도 연결', { exact: true }).waitFor();
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport');
   assert.equal(await remote.getByLabel('원격 파일 이름으로 찾기').inputValue(), '');
+  assert.equal(shells.length, 2);
+  await verifyDirectoryInput(page, remote, shells[1], shells[0], '/home/stackport');
 
   await page.getByRole('tab', { name: first, exact: true }).click();
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
@@ -2759,6 +2830,8 @@ async function verifyDirectLinkedSftp(page, server) {
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   await remote.getByRole('button', { name: '원격 파일 앞으로' }).click();
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  await verifyDirectoryInput(page, remote, shells[0], shells[1], '/home/stackport/문서',
+    process.env.STACKPORT_TEST_SFTP_DIRECTORY_SCREENSHOT);
   assert.equal(server.stats.passwords - passwordsBefore, 3);
   assert.equal(server.stats.subsystem - subsystemsBefore, 3);
 
@@ -2911,6 +2984,8 @@ async function verifyStandaloneAndLinkedSftp(page, server) {
   await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
   await shared.waitFor({ state: 'detached' });
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  assert.equal(await remote.getByRole('button', { name: '터미널에 경로 입력', exact: true }).count(), 0,
+    'A restored standalone SFTP connection must not target the closed SSH tab.');
   await remote.getByRole('button', { name: '원격 파일 새로고침' }).click();
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');

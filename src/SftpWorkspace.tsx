@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FileArchive, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Copy, Download, Eye, File, FileArchive, FilePenLine, FolderInput, FolderOpen, FolderPlus, GitCompareArrows, HardDrive, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Upload, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
@@ -26,6 +26,7 @@ import { SftpTransferDialog, type FileSelection, type TransferDestination, type 
 import { FileTransferQueueDialog, type TransferQueueSelection } from "./FileTransferQueueDialog";
 import { archiveSuffix, SftpArchiveDialog, type ArchivePreview, type ArchiveSelection } from "./SftpArchiveDialog";
 import { SshRouteDialog } from "./SshRouteDialog";
+import { SshDirectoryDialog, type SshDirectoryRequest } from "./SshDirectoryDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
@@ -60,7 +61,7 @@ const fileColumns = [["name", "이름"], ["size", "크기"], ["modified", "수�
 const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료", archiveCreate: "원격 보관 파일 생성 완료", archiveExtract: "원격 보관 파일 풀기 완료" };
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
-export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName,
+export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, terminalProjectName, onDirectoryInput,
   quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen }: {
   projectName: string;
   profiles: SshProfile[];
@@ -68,6 +69,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   onRequestExit: () => void;
   terminalDirectory: TerminalDirectory | null;
   terminalFiles: TerminalFiles | null;
+  onDirectoryInput?: (terminalId: string, path: string) => boolean;
   liveTerminalIds: ReadonlySet<string>;
   terminalProjectName: string;
   quickTarget: SftpOpenRequest | null;
@@ -82,6 +84,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [activePane, setActivePane] = useState<FilePaneSide>("local");
+  const [directoryRequest, setDirectoryRequest] = useState<SshDirectoryRequest | null>(null);
   const [standalone, setStandalone] = useState<FileConnection | null>(null);
   const [linkedConnections, setLinkedConnections] = useState<ReadonlyMap<string, FileConnection>>(() => new Map());
   const [lastFollowedTerminal, setLastFollowedTerminal] = useState<string | null>(null);
@@ -136,7 +139,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingNativeDrop = useRef<symbol | null>(null);
   const [nativeDropTarget, setNativeDropTarget] = useState<FileDropTarget | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
+  const followPaused = Boolean(directoryRequest || closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -148,6 +151,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const activeFtp = ftpVisible ? ftp : null;
   const ftpProtocol = activeFtp?.settings.security === "ftp" ? "FTP" : "FTPS";
   const remoteDirectory = remote?.directory;
+  const inputTerminal = !activeFtp && onDirectoryInput && terminalFiles && remote?.terminalId === terminalFiles.terminalId
+    && liveTerminalIds.has(terminalFiles.terminalId) ? terminalFiles : null;
   const remoteProfile = remote?.profile;
   const remoteTarget = remoteProfile ? `${remoteProfile.name} · ${remoteProfile.environment}` : remote?.endpoint ?? "";
   const remoteDetails = remoteProfile ? `${remoteTarget} · ${remote?.endpoint}` : remoteTarget;
@@ -938,6 +943,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           title="원격 파일" initial={connection.directory} initialError={connection.initial_directory_error}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
           terminalPath={visible ? remoteTerminalPath : null} followPaused={followPaused || Boolean(activeDrop)}
+          onOpenTerminal={visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
+            terminal: inputTerminal, connectionId: connection.id, folder: directoryLocation(folder),
+          }) : undefined}
           onFolder={directory => updateConnection(connection, current => ({ ...current, directory, initial_directory_error: undefined }))}
           refresh={connection.refresh ?? 0}
           onNameAction={chooseNameAction}
@@ -982,6 +990,11 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     </div>
     {(ftpDialog || quickFtp) && <FtpConnectDialog key={quickFtp ? JSON.stringify(quickFtp) : "direct"} target={quickFtp}
       onClose={() => { setFtpDialog(false); onQuickFtpHandled(); }} onOpened={ftpOpened} />}
+    {directoryRequest && <SshDirectoryDialog request={directoryRequest} onClose={() => setDirectoryRequest(null)}
+      onInput={onDirectoryInput && inputTerminal?.terminalId === directoryRequest.terminal.terminalId
+        && remoteId === directoryRequest.connectionId && remoteDirectory?.location === directoryRequest.folder.location
+        && remoteDirectory.path === directoryRequest.folder.path && !closing && !connecting
+        ? () => onDirectoryInput(directoryRequest.terminal.terminalId, directoryRequest.folder.path) : undefined} />}
     {activeFtp && ftpMutation && <FtpMutationDialog id={activeFtp.id} target={`${ftpProtocol} · ${activeFtp.endpoint}`}
       selection={ftpMutation} onClose={() => setFtpMutation(null)} onExitGuard={onExitGuard} onSaved={path => {
         setFtpMutationResult({ kind: ftpMutation.kind, path });
@@ -1228,7 +1241,7 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, followPaused, followAvailable = true }: {
+function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
   initialError?: string; chooseFolder?: boolean;
   onPreview?: (file: FileSelection) => void;
@@ -1245,6 +1258,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   drop: (folder?: FileSelection) => Partial<FileDropHandlers>;
   nativeUploadDrop?: boolean;
   onFolder?: (directory: Directory) => void;
+  onOpenTerminal?: (directory: Directory) => void;
   action?: { kind: "download" | "upload"; selectionKey: string; run: (file: FileSelection) => void; queue?: (files: FileSelection[]) => void };
   refresh: number;
   terminalPath: string | null; followPaused: boolean; followAvailable?: boolean;
@@ -1404,6 +1418,10 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
     {followAvailable && <div className="files-follow-control">
       <label className="files-check"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />
         터미널 경로 따라가기</label>
+      {onOpenTerminal && directory && <button type="button" className="files-terminal-input"
+        aria-haspopup="dialog" disabled={busy} onClick={() => onOpenTerminal(directory)}>
+        <TerminalSquare size={14} aria-hidden /> 터미널에 경로 입력
+      </button>}
       {following && !terminalPath && <span role="status">{chooseFolder ? "활성 PowerShell의 폴더 경로를 기다리는 중" : "같은 SSH 연결의 활성 터미널 경로를 기다리는 중"}</span>}
     </div>}
     {directory && <div className="files-list-controls">

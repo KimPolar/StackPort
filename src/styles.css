@@ -483,6 +483,53 @@ textarea:focus { outline-offset: -2px; }
 .files-path input { flex: 1; min-width: 0; padding: 6px; border: 1px solid var(--border); border-radius: 4px; }
 .files-follow-control { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 5px 12px; color: var(--text-muted); font-size: 12px; }
 .files-follow-control .files-check { margin: 0; }
+.files-terminal-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  margin-inline-start: auto;
+  background: transparent;
+  border: 0;
+  color: var(--text-accent);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.files-terminal-input:not(:disabled):hover { background: var(--surface-hover); }
+.ssh-directory-dialog .dialog-heading { padding: 12px 18px; border-bottom: 1px solid var(--divider); }
+.ssh-directory-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px 18px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.ssh-directory-target { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; }
+.ssh-directory-target strong { color: var(--text); }
+.ssh-directory-body code {
+  padding: 10px 12px;
+  max-height: min(180px, 28dvh);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: normal;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-inset);
+  color: var(--text-strong);
+}
+.ssh-directory-body p { margin: 0; }
+.ssh-directory-body kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; color: var(--text); }
+.dialog.ssh-directory-dialog .dialog-actions {
+  margin: 0;
+  padding: 10px 18px;
+  background: var(--surface-inset);
+  border-top: 1px solid var(--divider);
+}
 .files-check { display: flex; align-items: center; gap: 6px; margin: 8px 12px; font-size: 12px; color: var(--text-muted); }
 .files-list-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 5px 12px 8px; }
 .files-list-controls .files-check { margin: 0; white-space: nowrap; }

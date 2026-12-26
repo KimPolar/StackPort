@@ -354,6 +354,7 @@ function App() {
   const [sshExchange, setSshExchange] = useState<ProfileExchangeRequest<string> | null>(null);
   const [sshOpenRequest, setSshOpenRequest] = useState<SshOpenRequest | null>(null);
   const [terminalDirectory, setTerminalDirectory] = useState<TerminalDirectory | null>(null);
+  const directoryInputRef = useRef<((terminalId: string, path: string) => boolean) | null>(null);
   const [terminalFileTabs, setTerminalFileTabs] = useState<TerminalFileTabs>(() => ({ active: null, liveIds: new Set() }));
   const terminalFiles = terminalFileTabs.active;
   const updateTerminalFileTabs = useCallback((next: TerminalFileTabs) => {
@@ -2705,7 +2706,7 @@ function App() {
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={sshOpenRequest} sshProfiles={sshProfiles} projectId={projectId}
           initialResume={terminalResume} onResumeChange={updateTerminalResume}
           onRequestHandled={consumeSshRequest} onDirectoryChange={setTerminalDirectory} onFilesChange={updateTerminalFileTabs}
-          filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} />
+          filesVisible={toolVisible("files")} onShowFiles={showTerminalFiles} directoryInputRef={directoryInputRef} />
       </React.Suspense>
     </div>,
     network: loadedPages.has("network") && <div id="workspace-pane-network" className="tool-body network-body">
@@ -2718,6 +2719,8 @@ function App() {
     </div>,
     files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
+        onDirectoryInput={toolVisible("terminal") && toolVisible("files")
+          ? (id, path) => directoryInputRef.current?.(id, path) ?? false : undefined}
         onRequestExit={requestAppClose} terminalDirectory={terminalDirectory} terminalFiles={terminalFiles} liveTerminalIds={terminalFileTabs.liveIds}
         quickTarget={sftpTarget} onQuickTargetHandled={consumeSftpTarget} quickFtp={ftpTarget} onQuickFtpHandled={consumeFtpTarget}
         recoveryOpen={sftpRecoveryOpen} onRecoveryOpen={setSftpRecoveryOpen}

@@ -69,6 +69,7 @@ PARTIAL = {
     "SP-TM-007": "여러 줄 붙여넣기 전 확인",
     "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
+    "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
     "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
@@ -90,7 +91,7 @@ PARTIAL = {
     "SP-FL-015": "현재 로컬·SFTP 폴더에서 각 파일 직접 선택, SHA-256(16 MiB), UTF-8 줄·HEX 차이(64 KiB), 변경 구간 선택 및 UTF-8 병합 결과 별도 저장",
     "SP-FL-016": "로컬·SFTP 하위 구조·크기·수정 시각과 미확인 상태, 선택한 쌍의 SHA-256 비교, 동기화 작업 미리보기",
     "SP-FL-017": "단방향·양방향 dry-run·실행, 검증 후 갱신과 단방향 삭제 반영, 제외·충돌 표시, 남은 작업 중단과 작업 기록",
-    "SP-FL-018": "활성 Windows PowerShell의 드라이브 경로와 같은 저장된 SSH 연결의 OSC 7 경로를 파일 창별 선택으로 반영",
+    "SP-FL-018": "Windows PowerShell 드라이브와 SSH의 OSC 7 경로를 파일 창별 선택으로 반영. 직접 입력·저장·경유 SSH와 함께 열린 SFTP는 활성 탭 ID로 구분",
     "SP-FL-019": "SFTP 하위 폴더의 빈 폴더·심볼릭 링크와 SHA-256 중복 내용 검사, 확인하지 못한 항목 표시, 일반 파일·빈 폴더 대량 삭제의 범위 검토·변경 차단·결과 검증",
     "SP-FL-020": "SFTP 원격 ZIP·TAR·TAR.GZ 생성과 해제, 항목·대상 검토, 경로·파일 유형·확장 크기 검증, 임시 경로 검증 후 게시, 원격 압축 도구 없이 동작",
     "SP-FL-021": "SFTP 업로드·원격 복사·편집본의 원격 SHA-256 검증, 다운로드의 수신 SHA-256과 원격 크기·수정 시간 검증",
@@ -425,6 +426,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/FolderCompareDialog.tsx; src/folderComparison.ts; src/FolderSyncPlanDialog.tsx; crates/stackport-core/src/sftp/folder_tree.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-017":
                 evidence = "src/FolderSyncPlanDialog.tsx; src/folderSyncPlan.ts; crates/stackport-core/src/sftp/sync.rs; crates/stackport-core/src/sftp/sync_replace.rs; crates/stackport-core/src/sftp/sync_delete.rs; tests/folder-sync-plan.test.mjs; tests/sftp-smoke.cjs"
+            elif requirement_id == "SP-TM-023":
+                evidence = "src/terminalDirectory.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshDirectoryDialog.tsx; src/main.tsx; tests/terminal-directory.test.mjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-018":
                 evidence = "crates/stackport-core/src/terminal.rs; crates/stackport-core/tests/terminal.rs; src/terminalDirectory.ts; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/terminal-smoke.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-022":
