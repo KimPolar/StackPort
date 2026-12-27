@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { compareTextLines, type FileDifference, type HexRow } from "./fileDifference";
+import { compareTextLines, defaultComparisonLabels, type ComparisonLabels, type FileDifference, type HexRow } from "./fileDifference";
 import { FileMergeDialog } from "./FileMergeDialog";
 import type { ContentResult } from "./fileCompare";
 
 const numbers = new Intl.NumberFormat("ko-KR");
 
-function TextDifference({ local, remote }: { local: string; remote: string }) {
+function TextDifference({ local, remote, labels }: { local: string; remote: string; labels: ComparisonLabels }) {
   const [showWhitespace, setShowWhitespace] = useState(false);
   const { shown, removed, inserted, truncated, alignmentLimited } = useMemo(
     () => compareTextLines(local, remote), [local, remote],
@@ -21,7 +21,7 @@ function TextDifference({ local, remote }: { local: string; remote: string }) {
     {truncated && <p className="form-note">차이와 주변 문맥 중 처음 240줄을 표시합니다.</p>}
     <div className="file-difference-scroll" role="region" aria-label="텍스트 차이 스크롤 영역" tabIndex={0}>
       <table className="files-table file-difference-table file-difference-lines" aria-label="텍스트 줄 비교">
-        <thead><tr><th scope="col">로컬 줄</th><th scope="col">원격 줄</th><th scope="col">내용</th></tr></thead>
+        <thead><tr><th scope="col">{labels.left} 줄</th><th scope="col">{labels.right} 줄</th><th scope="col">내용</th></tr></thead>
         <tbody>{shown.map((line, index) => {
           if ("skipped" in line) return <tr key={index} className="file-difference-gap">
             <td colSpan={3}>{numbers.format(line.skipped)}줄 생략</td>
@@ -58,13 +58,13 @@ function HexBytes({ bytes, other }: { bytes: number[]; other: number[] }) {
   })}</code>;
 }
 
-function BinaryDifference({ rows, changedRows, differingBytes }: { rows: HexRow[]; changedRows: number; differingBytes: number }) {
+function BinaryDifference({ rows, changedRows, differingBytes, labels }: { rows: HexRow[]; changedRows: number; differingBytes: number; labels: ComparisonLabels }) {
   return <>
     <p className="form-note">바이너리 · 같은 오프셋에서 {numbers.format(differingBytes)}바이트 차이</p>
     {rows.length < changedRows && <p className="form-note">차이가 있는 {numbers.format(changedRows)}개 구간 중 처음 {numbers.format(rows.length)}개를 표시합니다.</p>}
     <div className="file-difference-scroll" role="region" aria-label="바이트 차이 스크롤 영역" tabIndex={0}>
       <table className="files-table file-difference-table" aria-label="바이너리 바이트 비교">
-        <thead><tr><th scope="col">오프셋</th><th scope="col">로컬 HEX</th><th scope="col">원격 HEX</th></tr></thead>
+        <thead><tr><th scope="col">오프셋</th><th scope="col">{labels.left} HEX</th><th scope="col">{labels.right} HEX</th></tr></thead>
         <tbody>{rows.map(row => <tr key={row.offset}>
           <th scope="row"><code>{hex(row.offset, 8)}</code></th>
           <td><HexBytes bytes={row.local} other={row.remote} /></td>
@@ -77,7 +77,8 @@ function BinaryDifference({ rows, changedRows, differingBytes }: { rows: HexRow[
 
 export type ViewableDifference = Exclude<FileDifference, { kind: "too_large" }>;
 
-export function FileComparisonResult({ result, differenceLabel, onDifference }: {
+export function FileComparisonResult({ result, labels = defaultComparisonLabels, differenceLabel, onDifference }: {
+  labels?: ComparisonLabels;
   result: ContentResult;
   differenceLabel: string;
   onDifference: (difference: ViewableDifference) => void;
@@ -90,13 +91,14 @@ export function FileComparisonResult({ result, differenceLabel, onDifference }: 
       ? <span className="files-compare-date">차이 보기는 양쪽 파일 64 KiB 이하에서 가능합니다.</span>
       : <button type="button" className="secondary small" aria-label={differenceLabel} onClick={() => onDifference(difference)}>차이 보기</button>)}
     <details><summary>SHA-256</summary><dl>
-      <dt>로컬</dt><dd><code>{result.local_sha256}</code></dd>
-      <dt>원격</dt><dd><code>{result.remote_sha256}</code></dd>
+      <dt>{labels.left}</dt><dd><code>{result.local_sha256}</code></dd>
+      <dt>{labels.right}</dt><dd><code>{result.remote_sha256}</code></dd>
     </dl></details>
   </>;
 }
 
-export function FileDifferenceDialog({ name, outputName = name, difference, onClose }: {
+export function FileDifferenceDialog({ name, outputName = name, difference, labels = defaultComparisonLabels, onClose }: {
+  labels?: ComparisonLabels;
   name: string;
   outputName?: string;
   difference: ViewableDifference;
@@ -116,11 +118,11 @@ export function FileDifferenceDialog({ name, outputName = name, difference, onCl
         <p className="file-difference-name"><strong>{name}</strong></p>
         {difference.kind === "text" && <button type="button" className="secondary small" onClick={() => setMerging(true)}>텍스트 병합</button>}
       </div>
-      {difference.kind === "text" && <TextDifference local={difference.local} remote={difference.remote} />}
-      {difference.kind === "binary" && <BinaryDifference rows={difference.rows} changedRows={difference.changed_rows} differingBytes={difference.differing_bytes} />}
+      {difference.kind === "text" && <TextDifference labels={labels} local={difference.local} remote={difference.remote} />}
+      {difference.kind === "binary" && <BinaryDifference labels={labels} rows={difference.rows} changedRows={difference.changed_rows} differingBytes={difference.differing_bytes} />}
     </div>
   </dialog>
     {merging && difference.kind === "text" && <FileMergeDialog name={name} outputName={outputName} local={difference.local}
-      remote={difference.remote} onClose={() => setMerging(false)} />}
+      remote={difference.remote} labels={labels} onClose={() => setMerging(false)} />}
   </>;
 }

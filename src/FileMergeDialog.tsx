@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
-import { mergedText, prepareTextMerge, type MergeSide } from "./fileDifference";
+import { suggestedMergedFilename } from "./fileBrowse";
+import { mergedText, prepareTextMerge, type ComparisonLabels, type MergeSide } from "./fileDifference";
 
 const numbers = new Intl.NumberFormat("ko-KR");
 const utf8 = new TextEncoder();
@@ -18,7 +19,8 @@ function ChangeSource({ label, firstLine, lines }: { label: string; firstLine: n
   </div>;
 }
 
-export function FileMergeDialog({ name, outputName, local, remote, onClose }: {
+export function FileMergeDialog({ name, outputName, local, remote, labels, onClose }: {
+  labels: ComparisonLabels;
   name: string;
   outputName: string;
   local: string;
@@ -53,8 +55,7 @@ export function FileMergeDialog({ name, outputName, local, remote, onClose }: {
     setBusy(true);
     setError("");
     try {
-      const dot = outputName.lastIndexOf(".");
-      const suggested = dot > 0 ? `${outputName.slice(0, dot)}.merged${outputName.slice(dot)}` : `${outputName}.merged`;
+      const suggested = suggestedMergedFilename(outputName);
       const value = await invoke<string | null>("choose_merged_file_path", { name: suggested });
       if (value) {
         setPath(value);
@@ -103,12 +104,12 @@ export function FileMergeDialog({ name, outputName, local, remote, onClose }: {
         </div>
         <fieldset className="file-merge-choices" disabled={busy}>
           <legend>이 구간에 남길 내용</legend>
-          <label><input type="radio" name="merge-side" checked={choice === "local"} onChange={() => choose("local")} /> 로컬 사용</label>
-          <label><input type="radio" name="merge-side" checked={choice === "remote"} onChange={() => choose("remote")} /> 원격 사용</label>
+          <label><input type="radio" name="merge-side" checked={choice === "local"} onChange={() => choose("local")} /> {labels.left} 사용</label>
+          <label><input type="radio" name="merge-side" checked={choice === "remote"} onChange={() => choose("remote")} /> {labels.right} 사용</label>
         </fieldset>
         <div className="file-merge-sources" key={change.index}>
-          <ChangeSource label="로컬" firstLine={change.firstLocal} lines={change.local} />
-          <ChangeSource label="원격" firstLine={change.firstRemote} lines={change.remote} />
+          <ChangeSource label={labels.left} firstLine={change.firstLocal} lines={change.local} />
+          <ChangeSource label={labels.right} firstLine={change.firstRemote} lines={change.remote} />
         </div>
       </> : <p className="form-note">텍스트는 같으며 UTF-8 BOM만 다릅니다.</p>}
       <label className="file-merge-bom">
@@ -121,6 +122,7 @@ export function FileMergeDialog({ name, outputName, local, remote, onClose }: {
           : <p className="form-note">빈 파일입니다.</p>}
       </details>
       <form onSubmit={event => void save(event)}>
+        <p className="form-note">병합 결과는 이 컴퓨터의 새 파일로 저장합니다. 두 원본은 그대로 유지됩니다.</p>
         <label className="field">새 파일의 절대 경로
           <input value={path} disabled={busy} onChange={event => { setPath(event.target.value); setSaved(null); }} />
         </label>

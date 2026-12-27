@@ -13,7 +13,7 @@ import { FilePreviewDialog, type FilePreview, type PreviewSelection } from "./Fi
 import { FolderCompareDialog } from "./FolderCompareDialog";
 import { FolderSyncProfilesDialog, type SavedSyncProfile } from "./FolderSyncProfilesDialog";
 import { FilePairCompareDialog } from "./FilePairCompareDialog";
-import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison } from "./fileCompare";
+import { asFolderTree, loadFilePair, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison, type RemoteFilePair } from "./fileCompare";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { networkAddressText, type QuickFtpTarget, type QuickSftpTarget } from "./quickConnect";
 import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
@@ -49,7 +49,7 @@ type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
 type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
 type QueueReconnect = { connection: FileConnection; queue: TransferQueueSelection; target: SshProfile | SshEndpoint; sharedError?: string };
-type ComparisonSelection = { kind: "files"; pair: FolderPair; result: Promise<FolderComparison> }
+type ComparisonSelection = { kind: "files"; pair: FolderPair | RemoteFilePair; result: Promise<FolderComparison> }
   | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
 type FileSort = { key: "name" | "size" | "modified"; direction: "ascending" | "descending" };
 type FilePaneSide = "local" | "remote";
@@ -203,7 +203,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const paired = pair !== null;
   useLayoutEffect(() => {
     if (pairedIds && !paired) setPairedIds(null);
-    setPairResult(null);
+    if (paired) setPairResult(null);
   }, [paired, pairedIds]);
   const ftpProtocol = activeFtp?.settings.security === "ftp" ? "FTP" : "FTPS";
   const remoteDirectory = remote?.directory;
@@ -228,16 +228,17 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     : remoteProfile && terminalDirectory.profileId === remoteProfile.id && terminalDirectory.revision === remoteProfile.revision)
     ? terminalDirectory.path : null;
 
+  const activeSftp = pair ? (activePane === "local" ? pair.left : pair.right) : remote;
   useEffect(() => {
     const rows: SessionRow[] = [];
     for (const [id, connection] of linkedConnections) {
-      if (liveTerminalIds.has(id)) rows.push(sftpRow(connection, !activeFtp && remote === connection));
+      if (liveTerminalIds.has(id)) rows.push(sftpRow(connection, !activeFtp && activeSftp === connection));
     }
-    if (standalone) rows.push(sftpRow(standalone, !activeFtp && remote === standalone));
+    if (standalone) rows.push(sftpRow(standalone, !activeFtp && activeSftp === standalone));
     if (ftp) rows.push({ kind: "ftp", id: ftp.id, title: ftp.settings.security === "ftp" ? "FTP" : "FTPS",
       detail: "파일 전용", active: !!activeFtp });
     onSessions(rows);
-  }, [linkedConnections, liveTerminalIds, standalone, ftp, activeFtp, remote, onSessions]);
+  }, [linkedConnections, liveTerminalIds, standalone, ftp, activeFtp, activeSftp, onSessions]);
 
   useImperativeHandle(selectSession, () => (row: SessionRow) => {
     if (followFrozen || activeDrop || ftpReconnecting) return false;
@@ -308,7 +309,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }, [editorSelection, recoveryOpen]);
 
   useEffect(() => {
-    const keep = (id: string) => liveTerminalIds.has(id) || (followFrozen && id === linkedTerminal);
+    // Closing either SSH tab must signal the same in-flight server-to-server copy.
+    const keep = (id: string) => liveTerminalIds.has(id) || (!pairCopy && followFrozen && id === linkedTerminal);
     const ended = [...linkedConnections].filter(([terminalId]) => !keep(terminalId));
     for (const [, session] of ended) void closeOwnedSession(session.id).catch(() => {});
     if (ended.length) setLinkedConnections(current => {
@@ -319,7 +321,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       return next;
     });
     setPausedTerminals(current => [...current.keys()].every(keep) ? current : new Map([...current].filter(([id]) => keep(id))));
-  }, [liveTerminalIds, linkedConnections, followFrozen, linkedTerminal, closeOwnedSession]);
+  }, [liveTerminalIds, linkedConnections, followFrozen, linkedTerminal, pairCopy, closeOwnedSession]);
 
   useEffect(() => {
     if (followFrozen || !terminalFiles || linked || pausedReason !== undefined) return;
@@ -357,8 +359,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const remoteId = remote?.id;
   useLayoutEffect(() => {
     setFinished(null); setNameResult(null); setSavedDraftPath(""); setError("");
-    if (remoteId) setActivePane("remote");
-  }, [remoteId]);
+    if (remoteId && !paired) setActivePane("remote");
+  }, [remoteId, paired]);
 
   function pauseTerminal(id: string, reason: PausedTerminal = {}) {
     setPausedTerminals(current => new Map(current).set(id, reason));
@@ -881,13 +883,23 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function openComparison(kind: "folder" | "files") {
+    if (pair) {
+      const { left, right } = pair;
+      if (kind !== "files" || !left.directory || !right.directory) return;
+      const files = {
+        left: { id: left.id, target: pairLabel(left), directory: directoryLocation(left.directory) },
+        right: { id: right.id, target: pairLabel(right), directory: directoryLocation(right.directory) },
+      };
+      setComparison({ kind, pair: files, result: loadFilePair(files) });
+      return;
+    }
     if (!localFolder || !remote?.directory) return;
-    const pair = {
+    const folders = {
       id: remote.id, target: remoteTarget, exactRoots: kind === "folder",
       local: directoryLocation(localFolder), remote: directoryLocation(remote.directory),
     };
-    const result = loadFolderComparison(pair);
-    setComparison(kind === "folder" ? { kind, pair, result: result.then(asFolderTree) } : { kind, pair, result });
+    const result = loadFolderComparison(folders);
+    setComparison(kind === "folder" ? { kind, pair: folders, result: result.then(asFolderTree) } : { kind, pair: folders, result });
   }
 
   async function inspectEntry(connection: FileConnection, parent: string, name: string, location: string) {
@@ -947,13 +959,18 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <div className="files-header-actions" role="group" aria-label="파일 탐색 작업">
         {!activeFtp && available.length > 1 && <FileAction icon={Server} label="원격 간 탐색" pressed={paired}
           disabled={followFrozen} onClick={() => {
+            setPairResult(null);
             setPairedIds(pair ? null : initialPair(available, remoteId));
             setActivePane("remote");
           }} />}
-        {pair ? <FileAction icon={ArrowLeftRight} label="좌우 바꾸기" onClick={() => {
-          setPairedIds({ left: pair.right.id, right: pair.left.id });
-          setActivePane(current => current === "remote" ? "local" : "remote");
-        }} /> : <>
+        {pair ? <>
+          <FileAction icon={ArrowLeftRight} label="좌우 바꾸기" onClick={() => {
+            setPairedIds({ left: pair.right.id, right: pair.left.id });
+            setActivePane(current => current === "remote" ? "local" : "remote");
+          }} />
+          <FileAction icon={FileDiff} label="파일 비교" dialog disabled={!pair.left.directory || !pair.right.directory}
+            onClick={() => openComparison("files")} />
+        </> : <>
         {!ftp ? <FileAction icon={Cable} label="FTP / FTPS 연결" dialog disabled={closing || connecting || Boolean(quickTarget)}
           onClick={() => setFtpDialog(true)} /> : <FileAction icon={Server} label={activeFtp ? "SFTP 보기" : "FTP / FTPS 보기"}
           onClick={() => { setFtpVisible(!activeFtp); setActivePane("remote"); }} />}
@@ -972,8 +989,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         </>}
       </div>
     </header>
-    {pair && pairResult && <div className="success-banner files-download-result" role="status">
-      <strong>서버 간 복사 완료</strong><span>{pairResult.name} · {numbers.format(BigInt(pairResult.bytes))} B</span>
+    {pairResult && <div className="success-banner files-download-result" role="status">
+      <strong>서버 간 복사 완료</strong><span>{pairResult.target} · {pairResult.name} · {numbers.format(BigInt(pairResult.bytes))} B</span>
       <details><summary>SHA-256</summary><code>{pairResult.sha256}</code></details>
       {pairResult.warning && <strong className="audit-warning">{pairResult.warning}</strong>}
       <button type="button" className="icon-button" aria-label="복사 결과 닫기" onClick={() => setPairResult(null)}><X size={14} /></button>
@@ -1044,7 +1061,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         {...fileDrop("remote")}
         onClick={() => setActivePane("remote")}><Server size={14} aria-hidden /> {pair ? "오른쪽 원격 파일 보기" : "원격 파일 보기"}</button>
     </div>
-    <div className="files-panes">
+    <div className="files-panes" onFocusCapture={pair ? event => {
+      const pane = event.target.closest(".files-pane");
+      if (pane) setActivePane(pane.id === "left-remote-files" ? "local" : "remote");
+    } : undefined}>
       <DirectoryPane id="local-files" visible={!pair} active={activePane === "local"} title="로컬 파일"
         onOpenTerminal={directory => onOpenLocalTerminal(displayFilePath(directory.path))}
         load={path => invoke("browse_local_directory", { path: path.value })} chooseFolder
@@ -1080,7 +1100,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
             <select aria-label={side + " SFTP 연결"} value={connection.id} title={pairLabel(connection)}
               onChange={event => {
                 const id = event.target.value;
-                if (id !== peer.id) setPairedIds(left ? { left: id, right: peer.id } : { left: peer.id, right: id });
+                if (id === peer.id) return;
+                setActivePane(left ? "local" : "remote");
+                setPairedIds(left ? { left: id, right: peer.id } : { left: peer.id, right: id });
               }}>
               {available.map(session => <option key={session.id} value={session.id} disabled={session === peer}>
                 {session === connection && environment ? pairName(session) + " · " + session.endpoint : pairLabel(session)}

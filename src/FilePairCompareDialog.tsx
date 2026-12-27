@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
-import { compareFileContents, fileComparisonSnapshot, loadFolderComparison, type ContentResult, type FileSnapshot, type FolderComparison, type FolderPair } from "./fileCompare";
+import { RefreshCw } from "lucide-react";
+import { Dialog } from "./Dialog";
+import { compareFileContents, fileComparisonSnapshot, loadFilePair, type ContentResult, type FileSnapshot, type FolderComparison, type FolderPair, type RemoteFilePair } from "./fileCompare";
 import { displayFilePath, type Directory } from "./fileBrowse";
 import { FileComparisonResult, FileDifferenceDialog, type ViewableDifference } from "./FileDifferenceDialog";
 
@@ -36,11 +37,10 @@ function FilePicker({ label, path, files, value, onChange, busy }: {
 }
 
 export function FilePairCompareDialog({ pair, initial, onClose }: {
-  pair: FolderPair;
+  pair: FolderPair | RemoteFilePair;
   initial: Promise<FolderComparison>;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const comparing = useRef(false);
   const [listingRequest, setListingRequest] = useState(initial);
   const [listing, setListing] = useState<FolderComparison | null>(null);
@@ -54,8 +54,9 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
   const remote = useMemo(() => listedFiles(folders?.remote), [folders?.remote]);
   const left = local.get(localValue);
   const right = remote.get(remoteValue);
+  const paired = "left" in pair;
+  const labels = paired ? { left: "왼쪽", right: "오른쪽" } : undefined;
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let active = true;
     void listingRequest.then(value => { if (active) setListing(value); });
@@ -67,7 +68,7 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
     setLocalValue("");
     setRemoteValue("");
     setResult(null);
-    setListingRequest(loadFolderComparison(pair));
+    setListingRequest(loadFilePair(pair));
   }
 
   async function compare() {
@@ -76,25 +77,24 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
     setBusy(true);
     setResult(null);
     try {
-      setResult(await compareFileContents(pair.id, left.snapshot, right.snapshot));
+      setResult(await compareFileContents(paired ? pair : pair.id, left.snapshot, right.snapshot));
     } finally {
       comparing.current = false;
       setBusy(false);
     }
   }
 
-  return <><dialog ref={dialog} className="dialog files-compare file-pair" aria-labelledby="file-pair-title" onClose={onClose}>
-    <div className="dialog-heading">
-      <h2 id="file-pair-title">파일 비교</h2>
-      <button type="button" className="icon-button" aria-label="닫기" onClick={() => dialog.current?.close()}><X size={18} aria-hidden /></button>
-    </div>
+  return <><Dialog title="파일 비교" className="files-compare file-pair" busy={busy || !listing} onClose={onClose}>
     <div className="files-compare-body" aria-busy={!listing || busy}>
       {!listing && <p className="form-note" role="status">양쪽 폴더를 읽는 중…</p>}
       {listing && "errors" in listing && listing.errors.map(error => <p className="form-error" role="alert" key={error}>{error}</p>)}
       {folders && <div className="file-pair-inputs">
-        <FilePicker label="로컬 파일" path={displayFilePath(folders.local.path)} files={local} value={localValue} busy={busy}
+        <FilePicker label={paired ? "왼쪽 원격 파일" : "로컬 파일"}
+          path={paired ? `${pair.left.target} · ${folders.local.path}` : displayFilePath(folders.local.path)}
+          files={local} value={localValue} busy={busy}
           onChange={value => { setLocalValue(value); setResult(null); }} />
-        <FilePicker label="원격 파일" path={`${pair.target} · ${folders.remote.path}`} files={remote} value={remoteValue} busy={busy}
+        <FilePicker label={paired ? "오른쪽 원격 파일" : "원격 파일"}
+          path={`${paired ? pair.right.target : pair.target} · ${folders.remote.path}`} files={remote} value={remoteValue} busy={busy}
           onChange={value => { setRemoteValue(value); setResult(null); }} />
       </div>}
       {folders && (folders.local.truncated || folders.remote.truncated) &&
@@ -109,12 +109,12 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
       </div>
       {busy && <p className="form-note" role="status">내용을 읽는 중…</p>}
       {result && <div className="files-compare-hash">
-        <FileComparisonResult result={result} differenceLabel="차이 보기" onDifference={setDetails} />
+        <FileComparisonResult result={result} labels={labels} differenceLabel="차이 보기" onDifference={setDetails} />
       </div>}
     </div>
-  </dialog>
+  </Dialog>
     {details && left && right && <FileDifferenceDialog
       name={left.name === right.name ? left.name : `${left.name} ↔ ${right.name}`}
-      outputName={left.name} difference={details} onClose={() => setDetails(null)} />}
+      outputName={left.name} labels={labels} difference={details} onClose={() => setDetails(null)} />}
   </>;
 }

@@ -5,7 +5,7 @@ import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 import type { PairCopy } from "./sftpPair";
 import "./sftp-pair.css";
 
-export type PairResult = { name: string; bytes: string; sha256: string; warning: string };
+export type PairResult = { target: string; name: string; bytes: string; sha256: string; warning: string };
 
 export function SftpPairDialog({ copy, valid, onClose, onSaved, onExitGuard }: {
   copy: PairCopy; valid: boolean; onClose: () => void; onSaved: (result: PairResult) => void;
@@ -38,7 +38,7 @@ export function SftpPairDialog({ copy, valid, onClose, onSaved, onExitGuard }: {
       directory: to.location, name: name === item.name ? null : name, confirmation,
     });
     if (result.status === "saved") {
-      onSaved({ name, bytes: result.bytes, sha256: result.sha256,
+      onSaved({ target: to.label, name, bytes: result.bytes, sha256: result.sha256,
         warning: [result.warning, result.audit_warning].filter(Boolean).join(" ") });
       dialog?.close();
     } else if (result.status === "unconfirmed") {
