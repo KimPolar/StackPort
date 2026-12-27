@@ -63,6 +63,7 @@ function sftpChannel(channel, uploads) {
     channel.on('STAT', id => channel.status(id, code.OP_UNSUPPORTED));
     channel.on('READLINK', (id, remotePath) => {
       if (remotePath !== '/home/stackport/알려진 링크') return channel.status(id, code.FAILURE);
+      if (uploads.homeResolution?.denyLink) return channel.status(id, code.OP_UNSUPPORTED, '/private/denied-target');
       channel.name(id, [{ filename: relativeLinkTarget, longname: '', attrs: {} }]);
     });
   }
@@ -2660,6 +2661,35 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   const args = { profile, confirmation: 'PROD', authentication: { kind: 'password', password } };
   const home = '/home/stackport';
   const documents = home + '/문서';
+  const propertyRequests = [];
+  await withHomeResolution(server, { propertyRequests, denyLink: true, missingTypeBits: true }, ['.', home, home], async () => {
+    const session = await command('open_sftp', args);
+    const parent = session.directory.location;
+    const inspect = location => command('sftp_entry_properties', { id: session.id, parent, location });
+    const location = name => session.directory.entries.find(entry => entry.name === name).location;
+    try {
+      const start = propertyRequests.length;
+      for (const tail of ['..', '문서/보고서.txt', '문서\\보고서.txt']) {
+        await assert.rejects(inspect(Buffer.from(home + '/' + tail).toString('base64url')), /현재 원격 폴더/);
+      }
+      assert.equal(propertyRequests.length, start, 'Non-child locations must be rejected before a server request.');
+      server.uploads.aliases.set(home, '/home');
+      await assert.rejects(inspect(location('문서')), /폴더 경로가 바뀌었습니다/);
+      assert.deepEqual(propertyRequests.slice(start), [['REALPATH', home]]);
+      server.uploads.aliases.delete(home);
+      const link = await inspect(location('알려진 링크'));
+      assert.equal(link.entry.kind, 'symlink');
+      assert.equal(link.link_target, null);
+      assert.match(link.link_error, /READLINK.*지원하지 않습니다/);
+      assert.doesNotMatch(link.link_error, /private|denied-target/);
+      assert.deepEqual(propertyRequests.slice(start + 1), [
+        ['REALPATH', home], ['LSTAT', home + '/알려진 링크'], ['READLINK', home + '/알려진 링크'],
+      ]);
+    } finally {
+      server.uploads.aliases.delete(home);
+      await command('close_sftp', { id: session.id });
+    }
+  });
   await withHomeResolution(server, { dotError: code.NO_SUCH_FILE }, ['.', '', documents, home, '/missing'], async () => {
     const session = await command('open_sftp', args);
     try {
@@ -3349,6 +3379,23 @@ async function verifyEntryProperties(page, remote, requests, home) {
   const target = properties.getByText(relativeLinkTarget, { exact: true });
   await target.waitFor();
   assert.equal(await target.evaluate(node => !node.closest('a,button') && !node.querySelector('a,b,button')), true);
+  const viewport = page.viewportSize();
+  try {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+    await page.setViewportSize({ width: 365, height: 410 });
+    await target.scrollIntoViewIfNeeded();
+    assert.ok(await properties.evaluate(element => {
+      const body = element.querySelector('.sftp-properties-content');
+      const actions = element.querySelector('.dialog-actions').getBoundingClientRect();
+      return body.scrollWidth <= body.clientWidth && element.scrollWidth <= element.clientWidth
+        && actions.bottom <= innerHeight && actions.top >= body.getBoundingClientRect().bottom - 1;
+    }), 'Narrow SFTP properties should scroll vertically and keep actions visible.');
+    await properties.screenshot({ path: path.join(root, 'sftp-properties-link-narrow.png') });
+  } finally {
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ colorScheme: null });
+  }
   await close();
   assert.deepEqual(requests.slice(start), [...stat('알려진 링크'), ['READLINK', home + '/알려진 링크']]);
   assert.equal(await remote.getByRole('row').filter({ hasText: '알려진 링크' }).getByRole('button').count(), 1);
