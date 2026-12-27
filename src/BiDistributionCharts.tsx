@@ -21,7 +21,8 @@ function histogramChart(kit: ChartKit) {
   return frame(<>
     <text x={left} y={16} fill={theme.muted} fontSize={12}>빈도 · {points.length}개 구간</text>
     {scale.ticks.map(tick => <g key={tick.value}>
-      <line x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.position ? theme.line : theme.axis} />
+      {(kit.grid !== false || tick.position === 0) && <line data-grid={tick.position !== 0 || undefined}
+        x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.position ? theme.line : theme.axis} />}
       <text x={left - 9} y={y(tick.position) + 4} fontSize={12} textAnchor="end" fill={theme.muted}>
         {numberText(tick.value, 48, 12)}
       </text>
@@ -73,7 +74,7 @@ export function distributionChart(kind: "box" | "range" | "histogram", kit: Char
   const tickLabels = scale.ticks.map(tick => numberText(tick.value, width, 12));
   const relative = new Set(tickLabels).size < tickLabels.length;
   return frame(<>
-    <g fontSize={12} fill={theme.muted}>
+    {kit.legend !== "hidden" && <g data-legend="top" fontSize={12} fill={theme.muted}>
       {box ? <>
         <rect x={16} y={21} width={16} height={10} fill={accent} fillOpacity={.28} stroke={accent} />
         <text x={39} y={30}>사분위 범위</text>
@@ -88,10 +89,13 @@ export function distributionChart(kind: "box" | "range" | "histogram", kit: Char
       </>}
       <path d="M192 21 l5 5 -5 5 -5 -5 Z" fill={theme.background} stroke={theme.ink} strokeWidth={1.6} />
       <text x={202} y={30}>평균</text>
-      {labels && <text x={548} y={30} textAnchor="end">평균</text>}
-    </g>
+    </g>}
+    {labels && <text x={548} y={30} textAnchor="end" fontSize={12} fill={theme.muted}>평균</text>}
+    {kit.grid === false && <line x1={left} x2={right} y1={bottom} y2={bottom} stroke={theme.axis} />}
     {scale.ticks.map((tick, i) => <g key={tick.value}>
-      <line x1={x(tick.position)} x2={x(tick.position)} y1={top} y2={bottom} stroke={tick.value === "0" ? theme.axis : theme.line} />
+      {(kit.grid !== false || tick.value === "0") && <line data-grid={tick.value !== "0" || undefined}
+        x1={x(tick.position)} x2={x(tick.position)} y1={top} y2={bottom} stroke={tick.value === "0" ? theme.axis : theme.line} />}
+      {kit.grid === false && <line x1={x(tick.position)} x2={x(tick.position)} y1={bottom} y2={bottom + 4} stroke={theme.axis} />}
       <text x={x(tick.position)} y={254} textAnchor="middle" fontSize={12} fill={theme.muted}>
         {relative ? "+" + numberText(tick.delta, width - 9, 12) : tickLabels[i]}<title>{tick.value}</title>
       </text>
@@ -107,7 +111,7 @@ export function distributionChart(kind: "box" | "range" | "histogram", kit: Char
       const detail = " · 평균 · 최솟값 " + stats.min + " · 최댓값 " + stats.max
         + (box ? " · Q1 " + stats.q1 + " · 중앙값 " + stats.median + " · Q3 " + stats.q3
           + " · 수염 " + stats.low + " ~ " + stats.high + " · 이상치 " + stats.outliers + "개" : "")
-        + " · " + point.rows.length + "행";
+        + (kit.tooltip === "rows" ? "" : " · " + point.rows.length + "행");
       return mark(point, <>
         <rect x={6} y={y - step / 2} width={547} height={step} rx={4} fill={active(point) ? accent : "transparent"} fillOpacity={.1} />
         <text x={left - 11} y={y + 4} textAnchor="end" fontWeight={active(point) ? 700 : 400}>{fit(clean(point.label), 102)}</text>
@@ -120,7 +124,8 @@ export function distributionChart(kind: "box" | "range" | "histogram", kit: Char
               stroke={accent} strokeWidth={1.6} fill={accent} fillOpacity={.26} />
             <line x1={median} x2={median} y1={y - height / 2} y2={y + height / 2} stroke={theme.ink} strokeWidth={2.5} />
             {stats.outlierValues?.map((value, j) => <circle key={j} cx={x(scale.positions[start + 8 + j])} cy={y}
-              r={2.8} fill={theme.background} stroke={accent} strokeWidth={1.5}><title>{value}</title></circle>)}
+              r={2.8} fill={theme.background} stroke={accent} strokeWidth={1.5}
+              data-outlier={kit.tooltip === "off" ? undefined : value} />)}
           </> : <>
             <line x1={min} x2={max} y1={y} y2={y} stroke={accent} strokeWidth={3} />
             {[min, max].map((at, j) => <circle key={j} cx={at} cy={y} r={4.5} fill={accent} />)}

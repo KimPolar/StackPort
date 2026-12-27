@@ -63,13 +63,15 @@ function cartesian(kit: ChartKit, xs: string[], ys: string[], radii: number[]) {
   return kit.frame(<>
     <g fontSize={12} fill={theme.muted}>
       {horizontal.ticks.map(tick => <g key={tick.value}>
-        <line x1={x(tick.position)} x2={x(tick.position)} y1={23} y2={227}
-          stroke={tick.value === "0" ? theme.axis : theme.line} />
+        {(kit.grid !== false || tick.value === "0") && <line data-grid={tick.value !== "0" || undefined}
+          x1={x(tick.position)} x2={x(tick.position)} y1={23} y2={227} stroke={tick.value === "0" ? theme.axis : theme.line} />}
+        {kit.grid === false && <line x1={x(tick.position)} x2={x(tick.position)} y1={227} y2={231} stroke={theme.axis} />}
         <text x={x(tick.position)} y={245} textAnchor="middle">{tick.label}<title>{tick.value}</title></text>
       </g>)}
       {vertical.ticks.map(tick => <g key={tick.value}>
-        <line x1={91} x2={535} y1={y(tick.position)} y2={y(tick.position)}
-          stroke={tick.value === "0" ? theme.axis : theme.line} />
+        {(kit.grid !== false || tick.value === "0") && <line data-grid={tick.value !== "0" || undefined}
+          x1={91} x2={535} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.value === "0" ? theme.axis : theme.line} />}
+        {kit.grid === false && <line x1={87} x2={91} y1={y(tick.position)} y2={y(tick.position)} stroke={theme.axis} />}
         <text x={85} y={y(tick.position) + 4} textAnchor="end">{tick.label}<title>{tick.value}</title></text>
       </g>)}
       <path d="M91 23V227H535" stroke={theme.axis} fill="none" />
@@ -137,10 +139,12 @@ function heatmap(kit: ChartKit, xs: string[], ys: string[]) {
       <text x={14} y={32}>
         가로 {fit(names[0], 90, 12)} · 세로 {fit(names[1], 90, 12)}<title>{names.join(" · ")}</title>
       </text>
-      <text x={333} y={32} textAnchor="end">{numberText(scale.low, 65, 12)}<title>{scale.low}</title></text>
-      {Array.from({ length: 33 }, (_, i) =>
-        <rect key={i} x={341 + 4 * i} y={23} width={4} height={10} {...fill(minimum + i / 32 * (maximum - minimum))} />)}
-      <text x={480} y={32}>{numberText(scale.high, 68, 12)}<title>{scale.high}</title></text>
+      {kit.legend !== "hidden" && <g data-legend="top">
+        <text x={333} y={32} textAnchor="end">{numberText(scale.low, 65, 12)}<title>{scale.low}</title></text>
+        {Array.from({ length: 33 }, (_, i) =>
+          <rect key={i} x={341 + 4 * i} y={23} width={4} height={10} {...fill(minimum + i / 32 * (maximum - minimum))} />)}
+        <text x={480} y={32}>{numberText(scale.high, 68, 12)}<title>{scale.high}</title></text>
+      </g>}
       {columns.map((label, i) => <text key={i} x={x(i + .5)} y={255} textAnchor="middle">
         {fit(clean(label), width - 5, 12)}<title>{clean(label)}</title>
       </text>)}

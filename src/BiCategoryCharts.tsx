@@ -49,15 +49,30 @@ function table(kit: ChartKit, raw: string[]) {
           <rect x={434} y={baseline - 7} width={36 * (part.end - part.start)} height={6} rx={2} fill={accent} />
           <text x={531} y={baseline} textAnchor="end" fontSize={12}>{part.percent}</text>
         </>}
-      </>, " · " + count + "행" + (part ? " · " + part.percent : ""));
+      </>, (kit.tooltip === "rows" ? "" : " · " + count + "행") + (part ? " · " + part.percent : ""));
     })}
   </>);
 }
 
 function treemap(kit: ChartKit, raw: string[]) {
   const { frame, points, mark, labels, active, opacity, clean, fit, numberText, theme, tone } = kit;
-  const cells = treemapLayout(raw, { x: 15, y: 23, width: 287, height: 241 });
-  if (!cells) return kit.message(precision);
+  const hidden = kit.legend === "hidden", left = kit.legend === "left";
+  const bounds = { x: left ? 258 : 15, y: 23, width: hidden ? 530 : 287, height: 241 };
+  let layout = treemapLayout(raw, bounds);
+  if (!layout) return kit.message(precision);
+  // With no legend, zero-area groups and tiny tiles need a direct, clickable
+  // label of their own. Reserve rows below the map without inflating areas.
+  let small: number[] = [];
+  if (hidden) {
+    for (let rows = 0; ; rows++) {
+      small = layout.flatMap(({ width, height }, i) => width < 52 || height < 26 ? [i] : []);
+      if (small.length <= rows * 4) break;
+      bounds.height -= 26;
+      layout = treemapLayout(raw, bounds);
+      if (!layout) return kit.message(precision);
+    }
+  }
+  const cells = layout;
   const step = Math.min(37, 239 / points.length);
   return frame(points.map((point, i) => {
     const { x, y, width, height, percent } = cells[i];
@@ -65,11 +80,12 @@ function treemap(kit: ChartKit, raw: string[]) {
     const row = 144 + (i - (points.length - 1) / 2) * step;
     const large = width > 57 && height > 48;
     const name = clean(point.label);
+    const index = small.indexOf(i);
     return mark(point, <>
       {width > 0 && height > 0 && <g opacity={opacity(point)}>
         <rect x={x} y={y} width={width} height={height} fill={color}
           fillOpacity={active(point) ? .48 : .28} stroke={theme.background} strokeWidth={2} />
-        {width >= 32 && height >= 24 && <>
+        {index < 0 && width >= 32 && height >= 24 && <>
           <rect x={x + 5} y={y + 6} width={3} height={height - 12} rx={1} fill={color} />
           <text x={x + width / 2 + 3} y={y + height / 2 + (labels && large ? -5 : 4)}
             textAnchor="middle" fontWeight={650}>{fit(name, width - 22)}</text>
@@ -78,14 +94,23 @@ function treemap(kit: ChartKit, raw: string[]) {
           </text>}
         </>}
       </g>}
-      <rect x={311} y={row - step / 2} width={241} height={step} rx={4}
-        fill={active(point) ? color : "transparent"} fillOpacity={.14} />
-      <rect x={319} y={row - 5} width={10} height={10} rx={2} fill={color} opacity={opacity(point)} />
-      <text x={336} y={row + 4} fontWeight={active(point) ? 700 : 400}>{fit(name, labels ? 72 : 147)}</text>
-      {labels && <text x={485} y={row + 4} textAnchor="end" fontWeight={600} fontSize={12}>
-        {numberText(point.value, 73, 12, point.approximate)}
-      </text>}
-      <text x={545} y={row + 4} textAnchor="end" fontSize={12} fill={theme.muted}>{percent}</text>
+      {index >= 0 && <g transform={"translate(" + (15 + index % 4 * 133) + "," + (bounds.height + 27 + Math.floor(index / 4) * 26) + ")"}>
+        <rect width={130} height={22} rx={3} fill={color} fillOpacity={active(point) ? .36 : .1} />
+        <rect x={4} y={4} width={3} height={14} fill={color} opacity={opacity(point)} />
+        <text x={12} y={15} fontSize={12}>{fit(name, labels ? 54 : 112, 12)}</text>
+        {labels && <text x={125} y={15} fontSize={12} textAnchor="end" fontWeight={600}>
+          {numberText(point.value, 54, 12, point.approximate)}
+        </text>}
+      </g>}
+      {!hidden && <g data-legend={left ? "left" : "right"} transform={"translate(" + (left ? 8 : 311) + "," + row + ")"}>
+        <rect y={-step / 2} width={241} height={step} rx={4} fill={active(point) ? color : "transparent"} fillOpacity={.14} />
+        <rect x={8} y={-5} width={10} height={10} rx={2} fill={color} opacity={opacity(point)} />
+        <text x={25} y={4} fontWeight={active(point) ? 700 : 400}>{fit(name, labels ? 72 : 147)}</text>
+        {labels && <text x={174} y={4} textAnchor="end" fontWeight={600} fontSize={12}>
+          {numberText(point.value, 73, 12, point.approximate)}
+        </text>}
+        <text x={234} y={4} textAnchor="end" fontSize={12} fill={theme.muted}>{percent}</text>
+      </g>}
     </>, " · 표시 비중 " + percent);
   }));
 }
@@ -133,9 +158,12 @@ function radar(kit: ChartKit, raw: string[]) {
   const vertex = (i: number, r: number) => [280 + axes[i].dx * 85 * r, 146 + axes[i].dy * 85 * r];
   const ring = (position?: number) => axes.map((axis, i) => vertex(i, position ?? axis.position)).join(" ");
   return frame(<>
-    <text x={14} y={30} fill={theme.muted} fontSize={12}>눈금 간격 {numberText(ticks[1].value, 110, 12)}</text>
-    {ticks.slice(1).map(tick => <polygon key={tick.value} points={ring(tick.position)} fill="none"
-      stroke={tick.position === 1 ? theme.axis : theme.line} />)}
+    <text x={14} y={30} fill={theme.muted} fontSize={12}>{kit.grid === false
+      ? "축 최댓값 " + numberText(ticks.at(-1)!.value, 110, 12)
+      : "눈금 간격 " + numberText(ticks[1].value, 110, 12)}</text>
+    {kit.grid !== false && ticks.slice(1, -1).map(tick => <polygon key={tick.value} data-grid="true"
+      points={ring(tick.position)} fill="none" stroke={theme.line} />)}
+    <polygon points={ring(1)} fill="none" stroke={theme.axis} />
     {axes.map((_, i) => <path key={i} d={"M280 146L" + vertex(i, 1)} stroke={theme.line} />)}
     <polygon points={ring()} fill={accent} fillOpacity={.16} stroke={accent} strokeWidth={2.5} strokeLinejoin="round" />
     {axes.map(({ dx, dy, position }, i) => {
@@ -163,7 +191,8 @@ const left = 80;
 function axes(kit: ChartKit, ticks: { value: string; position: number }[], right: number) {
   const { numberText, theme } = kit;
   return ticks.map(tick => <g key={tick.value}>
-    <line x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.value === "0" ? theme.axis : theme.line} />
+    {(kit.grid !== false || tick.value === "0") && <line data-grid={tick.value !== "0" || undefined}
+      x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.value === "0" ? theme.axis : theme.line} />}
     <text x={left - 9} y={y(tick.position) + 4} fontSize={12} textAnchor="end" fill={theme.muted}>
       {numberText(tick.value, 65, 12)}<title>{tick.value}</title>
     </text>
@@ -178,11 +207,13 @@ function pareto(kit: ChartKit, raw: string[]) {
   const x = (i: number) => left + step * (i + .5);
   const line = running.map(({ position }, i) => [x(i), y(position)]).join(" ");
   return frame(<>
-    <rect x={left} y={23} width={10} height={10} rx={2} fill={accent} />
-    <text x={left + 16} y={33} fill={theme.muted} fontSize={12}>집계값</text>
-    <path d="M157 28h24" fill="none" stroke={theme.ink} strokeWidth={2} />
-    <circle cx={169} cy={28} r={3.5} fill={theme.ink} />
-    <text x={188} y={33} fill={theme.muted} fontSize={12}>표시 그룹 누적 비율</text>
+    {kit.legend !== "hidden" && <g data-legend="top">
+      <rect x={left} y={23} width={10} height={10} rx={2} fill={accent} />
+      <text x={left + 16} y={33} fill={theme.muted} fontSize={12}>집계값</text>
+      <path d="M157 28h24" fill="none" stroke={theme.ink} strokeWidth={2} />
+      <circle cx={169} cy={28} r={3.5} fill={theme.ink} />
+      <text x={188} y={33} fill={theme.muted} fontSize={12}>표시 그룹 누적 비율</text>
+    </g>}
     {axes(kit, scale.ticks, right)}
     {[0, 25, 50, 75, 100].map(tick => <text key={tick} x={right + 9} y={y(tick / 100) + 4} fill={theme.muted} fontSize={12}>{tick}%</text>)}
     {points.map((point, i) => <rect key={i} x={x(i) - width / 2} y={y(scale.positions[i])}
@@ -226,10 +257,12 @@ function waterfall(kit: ChartKit, raw: string[]) {
   const approximate = points.some(p => p.approximate);
   let rounded = false;
   return frame(<>
-    {["증가", "감소", "표시값 누계"].map((label, i) => <g key={label} transform={"translate(" + (left + 66 * i) + ",23)"}>
-      <rect width={10} height={10} rx={2} fill={[accent, down, theme.ink][i]} />
-      <text x={16} y={10} fill={theme.muted} fontSize={12}>{label}</text>
-    </g>)}
+    {kit.legend !== "hidden" && <g data-legend="top">
+      {["증가", "감소", "표시값 누계"].map((label, i) => <g key={label} transform={"translate(" + (left + 66 * i) + ",23)"}>
+        <rect width={10} height={10} rx={2} fill={[accent, down, theme.ink][i]} />
+        <text x={16} y={10} fill={theme.muted} fontSize={12}>{label}</text>
+      </g>)}
+    </g>}
     {axes(kit, axis.ticks, right)}
     {points.map((point, i) => {
       const start = y(i ? axis.positions[i - 1] : axis.zero), end = y(axis.positions[i]);
@@ -241,7 +274,7 @@ function waterfall(kit: ChartKit, raw: string[]) {
         <text x={x(i)} y={262} textAnchor="middle" fontWeight={active(point) ? 700 : 400}>{fit(clean(point.label), step - 5)}</text>
       </>, " · 누계 " + (rounded ? "≈" : "") + totals[i]);
     })}
-    <g><title>{"표시값 누계 " + (approximate ? "≈" : "") + final}</title>
+    <g>{kit.tooltip !== "off" && <title>{"표시값 누계 " + (approximate ? "≈" : "") + final}</title>}
       {block(points.length, y(axis.zero), y(axis.positions.at(-1)!), theme.ink, final, approximate)}
       <text x={totalX} y={262} textAnchor="middle" fontWeight={600}>누계</text>
     </g>

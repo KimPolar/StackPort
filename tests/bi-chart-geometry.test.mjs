@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { linearScale, pieFractions, shortNumber } from "../src/biChartGeometry.ts";
+import { linearScale, pieFractions, pieLabels, shortNumber } from "../src/biChartGeometry.ts";
 
 // Node strips plain TS but cannot import a TSX component without a JSX transform.
 const moduleUrl = new URL("../src/BiChart.tsx", import.meta.url);
@@ -99,6 +99,44 @@ test("every renderer is standalone SVG with accessible mark selection, including
   }
   assert.match(chart("bar", []), /data-chart-error="true"/);
   assert.match(chart("kpi", ["1"], { total: null }), /data-chart-error="true"/);
+});
+
+test("pies keep reachable direct labels for zero or crowded groups without a side legend", () => {
+  for (const numbers of [["5"], ["0", "2", "0"], Array(12).fill("1"),
+    ["100000000", ...Array(11).fill("1")], [...Array(11).fill("0"), "100"]]) {
+    const tags = pieLabels(pieFractions(numbers));
+    for (const side of [true, false]) {
+      const group = tags.filter(tag => tag.right === side).sort((a, b) => a.row - b.row);
+      group.forEach(({ row, compact }, i) => {
+        assert.ok(row >= 36 && row <= 254);
+        if (i) assert.ok(row - group[i - 1].row >= (compact ? 19 : 36) - 1e-8);
+      });
+    }
+    for (const kind of ["pie", "donut", "treemap"]) {
+      for (const legend of [undefined, "left", "hidden"]) {
+        const svg = chart(kind, numbers, { legend, tooltip: "rows" });
+        assert.equal(svg.match(/role="button"/g).length, numbers.length);
+        assert.equal(svg.match(/집계 행 1개/g).length, numbers.length);
+        assert.equal(svg.match(/data-legend=/g)?.length ?? 0, legend === "hidden" ? 0 : numbers.length);
+        assert.doesNotMatch(svg, /NaN|Infinity|foreignObject|data-chart-error/);
+      }
+    }
+  }
+});
+
+test("removing grid lines and tips retains zero, tick text, point names and keyboard actions", () => {
+  for (const kind of ["bar", "horizontal", "lollipop", "area", "line"]) {
+    const options = { grid: false, tooltip: "off" };
+    const numbers = ["-8", "0", "10"];
+    const on = chart(kind, numbers);
+    const off = chart(kind, numbers, options);
+    assert.match(on, /data-grid=/);
+    assert.doesNotMatch(off, /data-grid=|data-tip=/);
+    assert.match(off, /stroke="#81988e"/);
+    assert.deepEqual(off.match(/aria-label="[^"]*"/g), on.match(/aria-label="[^"]*"/g));
+    assert.deepEqual(off.match(/<text .*?<\/text>/g), on.match(/<text .*?<\/text>/g));
+    assert.equal(off.match(/tabindex="0"/g).length, 3);
+  }
 });
 
 test("range does not scale invisible quartiles that would overlap an endpoint", () => {

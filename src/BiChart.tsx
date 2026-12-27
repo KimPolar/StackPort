@@ -1,14 +1,14 @@
 import type { ReactNode } from "react";
-import { linearScale, pieFractions, shortNumber, validValue } from "./biChartGeometry";
+import { linearScale, pieFractions, pieLabels, shortNumber, validValue } from "./biChartGeometry";
 import { categoryChart } from "./BiCategoryCharts";
 import { coordinateChart } from "./BiCoordinateCharts";
 import { distributionChart } from "./BiDistributionCharts";
 import type { Point } from "./biAggregate";
 import type { ChartKit } from "./biChartKit";
-import { paired, statistical, type ChartKind } from "./biKinds";
+import { paired, statistical, type ChartAppearance, type ChartKind } from "./biKinds";
 import { worldPath } from "./biWorld";
 
-type Props = {
+type Props = ChartAppearance & {
   kind: ChartKind;
   axisNames?: ChartKit["axisNames"];
   points: readonly Point[];
@@ -84,7 +84,8 @@ function sector(start: number, end: number, donut: boolean) {
   return outer + (donut ? " L" + pair(end, 60) + " A60 60 0 " + large + " 0 " + pair(start, 60) : " L132 140") + " Z";
 }
 
-export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect, selected, title, dark, total, totalApproximate }: Props) {
+export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect, selected, title, dark, total, totalApproximate,
+  legend, grid, tooltip }: Props) {
   const theme = dark ? night : light;
   const tone = palette(color, dark);
   const accent = tone(0);
@@ -99,7 +100,6 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
     return <svg xmlns="http://www.w3.org/2000/svg" role="group" aria-label={titleText} data-chart-error={warning || undefined}
       viewBox="0 0 560 280" width="100%" style={{ display: "block", height: "auto", fontVariantNumeric: "tabular-nums" }}
       fontFamily="Segoe UI, Malgun Gothic, sans-serif" fontSize={13} fill={theme.ink}>
-      <title>{titleText}</title>
       <rect width="560" height="280" fill={theme.background} />
       {!warning && suffix && <text x={546} y={15} fontSize={12} textAnchor="end" fill={theme.muted}>
         {fit("단위 " + clean(unit), 210, 12)}<title>{clean(unit)}</title>
@@ -111,8 +111,12 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
     return frame(<text x={280} y={145} textAnchor="middle" fill={theme.muted} fontSize={15}>{reason}</text>, true);
   }
   function mark(point: Point, children: ReactNode, detail = "") {
-    const tooltip = clean(point.label) + " · " + (point.approximate ? "≈" : "") + point.value + suffix + detail;
-    return <g key={point.key} role="button" tabIndex={0} aria-pressed={active(point)} aria-label={tooltip}
+    const group = clean(point.label);
+    const value = (point.approximate ? "≈" : "") + point.value + suffix;
+    const count = tooltip === "rows" ? " · 집계 행 " + point.rows.length.toLocaleString("ko-KR") + "개" : "";
+    const label = group + " · " + value + detail + count;
+    return <g key={point.key} role="button" tabIndex={0} aria-pressed={active(point)} aria-label={label}
+      data-tip={tooltip !== "off" ? group.length : undefined}
       style={{ cursor: "pointer", outlineOffset: "-2px" }}
       onClick={event => onSelect(point.key, event.ctrlKey || event.metaKey, event.shiftKey)}
       onKeyDown={event => {
@@ -120,7 +124,6 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
         event.preventDefault();
         if (!event.repeat) onSelect(point.key, event.ctrlKey || event.metaKey, event.shiftKey);
       }}>
-      <title>{tooltip}</title>
       {children}
     </g>;
   }
@@ -130,7 +133,7 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
   if (!raw.every(validValue)) return message("차트에 표시할 수 없는 숫자가 있습니다.");
 
   const kit: ChartKit = { points, theme, accent, dark, labels, tone, frame, message, mark, active, opacity,
-    clean, fit, numberText, axisNames, worldPath };
+    clean, fit, numberText, axisNames, worldPath, legend, grid, tooltip };
   if (paired(kind)) return coordinateChart(kind, kit);
   if (statistical(kind)) return distributionChart(kind, kit);
   if (kind === "table" || kind === "treemap" || kind === "funnel" || kind === "radar" || kind === "pareto" || kind === "waterfall") {
@@ -145,30 +148,50 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
     const slices = pieFractions(raw);
     if (!slices) return message("값의 차이가 너무 커서 비율을 표시할 수 없습니다.");
     const step = Math.min(35, 238 / points.length);
+    const direct = legend === "hidden" ? pieLabels(slices) : null;
+    const center = direct ? 280 : legend === "left" ? 428 : 132;
     return frame(<>
       {donut && <>
-        <text x={132} y={138} textAnchor="middle" fontSize={28} fontWeight={650}>{points.length}개</text>
-        <text x={132} y={160} textAnchor="middle" fill={theme.muted}>표시 그룹</text>
+        <text x={center} y={138} textAnchor="middle" fontSize={28} fontWeight={650}>{points.length}개</text>
+        <text x={center} y={160} textAnchor="middle" fill={theme.muted}>표시 그룹</text>
       </>}
       {points.map((point, i) => {
         const { start, end, percent } = slices[i];
         const y = 144 + step * (i - (points.length - 1) / 2);
         const fill = tone(i);
+        const callout = direct?.[i];
+        const tx = callout?.right ? 411 : 149;
+        const tag = callout?.compact && labels;
+        const anchor = callout?.right ? "start" : "end";
         return mark(point, <>
-          {end > start && <g opacity={opacity(point)}>
+          {end > start && <g opacity={opacity(point)} transform={center !== 132 ? "translate(" + (center - 132) + " 0)" : undefined}>
             {end - start === 1
               ? <circle cx={132} cy={140} r={donut ? 85 : 110} fill={donut ? "none" : fill}
                   stroke={donut ? fill : "none"} strokeWidth={50} />
               : <path d={sector(start, end, donut)} fill={fill} stroke={theme.background} strokeWidth={1.5} />}
           </g>}
-          <rect x={258} y={y - step / 2} width={294} height={step} rx={4}
-            fill={active(point) ? fill : "transparent"} fillOpacity={.14} />
-          <circle cx={270} cy={y} r={5} fill={fill} opacity={opacity(point)} />
-          <text x={283} y={y + 4} fontWeight={active(point) ? 700 : 400}>{fit(clean(point.label), labels ? 113 : 198)}</text>
-          {labels && <text x={482} y={y + 4} textAnchor="end" fontWeight={600}>
-            {numberText(point.value, 80, 13, point.approximate)}
-          </text>}
-          <text x={547} y={y + 4} textAnchor="end" fill={theme.muted}>{percent}</text>
+          {callout ? <g>
+            {end > start && <polyline points={[[callout.x, callout.y], [callout.right ? 394 : 166, callout.y],
+              [callout.right ? 405 : 155, callout.row]].join(" ")} fill="none" stroke={fill} strokeWidth={1.5} />}
+            <rect x={callout.right ? 407 : 8} y={callout.row - (callout.compact ? 9 : 17)}
+              width={145} height={callout.compact ? 18 : 34} rx={3} fill={active(point) ? fill : "transparent"} fillOpacity={.14} />
+            <text x={tx} y={callout.row + (labels && !tag ? -2 : 4)} textAnchor={anchor} fontWeight={active(point) ? 700 : 500}>
+              {fit(clean(point.label), tag ? 66 : 136)}
+            </text>
+            {labels && <text x={tag ? callout.right ? 549 : 11 : tx} y={callout.row + (tag ? 4 : 13)}
+              fill={theme.muted} textAnchor={tag ? callout.right ? "end" : "start" : anchor} fontSize={12}>
+              {numberText(point.value, tag ? 66 : 75, 12, point.approximate)}{!tag && "  " + percent}
+            </text>}
+          </g> : <g data-legend={legend ?? "right"} transform={legend === "left" ? "translate(-250 0)" : undefined}>
+            <rect x={258} y={y - step / 2} width={294} height={step} rx={4}
+              fill={active(point) ? fill : "transparent"} fillOpacity={.14} />
+            <circle cx={270} cy={y} r={5} fill={fill} opacity={opacity(point)} />
+            <text x={283} y={y + 4} fontWeight={active(point) ? 700 : 400}>{fit(clean(point.label), labels ? 113 : 198)}</text>
+            {labels && <text x={482} y={y + 4} textAnchor="end" fontWeight={600}>
+              {numberText(point.value, 80, 13, point.approximate)}
+            </text>}
+            <text x={547} y={y + 4} textAnchor="end" fill={theme.muted}>{percent}</text>
+          </g>}
         </>, " · " + percent);
       })}
     </>);
@@ -183,7 +206,7 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
       <text x={127} y={100} textAnchor="middle" fill={theme.muted} fontSize={14}>전체 집계</text>
       <text x={127} y={151} textAnchor="middle" fontWeight={650} fontSize={size} fill={accent}>
         {numberText(total, 226, size, totalApproximate)}
-        <title>{(totalApproximate ? "≈" : "") + total + suffix}</title>
+        {tooltip !== "off" && <title>{(totalApproximate ? "≈" : "") + total + suffix}</title>}
       </text>
       {points.map((point, i) => {
         const y = 144 + step * (i - (points.length - 1) / 2);
@@ -210,7 +233,8 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
     const height = Math.min(step * .64, 44);
     return frame(<>
       {scale.ticks.map(tick => <g key={tick.value}>
-        <line x1={x(tick.position)} x2={x(tick.position)} y1={23} y2={243} stroke={tick.value === "0" ? theme.axis : theme.line} />
+        {(grid !== false || tick.value === "0") && <line x1={x(tick.position)} x2={x(tick.position)} y1={23} y2={243}
+          data-grid={tick.value !== "0" || undefined} stroke={tick.value === "0" ? theme.axis : theme.line} />}
         <text x={x(tick.position)} y={263} fontSize={12} textAnchor="middle" fill={theme.muted}>
           {numberText(tick.value, Math.min(84, (end - 137) / (scale.ticks.length - 1) - 5), 12)}
           <title>{tick.value}</title>
@@ -241,7 +265,8 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
   const line = scale.positions.map((position, i) => x(i) + "," + y(position)).join(" ");
   return frame(<>
     {scale.ticks.map(tick => <g key={tick.value}>
-      <line x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)} stroke={tick.value === "0" ? theme.axis : theme.line} />
+      {(grid !== false || tick.value === "0") && <line x1={left} x2={right} y1={y(tick.position)} y2={y(tick.position)}
+        data-grid={tick.value !== "0" || undefined} stroke={tick.value === "0" ? theme.axis : theme.line} />}
       <text x={left - 10} y={y(tick.position) + 4} fontSize={12} textAnchor="end" fill={theme.muted}>
         {numberText(tick.value, 69, 12)}<title>{tick.value}</title>
       </text>

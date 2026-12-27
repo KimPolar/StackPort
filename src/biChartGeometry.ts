@@ -68,7 +68,29 @@ export function pieFractions(raw: readonly string[]) {
   return parts;
 }
 
-// Every label is also available unabridged via SVG title and the button name.
+// Direct labels for pies without a separate legend. Sort each half by the
+// height of the sector midpoint, reserving space even for zero-width slices.
+export function pieLabels(slices: readonly { start: number; end: number }[]) {
+  const items = slices.map(({ start, end }) => {
+    const angle = (start + end) * Math.PI;
+    return { right: start + end <= 1, x: 280 + Math.sin(angle) * 104, y: 140 - Math.cos(angle) * 104,
+      row: 0, compact: false };
+  });
+  for (const right of [true, false]) {
+    const side = items.filter(item => item.right === right).sort((a, b) => a.y - b.y);
+    const compact = side.length > 6;
+    const gap = compact ? 19 : 36;
+    let last = -Infinity;
+    for (const [index, item] of side.entries()) {
+      const limit = 254 - (side.length - 1 - index) * gap;
+      item.row = last = Math.min(limit, Math.max(36, item.y, last + gap));
+      item.compact = compact;
+    }
+  }
+  return items;
+}
+
+// Every label is also available unabridged via the button name.
 export function shortNumber(value: string, digits = 4) {
   const [integer, fraction = ""] = value.replace(/^-/, "").split(".");
   const full = integer + fraction;
