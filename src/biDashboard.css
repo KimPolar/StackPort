@@ -24,7 +24,7 @@
 }
 .bi-loading { padding: 20px; }
 .bi-dashboard button, .bi-diagnostics button { font-family: inherit; }
-.bi-body :is(input:not([type="checkbox"]), select) {
+.bi-source select, .bi-filter-editor :is(input, select), .bi-inspector :is(input:not([type="checkbox"]), select) {
   height: 31px;
   min-width: 0;
   padding: 0 8px;
@@ -164,6 +164,48 @@
 .bi-export form { font-size: 13px; overflow-wrap: anywhere; }
 .bi-export .file-input input { flex: 1; }
 .bi-export [role="status"] { color: var(--text-accent); }
+.bi-dashboard > .dialog-heading { gap: 10px; flex: none; }
+.bi-dashboard > .dialog-heading > :is(h2, button) { flex: none; }
+.bi-library-actions {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+.bi-library-actions > span {
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-accent);
+}
+.bi-library-actions button { flex: none; }
+.bi-confirm { padding: 0 21px 20px; overflow-wrap: anywhere; font-size: 13px; }
+.bi-confirm p { margin: 6px 0; }
+.bi-parameters > fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.bi-parameters > fieldset:disabled .dialog-actions { display: none; }
+.bi-confirm .dialog-actions { flex-wrap: wrap; }
+.bi-save :is(form,p) { overflow-wrap: anywhere; }
+.bi-save p { margin: 8px 0; }
+.bi-save .bi-save-project {
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  background: var(--surface-inset);
+  border-radius: 6px;
+  color: var(--text-accent);
+}
+.bi-save-warning { color: var(--warning-text); background: var(--warning-surface); padding: 8px; }
+.bi-save select { text-overflow: ellipsis; }
+.bi-chip.bi-unset { background: var(--surface); border: 1px dashed var(--border-accent); }
+@media (max-width: 620px) {
+  .bi-library-actions button span { display: none; }
+  .bi-dashboard > .dialog-heading { padding-inline: 10px; gap: 5px; }
+  .bi-library-actions button.small { padding: 6px; }
+  .bi-library-actions > span { font-size: 12px; }
+}
 @media (max-width: 850px), (max-height: 540px) {
   .dialog.bi-dashboard { --bi-gap: 11px; overflow-y: auto; }
   .bi-body { min-height: auto; }

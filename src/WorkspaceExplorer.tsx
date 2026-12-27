@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
-  Archive, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
+  Archive, ChartNoAxesCombined, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
   KeyRound, ListChecks, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import type { DatabaseObject } from "./SqlSchemaDetails";
@@ -39,6 +39,7 @@ export type ExplorerProjectAction = "create" | "rename" | "duplicate" | "archive
 export type ExplorerSshAction = "create" | "duplicate" | "edit" | "delete" | "refresh" | "import" | "export";
 
 type ExplorerProps = {
+  onOpenDashboards: () => void;
   desktop: boolean;
   hidden: boolean;
   projectId: string;
@@ -176,7 +177,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer, onOpenDashboards,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
   onSshGroupOpen, onDatabaseGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections, checkRenameBusy, onRenamedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
@@ -683,6 +684,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       <div className="explorer-top">
         <label className="select-label" htmlFor="project-select">프로젝트</label>
         <div className="explorer-header-actions">
+          {desktop && project && <ExplorerButton label="저장한 대시보드" Icon={ChartNoAxesCombined} onClick={onOpenDashboards} />}
           {desktop && project && <ExplorerButton label="여러 연결 선택" Icon={ListChecks} pressed={Boolean(selected)}
             disabled={!selected && !hasSavedDatabase && !sshProfiles.length}
             onClick={() => setSelection(selected ? null : { projectId, keys: new Set() })} />}

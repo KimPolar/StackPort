@@ -1,10 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { QueryPage } from "./sqlResults";
+import { readMasks, runDashboard, sameSource, type DatasetReply, type SavedDashboard } from "./biStorage";
 import { projectedSource, snapshot, type BiSnapshot, type BiSource } from "./biData";
 
 type Request = { token?: string; cancelled: boolean };
-type Reply = { status: "completed"; result: QueryPage } | { status: "cancelled" | "timed_out" };
 
 function stop(job: Request) {
   job.cancelled = true;
@@ -12,21 +11,29 @@ function stop(job: Request) {
 }
 
 export function useBiDataset(source: BiSource, paused: boolean) {
-  const [names, setNames] = useState<string[] | null>(null);
-  const [data, setData] = useState<BiSnapshot | null>(null);
+  const [names, setNames] = useState<string[] | null>(source.linked?.masks ?? null);
+  const [data, setData] = useState<BiSnapshot | null>(source.linked?.data ?? null);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
   const [interval, setInterval] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(source.linked?.duration ?? 0);
   const request = useRef<Request | null>(null);
+  const [linked, setLinked] = useState(source.linked?.request);
+
+  // Saving a copy must detach refreshes from the old dashboard's lifetime.
+  // Applying another layout alone never authorizes a new data source.
+  function savedVersion(saved: SavedDashboard) {
+    if (linked && source.linked && sameSource(saved.source, source.linked.initial.saved.source)) {
+      setLinked({ ...linked, id: saved.id, revision: saved.revision });
+    }
+  }
 
   useEffect(() => {
     let mounted = true;
     setError("");
-    void invoke<{ locked: string[]; active: string[] }>("column_mask_settings").then(settings => {
+    if (!source.linked) void readMasks().then(masks => {
       if (!mounted) return;
-      const masks = [...settings.locked, ...settings.active];
       setNames(masks);
       setData(snapshot(source, source.selected?.size ? "selected" : "page", masks));
     }).catch(reason => {
@@ -47,7 +54,7 @@ export function useBiDataset(source: BiSource, paused: boolean) {
   }
 
   async function refresh() {
-    if (!source.sqlite || !names || !data || request.current || paused) return;
+    if ((!source.sqlite && !source.linked) || !names || !data || request.current || paused) return;
     const job: Request = { cancelled: false };
     request.current = job;
     setBusy(true);
@@ -56,10 +63,13 @@ export function useBiDataset(source: BiSource, paused: boolean) {
       job.token = await invoke<string>("prepare_query");
       // The prepared token must still be claimed if the user cancelled while preparing.
       if (job.cancelled) await invoke("cancel_query", { token: job.token });
-      const { profileId, query } = source.sqlite;
-      const reply = await invoke<Reply>("read_sqlite_dataset", { token: job.token, profileId, query });
+      const reply = linked ? await runDashboard(job.token, linked)
+        : await invoke<DatasetReply>("read_sqlite_dataset", {
+          token: job.token, profileId: source.sqlite!.profileId, query: source.sqlite!.query,
+        });
       if (request.current !== job) return;
       if (job.cancelled || reply.status === "cancelled") throw new Error("전체 조회를 중단했습니다.");
+      if (reply.status === "parameters_required") throw new Error("매개변수를 다시 입력하려면 대시보드를 다시 여세요.");
       if (reply.status !== "completed") throw new Error("전체 조회 제한 시간 10초를 초과했습니다.");
       const next = snapshot(projectedSource(source, reply.result), "dataset", names);
       if (next.columns.length !== data.columns.length || next.columns.some((column, i) => column !== data.columns[i])) {
@@ -88,6 +98,6 @@ export function useBiDataset(source: BiSource, paused: boolean) {
     return () => window.clearInterval(timer);
   }, [interval, data, busy, paused]);
 
-  return { data, busy, error, interval, duration, setInterval, choosePage, refresh,
+  return { data, busy, error, interval, duration, setInterval, choosePage, refresh, savedVersion,
     cancel() { if (request.current) stop(request.current); }, retry() { setRetry(n => n + 1); } };
 }

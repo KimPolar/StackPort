@@ -11,7 +11,7 @@ import {
   readShortcuts, saveShortcuts, shortcutActions, shortcutAria, shortcutFor, shortcutTitle, type ShortcutAction, type ShortcutMap,
 } from "./workspaceShortcuts";
 import {
-  ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChevronDown, ChevronRight,
+  ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChartNoAxesCombined, ChevronDown, ChevronRight,
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
@@ -33,6 +33,7 @@ import { GridStatistics } from "./GridStatisticsDialog";
 import { GridFindButton, SearchableGrid, useGridFind } from "./GridFindBar";
 import { sqliteStatCell } from "./gridStatistics";
 import { BiLaunch } from "./BiLaunch";
+import { BiProjectContext } from "./biStorage";
 import { gridGeometry, useGridLayout, visibleColumns } from "./GridColumnLayout";
 import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from "./gridValuePresentation";
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
@@ -182,6 +183,7 @@ applyColorScheme(initialTheme === "system" ? systemTheme() : initialTheme);
 const TerminalWorkspace = React.lazy(() => import("./TerminalWorkspace").then(module => ({ default: module.TerminalWorkspace })));
 const SqlResultComparison = React.lazy(() => import("./SqlResultComparison").then(module => ({ default: module.SqlResultComparison })));
 const SqlTemplateLibrary = React.lazy(() => import("./SqlTemplateLibrary").then(module => ({ default: module.SqlTemplateLibrary })));
+const BiProjectLibrary = React.lazy(() => import("./BiProjectLibrary"));
 const SqlHistoryDialog = React.lazy(() => import("./SqlHistoryDialog").then(module => ({ default: module.SqlHistoryDialog })));
 const SqlQueryBuilderDialog = React.lazy(() => import("./SqlQueryBuilderDialog").then(module => ({ default: module.SqlQueryBuilderDialog })));
 const SqlSchemaDiagramDialog = React.lazy(() => import("./SqlSchemaDiagramDialog").then(module => ({ default: module.SqlSchemaDiagramDialog })));
@@ -267,6 +269,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [resumeReadError, setResumeReadError] = useState(false);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [projectId, setProjectId] = useState("");
+  const [dashboardProject, setDashboardProject] = useState<string | null>(null);
   const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
   const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
   const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
@@ -2221,6 +2224,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         { id: "import:database-connections", title: "데이터베이스 연결 가져오기", group: "작업", Icon: FileUp, run: () => setDatabaseExchange({ mode: "import" }) },
         { id: "export:database-connections", title: "데이터베이스 연결 내보내기", group: "작업", Icon: FileDown, run: () => setDatabaseExchange({ mode: "export" }) },
       );
+      if (desktop) commands.push({ id: "open:dashboards", title: "저장한 대시보드", group: "작업",
+        keywords: "BI dashboard 차트 데이터 분석", Icon: ChartNoAxesCombined, run: () => setDashboardProject(projectId) });
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
       for (const template of templateCatalog.data ?? []) commands.push({
@@ -2886,6 +2891,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><SchemaModelImportContext
     value={desktop && project ? { project, onCreated: target => { setModelRequest(target); showTool("models"); } } : null}><QueryPresetRequestContext
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
+    <BiProjectContext value={desktop && project ? project : null}>
     <div className="app-shell" data-density={density} data-quick-terminal={popup.layout ? "true" : undefined}>
     <div className="workspace">
       <QuickTerminalBar popup={popup} />
@@ -2935,6 +2941,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
+          onOpenDashboards={() => setDashboardProject(projectId)}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
@@ -3119,6 +3126,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {resultComparison && resultComparison.tabId === sqlDraft?.id && <React.Suspense fallback={null}>
       <SqlResultComparison sources={resultComparison.sources} initial={resultComparison.initial} onClose={() => setResultComparison(null)} />
     </React.Suspense>}
+    {project && dashboardProject === project.id && <React.Suspense fallback={null}>
+      <BiProjectLibrary key={project.id} project={project} close={() => setDashboardProject(null)} />
+    </React.Suspense>}
     {templateLibrary && project && templateLibrary.projectId === project.id && <React.Suspense fallback={null}>
       <SqlTemplateLibrary key={project.id} projectId={project.id} projectName={project.name}
         source={templateLibrary.source} selection={templateLibrary.selection} dialect={templateLibrary.dialect}
@@ -3201,7 +3211,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       selection={databaseExchange.mode === "export" ? databaseExchange.selection : undefined}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
+  </div></BiProjectContext></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {

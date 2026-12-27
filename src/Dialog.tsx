@@ -3,8 +3,9 @@ import { X } from "lucide-react";
 
 export type GridEditExitGuard = (after: () => void) => void;
 
-export function Dialog({ title, children, onClose, busy, interceptEscape = false, className = "", initialFocus, role, describedBy, onKeyDown }: {
+export function Dialog({ title, headingActions, children, onClose, busy, interceptEscape = false, className = "", initialFocus, role, describedBy, onKeyDown }: {
   title: string;
+  headingActions?: ReactNode;
   children: ReactNode;
   onClose: () => void;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
@@ -30,6 +31,7 @@ export function Dialog({ title, children, onClose, busy, interceptEscape = false
       if (!busy && interceptEscape) onClose();
     }}>
     <div className="dialog-heading"><h2 id={titleId}>{title}</h2>
+      {headingActions}
       <button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => {
         if (interceptEscape) onClose();
         else ref.current?.close();

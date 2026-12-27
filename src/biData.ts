@@ -2,11 +2,13 @@ import { category, datasetRowLimit, type DataSet, type Grouping } from "./biAggr
 import { sqliteStatCell, type StatCell } from "./gridStatistics";
 import type { ExportSource } from "./ResultExportDialog";
 import type { QueryPage } from "./sqlResults";
+import type { DashboardRun, DashboardSelection } from "./biStorage";
 
 export type BiSource = {
   title: string; columns: string[]; count: number; read: (row: number, column: number) => StatCell;
   offset?: number; selected?: ReadonlySet<number>; masked?: readonly number[];
   sqlite?: { profileId: string; query: ExportSource; schema: string[]; projection: number[] };
+  linked?: { request: DashboardRun; initial: DashboardSelection; data: BiSnapshot; masks: string[]; duration: number };
 };
 export type BiScope = "page" | "selected" | "dataset";
 export type BiSnapshot = DataSet & {
@@ -15,7 +17,7 @@ export type BiSnapshot = DataSet & {
 export type Parameter = { column: number; values: { key: string; label: string }[] };
 
 export function projectedSource(source: BiSource, page: QueryPage): BiSource {
-  const live = source.sqlite;
+  const live = source.sqlite ?? (source.linked && { schema: source.columns, projection: source.columns.map((_, i) => i) });
   if (!live || page.has_more || page.page !== 0) throw new Error("전체 결과를 받지 못했습니다.");
   if (page.columns.length !== live.schema.length || live.schema.some((name, i) => name !== page.columns[i])
     || live.projection.length !== source.columns.length || page.rows.some(row => row.length !== page.columns.length)
