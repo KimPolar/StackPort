@@ -2,6 +2,7 @@ import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "r
 import { Activity, Calculator, Clock3, Database, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { ColorSchemeContext } from "./appearance";
 import { chartReport, exportChart, ReportPlot, type ExportChart } from "./BiReport";
 import { BiLibrary } from "./BiLibrary";
 import { BiSave } from "./BiSave";
@@ -133,7 +134,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       document.getElementById(panelId + "-" + page)?.focus({ preventScroll: true });
     }
   });
-  const dark = document.documentElement.dataset.colorScheme === "dark";
+  const dark = useContext(ColorSchemeContext) === "dark";
   const indices = useMemo(() => filterIndices(data, filters), [data, filters]);
   const reports = useMemo(() => charts.map(chart => chartReport(data, chart, indices)), [data, charts, indices]);
   const active = charts.find(chart => chart.id === editing);

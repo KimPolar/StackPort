@@ -305,6 +305,7 @@
   .bi-library-actions > span { font-size: 12px; }
 }
 @media (max-width: 850px), (max-height: 540px) {
+  :root:has(.bi-dashboard:modal) { overflow: hidden; }
   .dialog.bi-dashboard { --bi-gap: 11px; overflow-y: auto; }
   .bi-body { min-height: auto; }
   .bi-layout { flex-direction: column; }

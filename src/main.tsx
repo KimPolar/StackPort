@@ -120,7 +120,7 @@ import {
 } from "./WorkspaceLayout";
 import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRdpClient, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
 import {
-  applyColorScheme, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
+  applyColorScheme, ColorSchemeContext, readDensityPreference, readThemePreference, saveDensityPreference, saveThemePreference,
   subscribeSystemTheme, systemTheme,
 } from "./appearance";
 import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppearance";
@@ -2891,6 +2891,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   return <WorkspaceFavoriteContext value={{ projectId, scope: favoriteScope, favorites }}><WorkspaceGroups projectId={desktop ? projectId : ""}><SchemaModelImportContext
     value={desktop && project ? { project, onCreated: target => { setModelRequest(target); showTool("models"); } } : null}><QueryPresetRequestContext
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
+    <ColorSchemeContext value={colorScheme}>
     <BiProjectContext value={desktop && project ? project : null}>
     <div className="app-shell" data-density={density} data-quick-terminal={popup.layout ? "true" : undefined}>
     <div className="workspace">
@@ -3211,7 +3212,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       selection={databaseExchange.mode === "export" ? databaseExchange.selection : undefined}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></BiProjectContext></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
+  </div></BiProjectContext></ColorSchemeContext></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {

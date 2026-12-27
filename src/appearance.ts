@@ -1,4 +1,7 @@
+import { createContext } from "react";
+
 export type ColorScheme = "light" | "dark";
+export const ColorSchemeContext = createContext<ColorScheme>("light");
 export type ThemePreference = ColorScheme | "system";
 export type WorkspaceDensity = "default" | "compact";
 
