@@ -232,6 +232,82 @@ fn requires_the_same_project_and_reviewed_profile_for_every_read() {
 }
 
 #[test]
+fn changing_only_the_profile_path_requires_review_before_reading_the_new_database() {
+    let f = Fixture::new();
+    let project = &f.profile.project_id;
+    let template_id = create(
+        &f.store,
+        project,
+        template(
+            "집계",
+            "SELECT count(*) FROM sales WHERE region <> 'private-literal'",
+            SqlTemplateDialect::Sqlite,
+        ),
+    );
+    let id = f.link("집계", &template_id);
+    assert_eq!(f.rows(&id, None).rows[0][0].display, "160");
+
+    let path = f.dir.path().join("private-replacement.sqlite");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE sales(region TEXT); INSERT INTO sales VALUES ('서울');")
+        .unwrap();
+    let path = path.canonicalize().unwrap();
+    let metadata = Connection::open(f.dir.path().join("workspace.sqlite")).unwrap();
+    metadata
+        .execute(
+            "UPDATE profiles SET path=?1 WHERE id=?2",
+            [path.to_str().unwrap(), &f.profile.id],
+        )
+        .unwrap();
+    let error = f.read(&id, None).unwrap_err();
+    assert!(error.contains("원본을 다시 확인"));
+    for private in [
+        "sales.sqlite",
+        "private-replacement",
+        "private-literal",
+        "SELECT",
+    ] {
+        assert!(!error.contains(private));
+    }
+    let reviewed = f.store.list_profiles(project).unwrap().remove(0);
+    assert_eq!(reviewed.path, path.to_str().unwrap());
+    let QueryOutcome::Completed { result } = f.request(project, &id, &reviewed, None).unwrap()
+    else {
+        panic!("expected the reviewed database");
+    };
+    assert_eq!(result.rows[0][0].display, "1");
+    assert!(result.generated_sql.is_none());
+}
+
+#[test]
+fn missing_or_unopenable_source_is_not_created_and_recovers_when_restored() {
+    let mut f = Fixture::new();
+    let id = f.object("sales");
+    assert_eq!(f.rows(&id, None).rows.len(), 160);
+    // Release the fixture's own SQLite handle before moving the file on Windows.
+    f.db = Connection::open_in_memory().unwrap();
+    let source = f.dir.path().join("sales.sqlite");
+    let moved = f.dir.path().join("moved.sqlite");
+    std::fs::rename(&source, &moved).unwrap();
+    let missing = f.read(&id, None).unwrap_err();
+    assert!(!source.try_exists().unwrap());
+    // A directory at the expected path is unopenable even for privileged CI users.
+    std::fs::create_dir(&source).unwrap();
+    let invalid = f.read(&id, None).unwrap_err();
+    assert!(missing.contains("원본 파일을 찾을 수 없습니다"));
+    assert!(invalid.contains("파일을 가리키지 않습니다"));
+    for error in [missing, invalid] {
+        assert!(!error.contains("sales"));
+        assert!(!error.contains("SELECT"));
+        assert!(!error.contains(f.dir.path().to_str().unwrap()));
+    }
+    std::fs::remove_dir(&source).unwrap();
+    std::fs::rename(&moved, &source).unwrap();
+    assert_eq!(f.rows(&id, None).rows.len(), 160);
+}
+
+#[test]
 fn prompts_for_template_parameters_and_rebinds_them_without_caching_results() {
     let f = Fixture::new();
     let sql = "SELECT count(*) AS total FROM sales WHERE region=:region AND id>=:minimum";

@@ -45,6 +45,25 @@ const MAX_DATASET_COLUMNS: usize = 128;
 const MAX_DATASET_BYTES: usize = 8 * 1024 * 1024;
 const DATASET_LIMIT: &str =
     "데이터 세트는 최대 10,000행, 128열, 8 MiB까지 지원합니다. 조회할 열이나 행을 줄이세요.";
+const SOURCE_CHANGED: &str =
+    "연결 설정이 바뀌었습니다. 대시보드를 닫고 저장한 대시보드에서 원본을 다시 확인하세요.";
+const SOURCE_MISSING: &str =
+    "원본 파일을 찾을 수 없습니다. 파일을 원래 위치에 복원한 뒤 다시 조회하세요.";
+const SOURCE_NOT_FILE: &str =
+    "원본 경로가 파일을 가리키지 않습니다. 연결의 파일 경로를 확인하세요.";
+const SOURCE_UNAVAILABLE: &str =
+    "원본 파일을 열 수 없습니다. 파일 위치와 현재 계정의 읽기 권한을 확인하세요.";
+
+// Only inspect the resolved profile after a read-only open fails. A failed
+// open alone does not establish that the file is missing or access was denied.
+fn dataset_open_error(path: &Path) -> &'static str {
+    match path.metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SOURCE_MISSING,
+        Ok(info) if !info.is_file() => SOURCE_NOT_FILE,
+        _ => SOURCE_UNAVAILABLE,
+    }
+}
+
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const TIMED_OUT: u8 = 2;
@@ -760,7 +779,10 @@ impl Store {
         );
         // SQLite diagnostics can include source text, values and file paths.
         match result {
-            Err(QueryFailure::Error(message)) if message == DATASET_LIMIT => Err(message),
+            Err(QueryFailure::Error(message)) if matches!(
+                message.as_str(),
+                DATASET_LIMIT | SOURCE_CHANGED | SOURCE_MISSING | SOURCE_NOT_FILE | SOURCE_UNAVAILABLE
+            ) => Err(message),
             Err(QueryFailure::Error(_)) => Err(
                 "데이터 세트를 조회할 수 없습니다. 연결과 읽기 전용 조회 조건을 확인하세요.".into(),
             ),
@@ -827,7 +849,7 @@ impl Store {
         let path = Path::new(&profile.path);
         if let QueryDelivery::Dataset(Some(expected)) = &delivery {
             if *expected != &profile {
-                return Err(QueryFailure::Error("연결 정보가 변경되었습니다.".into()));
+                return Err(QueryFailure::Error(SOURCE_CHANGED.into()));
             }
         }
         let dataset = matches!(delivery, QueryDelivery::Dataset(_));
@@ -835,7 +857,11 @@ impl Store {
             QuerySource::Sql { .. } if !dataset => open_user_db(path),
             _ => open_schema_db(path),
         }
-        .map_err(QueryFailure::Error)?;
+        .map_err(|error| QueryFailure::Error(if dataset {
+            dataset_open_error(path).into()
+        } else {
+            error
+        }))?;
         configure_query(&db, control, deadline)?;
         if dataset {
             db.set_limit(
