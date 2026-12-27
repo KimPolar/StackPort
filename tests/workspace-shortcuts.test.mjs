@@ -20,6 +20,7 @@ test("defaults have unique, editable assignments and respect layout, modifiers a
     assert.equal(shortcutFor({ ...command, ...change }, defaultShortcuts), undefined);
   }
   assert.equal(shortcutFor(key("F1"), defaultShortcuts), "shortcuts");
+  assert.equal(shortcutFor(key("KeyE", { ctrlKey: true, shiftKey: true }), defaultShortcuts), "explorerSearch");
   assert.equal(shortcutFor(key("Tab", { ctrlKey: true }), defaultShortcuts), "nextTab");
   assert.equal(shortcutFor(key("Tab", { ctrlKey: true, shiftKey: true }), defaultShortcuts), "previousTab");
   assert.equal(shortcutFor(key("Tab", { metaKey: true }), defaultShortcuts), undefined);
@@ -59,6 +60,12 @@ test("the saved preference contains only known overrides, can unbind and rejects
     assert.deepEqual(readShortcuts(), remapped);
     assert.equal(saveShortcuts(defaultShortcuts), true);
     assert.equal(value, null);
+    value = JSON.stringify({ files: "Ctrl+Shift+E", palette: "Ctrl+Shift+K" });
+    const legacy = readShortcuts();
+    assert.deepEqual(legacy, { ...defaultShortcuts, files: "Ctrl+Shift+E", palette: "Ctrl+Shift+K", explorerSearch: "" });
+    assert.equal(saveShortcuts(legacy), true);
+    assert.deepEqual(readShortcuts(), legacy);
+    assert.equal(saveShortcuts({ ...legacy, explorerSearch: "Ctrl+Shift+E" }), false);
     for (value of ["{", "[]", '{"terminal":null}', '{"focus":"Ctrl+Enter"}', '{"focus":"F1"}']) {
       assert.deepEqual(readShortcuts(), defaultShortcuts);
     }

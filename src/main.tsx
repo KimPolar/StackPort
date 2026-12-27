@@ -939,6 +939,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       case "settings": setAppearanceSection("general"); break;
       case "focus": toggleFocusMode(); break;
       case "explorer": if (!focusMode) setExplorerOpen(open => !open); break;
+      case "explorerSearch": focusExplorerSearch(); break;
       case "workspace": case "terminal": case "rdp": case "network": case "files": case "models":
         // Switching focus between visible tools must not reorder the split.
         const previous = document.activeElement;
@@ -1612,6 +1613,19 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   function showTool(next: WorkspacePage) {
     if (!toolVisible(next)) openPage(next);
     else if (next === "workspace") setHistoryOpen(false);
+  }
+
+  function focusExplorerSearch() {
+    setExplorerOpen(true);
+    setFocusMode(false);
+    requestAnimationFrame(() => {
+      if (document.querySelector("dialog[open]")) return;
+      const search = document.querySelector<HTMLInputElement>("#workspace-explorer input[type=search]");
+      if (search) {
+        search.focus();
+        search.select();
+      } else document.querySelector<HTMLElement>("#workspace-explorer .explorer-header-actions button")?.focus();
+    });
   }
 
   function goToSession(row: SessionRow) {
@@ -2356,6 +2370,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     if (!focusMode) commands.push({
       id: "toggle:explorer", title: explorerOpen ? "탐색기 접기" : "탐색기 펼치기", group: "작업",
       detail: shortcuts.explorer, keywords: "explorer sidebar", Icon: explorerOpen ? PanelLeftClose : PanelLeftOpen, run: () => setExplorerOpen(open => !open),
+    });
+    commands.push({
+      id: "open:explorer-search", title: "탐색기 검색", group: "작업",
+      detail: shortcuts.explorerSearch, keywords: "연결 세션 explorer search", Icon: Search, run: focusExplorerSearch,
     });
     commands.push({
       id: "toggle:focus", title: focusMode ? "집중 모드 끄기" : "집중 모드 켜기", group: "작업",

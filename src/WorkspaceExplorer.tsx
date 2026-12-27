@@ -1,4 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { navigateExplorer } from "./explorerNavigation";
+import { ShortcutContext } from "./ShortcutContext";
+import { shortcutAria, shortcutTitle } from "./workspaceShortcuts";
 import {
   Archive, Boxes, ChartNoAxesCombined, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
   KeyRound, ListChecks, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
@@ -233,6 +236,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const [renameReview, setRenameReview] = useState<{ projectId: string; targets: ConnectionProfileTarget[] } | null>(null);
   const selected = selection?.projectId === projectId ? selection.keys : null;
   const input = useRef<HTMLInputElement>(null);
+  const shortcuts = useContext(ShortcutContext);
   const menuButton = useRef<HTMLButtonElement>(null);
   const scopeButtons = useRef<HTMLDivElement>(null);
   const project = projects.find(item => item.id === projectId);
@@ -734,7 +738,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   const folders = folderBranches(null).rows;
-  return <><aside className="explorer" id="workspace-explorer" aria-label="작업 공간 탐색기" hidden={hidden}>
+  return <><aside className="explorer" id="workspace-explorer" aria-label="작업 공간 탐색기" hidden={hidden}
+    onKeyDown={event => navigateExplorer(event, input.current, filtering)}>
     <div className="explorer-fixed">
       <div className="explorer-top">
         <label className="select-label" htmlFor="project-select">프로젝트</label>
@@ -774,9 +779,10 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       {(project || sessions.length > 0 || filtering) && <div className="object-search explorer-search" role="search" aria-label="프로젝트 탐색기 필터">
         <Search size={15} aria-hidden />
         <input ref={input} type="search" aria-label="탐색기 검색" value={query} onChange={event => { setQuery(event.target.value); setRemoteSearch(null); }}
+          aria-keyshortcuts={shortcutAria(shortcuts.explorerSearch)} title={shortcutTitle("탐색기 검색", shortcuts.explorerSearch)}
           placeholder={project ? "연결, 세션, 객체, 항목 찾기" : "열린 세션 찾기"} autoComplete="off" spellCheck={false}
           onKeyDown={event => {
-            if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
+            if (event.key !== "Escape" || !query || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
             event.preventDefault(); event.stopPropagation(); clearSearch();
           }} />
         {query && <ExplorerButton label="탐색기 검색 지우기" Icon={X} onClick={clearSearch} />}

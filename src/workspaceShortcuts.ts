@@ -8,6 +8,7 @@ export const shortcutActions = {
   shortcuts: { title: "키보드 단축키", group: "작업 공간", keys: "F1", context: "단축키 검색 및 변경", keywords: "help 도움말 keyboard shortcuts" },
   settings: { title: "화면 설정", group: "작업 공간", keys: "", context: "테마와 화면 밀도 설정", keywords: "appearance settings" },
   explorer: { title: "탐색기 접기·펼치기", group: "작업 공간", keys: "", context: "집중 모드에서 제외", keywords: "explorer sidebar" },
+  explorerSearch: { title: "탐색기 검색", group: "작업 공간", keys: "Ctrl+Shift+E", context: "탐색기를 열고 검색창으로 이동", keywords: "explorer sidebar filter 연결 세션" },
   focus: { title: "집중 모드", group: "작업 공간", keys: "", context: "도구 모음과 탐색기 숨기기·복원", keywords: "focus" },
   quickTerminal: { title: "빠른 터미널", group: "터미널", keys: "Ctrl+\x60", context: "앱 안에서 팝업 전환", keywords: "quick popup backquote 백틱", desktop: true },
   terminalSearch: { title: "출력 찾기", group: "터미널", keys: "Ctrl+Shift+F", context: "선택한 터미널의 출력 검색", keywords: "find search", desktop: true },
@@ -104,6 +105,9 @@ function parseMap(value: unknown): ShortcutMap | null {
       bindings[id] = field.value;
     }
   }
+  // Profiles saved before explorer search could already assign Ctrl+Shift+E.
+  if (!Object.hasOwn(value, "explorerSearch") && actionIds.some(id =>
+    id !== "explorerSearch" && bindings[id] === bindings.explorerSearch)) bindings.explorerSearch = "";
   return actionIds.some(id => shortcutProblem(bindings, id, bindings[id])) ? null : bindings;
 }
 
