@@ -393,6 +393,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     }).map(entry => `${folderEngines[entry.engine]}:${entry.item.id}`),
     ...(filteringDatabases ? [] : sshMatches.map(item => `ssh:${item.id}`)),
   ] : [];
+  // An existing selection survives filtering. Let the user narrow its scope before a batch action.
+  const visibleSelection = selectedCount && (filtering || filteringDatabases) ? new Set([
+    ...databaseItems.map(entry => `${folderEngines[entry.engine]}:${entry.item.id}`),
+    ...sshMatches.map(item => `ssh:${item.id}`),
+  ].filter(key => selected?.has(key))) : null;
   const pinned = new Set(favorites.items.filter(item => item.scope === favoriteScope).map(item => favoriteKey(item.target)));
   const groups = useWorkspaceGroups();
 
@@ -846,6 +851,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           <button type="button" className="explorer-batch-clear" disabled={!selected.size}
             onClick={() => setSelection({ projectId, keys: new Set() })}>선택 해제</button>
         </div>
+        {visibleSelection && visibleSelection.size < selectedCount && <div className="explorer-filtered-selection">
+          <span role="status">필터로 숨긴 연결 {selectedCount - visibleSelection.size}개 포함</span>
+          <button type="button" aria-label="숨긴 연결만 선택 해제" className="explorer-batch-clear"
+            onClick={() => {
+              setSelection({ projectId, keys: visibleSelection });
+              input.current?.focus();
+            }}>제외</button>
+        </div>}
         <div className="explorer-batch-actions">
           <button type="button" className="secondary small" disabled={matchingKeys.every(key => selected.has(key))}
             onClick={() => setSelection({ projectId, keys: new Set([...selected, ...matchingKeys]) })}>

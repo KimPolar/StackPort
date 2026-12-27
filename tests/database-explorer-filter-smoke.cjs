@@ -124,11 +124,24 @@ async function verify(page, invoke) {
   await engine.selectOption('redis');
   await button('DB 결과 선택').click();
   await batch.getByText('연결 2개 선택', { exact: true }).waitFor();
+  const exclude = button('숨긴 연결만 선택 해제');
+  await batch.getByText('필터로 숨긴 연결 1개 포함', { exact: true }).waitFor();
+  await screenshot('database-explorer-selected');
   await clear.click();
+  assert.equal(await exclude.count(), 0);
   assert.equal(await rows.count(), 4);
   assert.ok(await ledger.getByRole('checkbox', named('PostgreSQL 주문 원장 선택')).isChecked());
   assert.ok(await databases.getByRole('checkbox', named('Redis 주문 세션 선택')).isChecked());
   assert.equal(await explorer.getByRole('checkbox', { checked: true }).count(), 2);
+  await explorer.getByRole('checkbox', named('SSH 배포 서버 선택')).check();
+  await engine.selectOption('postgres');
+  await exclude.press('Enter');
+  await batch.getByText('연결 2개 선택', { exact: true }).waitFor();
+  await search.and(page.locator(':focus')).waitFor();
+  await clear.click();
+  assert.ok(await explorer.getByRole('checkbox', named('SSH 배포 서버 선택')).isChecked());
+  assert.ok(await ledger.getByRole('checkbox', named('PostgreSQL 주문 원장 선택')).isChecked());
+  assert.ok(!await databases.getByRole('checkbox', named('Redis 주문 세션 선택')).isChecked());
   await button('여러 연결 선택').click();
 
   // Opening a folder via Favorites must reveal it even when its only profile was excluded.

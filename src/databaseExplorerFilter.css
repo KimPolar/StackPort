@@ -1,3 +1,15 @@
+.explorer-filtered-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-left: 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--warning-surface);
+  color: var(--warning-text);
+}
+.explorer-filtered-selection .explorer-batch-clear { color: inherit; font-weight: 600; text-decoration: underline; }
 .database-explorer-filters {
   display: flex;
   align-items: center;
