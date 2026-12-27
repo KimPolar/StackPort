@@ -2489,7 +2489,8 @@ async function verifyGridControls(page, workspace, list) {
   await detail.getByLabel('정렬 1 방향').selectOption('desc');
   await detail.getByRole('button', { name: '적용', exact: true }).click();
   await detail.getByText('1–2행', { exact: true }).waitFor();
-  assert.deepEqual(await grid.getByRole('cell').allTextContents(), ['64', '63']);
+  assert.deepEqual(await grid.getByRole('columnheader').allTextContents(), ['number', '작업']);
+  assert.deepEqual(await grid.locator('tbody tr > td:first-child').allTextContents(), ['64', '63']);
   await detail.getByText('조회 SQL', { exact: true }).click();
   assert.match(await detail.locator('.table-query-sql code').textContent(), /WHERE.+CAST\(\?/);
   await detail.getByRole('button', { name: '결과 내보내기' }).click();
