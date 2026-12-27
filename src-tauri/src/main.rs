@@ -4478,6 +4478,17 @@ async fn compare_sftp_file_contents(
 }
 
 #[tauri::command]
+async fn compare_between_sftp_sessions(
+    sftp: State<'_, SftpManager>,
+    left_id: String,
+    right_id: String,
+    left: ComparedFile,
+    right: ComparedFile,
+) -> Result<FileContentComparison, String> {
+    sftp.compare_session_files(&left_id, &right_id, left, right).await
+}
+
+#[tauri::command]
 async fn save_merged_file(destination: String, text: String) -> Result<usize, String> {
     worker(move || save_merged_text(&destination, &text)).await
 }
@@ -5632,6 +5643,7 @@ fn main() {
             stop_sftp_sync,
             prepare_sftp_sync_deletions,
             compare_sftp_file_contents,
+            compare_between_sftp_sessions,
             save_merged_file,
             choose_merged_file_path,
             choose_local_browse_directory,

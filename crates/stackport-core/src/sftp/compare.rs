@@ -1,7 +1,9 @@
 //! Hash a pair of files and generate a bounded comparison from the hashed bytes.
 
 use super::{
-    file_error, open_local_file,
+    file_error,
+    mutation::{direct_child_name, ensure_current_directory},
+    open_local_file, parent_remote,
     preview::utf8_prefix,
     transfer::{check_remote_snapshot, read_chunk, remote_file_size, request, CHUNK_SIZE},
     RemotePath, SftpManager, BROWSE_TIMEOUT,
@@ -106,13 +108,52 @@ impl SftpManager {
             .map_err(|_| "로컬 파일의 비교 작업을 완료할 수 없습니다.")?
             .map_err(|error| format!("로컬 파일 · {error}"))?;
         let remote = remote.map_err(|error| format!("원격 파일 · {error}"))?;
-        let matches = local.sha256 == remote.sha256;
-        Ok(FileContentComparison {
-            matches,
-            difference: (!matches).then(|| describe_difference(local.bytes, remote.bytes)),
-            local_sha256: local.sha256,
-            remote_sha256: remote.sha256,
-        })
+        Ok(compare_digests(local, remote))
+    }
+
+    pub async fn compare_session_files(
+        &self,
+        left_id: &str,
+        right_id: &str,
+        left: ComparedFile,
+        right: ComparedFile,
+    ) -> Result<FileContentComparison> {
+        if left_id == right_id {
+            return Err("서로 다른 SFTP 연결을 선택하세요.".into());
+        }
+        let (left_session, right_session) =
+            checked_pair((self.session(left_id), self.session(right_id)))?;
+        let _left_lock = left_session
+            .operation
+            .try_lock()
+            .map_err(|_| "왼쪽 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
+        let _right_lock = right_session
+            .operation
+            .try_lock()
+            .map_err(|_| "오른쪽 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
+        // Closing an SFTP tab can leave its SSH transport alive.
+        let check = || {
+            if self.session(left_id)?.ssh.is_closed() || self.session(right_id)?.ssh.is_closed() {
+                return Err("SFTP 연결이 종료되었습니다. 다시 연결하세요.".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let (left, right) = checked_pair(tokio::join!(
+            SessionFile::inspect(&left_session.files, left),
+            SessionFile::inspect(&right_session.files, right),
+        ))?;
+        // Wait for both readers to close their handles even when one fails.
+        let digests = tokio::join!(
+            digest_remote_contents_checked(left.files, &left.path, &left.listed, check),
+            digest_remote_contents_checked(right.files, &right.path, &right.listed, check),
+        );
+        check()?;
+        let (left_digest, right_digest) = checked_pair(digests)?;
+        // The faster file may have changed while the other side was still reading.
+        checked_pair(tokio::join!(left.recheck(), right.recheck()))?;
+        check()?;
+        Ok(compare_digests(left_digest, right_digest))
     }
 
     async fn digest_remote_file(&self, id: &str, source: ComparedFile) -> Result<FileDigest> {
@@ -123,13 +164,73 @@ impl SftpManager {
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
         let files = &session.files;
         let path = RemotePath::Token(source.location.clone()).into_path()?;
-        let listed = request(files.lstat(path.clone()))
+        let listed = checked_listing(files, &path, &source).await?;
+        digest_remote_contents(files, &path, &listed).await
+    }
+}
+
+fn compare_digests(local: FileDigest, remote: FileDigest) -> FileContentComparison {
+    let matches = local.sha256 == remote.sha256;
+    FileContentComparison {
+        matches,
+        difference: (!matches).then(|| describe_difference(local.bytes, remote.bytes)),
+        local_sha256: local.sha256,
+        remote_sha256: remote.sha256,
+    }
+}
+
+fn checked_pair<T>((left, right): (Result<T>, Result<T>)) -> Result<(T, T)> {
+    Ok((
+        left.map_err(|error| format!("왼쪽 파일 · {error}"))?,
+        right.map_err(|error| format!("오른쪽 파일 · {error}"))?,
+    ))
+}
+
+async fn checked_listing(
+    files: &RawSftpSession,
+    path: &SftpString,
+    source: &ComparedFile,
+) -> Result<FileAttributes> {
+    let listed = request(files.lstat(path.clone()))
+        .await
+        .map_err(file_error)?
+        .attrs;
+    let size = remote_file_size(&listed)?;
+    check_listing(source, size, listed.mtime.map(u64::from))?;
+    Ok(listed)
+}
+
+struct SessionFile<'a> {
+    files: &'a RawSftpSession,
+    parent: SftpString,
+    path: SftpString,
+    listed: FileAttributes,
+}
+
+impl<'a> SessionFile<'a> {
+    async fn inspect(files: &'a RawSftpSession, source: ComparedFile) -> Result<Self> {
+        let path = RemotePath::Token(source.location.clone()).into_path()?;
+        let parent =
+            parent_remote(path.as_bytes()).ok_or("파일의 상위 경로를 확인할 수 없습니다.")?;
+        let parent = SftpString::from(parent);
+        direct_child_name(&parent, &path)?;
+        ensure_current_directory(files, &parent).await?;
+        let listed = checked_listing(files, &path, &source).await?;
+        Ok(Self {
+            files,
+            parent,
+            path,
+            listed,
+        })
+    }
+
+    async fn recheck(&self) -> Result<()> {
+        ensure_current_directory(self.files, &self.parent).await?;
+        let current = request(self.files.lstat(self.path.clone()))
             .await
             .map_err(file_error)?
             .attrs;
-        let size = remote_file_size(&listed)?;
-        check_listing(&source, size, listed.mtime.map(u64::from))?;
-        digest_remote_contents(files, &path, &listed).await
+        check_remote_snapshot(&self.listed, &current, remote_file_size(&self.listed)?)
     }
 }
 
@@ -155,7 +256,9 @@ pub(super) async fn remote_delete_sha256(
     path: &SftpString,
     listed: &FileAttributes,
 ) -> Result<String> {
-    Ok(digest_remote(files, path, listed, false, || Ok(())).await?.sha256)
+    Ok(digest_remote(files, path, listed, false, || Ok(()))
+        .await?
+        .sha256)
 }
 
 async fn digest_remote(
@@ -362,6 +465,54 @@ pub fn save_merged_text(destination: &str, text: &str) -> Result<usize> {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn compared_bytes(bytes: &[u8]) -> FileDigest {
+        let mut digest = DigestReader::new(bytes.len() as u64, true);
+        digest.update(bytes);
+        digest.finish()
+    }
+
+    #[test]
+    fn session_comparison_keeps_left_and_right_order_and_preview_limit() {
+        let left = vec![b'a'; MAX_DIFFERENCE_BYTES as usize];
+        let mut right = left.clone();
+        let same = compare_digests(compared_bytes(&left), compared_bytes(&right));
+        assert!(same.matches && same.difference.is_none());
+        right[0] = b'b';
+        let changed = compare_digests(compared_bytes(&left), compared_bytes(&right));
+        assert!(!changed.matches);
+        assert_eq!(changed.local_sha256, format!("{:x}", Sha256::digest(&left)));
+        assert_eq!(
+            changed.remote_sha256,
+            format!("{:x}", Sha256::digest(&right))
+        );
+        assert!(
+            matches!(changed.difference, Some(FileDifference::Text { local, remote })
+            if local.as_bytes() == left && remote.as_bytes() == right)
+        );
+        right.push(b'c');
+        let larger = compare_digests(compared_bytes(&left), compared_bytes(&right));
+        assert!(matches!(larger.difference, Some(FileDifference::TooLarge)));
+    }
+
+    #[test]
+    fn paired_comparison_identifies_stale_metadata_on_the_correct_side() {
+        let file = ComparedFile {
+            location: String::new(),
+            size: Some("8".into()),
+            modified: Some(123),
+        };
+        let result = checked_pair((
+            check_listing(&file, 8, Some(123)),
+            check_listing(&file, 8, Some(124)),
+        ));
+        assert!(result.unwrap_err().starts_with("오른쪽 파일"));
+        let result = checked_pair((
+            check_listing(&file, 9, Some(123)),
+            check_listing(&file, 8, Some(123)),
+        ));
+        assert!(result.unwrap_err().starts_with("왼쪽 파일"));
+    }
 
     #[test]
     fn digests_a_complete_regular_file_and_checks_the_listed_snapshot() {
