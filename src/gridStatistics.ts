@@ -23,11 +23,11 @@ export function sqliteStatCell(cell: Cell): StatCell {
   return { kind: "text", value: cell.display };
 }
 
-type Decimal = { digits: bigint; scale: number };
+export type Decimal = { digits: bigint; scale: number };
 
 // Bound expansion before building powers of ten. Floating point conversion
 // would merge adjacent BIGINTs and change the bins for high-precision values.
-function parseDecimal(raw: string): Decimal | null {
+export function parseDecimal(raw: string): Decimal | null {
   if (raw.length > 1024) return null;
   const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,4}))?$/.exec(raw);
   if (!match) return null;
@@ -45,8 +45,15 @@ function format(digits: bigint, scale: number) {
   return sign + value.slice(0, -scale) + (fraction ? "." + fraction : "");
 }
 
-function canonicalNumber({ digits, scale }: Decimal) {
+export function canonicalNumber({ digits, scale }: Decimal) {
   return scale < 0 ? format(digits * 10n ** BigInt(-scale), 0) : format(digits, scale);
+}
+
+// Keep eight places beyond the source precision and round ties away from zero.
+export function decimalMean(sum: bigint, scale: number, count: bigint) {
+  const magnitude = (sum < 0n ? -sum : sum) * 100000000n;
+  const mean = ((magnitude + count / 2n) / count) * (sum < 0n ? -1n : 1n);
+  return { mean: format(mean, scale + 8), approximate: magnitude % count !== 0n };
 }
 
 function comparable({ kind, value }: StatCell) {
@@ -113,11 +120,8 @@ function numericStats(numbers: Decimal[]) {
   const values = numbers.map(({ digits, scale: places }) => digits * 10n ** BigInt(scale - places))
     .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const sum = values.reduce((total, value) => total + value, 0n);
-  const count = BigInt(values.length);
-  const magnitude = (sum < 0n ? -sum : sum) * 100000000n;
-  const mean = ((magnitude + count / 2n) / count) * (sum < 0n ? -1n : 1n);
   return {
-    sum: format(sum, scale), mean: format(mean, scale + 8), approximate: magnitude % count !== 0n,
+    sum: format(sum, scale), ...decimalMean(sum, scale, BigInt(values.length)),
     min: format(values[0], scale), max: format(values[values.length - 1], scale),
     bins: histogram(values, scale), outliers: countOutliers(values),
   };
