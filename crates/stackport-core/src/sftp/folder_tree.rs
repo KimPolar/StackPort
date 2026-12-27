@@ -1,4 +1,4 @@
-//! Bounded, read-only traversal for comparing two folder hierarchies.
+//! Read-only folder expansion and bounded traversal for folder comparisons.
 
 use super::{
     canonical_remote_path, list_local_directory, local_link, mutation::ensure_current_directory,
@@ -138,6 +138,24 @@ impl Scan {
     }
 }
 
+pub fn list_local_branch(path: &str) -> Result<BrowseDirectory> {
+    read_local_branch(path, MAX_ITEMS)
+}
+
+fn read_local_branch(location: &str, limit: usize) -> Result<BrowseDirectory> {
+    let path = Path::new(location);
+    if !path.is_absolute()
+        || (cfg!(windows) && location.starts_with(r"\\.\"))
+        || !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !local_link(&meta))
+        || !path
+            .canonicalize()
+            .is_ok_and(|resolved| resolved.as_os_str() == path.as_os_str())
+    {
+        return Err("로컬 폴더가 변경되었거나 링크 또는 접근 제한을 확인했습니다.".into());
+    }
+    read_local_directory(path, limit)
+}
+
 pub fn list_local_tree(location: &str) -> Result<FolderTree> {
     let deadline = std::time::Instant::now() + SCAN_TIME;
     let mut scan = Scan::new(list_local_directory(location)?);
@@ -146,16 +164,7 @@ pub fn list_local_tree(location: &str) -> Result<FolderTree> {
             scan.unread(folder.relative_path, TIMED_OUT.into());
             return Ok(scan.finish(TIMED_OUT));
         }
-        let path = Path::new(&folder.location);
-        let child = fs::symlink_metadata(path)
-            .ok()
-            .filter(|metadata| metadata.is_dir() && !local_link(metadata))
-            .filter(|_| path.canonicalize().is_ok_and(|resolved| resolved == path));
-        let result = match child {
-            Some(_) => read_local_directory(path, limit),
-            None => Err("로컬 폴더가 변경되었거나 링크 또는 접근 제한을 확인했습니다.".into()),
-        };
-        match result {
+        match read_local_branch(&folder.location, limit) {
             Ok(directory) => scan.record(folder.relative_path, folder.depth, directory),
             Err(error) => scan.unread(folder.relative_path, error),
         }
@@ -243,6 +252,42 @@ impl SftpManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanding_a_local_branch_uses_the_exact_listing_location_and_one_level() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("문서");
+        fs::create_dir_all(child.join("하위")).unwrap();
+        fs::write(child.join("하위").join("nested.txt"), b"nested").unwrap();
+        fs::write(child.join("report.txt"), b"report").unwrap();
+        let listing = list_local_directory(root.path().to_str().unwrap()).unwrap();
+        let location = listing.entries[0].location.as_deref().unwrap();
+        let branch = list_local_branch(location).unwrap();
+        assert_eq!(branch.location, location);
+        assert_eq!(branch.parent.as_deref(), Some(listing.location.as_str()));
+        assert_eq!(branch.entries.len(), 2);
+        assert_eq!(branch.entries[0].name, "하위");
+        assert_eq!(branch.entries[1].name, "report.txt");
+        assert!(list_local_branch(branch.entries[1].location.as_deref().unwrap()).is_err());
+        assert!(list_local_branch("문서").is_err());
+        fs::rename(&child, root.path().join("옮긴 폴더")).unwrap();
+        assert!(list_local_branch(location).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expanding_a_local_branch_rejects_replaced_folders_and_linked_ancestors() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("child");
+        fs::create_dir_all(child.join("nested")).unwrap();
+        let old = child.canonicalize().unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&child, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &child).unwrap();
+        assert!(list_local_branch(old.to_str().unwrap()).is_err());
+        assert!(list_local_branch(old.join("nested").to_str().unwrap()).is_err());
+        assert!(list_local_directory(old.to_str().unwrap()).is_ok());
+    }
 
     #[test]
     fn scans_nested_folders_and_reports_the_depth_boundary() {

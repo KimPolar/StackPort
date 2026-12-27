@@ -31,7 +31,7 @@ pub use collision::SftpCollisionPolicy;
 pub use compare::{save_merged_text, ComparedFile, FileContentComparison};
 pub use delete::{SftpBatchDeletePreview, SftpBatchDeleteReport, SftpDeletePreview};
 pub use editor::{SftpEditDocument, SftpEditSave, SftpRecoveredEdit};
-pub use folder_tree::{list_local_tree, FolderTree};
+pub use folder_tree::{list_local_branch, list_local_tree, FolderTree};
 pub use inspection::SftpFolderInspection;
 pub use mutation::{SftpEntrySource, SftpMutationReport};
 pub use overwrite::{SftpOverwriteInput, SftpOverwritePreview};
@@ -323,14 +323,28 @@ impl SftpManager {
     }
 
     pub async fn list(&self, id: &str, requested: RemotePath) -> Result<BrowseDirectory> {
-        let path = requested.into_path()?;
+        self.browse(id, requested.into_path()?, DirectoryLookup::Navigate)
+            .await
+    }
+
+    pub async fn list_branch(&self, id: &str, location: String) -> Result<BrowseDirectory> {
+        let path = RemotePath::Token(location).into_path()?;
+        self.browse(id, path, DirectoryLookup::Branch).await
+    }
+
+    async fn browse(
+        &self,
+        id: &str,
+        path: SftpString,
+        lookup: DirectoryLookup,
+    ) -> Result<BrowseDirectory> {
         let session = self.session(id)?;
         let _operation = session
             .operation
             .try_lock()
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
-        match timeout(BROWSE_TIMEOUT, read_directory(&session.files, path)).await {
-            Ok(result) if !session.ssh.is_closed() => result.map_err(String::from),
+        match timeout(BROWSE_TIMEOUT, read_directory(&session.files, path, lookup)).await {
+            Ok(result) if !session.ssh.is_closed() => result,
             Ok(_) => {
                 self.close(id).await?;
                 Err("SFTP 연결이 종료되었습니다. 다시 연결하세요.".into())
@@ -532,9 +546,27 @@ async fn canonical_remote_path(files: &RawSftpSession, requested: SftpString) ->
     Ok(path)
 }
 
-async fn read_directory(files: &RawSftpSession, requested: SftpString) -> std::result::Result<BrowseDirectory, DirectoryError> {
-    let path = canonical_remote_path(files, requested).await?;
-    read_resolved_directory(files, path, MAX_ITEMS).await
+enum DirectoryLookup {
+    Navigate,
+    Branch,
+}
+
+async fn read_directory(
+    files: &RawSftpSession,
+    requested: SftpString,
+    lookup: DirectoryLookup,
+) -> Result<BrowseDirectory> {
+    let path = match lookup {
+        DirectoryLookup::Navigate => canonical_remote_path(files, requested).await?,
+        DirectoryLookup::Branch => {
+            // A cached tree node may have been replaced by a link since it was listed.
+            mutation::ensure_current_directory(files, &requested).await?;
+            requested
+        }
+    };
+    read_resolved_directory(files, path, MAX_ITEMS)
+        .await
+        .map_err(String::from)
 }
 
 async fn read_start_directory(files: &RawSftpSession) -> std::result::Result<BrowseDirectory, DirectoryError> {
@@ -733,7 +765,7 @@ fn read_local_directory(path: &Path, limit: usize) -> Result<BrowseDirectory> {
         let kind = metadata
             .as_ref()
             .map(|data| {
-                if data.file_type().is_symlink() {
+                if data.file_type().is_symlink() || (data.is_dir() && local_link(data)) {
                     "symlink"
                 } else if data.is_dir() {
                     "directory"

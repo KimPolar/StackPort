@@ -4011,6 +4011,15 @@ async fn list_sftp_directory(
 }
 
 #[tauri::command]
+async fn list_sftp_branch(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    location: String,
+) -> Result<BrowseDirectory, String> {
+    sftp.list_branch(&id, location).await
+}
+
+#[tauri::command]
 async fn sftp_entry_properties(
     sftp: State<'_, SftpManager>,
     id: String,
@@ -4341,6 +4350,11 @@ async fn close_sftp(sftp: State<'_, SftpManager>, id: String) -> Result<(), Stri
 #[tauri::command]
 async fn browse_local_directory(path: String) -> Result<BrowseDirectory, String> {
     worker(move || list_local_directory(&path)).await
+}
+
+#[tauri::command]
+async fn list_local_branch(path: String) -> Result<BrowseDirectory, String> {
+    worker(move || stackport_core::list_local_branch(&path)).await
 }
 
 #[tauri::command]
@@ -5532,6 +5546,7 @@ fn main() {
             open_direct_sftp,
             open_routed_sftp,
             list_sftp_directory,
+            list_sftp_branch,
             sftp_entry_properties,
             sftp_queue_health,
             verify_sftp_queue_reconnection,
@@ -5584,6 +5599,7 @@ fn main() {
             ftp_commands::close_ftp,
             ftp_commands::choose_ftp_ca_file,
             browse_local_directory,
+            list_local_branch,
             inspect_local_file_drop,
             browse_local_folder_tree,
             browse_sftp_folder_tree,
