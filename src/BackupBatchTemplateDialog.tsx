@@ -39,6 +39,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   const [catalog, setCatalog] = useState<Summary[] | null>(null);
   const [versions, setVersions] = useState<Summary[]>([]);
   const [selected, setSelected] = useState<BackupBatchTemplate | null>(null);
+  const [failedRead, setFailedRead] = useState<{ id: string; revision: number | null } | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
@@ -56,6 +57,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
       setCatalog(null);
       setQuery(null);
       setSelected(null);
+      setFailedRead(null);
       setVersions([]);
       setError("");
       setNotice("");
@@ -65,11 +67,11 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         setCatalog(list);
         const selected = initialTemplate ?? list[0];
         if (!selected) return;
-        const [entry, history] = await readTemplate(selected.id, initialTemplate?.revision ?? null);
-        if (live) {
-          setSelected(entry);
-          setVersions(history);
+        if (initialTemplate && !list.some(item => item.id === initialTemplate.id)) {
+          setError("요청한 템플릿이 목록에 없습니다.");
+          return;
         }
+        await read(selected.id, initialTemplate?.revision ?? null, () => live);
       } catch (cause) {
         if (live) setError(String(cause));
       } finally {
@@ -80,7 +82,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     return () => { live = false; };
   }, [initialTemplate, reload]);
 
-  async function act(operation: () => Promise<void>) {
+  async function act(operation: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
     // Cancelling the native import picker must leave a failed catalog retryable.
@@ -91,10 +93,22 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     finally { setBusy(false); }
   }
 
-  async function read(id: string, revision: number | null) {
-    const [entry, history] = await readTemplate(id, revision);
-    setSelected(entry);
-    setVersions(history);
+  async function read(id: string, revision: number | null, live = () => true) {
+    try {
+      const [entry, history] = await readTemplate(id, revision);
+      if (!live()) return;
+      setSelected(entry);
+      setVersions(history);
+      setFailedRead(null);
+      return true;
+    } catch {
+      if (!live()) return;
+      // A failed selection must never re-enable actions for the previous version.
+      setSelected(null);
+      setVersions([]);
+      setFailedRead({ id, revision });
+      return false;
+    }
   }
 
   function importFile() {
@@ -104,8 +118,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
       setQuery(null);
       setCatalog(await invoke<Summary[]>("list_backup_batch_templates"));
       setError("");
-      await read(imported.id, imported.revision);
-      setNotice("가져온 템플릿을 검토 대기로 저장했습니다.");
+      if (await read(imported.id, imported.revision)) setNotice("가져온 템플릿을 검토 대기로 저장했습니다.");
     });
   }
 
@@ -115,8 +128,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
       const copied = await invoke<BackupBatchTemplate>("duplicate_backup_batch_template", { id: template.id, revision: template.revision, name });
       setQuery(null);
       setCatalog(await invoke<Summary[]>("list_backup_batch_templates"));
-      await read(copied.id, copied.revision);
-      setNotice("템플릿 사본을 저장했습니다.");
+      if (await read(copied.id, copied.revision)) setNotice("템플릿 사본을 저장했습니다.");
     });
   }
 
@@ -138,6 +150,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   });
   // A hidden selection must not remain available to load, copy or export.
   const preview = results.some(entry => entry.id === selected?.id) ? selected : null;
+  const failed = failedRead && results.find(entry => entry.id === failedRead.id);
   useLayoutEffect(() => {
     // In narrow windows the preview scrolls with its sticky template picker.
     if (browser.current) browser.current.scrollTop = 0;
@@ -280,7 +293,17 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
                 </button>
               </div>
             </div>
-          </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…"
+          </> : failed && failedRead ? <div className="backup-template-read-error">
+            <CircleAlert size={18} aria-hidden />
+            <div role="alert">
+              <h3>{failed.name} · {failedRead.revision === null ? "최신 버전" : "v" + failedRead.revision}</h3>
+              <p>이 버전을 불러오지 못했습니다. 다시 시도하거나 목록에서 다른 템플릿을 선택하세요.</p>
+            </div>
+            <button type="button" className="secondary small" disabled={busy}
+              onClick={() => void act(() => read(failedRead.id, failedRead.revision))}>
+              <RefreshCw size={14} aria-hidden /> 다시 시도
+            </button>
+          </div> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…"
             : results.length ? "목록에서 템플릿을 선택하세요." : "검색한 이름과 일치하는 템플릿이 없습니다."}</p>}
         </section>
       </div>}

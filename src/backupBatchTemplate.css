@@ -245,6 +245,21 @@
   padding: 14px var(--template-inset);
 }
 
+.backup-template-read-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px 10px;
+  padding: 18px var(--template-inset);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.backup-template-read-error > svg { color: var(--danger-text); margin-top: 1px; }
+.backup-template-read-error h3 { font-size: 14px; line-height: 1.45; color: var(--text-strong); }
+.backup-template-read-error p { margin: 5px 0 0; line-height: 1.55; color: var(--text-muted); }
+.backup-template-read-error button { grid-column: 2; justify-self: start; }
+
 .backup-template-preview-heading {
   flex: none;
   display: flex;

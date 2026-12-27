@@ -918,6 +918,35 @@ async function verifyTemplateVersions(page, library, preview, select, id) {
     const { definition } = metadata.prepare('SELECT definition FROM backup_batch_template_versions WHERE template_id=? AND revision=2').get(id);
     const edit = metadata.prepare('UPDATE backup_batch_template_versions SET definition=? WHERE template_id=? AND revision=2');
     edit.run('{}', id);
+    const retry = preview.getByRole('button', { name: '다시 시도', exact: true });
+    const apply = library.getByRole('button', { name: '배치에 불러오기', exact: true });
+    try {
+      // Choosing a broken version is different from only comparing against it.
+      await select.selectOption('2');
+      await retry.waitFor();
+      assert.match(await preview.getByRole('alert').innerText(), /교차 프로젝트 배치 · v2/);
+      assert.equal(await apply.isDisabled(), true);
+      assert.equal(await preview.getByRole('group', { name: '선택한 템플릿 작업' }).count(), 0);
+      assert.equal(await select.count(), 0);
+      await library.screenshot({ path: path.join(root, 'backup-template-retry.png') });
+      await page.keyboard.press('Control+f');
+      const search = library.getByLabel('템플릿 이름 검색', { exact: true });
+      await search.fill('일치하지 않는 템플릿');
+      assert.equal(await retry.count(), 0);
+      assert.equal(await apply.isDisabled(), true);
+      await search.press('Escape');
+      await retry.click();
+      await retry.waitFor();
+      assert.equal(await apply.isDisabled(), true);
+    } finally { edit.run(definition, id); }
+    await retry.click();
+    await select.waitFor();
+    assert.equal(await select.inputValue(), '2');
+    assert.equal(await apply.isEnabled(), true);
+    assert.equal(await preview.getByRole('alert').count(), 0);
+    await select.selectOption('3');
+    await page.waitForFunction(() => document.querySelector('.backup-template-preview-heading select:enabled')?.value === '3');
+    edit.run('{}', id);
     try {
       await toggle.press('Enter');
       await comparison.getByRole('alert').waitFor();
