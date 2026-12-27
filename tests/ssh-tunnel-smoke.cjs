@@ -213,6 +213,15 @@ async function main() {
     await verifyTraffic(socket, payload);
     await running.getByText('연결 1개', { exact: true }).waitFor();
     await running.getByText('보냄 8 B · 받음 8 B', { exact: true }).waitFor();
+    await status.getByRole('button', { name: '작업 현황', exact: true }).click();
+    const monitor = page.getByRole('dialog', { name: '작업 현황', exact: true });
+    const tunnelSummary = monitor.getByRole('button', { name: /SSH 터널/ });
+    await tunnelSummary.getByText('클라이언트 1', { exact: true }).waitFor();
+    assert.equal(await tunnelSummary.locator('strong').innerText(), '1');
+    assert.doesNotMatch(await monitor.innerHTML(), /private-service|fixture-forward-secret/);
+    await tunnelSummary.click();
+    await monitor.waitFor({ state: 'detached' });
+    await running.getByText('연결 1개', { exact: true }).waitFor();
     const [current] = await command('list_ssh_tunnels', { projectId: project.id });
     await assert.rejects(command('start_ssh_tunnel', { tunnel: current, profile, authentication, hops: [], confirmation: 'PROD' }), /이미 실행/);
     gateway.stats.denied = true;

@@ -1202,6 +1202,7 @@ async function main() {
   const keyFile = path.join(root, 'encrypted-identity');
   const sshKeygen = path.join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh-keygen.exe');
   const agentKey = process.env.STACKPORT_SFTP_AGENT_ONLY === '1' ? utils.generateKeyPairSync('ed25519') : null;
+  const operationsOnly = process.env.STACKPORT_SFTP_OPERATIONS_ONLY === '1';
   if (!agentKey) execFileSync(sshKeygen, ['-q', '-t', 'ed25519', '-N', passphrase, '-f', keyFile], { stdio: 'pipe' });
   const identity = utils.parseKey(agentKey?.public ?? fs.readFileSync(keyFile + '.pub'));
   if (identity instanceof Error) throw identity;
@@ -1222,7 +1223,7 @@ async function main() {
   try {
     if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1'
       || process.env.STACKPORT_SFTP_PAIR_ONLY === '1' || process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1'
-      || process.env.STACKPORT_SFTP_SECOND_ONLY === '1' || agentKey) {
+      || process.env.STACKPORT_SFTP_SECOND_ONLY === '1' || agentKey || operationsOnly) {
       await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
       const { data_directory } = await command('get_runtime_info');
       const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
@@ -1405,6 +1406,12 @@ async function main() {
       await verifyOverwriteQueue(page, command, profile, authentication, remote, local, server.uploads);
       assert.deepEqual(errors, []);
       console.log('Windows SFTP reviewed overwrite passed (both directions, PROD approval, skipping, hashes, changed files, and one-time approval).');
+      return;
+    }
+    if (operationsOnly) {
+      await verifyTransferMonitor(page, local, server.uploads);
+      assert.deepEqual(errors, []);
+      console.log('SFTP operations monitor passed (active upload, nested Escape, completed queue, and private paths).');
       return;
     }
     if (process.env.STACKPORT_SFTP_QUEUE_ONLY === '1') {
@@ -1663,6 +1670,70 @@ async function verifyFileDrag(page, remote, folder, uploads) {
   await fileItem(upload, 'sort-2.txt').getByText('대기', { exact: true }).waitFor();
   await upload.getByRole('button', { name: '닫기', exact: true }).click();
   assert.equal(uploads.files.has('/home/stackport/sort-2.txt'), false, 'Dismissing the review never uploads.');
+}
+
+async function verifyTransferMonitor(page, folder, uploads) {
+  const files = ['로컬 파일.txt', '로컬 문서.json'];
+  const local = page.getByRole('region', { name: '로컬 파일', exact: true });
+  const queue = page.getByRole('dialog', { name: '파일 일괄 업로드', exact: true });
+  const open = scope => scope.getByRole('button', { name: '작업 현황', exact: true }).click();
+  const monitor = page.getByRole('dialog', { name: '작업 현황', exact: true });
+  const rows = monitor.locator('.operations-transfer');
+  const active = monitor.locator('.operations-transfer[data-active="true"]');
+  async function checkTransfers(count) {
+    assert.equal(await rows.count(), count);
+    for (const text of await rows.allTextContents()) {
+      assert.match(text, /SFTP/);
+      assert.match(text, /업로드/);
+    }
+    const section = monitor.locator('.operations-section').filter({ has: page.locator('.operations-transfer') });
+    const markup = await section.evaluate(element => element.outerHTML);
+    for (const value of [folder, path.basename(folder), '/home/stackport', ...files, password]) {
+      assert.ok(!markup.includes(value), 'Transfer details must not expose paths, names, or credentials.');
+    }
+  }
+
+  await local.getByLabel('로컬 파일 경로').fill(folder);
+  await local.getByRole('button', { name: '이동', exact: true }).click();
+  await local.getByText(files[0], { exact: true }).waitFor();
+  await local.getByRole('button', { name: '여러 파일 선택', exact: true }).click();
+  for (const name of files) await local.getByRole('checkbox', { name: `${name} 선택`, exact: true }).check();
+  await local.getByRole('button', { name: '선택 2개 업로드', exact: true }).click();
+
+  // Hold the first server acknowledgment so modal checks don't race a loopback transfer.
+  const held = new Promise(resolve => { uploads.holdWrite = resolve; });
+  let release;
+  try {
+    await queue.getByRole('button', { name: '업로드 시작', exact: true }).click();
+    release = await Promise.race([held, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('The first queued SFTP write was not held.')), 5000).unref();
+    })]);
+    await open(queue);
+    await active.waitFor();
+    await checkTransfers(1);
+    await page.keyboard.press('Escape');
+    await monitor.waitFor({ state: 'detached' });
+    await queue.getByRole('progressbar', { name: '업로드 진행률', exact: true }).waitFor();
+    assert.equal(await queue.getByRole('button', { name: '전송 중지', exact: true }).isEnabled(), true);
+  } finally {
+    uploads.holdWrite = null;
+    release?.();
+  }
+
+  await queue.getByText('2개 · 완료 2개', { exact: true }).waitFor();
+  for (const name of files) assert.deepEqual(uploads.files.get('/home/stackport/' + name)?.data, fs.readFileSync(path.join(folder, name)));
+  await queue.getByRole('button', { name: '닫기', exact: true }).click();
+  await queue.waitFor({ state: 'detached' });
+  await open(page.locator('.statusbar'));
+  await rows.filter({ hasText: '완료' }).nth(1).waitFor();
+  assert.equal(await active.count(), 0);
+  await checkTransfers(2);
+  await monitor.getByRole('button', { name: '종료 항목 지우기', exact: true }).click();
+  await monitor.getByText('표시할 전송 내역이 없습니다.', { exact: true }).waitFor();
+  assert.equal(await rows.count(), 0);
+  for (const name of files) assert.deepEqual(uploads.files.get('/home/stackport/' + name)?.data, fs.readFileSync(path.join(folder, name)));
+  await page.keyboard.press('Escape');
+  await monitor.waitFor({ state: 'detached' });
 }
 
 async function verifyTransferQueue(page, remote, folder, uploads) {

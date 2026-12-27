@@ -1716,16 +1716,33 @@ async function verifySqliteFileExecution(page, errors) {
 
   fs.writeFileSync(file, "INSERT INTO baseline VALUES(2,'stop');\nWITH RECURSIVE nums(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<1000000000) SELECT sum(x) FROM nums;");
   await launch.click();
+  const inspect = dialog.getByRole('button', { name: '작업 현황', exact: true });
+  assert.equal(await inspect.count(), 0);
   await submit();
   await dialog.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
   for (let attempt = 0; attempt < 100 && !fs.existsSync(database + '-journal'); attempt++) {
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.equal(fs.existsSync(database + '-journal'), true, 'The native write transaction should be open before cancellation.');
+  await inspect.click();
+  const operations = page.getByRole('dialog', { name: '작업 현황', exact: true });
+  const row = operations.locator('div.operations-db-row').filter({ hasText: '파일 대상' });
+  await row.getByText('쿼리 실행 중', { exact: true }).waitFor();
+  assert.equal(await row.getByRole('button').count(), 0, 'The nested overview must not switch databases.');
+  assert.doesNotMatch(await operations.innerHTML(), /SQLite 내보낸 파일|WITH RECURSIVE|baseline/);
+  await page.keyboard.press('Escape');
+  await operations.waitFor({ state: 'detached' });
+  await dialog.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
+  assert.equal(fs.existsSync(database + '-journal'), true);
   await dialog.getByRole('button', { name: '실행 중단', exact: true }).click();
   await rollback();
+  assert.equal(await inspect.count(), 0);
   assert.equal(scalar('SELECT count(*) FROM baseline'), '1');
   await close();
+  await page.locator('#workspace-status').getByRole('button', { name: '작업 현황', exact: true }).click();
+  await row.getByText('로컬 파일', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await operations.waitFor({ state: 'detached' });
 
   const token = await command('prepare_query');
   await assert.rejects(command('run_query', { token, profileId: profile.id, sql: "INSERT INTO baseline VALUES(2,'editor');", page: 0 }));

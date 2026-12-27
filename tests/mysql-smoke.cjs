@@ -213,6 +213,55 @@ async function verifyCatalogPalette(page, workspace) {
   await page.waitForFunction(() => document.activeElement?.textContent === 'order_view');
 }
 
+async function verifyQueryOperations(page, workspace, port) {
+  const named = name => ({ name, exact: true });
+  const toggle = workspace.getByRole('button', named('SQL 편집기'));
+  const editor = workspace.getByRole('region', named('MySQL SQL 편집기'));
+  const stop = editor.getByRole('button', named('실행 중단'));
+  const status = page.locator('#workspace-status');
+  const dialog = page.getByRole('dialog', named('작업 현황'));
+  const rows = dialog.locator('div.operations-db-row');
+  const processId = () => admin(port, `SELECT ID FROM information_schema.PROCESSLIST
+    WHERE USER='catalog_reader' AND INFO LIKE '%operations_private_marker%';`).trim();
+
+  async function inspect(expected) {
+    await status.getByRole('button', named('작업 현황')).click();
+    await rows.filter({ hasText: engine + ' 검증' }).filter({ hasText: expected }).waitFor();
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.innerText(), /MySQL · MariaDB/);
+    if (expected === '연결됨') assert.doesNotMatch(await rows.innerText(), /쿼리 (실행|취소) 중/);
+    const markup = await dialog.innerHTML();
+    assert.ok(!/SLEEP\s*\(|operations_private_marker/i.test(markup) && !markup.includes(secret),
+      'Operations must not expose SQL or credentials, including in tooltips.');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  }
+
+  await toggle.click();
+  await editor.getByRole('textbox', named('MySQL SQL 문장')).fill('SELECT SLEEP(15) AS operations_private_marker');
+  await editor.getByRole('button', named('문장 실행')).click();
+  await stop.waitFor();
+  let id = processId();
+  for (let attempt = 0; !id && attempt < 35; attempt++) {
+    await delay(100);
+    id = processId();
+  }
+  assert.match(id, /^\d+$/, 'Expected one active query on the temporary server.');
+  await toggle.click();
+  await editor.waitFor({ state: 'hidden' });
+  await status.getByText('MySQL · MariaDB 쿼리 실행 중', { exact: true }).waitFor();
+  await inspect('쿼리 실행 중');
+  assert.equal(processId(), id, 'Closing Operations must leave the background query running.');
+
+  await toggle.click();
+  await stop.click();
+  await editor.getByRole('alert').filter({ hasText: 'MySQL 요청을 중단했습니다.' }).waitFor();
+  await stop.waitFor({ state: 'detached' });
+  await inspect('연결됨');
+  assert.doesNotMatch(await status.textContent(), /쿼리 (실행|취소) 중/);
+  await workspace.getByRole('button', named('MySQL 연결 끊기')).click();
+}
+
 async function verify(page, server, scope = 'full') {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -243,6 +292,12 @@ async function verify(page, server, scope = 'full') {
     await login.getByLabel('운영 환경 확인').fill('PROD');
     await connect.click();
     await login.waitFor({ state: 'detached' });
+  }
+  if (scope === 'operations') {
+    await connectWorkspace();
+    await verifyQueryOperations(page, workspace, server.port);
+    assert.deepEqual(errors, []);
+    return;
   }
   if (scope === 'monitor-actions') {
     const [profile] = await command('list_mysql_profiles', { projectId: project.id });
@@ -3347,6 +3402,11 @@ async function main() {
   let server, browser;
   try {
     server = await fixture();
+    if (process.env.STACKPORT_MYSQL_OPERATIONS_ONLY === '1') {
+      await require('./database-workspace.cjs').runDatabaseWorkspace(page => verify(page, server, 'operations'));
+      console.log(engine + ' background query passed (Operations privacy, Escape, cancellation and idle status).');
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_MONITOR_ACTION_ONLY === '1') {
       await require('./database-workspace.cjs').runDatabaseWorkspace(page => verify(page, server, 'monitor-actions'));
       console.log(engine + ' Windows monitor passed (visibility, permissions, refreshed identities, cancellation and surviving connection).');
