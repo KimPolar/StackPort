@@ -1,17 +1,24 @@
 import { category, datasetRowLimit, type DataSet } from "./biAggregate";
-import { maxFields, type CalculatedField } from "./biFields";
+import { inputs, maxFields, type CalculatedField } from "./biFields";
 import { calendarParts } from "./cellCalendar";
 import { canonicalNumber, parseDecimal, type Decimal, type StatCell } from "./gridStatistics";
 
 type WindowField = Extract<CalculatedField, { kind: "window" }>;
-type Result = { cell: StatCell; rounded?: boolean };
+type Result = { cell: StatCell; roundedHere?: boolean };
 type FieldStats = { missing: number; rounded: number; nulls: number };
 const unavailable: Result = { cell: { kind: "unavailable" } };
 const sqlNull: Result = { cell: { kind: "null" } };
 
-function result(kind: "number" | "text", value: string, rounded = false): Result {
+function result(kind: "number" | "text", value: string, roundedHere = false): Result {
   // Downstream chart calculations also require decimal inputs of at most 1024 characters.
-  return value.length <= 1024 ? { cell: { kind, value }, rounded } : unavailable;
+  return value.length <= 1024 ? { cell: { kind, value }, roundedHere } : unavailable;
+}
+
+// Preserve precision provenance for charts, but count a rounding event only
+// in the field that performed the division or average.
+function markRounding(value: Result, inherited: boolean): Result {
+  if ((inherited || value.roundedHere) && value.cell.value !== undefined) value.cell.rounded = true;
+  return value;
 }
 
 function numeric(cell: StatCell | undefined) {
@@ -76,7 +83,7 @@ function calculate(row: StatCell[], field: Exclude<CalculatedField, WindowField>
   return result("text", match[field.op] ? field.yes : field.no);
 }
 
-type Group = { count: number; value?: Decimal; keys?: Set<string>; invalid?: boolean; indices: number[] };
+type Group = { count: number; value?: Decimal; keys?: Set<string>; invalid?: boolean; rounded?: true; indices: number[] };
 
 function collect(group: Group, cell: StatCell | undefined, rollup: WindowField["rollup"]) {
   if (cell?.kind === "null" || group.invalid) return;
@@ -90,11 +97,19 @@ function collect(group: Group, cell: StatCell | undefined, rollup: WindowField["
   const value = numeric(cell);
   if (!value) { group.invalid = true; return; }
   group.count++;
-  if (!group.value) { group.value = value; return; }
+  if (!group.value) {
+    group.value = value;
+    group.rounded = cell?.rounded;
+    return;
+  }
   const { a, b, scale } = align(group.value, value);
-  if (rollup === "min") { if (a > b) group.value = value; }
-  else if (rollup === "max") { if (a < b) group.value = value; }
-  else group.value = { digits: a + b, scale };
+  if (rollup === "sum" || rollup === "mean") {
+    group.value = { digits: a + b, scale };
+    group.rounded ||= cell?.rounded;
+  } else if (rollup === "min" ? b < a : b > a) {
+    group.value = value;
+    group.rounded = cell?.rounded;
+  } else if (a === b) group.rounded ||= cell?.rounded;
 }
 
 function summarize(group: Group, rollup: WindowField["rollup"]): Result {
@@ -120,7 +135,7 @@ function windowValues(rows: StatCell[][], { partition, column, rollup }: WindowF
     groups.set(key, group);
   });
   for (const group of groups.values()) {
-    const value = summarize(group, rollup);
+    const value = markRounding(summarize(group, rollup), !!group.rounded);
     for (const index of group.indices) values[index] = value;
   }
   return values;
@@ -134,12 +149,14 @@ export function calculateFields<T extends DataSet>(source: T, fields: readonly C
   const rows = source.rows.map(row => row.slice(0, columns.length));
   const stats = fields.map(field => {
     const stat = { missing: 0, rounded: 0, nulls: 0 };
-    const values = field.kind === "window" ? windowValues(rows, field) : rows.map(row => calculate(row, field));
-    values.forEach(({ cell, rounded }, i) => {
+    const refs = inputs(field);
+    const values = field.kind === "window" ? windowValues(rows, field) :
+      rows.map(row => markRounding(calculate(row, field), refs.some(index => row[index]?.rounded)));
+    values.forEach(({ cell, roundedHere }, i) => {
       rows[i][columns.length] = cell;
       if (cell.kind === "unavailable") stat.missing++;
       if (cell.kind === "null") stat.nulls++;
-      if (rounded) stat.rounded++;
+      if (roundedHere) stat.rounded++;
     });
     columns.push(field.name);
     return stat;

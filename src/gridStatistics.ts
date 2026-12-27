@@ -3,6 +3,7 @@ import type { Cell } from "./sqlResults";
 export type StatCell = {
   kind: "null" | "number" | "text" | "binary" | "other" | "unavailable";
   value?: string;
+  rounded?: true;
 };
 export type Bucket = { label: string; count: number };
 export type ColumnStatistics = {

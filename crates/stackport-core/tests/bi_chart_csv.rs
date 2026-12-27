@@ -97,6 +97,30 @@ fn analysis_csv_preserves_coordinate_numbers_and_protects_categorical_axes() {
 }
 
 #[test]
+fn rounded_measurements_can_be_aggregated_but_counts_remain_exact() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("workspace.sqlite")).unwrap();
+    for rollup in ["count", "distinct", "min", "max", "sum", "mean"] {
+        let mut input = coordinates("heatmap", 1);
+        input["rollup"] = json!(rollup);
+        input["rows"][0]["approximate"] = json!(true);
+        if rollup != "count" {
+            input["measure"] = json!("비율");
+        }
+        let file = dir.path().join(format!("{rollup}.csv"));
+        let result = store.save_analysis_csv(file.to_str().unwrap(), input);
+        if matches!(rollup, "count" | "distinct") {
+            assert!(result.is_err());
+            assert!(!file.exists());
+        } else {
+            result.unwrap();
+            let csv = std::fs::read_to_string(file).unwrap();
+            assert!(csv.lines().nth(1).unwrap().ends_with(",\"예\""));
+        }
+    }
+}
+
+#[test]
 fn distribution_csv_includes_empty_bins_quartiles_whiskers_and_outlier_counts() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("workspace.sqlite")).unwrap();

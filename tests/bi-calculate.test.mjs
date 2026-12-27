@@ -10,6 +10,7 @@ const { aggregate } = await import("../src/biAggregate.ts");
 hooks.deregister();
 
 const n = value => ({ kind: "number", value: String(value) });
+const rounded = value => ({ ...n(value), rounded: true });
 const t = value => ({ kind: "text", value });
 const sqlNull = { kind: "null" };
 const missing = { kind: "unavailable" };
@@ -60,14 +61,61 @@ test("division and averages round at twelve places with signed ties away from ze
   const samples = dataset([[n("9007199254740993"), n("2")], [n(1), n("3")], [n("-1"), n("-6")],
     [n("1e-12"), n("-2")], [n("1e-12"), n("2")], [n("1e-15"), n("3.0")], [n(1), n("-0.0")]]);
   const answer = calculateFields(samples, [math("divide")]);
-  assert.deepEqual(answer.data.rows.map(row => row[2]), [n("4503599627370496.5"), n("0.333333333333"),
-    n("0.166666666667"), n("-0.000000000001"), n("0.000000000001"), n(0), missing]);
+  assert.deepEqual(answer.data.rows.map(row => row[2]), [n("4503599627370496.5"), rounded("0.333333333333"),
+    rounded("0.166666666667"), rounded("-0.000000000001"), rounded("0.000000000001"), rounded(0), missing]);
   assert.deepEqual(answer.stats, [{ ...clean, rounded: 5, missing: 1 }]);
   const averages = calculateFields(dataset([[t("x"), n(0)], [t("x"), n("-0.000000000001")],
     [t("x"), sqlNull], [t("y"), n(25)]]), [windowField("mean")]);
-  assert.deepEqual(averages.data.rows.map(row => row[2]), [n("-0.000000000001"), n("-0.000000000001"),
-    n("-0.000000000001"), n(25)]);
+  assert.deepEqual(averages.data.rows.map(row => row[2]), [rounded("-0.000000000001"), rounded("-0.000000000001"),
+    rounded("-0.000000000001"), n(25)]);
   assert.deepEqual(averages.stats, [{ ...clean, rounded: 3 }]);
+});
+
+test("inherited rounding survives either operand and conversions without adding new rounding events", () => {
+  const result = calculateFields(dataset([[n(1), n(3)], [n(6), n(3)]]), [
+    math("divide"), math("multiply", 2, { literal: "3" }), math("subtract", 0, { column: 3 }),
+    convert("text", 4), convert("number", 5), math("divide", 6, { literal: "1" }), math("divide", 2, { column: 4 }),
+  ]);
+  assert.deepEqual(computed(result), [
+    [rounded("0.333333333333"), rounded("0.999999999999"), rounded("0.000000000001"),
+      { ...t("0.000000000001"), rounded: true }, rounded("0.000000000001"), rounded("0.000000000001"), rounded("333333333333")],
+    [n(2), n(6), n(0), t("0"), n(0), n(0), missing],
+  ]);
+  assert.deepEqual(result.stats, [{ ...clean, rounded: 1 }, clean, clean, clean, clean, clean, { ...clean, missing: 1 }]);
+  const invalid = calculateFields(dataset([[rounded(1), n(0)], [rounded(2), sqlNull]]), [math("divide")]);
+  assert.deepEqual(computed(invalid), [[missing], [sqlNull]]);
+});
+
+test("windows and chart totals keep rounding only for contributing values, independently per group", () => {
+  const source = dataset([[t("a"), rounded("1.5")], [t("a"), n("2")],
+    [t("b"), n("-2")], [t("b"), rounded("3")], [t("c"), n("1")], [t("c"), n("2")]]);
+  const rollups = ["sum", "mean", "min", "max", "count", "distinct"];
+  const result = calculateFields(source, rollups.map(op => windowField(op)));
+  const first = [rounded("3.5"), rounded("1.75"), rounded("1.5"), n(2), n(2), n(2)];
+  const second = [rounded(1), rounded("0.5"), n(-2), rounded(3), n(2), n(2)];
+  const third = [n(3), n("1.5"), n(1), n(2), n(2), n(2)];
+  assert.deepEqual(computed(result), [first, first, second, second, third, third]);
+  assert.deepEqual(result.stats, Array(6).fill(clean));
+  const config = { dimension: 0, measure: 1, sort: "source", limit: 8 };
+  for (const [i, rollup] of rollups.entries()) {
+    const summary = aggregate(source, { ...config, rollup });
+    assert.deepEqual(summary.groups.map(group => group.approximate), [!!first[i].rounded, !!second[i].rounded, false]);
+    assert.equal(summary.approximate, ["sum", "mean", "max"].includes(rollup));
+  }
+  assert.equal(aggregate(source, { ...config, rollup: "sum" }, [1, 2, 4, 5]).approximate, false);
+});
+
+test("equal extrema are marked approximate in either row order if one of the tied values was rounded", () => {
+  const rows = [[t("a"), rounded("1.0")], [t("a"), n("1")]];
+  for (const source of [dataset(rows), dataset([...rows].reverse())]) {
+    for (const rollup of ["min", "max"]) {
+      const result = calculateFields(source, [windowField(rollup)]);
+      assert.deepEqual(computed(result), [[rounded(1)], [rounded(1)]]);
+      const summary = aggregate(source, { dimension: 0, measure: 1, sort: "source", limit: 3, rollup });
+      assert.equal(summary.groups[0].approximate, true);
+      assert.equal(summary.approximate, true);
+    }
+  }
 });
 
 test("every numeric condition compares exact decimals and preserves its selected output as text", () => {

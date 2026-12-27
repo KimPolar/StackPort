@@ -202,7 +202,8 @@ impl Analysis {
                 !text_ok(&p.label)
                     || !decimal(&p.value)
                     || (self.kind != Kind::Histogram && p.count == 0)
-                    || (p.approximate && self.rollup != "mean")
+                    // Numeric measures can already be rounded by a calculated field.
+                    || (p.approximate && matches!(self.rollup.as_str(), "count" | "distinct"))
                     || (self.rollup == "count" && p.value != p.count.to_string())
             })
         {

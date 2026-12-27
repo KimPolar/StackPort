@@ -41,13 +41,13 @@ export function category(cell: StatCell | undefined): Category | null {
   return { key: kind + ":" + value, label: kind === "other" ? label + " · 기타" : value ? label : "(빈 문자열)" };
 }
 
-type Group = Category & Decimal & { rows: number[]; distinct?: Set<string> };
+type Group = Category & Decimal & { rows: number[]; distinct?: Set<string>; rounded: boolean };
 
 function emptyGroup(name: Category): Group {
-  return { ...name, digits: 0n, scale: 0, rows: [] };
+  return { ...name, digits: 0n, scale: 0, rows: [], rounded: false };
 }
 
-function add(group: Group, index: number, rollup: Rollup, value: Decimal | string | null) {
+function add(group: Group, index: number, rollup: Rollup, value: Decimal | string | null, rounded: boolean) {
   if (value === null) {
     group.digits++;
   } else if (typeof value === "string") {
@@ -60,16 +60,21 @@ function add(group: Group, index: number, rollup: Rollup, value: Decimal | strin
       group.scale = value.scale;
     }
     const digits = value.digits * 10n ** BigInt(group.scale - value.scale);
-    if (rollup === "sum" || rollup === "mean") group.digits += digits;
-    else if (!group.rows.length || (rollup === "min" ? digits < group.digits : digits > group.digits)) group.digits = digits;
+    if (rollup === "sum" || rollup === "mean") {
+      group.digits += digits;
+      group.rounded ||= rounded;
+    } else if (!group.rows.length || (rollup === "min" ? digits < group.digits : digits > group.digits)) {
+      group.digits = digits;
+      group.rounded = rounded;
+    } else if (digits === group.digits) group.rounded ||= rounded;
   }
   group.rows.push(index);
 }
 
 function display(group: Group, rollup: Rollup) {
-  if (rollup !== "mean") return { value: canonicalNumber(group), approximate: false };
+  if (rollup !== "mean") return { value: canonicalNumber(group), approximate: group.rounded };
   const { mean, approximate } = decimalMean(group.digits, group.scale, BigInt(group.rows.length));
-  return { value: mean, approximate };
+  return { value: mean, approximate: approximate || group.rounded };
 }
 
 export function aggregate(data: DataSet, config: Grouping, indices?: readonly number[],
@@ -88,17 +93,21 @@ export function aggregate(data: DataSet, config: Grouping, indices?: readonly nu
     if (!name) { skipped++; continue; }
     // COUNT(*) does not read a measure. Other rollups require a complete cell.
     let value: Decimal | string | null = null;
+    let rounded = false;
     if (rollup !== "count") {
       const cell = valid(measure) ? row?.[measure] : undefined;
       if (!cell || cell.kind === "null") { skipped++; continue; }
       if (rollup === "distinct") value = category(cell)?.key ?? null;
-      else if (cell.kind === "number" && typeof cell.value === "string") value = parseDecimal(cell.value);
+      else if (cell.kind === "number" && typeof cell.value === "string") {
+        value = parseDecimal(cell.value);
+        rounded = !!cell.rounded;
+      }
       if (value === null) { skipped++; continue; }
     }
     const group = groups.get(name.key) ?? emptyGroup(name);
     groups.set(name.key, group);
-    add(group, index, rollup, value);
-    add(total, index, rollup, value);
+    add(group, index, rollup, value, rounded);
+    add(total, index, rollup, value, rounded);
   }
 
   let ordered = [...groups.values()];
