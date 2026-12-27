@@ -13,6 +13,7 @@ const dialog = (page, name) => role(page, 'dialog', name);
 const targetName = 'A 물류 운영';
 const dbName = '물류 집계';
 const sshName = '물류 점검 서버';
+const modelName = '창고 재고 모형';
 const prefix = 'link-backup';
 const table = 'launch_shipments';
 
@@ -51,11 +52,15 @@ async function seed(page, invoke, descriptor) {
     input: { name: sshName, host: '127.0.0.1', port: 1, username: 'link_viewer', environment: 'DEV' },
   });
   const project = 'stackport://open/' + projectId;
+  const modelId = await invoke('create_schema_model', { projectId,
+    document: { format: 1, kind: 'logical', name: modelName, entities: [], relationships: [] },
+  });
   const data = {
     homeId: home.id, projectId, profileId: profile.id, project,
     database: project + '/database/' + profile.id,
     backup: project + '/backup/' + profile.id,
     ssh: project + '/ssh/' + ssh.id,
+    model: project + '/model/' + modelId,
     invalid: project + '?sql=fixture-private',
   };
   await page.reload();
@@ -96,10 +101,11 @@ async function verify(page, invoke, data) {
     assert.equal(await project.inputValue(), data.homeId);
   } else {
     await review.waitFor();
-    const expected = { project: '프로젝트', database: 'SQLite 연결', backup: 'SQLite 백업 계획', ssh: 'SSH 연결' };
+    const expected = { project: '프로젝트', database: 'SQLite 연결', backup: 'SQLite 백업 계획', ssh: 'SSH 연결', model: '데이터 모델' };
     const text = await review.innerText();
     assert.ok(text.includes(targetName) && text.includes(expected[phase]), text);
-    if (phase !== 'project') assert.ok(text.includes(phase === 'ssh' ? sshName : dbName), text);
+    if (phase !== 'project') assert.ok(text.includes(phase === 'ssh' ? sshName : phase === 'model' ? modelName : dbName), text);
+    assert.equal(await role(page, 'region', '모델 문서 편집').count(), 0);
     assert.equal(await project.inputValue(), data.homeId);
     await approve.click();
     await links.waitFor({ state: 'detached' });
@@ -107,6 +113,10 @@ async function verify(page, invoke, data) {
     if (phase === 'project') {
       await button(explorer, dbName + ' DEV').waitFor();
       assert.equal(await button(explorer, table).count(), 0);
+    } else if (phase === 'model') {
+      const editor = role(page, 'region', '모델 문서 편집');
+      await role(editor, 'heading', modelName).waitFor();
+      assert.equal(await editor.getByLabel('모델 이름', { exact: true }).inputValue(), modelName);
     } else if (phase === 'database') {
       await button(explorer, table).waitFor();
     } else if (phase === 'backup') {
@@ -142,7 +152,7 @@ async function verify(page, invoke, data) {
 async function run() {
   assert.match(process.env.STACKPORT_CDP_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.ok(root && path.isAbsolute(root) && root !== path.parse(root).root);
-  assert.ok(['seed', 'invalid', 'project', 'database', 'backup', 'ssh'].includes(phase));
+  assert.ok(['seed', 'invalid', 'project', 'database', 'backup', 'ssh', 'model'].includes(phase));
   const descriptor = path.join(root, 'launch.json');
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
   const [page] = browser.contexts()[0].pages();

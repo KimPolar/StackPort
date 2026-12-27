@@ -49,8 +49,8 @@ PARTIAL = {
     "SP-UI-004": "도구 간 좌우·상하 및 최대 네 영역 분할·크기 조절, 터미널 탭 간 2·3·4분할, 영역별 교체·확대·복귀와 비율 복원",
     "SP-UI-005": "Windows 터미널 탭의 독립 창 분리·포커스 이동·재결합, 원래 탭과 분리 창의 세션·출력 유지, 창별 F11 전체 화면. 다른 도구 탭의 독립 창 분리는 미구현",
     "SP-AT-004": "Windows에서 실행 중인 터미널의 분할·크기 조절·확대·교체·창 분리와 복귀·동시 입력·종료, 분리 창의 SSH 재연결과 이전 입력 차단, SFTP 경로 분리, 프로세스 재시작 후 영역 복원",
-    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색, 저장한 대시보드 이름 검색",
-    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·저장한 대시보드 목록·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
+    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 모델 이름·조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색, 저장한 대시보드 이름 검색",
+    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·데이터 모델·저장한 대시보드 목록·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·SFTP·FTP·FTPS·RDP 및 9종 DBMS 주소·SQLite 경로 판별, 프로젝트의 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록, 파일 연결의 원격 시작 폴더 열기",
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
@@ -58,7 +58,7 @@ PARTIAL = {
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
-    "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
+    "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 공간·도구 전환·터미널의 사용자 지정 단축키와 충돌 확인·해제·복원, 포커스에 따른 터미널·DB 연결·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
@@ -790,6 +790,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 "SP-DT-006",
             }:
                 evidence += "; crates/stackport-core/src/postgres/; tests/postgres-smoke.cjs"
+            if requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-018", "SP-CN-006"}:
+                evidence += "; src/ModelWorkspace.tsx; src/schemaModel.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/workspace-model-link.cjs"
             if requirement_id in {"SP-UI-001", "SP-UI-002", "SP-UI-006"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/workspaceExplorer.css"
                 if requirement_id != "SP-UI-006":
