@@ -19,6 +19,45 @@ const count = {
 };
 const columns = ["ignored", "amount", "ignored", "region", "day"];
 
+test("named filters keep their modes across column and calculated-field packing without persisting selected values", async () => {
+  const fields = [
+    { name: "연월일", kind: "date", column: 4, part: "day" },
+    { name: "환산", kind: "math", column: 1, op: "multiply", operand: { literal: "7" } },
+  ];
+  const controls = [
+    { column: 5, mode: "date", name: "영업일" },
+    { column: 6, mode: "number", name: "" },
+    { column: 3, mode: "value", name: "지점" },
+  ];
+  const transient = controls.map(item => ({ ...item, lower: "private", values: ["private"], toJSON: () => "private" }));
+  const layout = await makeLayout(columns, [sales], [6, 3, 5], fields, transient);
+  assert.doesNotMatch(JSON.stringify(layout), /private|lower|values/);
+  assert.deepEqual(layout.controls.map(c => c.column), [3, 4, 0]);
+  const next = ["day", "region", "amount"];
+  const restored = await restoreLayout(layout, next);
+  assert.deepEqual(restored.controls, controls.map((c, i) => ({ ...c, column: [3, 4, 1][i] })));
+  assert.deepEqual(await makeLayout(next, restored.charts, restored.filterColumns, restored.fields, restored.controls), layout);
+  for (const [index, mode] of [[0, "number"], [1, "date"]]) {
+    const bad = structuredClone(layout);
+    bad.controls[index].mode = mode;
+    await assert.rejects(restoreLayout(bad, columns), /계산 필드/);
+  }
+});
+
+test("unnamed legacy filters remain sparse and invalid control definitions cannot be saved or restored", async () => {
+  const legacy = await makeLayout(columns, [sales], [3, 4]);
+  const valid = { column: 3, mode: "value", name: "서버" };
+  assert.ok(!("controls" in legacy));
+  assert.ok(!("controls" in await restoreLayout(legacy, columns)));
+  for (const list of [
+    [valid, valid], [valid, { ...valid, column: 4 }], [{ ...valid, column: 1 }], [{ ...valid, mode: "raw" }],
+    ...["앞 ", "뒤\n끝", "🗓".repeat(25), null].map(name => [{ ...valid, name }]),
+  ]) await assert.rejects(makeLayout(columns, [sales], [3, 4], [], list));
+  for (const controls of [null, {}, [null], [{ ...valid, column: 1 }], [{ ...valid, column: 0, name: "\uFEFF비공개" }]]) {
+    await assert.rejects(restoreLayout({ ...legacy, controls }, columns));
+  }
+});
+
 test("charts and shared filter columns survive reordered, hidden and additional fields", async () => {
   const charts = [sales, { ...count, dimension: 3 }];
   const layout = await makeLayout(columns, charts, [4, 3]);

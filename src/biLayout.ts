@@ -1,9 +1,12 @@
 import type { ChartSpec } from "./BiInspector";
 import { validGrouping } from "./biKinds";
-import { checkChartTypes, checkFieldNames, mapFields, type CalculatedField } from "./biFields";
+import { checkChartTypes, checkFieldNames, mapFields, numericField, type CalculatedField } from "./biFields";
+import type { FilterControl } from "./biData";
 
 type SavedChart = Omit<ChartSpec, "id">;
-export type BiLayout = { columns: string[]; charts: SavedChart[]; filter_columns: number[]; fields?: CalculatedField[] };
+export type BiLayout = {
+  columns: string[]; charts: SavedChart[]; filter_columns: number[]; fields?: CalculatedField[]; controls?: FilterControl[];
+};
 
 const invalid = "대시보드 설정을 확인하세요.";
 const ambiguous = "같은 이름의 열이 여러 개 있습니다. 사용한 열에 서로 다른 별칭을 지정하세요.";
@@ -44,8 +47,30 @@ function remap(charts: readonly SavedChart[], filterColumns: readonly number[], 
   return { charts: settings, filter_columns: filterColumns.map(column) };
 }
 
+// Match settings to the same versioned column references as the filters.
+// Only the author's label and the input mode survive closing a dashboard.
+function remapControls(controls: readonly FilterControl[], from: readonly number[], to: readonly number[],
+  fields: readonly CalculatedField[], sources: number) {
+  if (!Array.isArray(controls) || controls.length > from.length) throw new Error(invalid);
+  const names = new Set<string>();
+  const seen = new Set<number>();
+  return controls.map((item: FilterControl) => {
+    if (!item) throw new Error(invalid);
+    const { column, mode, name } = item;
+    const position = from.indexOf(column);
+    if (position < 0 || seen.has(column) || !["value", "number", "date"].includes(mode)
+      || typeof name !== "string" || name.trim() !== name || name.length > 48 || /\p{Cc}/u.test(name)
+      || (name && names.has(name))) throw new Error(invalid);
+    if (column >= sources && mode !== "value" && (mode === "number") !== numericField(fields[column - sources]))
+      throw new Error("계산 필드에 맞는 공통 필터 방식을 선택하세요.");
+    seen.add(column);
+    if (name) names.add(name);
+    return { column: to[position], mode, name };
+  });
+}
+
 export async function makeLayout(columns: readonly string[], charts: readonly ChartSpec[], filterColumns: readonly number[],
-  fields: readonly CalculatedField[] = []): Promise<BiLayout> {
+  fields: readonly CalculatedField[] = [], controls: readonly FilterControl[] = []): Promise<BiLayout> {
   checkColumns(columns);
   const indices = new Map<number, number>();
   const count = columns.length + fields.length;
@@ -64,13 +89,15 @@ export async function makeLayout(columns: readonly string[], charts: readonly Ch
   if (!indices.size) register(0); // Anchor an ungrouped COUNT(*) to this result.
   const names = Array.from(indices.keys(), index => fingerprint(columns[index]));
   const hashes = await Promise.all(names);
-  if (!fields.length) return { ...layout, columns: hashes };
   const pack = (index: number) => index < columns.length ? indices.get(index)! : indices.size + index - columns.length;
-  return { ...remap(charts, filterColumns, count, pack), columns: hashes, fields: mapFields(fields, columns.length, pack) };
+  const packed = fields.length ? remap(charts, filterColumns, count, pack) : layout;
+  const settings = remapControls(controls, filterColumns, packed.filter_columns, fields, columns.length);
+  return { ...packed, columns: hashes, ...(fields.length ? { fields: mapFields(fields, columns.length, pack) } : {}),
+    ...(settings.length ? { controls: settings } : {}) };
 }
 
 export async function restoreLayout(layout: BiLayout, columns: readonly string[], masked: readonly string[] = []):
-  Promise<{ charts: ChartSpec[]; filterColumns: number[]; fields?: CalculatedField[] }> {
+  Promise<{ charts: ChartSpec[]; filterColumns: number[]; fields?: CalculatedField[]; controls?: FilterControl[] }> {
   checkColumns(columns);
   checkColumns(layout.columns);
   if (new Set(layout.columns).size !== layout.columns.length || layout.columns.some(hash => !/^[a-f0-9]{64}$/.test(hash)))
@@ -92,7 +119,9 @@ export async function restoreLayout(layout: BiLayout, columns: readonly string[]
   checkFieldNames(fields, columns, masked);
   const restored = remap(layout.charts, layout.filter_columns, indices.length + fields.length, unpack);
   checkChartTypes(restored.charts, fields, columns.length);
+  const controls = remapControls(layout.controls === undefined ? [] : layout.controls,
+    layout.filter_columns, restored.filter_columns, fields, indices.length);
   if (indices.length !== Math.max(1, used.size)) throw new Error(invalid);
   return { charts: restored.charts.map((chart, index) => ({ ...chart, id: index + 1 })), filterColumns: restored.filter_columns,
-    ...(fields.length ? { fields } : {}) };
+    ...(fields.length ? { fields } : {}), ...(controls.length ? { controls } : {}) };
 }
