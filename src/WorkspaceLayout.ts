@@ -1,4 +1,4 @@
-import type { WorkspacePage } from "./WorkspaceNavigation";
+import type { WorkspacePage } from "./toolPreferences";
 
 export type SplitDirection = "side" | "stack";
 export type ToolPane = { kind: "tool"; tool: WorkspacePage };
@@ -34,6 +34,12 @@ export function replacePaneTool(layout: WorkspaceLayout, current: WorkspacePage,
     if (tool === next) return toolPane(current);
     return toolPane(tool);
   });
+}
+
+export function startupLayout(restored: WorkspaceLayout, startup: WorkspacePage | "restore"): WorkspaceLayout {
+  if (startup === "restore") return restored;
+  const first = paneTools(restored)[0];
+  return first === startup ? restored : replacePaneTool(restored, first, startup);
 }
 
 export function removePaneTool(layout: WorkspaceLayout, target: WorkspacePage): WorkspaceLayout | null {
