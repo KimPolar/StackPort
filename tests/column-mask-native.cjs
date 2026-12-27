@@ -174,6 +174,16 @@ async function verifySqlHistory(page, pg) {
   await keep.uncheck();
   assert.equal(await reveal.count(), 0);
   await button(dialog, '닫기').click();
+  await button(page, '대시보드').click();
+  const dashboard = role(page, 'dialog', '결과 대시보드');
+  await dashboard.getByText('필터 결과 1행', { exact: true }).waitFor();
+  const html = await dashboard.evaluate(node => node.outerHTML);
+  assert.doesNotMatch(html, hidden);
+  assert.doesNotMatch(html, /mask_email|••••/i);
+  assert.match(html, /visible-next/);
+  assert.equal(await button(dashboard, '전체 조회').count(), 0);
+  await button(dashboard, '닫기').click();
+  await dashboard.waitFor({ state: 'detached' });
 }
 
 async function verify(page, fixture, engine, password, admin) {
