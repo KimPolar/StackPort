@@ -4266,6 +4266,23 @@ async fn copy_sftp_file(
 }
 
 #[tauri::command]
+async fn copy_between_sftp_sessions(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    source_id: String,
+    parent: String,
+    source: SftpEntrySource,
+    directory: String,
+    name: Option<String>,
+    confirmation: String,
+    progress: Channel<SftpTransferProgress>,
+) -> Result<SftpTransferReport, String> {
+    sftp.copy_between_sessions(&source_id, &id, parent, source, directory, name, confirmation, |update| {
+        let _ = progress.send(update);
+    }).await
+}
+
+#[tauri::command]
 async fn preview_local_browse_file(path: String) -> Result<FilePreview, String> {
     worker(move || preview_local_file(&path)).await
 }
@@ -5576,6 +5593,7 @@ fn main() {
             preview_sftp_batch_delete,
             delete_sftp_batch,
             copy_sftp_file,
+            copy_between_sftp_sessions,
             preview_local_browse_file,
             download_sftp_file,
             begin_sftp_download_queue,

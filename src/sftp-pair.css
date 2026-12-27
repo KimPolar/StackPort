@@ -1,0 +1,75 @@
+.files-header-actions button[aria-pressed="true"] {
+  color: var(--text-accent);
+  background: var(--surface-selected);
+  border-color: var(--border-accent);
+}
+.files-pair-session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.files-pair-session select {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  background-color: var(--surface);
+  text-overflow: ellipsis;
+}
+.files-pair-copy { color: var(--text-accent); }
+.dialog.sftp-pair-dialog {
+  --gutter: clamp(14px, 4vw, 20px);
+  width: min(500px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+}
+.sftp-pair-dialog[open], .dialog.sftp-pair-dialog form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.dialog.sftp-pair-dialog form {
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 0;
+  min-width: 0;
+}
+.sftp-pair-dialog .dialog-heading {
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--divider);
+}
+.sftp-pair-dialog .dialog-heading h2 { font-size: 15px; }
+.sftp-pair-body {
+  padding: 0 var(--gutter) 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.sftp-pair-body dl {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--divider);
+}
+.sftp-pair-body dl > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+.sftp-pair-body dt, .sftp-pair-body code { color: var(--text-muted); }
+.sftp-pair-body dd, .sftp-pair-body .field { margin: 0; }
+.sftp-pair-body code { display: block; white-space: pre-wrap; user-select: text; margin-top: 2px; }
+.sftp-pair-body .field input { height: 34px; }
+.sftp-pair-body p { margin: 7px 0 0; }
+.sftp-pair-body .field + p + .field { margin-top: 12px; color: var(--danger-text); }
+.sftp-pair-dialog .dialog-actions {
+  margin: 0;
+  padding: 11px var(--gutter);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.sftp-pair-dialog .dialog-actions button { min-width: 70px; }

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { sftpRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, FolderTree, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, FolderTree, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
@@ -23,6 +23,8 @@ import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDest
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
 import { SftpFolderInspectionDialog, type FolderInspection, type FolderInspectionSelection } from "./SftpFolderInspectionDialog";
 import { SftpPropertiesDialog, type PropertyView } from "./SftpPropertiesDialog";
+import { SftpPairDialog, type PairResult } from "./SftpPairDialog";
+import { canCopyBetween, initialPair, resolvePair, type PairCopy, type SftpPairIds } from "./sftpPair";
 import { replaceSftpEntry, type SftpProperties } from "./sftpProperties";
 import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameAction } from "./SftpNameDialog";
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
@@ -66,12 +68,27 @@ const fileColumns = [["name", "이름"], ["size", "크기"], ["modified", "수�
 const mutationTitles = { create: "원격 폴더 생성 완료", rename: "원격 이름 변경 완료", move: "원격 이동 완료", delete: "원격 삭제 완료", permissions: "원격 권한·소유자 변경 완료", archiveCreate: "원격 보관 파일 생성 완료", archiveExtract: "원격 보관 파일 풀기 완료" };
 const transferTitles = { download: "다운로드 완료", upload: "업로드 완료", copy: "원격 복사 완료", edit: "원격 파일 저장 완료" };
 
-function FileAction({ icon: Icon, label, onClick, disabled, dialog, count }: {
-  icon: LucideIcon; label: string; onClick: () => void; disabled?: boolean; dialog?: boolean; count?: number;
+function sessionTarget({ profile, endpoint }: FileConnection) {
+  return profile ? `${profile.name} · ${profile.environment}` : endpoint;
+}
+
+function pairLabel(connection: FileConnection) {
+  const { profile, endpoint, projectName, terminalId, tabNumber } = connection;
+  return [sessionTarget(connection), terminalId ? `SSH ${tabNumber ?? ""}` : "파일 전용",
+    profile && projectName, profile && endpoint].filter(Boolean).join(" · ");
+}
+
+function copyEndpoint(connection: FileConnection, directory: Directory) {
+  return { ...directoryLocation(directory), id: connection.id, label: pairLabel(connection),
+    production: connection.profile?.environment === "PROD" };
+}
+
+function FileAction({ icon: Icon, label, onClick, disabled, dialog, count, pressed }: {
+  icon: LucideIcon; label: string; onClick: () => void; disabled?: boolean; dialog?: boolean; count?: number; pressed?: boolean;
 }) {
   const title = count ? `${label} (${count})` : label;
   return <button type="button" className="secondary small" title={title} aria-label={title}
-    aria-haspopup={dialog ? "dialog" : undefined} disabled={disabled} onClick={onClick}>
+    aria-haspopup={dialog ? "dialog" : undefined} aria-pressed={pressed} disabled={disabled} onClick={onClick}>
     <Icon size={15} aria-hidden /><span>{label}</span>{count ? ` (${count})` : null}
   </button>;
 }
@@ -105,6 +122,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [activePane, setActivePane] = useState<FilePaneSide>("local");
+  const [pairedIds, setPairedIds] = useState<SftpPairIds | null>(null);
+  const [pairCopy, setPairCopy] = useState<PairCopy | null>(null);
+  const [pairResult, setPairResult] = useState<PairResult | null>(null);
   const [directoryRequest, setDirectoryRequest] = useState<SshDirectoryRequest | null>(null);
   const [standalone, setStandalone] = useState<FileConnection | null>(null);
   const [linkedConnections, setLinkedConnections] = useState<ReadonlyMap<string, FileConnection>>(() => new Map());
@@ -162,7 +182,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingNativeDrop = useRef<symbol | null>(null);
   const [nativeDropTarget, setNativeDropTarget] = useState<FileDropTarget | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(directoryRequest || closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || properties || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
+  const followPaused = Boolean(pairCopy || directoryRequest || closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || properties || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -172,17 +192,25 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const preferStandalone = standalone?.preferStandalone || (activeTerminalId !== null && standalone?.resumePriorityTerminal === activeTerminalId);
   const remote = preferStandalone ? standalone : linked ?? standalone;
   const activeFtp = ftpVisible ? ftp : null;
+  const sessions = [...(standalone ? [standalone] : []), ...linkedConnections.values()];
+  const available = sessions.filter(connection => !connection.terminalId || liveTerminalIds.has(connection.terminalId));
+  const pair = !activeFtp ? resolvePair(available, pairedIds) : null;
+  const paired = pair !== null;
+  useLayoutEffect(() => {
+    if (pairedIds && !paired) setPairedIds(null);
+    setPairResult(null);
+  }, [paired, pairedIds]);
   const ftpProtocol = activeFtp?.settings.security === "ftp" ? "FTP" : "FTPS";
   const remoteDirectory = remote?.directory;
   const inputTerminal = !activeFtp && onDirectoryInput && terminalFiles && remote?.terminalId === terminalFiles.terminalId
     && liveTerminalIds.has(terminalFiles.terminalId) ? terminalFiles : null;
   const remoteProfile = remote?.profile;
-  const remoteTarget = remoteProfile ? `${remoteProfile.name} · ${remoteProfile.environment}` : remote?.endpoint ?? "";
+  const remoteTarget = remote ? sessionTarget(remote) : "";
   const remoteDetails = remoteProfile ? `${remoteTarget} · ${remote?.endpoint}` : remoteTarget;
   const uploadTarget = remoteDirectory ? { kind: "upload" as const, remotePath: remoteDirectory.path, remoteDirectory: remoteDirectory.location } : null;
   const downloadTarget = { kind: "download" as const, folder: localFolder ? displayFilePath(localFolder.path) : "" };
   const ftpUploadTarget = ftpFolder ? { kind: "upload" as const, remotePath: ftpFolder.path, remoteDirectory: ftpFolder.location } : null;
-  const dragConnection = activeFtp ?? remote;
+  const dragConnection = pair ? null : activeFtp ?? remote;
   const dragUploadTarget = activeFtp ? ftpUploadTarget : uploadTarget;
   const dragScope = !followFrozen && dragConnection && dragUploadTarget && localFolder
     ? JSON.stringify([dragConnection.id, dragUploadTarget.remoteDirectory, localFolder.location]) : null;
@@ -222,6 +250,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         setStandalone(current => current && { ...current, resumePriorityTerminal: activeTerminalId ?? undefined });
       }
     } else return false;
+    setPairedIds(null);
     setFtpVisible(row.kind === "ftp");
     setActivePane("remote");
     return true;
@@ -346,6 +375,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function standaloneOpened(connection: Omit<FileConnection, "route">, hops: SshProfile[]) {
+    setPairedIds(null);
     const { profile } = connection;
     ownedSessions.current.add(connection.id);
     setStandalone({ ...connection, route: hops });
@@ -858,7 +888,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   async function inspectEntry(connection: FileConnection, parent: string, name: string, location: string) {
     const request = Symbol();
     propertyRequest.current = request;
-    const view = { name, target: remoteTarget, refresh: () => void inspectEntry(connection, parent, name, location) };
+    const view = { name, target: paired ? pairLabel(connection) : sessionTarget(connection), refresh: () => void inspectEntry(connection, parent, name, location) };
     setProperties(view);
     try {
       const result = await invoke<SftpProperties>("sftp_entry_properties", { id: connection.id, parent, location });
@@ -875,7 +905,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   function inspectFolder(connection: FileConnection, directory: Directory) {
     const result = invoke<FolderInspection>("inspect_sftp_folder", { id: connection.id, location: directory.location });
     setInspection({
-      target: remoteTarget,
+      target: paired ? pairLabel(connection) : sessionTarget(connection),
       path: directory.path,
       result: result.then(report => ({ report }), error => ({ error: String(error) })),
     });
@@ -901,7 +931,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           <strong>{activeFtp.endpoint}</strong><span>{ftpProtocol}{activeFtp.settings.security === "ftp" ? " · 평문 전송" : " · TLS 암호화"}
             {activeFtp.proxied && " · SOCKS5 경유"}</span>
         </div>}
-        {!activeFtp && remote && <div className="files-connection" aria-label="SFTP 연결 대상">
+        {!pair && !activeFtp && remote && <div className="files-connection" aria-label="SFTP 연결 대상">
           {remoteProfile && <span className={`environment ${remoteProfile.environment.toLowerCase()}`}>{remoteProfile.environment}</span>}
           <strong>{remoteProfile?.name ?? remote.endpoint}</strong>
           {remote.terminalId && <span>{remote.separate ? "터미널과 별도 연결" : "SSH 터미널과 공유"}</span>}
@@ -910,6 +940,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         </div>}
       </div>
       <div className="files-header-actions" role="group" aria-label="파일 탐색 작업">
+        {!activeFtp && available.length > 1 && <FileAction icon={Server} label="원격 간 탐색" pressed={paired}
+          disabled={followFrozen} onClick={() => {
+            setPairedIds(pair ? null : initialPair(available, remoteId));
+            setActivePane("remote");
+          }} />}
+        {pair ? <FileAction icon={ArrowLeftRight} label="좌우 바꾸기" onClick={() => {
+          setPairedIds({ left: pair.right.id, right: pair.left.id });
+          setActivePane(current => current === "remote" ? "local" : "remote");
+        }} /> : <>
         {!ftp ? <FileAction icon={Cable} label="FTP / FTPS 연결" dialog disabled={closing || connecting || Boolean(quickTarget)}
           onClick={() => setFtpDialog(true)} /> : <FileAction icon={Server} label={activeFtp ? "SFTP 보기" : "FTP / FTPS 보기"}
           onClick={() => { setFtpVisible(!activeFtp); setActivePane("remote"); }} />}
@@ -925,9 +964,16 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
             <FileAction icon={Unplug} label="SFTP 연결 끊기" disabled={closing} onClick={() => void disconnect()} />
           </>}
         </>}
+        </>}
       </div>
     </header>
-    {!activeFtp && <>
+    {pair && pairResult && <div className="success-banner files-download-result" role="status">
+      <strong>서버 간 복사 완료</strong><span>{pairResult.name} · {numbers.format(BigInt(pairResult.bytes))} B</span>
+      <details><summary>SHA-256</summary><code>{pairResult.sha256}</code></details>
+      {pairResult.warning && <strong className="audit-warning">{pairResult.warning}</strong>}
+      <button type="button" className="icon-button" aria-label="복사 결과 닫기" onClick={() => setPairResult(null)}><X size={14} /></button>
+    </div>}
+    {!pair && !activeFtp && <>
     {attaching && <p className="form-note" role="status">SSH 세션에서 원격 파일을 여는 중…</p>}
     {remote?.credential_warning && <p className="form-note" role="status">{remote.credential_warning}</p>}
     {!linked && terminalFiles && terminalFiles.terminalId === linkedTerminal && pausedReason && <div className="files-header-actions">
@@ -985,16 +1031,16 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <strong>{mutationTitles[ftpMutationResult.kind]}</strong><span>{ftpMutationResult.path}</span>
     </div>}
     <div className="files-pane-switch" role="group" aria-label="파일 창 선택">
-      <button type="button" className="secondary small" aria-pressed={activePane === "local"} aria-controls="local-files"
+      <button type="button" className="secondary small" aria-pressed={activePane === "local"} aria-controls={pair ? "left-remote-files" : "local-files"}
         {...fileDrop("local")}
-        onClick={() => setActivePane("local")}><HardDrive size={14} aria-hidden /> 로컬 파일 보기</button>
+        onClick={() => setActivePane("local")}>{pair ? <><Server size={14} aria-hidden /> 왼쪽 원격 파일 보기</> : <><HardDrive size={14} aria-hidden /> 로컬 파일 보기</>}</button>
       <button type="button" className="secondary small" aria-pressed={activePane === "remote"} aria-controls="remote-files"
         data-native-upload-target={nativeUploadScope ? "" : undefined}
         {...fileDrop("remote")}
-        onClick={() => setActivePane("remote")}><Server size={14} aria-hidden /> 원격 파일 보기</button>
+        onClick={() => setActivePane("remote")}><Server size={14} aria-hidden /> {pair ? "오른쪽 원격 파일 보기" : "원격 파일 보기"}</button>
     </div>
     <div className="files-panes">
-      <DirectoryPane id="local-files" active={activePane === "local"} title="로컬 파일"
+      <DirectoryPane id="local-files" visible={!pair} active={activePane === "local"} title="로컬 파일"
         onOpenTerminal={directory => onOpenLocalTerminal(displayFilePath(directory.path))}
         load={path => invoke("browse_local_directory", { path: path.value })} chooseFolder
         loadBranch={path => invoke("list_local_branch", { path })}
@@ -1014,33 +1060,54 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           run: file => chooseTransfer({ ...file, ...uploadTarget }),
           queue: files => chooseQueue(files, uploadTarget),
         } : undefined} />
-      {[...(standalone ? [standalone] : []), ...linkedConnections.values()].map(connection => {
+      {(pair ? [pair.left, ...sessions.filter(connection => connection !== pair.left)] : sessions).map(connection => {
+        const left = connection === pair?.left;
+        const peer = left ? pair?.right : connection === pair?.right ? pair.left : undefined;
+        const side = left ? "왼쪽" : "오른쪽";
         const visible = !activeFtp && connection.id === remoteId;
-        return <DirectoryPane key={connection.id} id={visible ? "remote-files" : undefined} visible={visible} active={activePane === "remote"}
-          title="원격 파일" directory={connection.directory} initialError={connection.initial_directory_error} initialPath={connection.initialPath}
+        const environment = connection.profile?.environment;
+        return <DirectoryPane key={connection.id} id={left ? "left-remote-files" : peer || visible ? "remote-files" : undefined}
+          visible={pair ? !!peer : visible} active={activePane === (left ? "local" : "remote")}
+          title={peer ? side + " 원격 파일" : "원격 파일"} directory={connection.directory}
+          initialError={connection.initial_directory_error} initialPath={connection.initialPath}
+          sessionPicker={peer && <div className="files-pair-session">
+            {environment && <span className={`environment ${environment.toLowerCase()}`}>{environment}</span>}
+            <select aria-label={side + " SFTP 연결"} value={connection.id} title={pairLabel(connection)}
+              onChange={event => {
+                const id = event.target.value;
+                if (id !== peer.id) setPairedIds(left ? { left: id, right: peer.id } : { left: peer.id, right: id });
+              }}>
+              {available.map(session => <option key={session.id} value={session.id} disabled={session === peer}>{pairLabel(session)}</option>)}
+            </select>
+          </div>}
+          peerCopy={peer ? { direction: left ? "오른쪽" : "왼쪽", disabled: !peer.directory, open: (directory, item) => {
+            if (!peer.directory) return;
+            setPairResult(null);
+            setPairCopy({ from: copyEndpoint(connection, directory), to: copyEndpoint(peer, peer.directory), item });
+          } } : undefined}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
           loadBranch={location => invoke("list_sftp_branch", { id: connection.id, location })}
-          terminalPath={visible ? remoteTerminalPath : null} followPaused={followPaused || Boolean(activeDrop)}
-          onOpenTerminal={visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
+          terminalPath={!pair && visible ? remoteTerminalPath : null} followAvailable={!pair} followPaused={followPaused || Boolean(activeDrop)}
+          onOpenTerminal={!pair && visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
             terminal: inputTerminal, connectionId: connection.id, folder: directoryLocation(folder),
           }) : undefined}
           onFolder={directory => updateConnection(connection, current => ({ ...current, directory, initial_directory_error: undefined, initialPath: undefined }))}
           refresh={connection.refresh ?? 0}
-          onNameAction={chooseNameAction}
-          onDestination={chooseDestination}
-          onDelete={chooseDelete}
-          onBatchDelete={(parent, items) => chooseBatchDelete(connection, parent, items)}
-          onArchive={(parent, items, extract) => chooseArchive(connection, parent, items, extract)}
-          onEdit={chooseEditor}
+          onNameAction={pair ? undefined : chooseNameAction}
+          onDestination={pair ? undefined : chooseDestination}
+          onDelete={pair ? undefined : chooseDelete}
+          onBatchDelete={pair ? undefined : (parent, items) => chooseBatchDelete(connection, parent, items)}
+          onArchive={pair ? undefined : (parent, items, extract) => chooseArchive(connection, parent, items, extract)}
+          onEdit={pair ? undefined : chooseEditor}
           onInspect={directory => inspectFolder(connection, directory)}
           onProperties={(parent, name, location) => void inspectEntry(connection, parent, name, location)}
-          onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
-          onPreview={file => choosePreview(file.name, remoteTarget,
+          onPermissions={pair ? undefined : selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
+          onPreview={file => choosePreview(file.name, pair ? pairLabel(connection) : sessionTarget(connection),
             invoke("preview_sftp_file", { id: connection.id, location: file.location }))}
           onFileDrag={dragScope ? (event, files) => startFileDrag(event, "remote", files) : undefined}
           nativeUploadDrop={visible && Boolean(nativeUploadScope)}
           drop={folder => fileDrop("remote", folder)}
-          action={{
+          action={pair ? undefined : {
             kind: "download",
             selectionKey: localFolder?.location ?? "",
             run: file => chooseTransfer({ ...file, ...downloadTarget }),
@@ -1063,11 +1130,17 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           run: file => { setFtpResult(null); setFtpSelection({ ...file, ...downloadTarget }); },
           queue: files => chooseFtpQueue(files, downloadTarget),
         }} />}
-      {!activeFtp && !remote && <section className="results-card files-pane" id="remote-files" data-active={activePane === "remote"} aria-label="원격 파일">
+      {!pair && !activeFtp && !remote && <section className="results-card files-pane" id="remote-files" data-active={activePane === "remote"} aria-label="원격 파일">
           <div className="panel-heading"><div><Server size={15} aria-hidden /><strong>원격 파일</strong></div></div>
           <div className="files-empty"><p>{attaching ? "원격 폴더를 여는 중입니다." : resume || profiles.length ? "위에서 SSH 연결을 확인한 뒤 원격 폴더를 엽니다." : "탐색기에서 SSH 연결을 추가하면 원격 폴더를 열 수 있습니다."}</p></div>
         </section>}
     </div>
+    {pairCopy && <SftpPairDialog copy={pairCopy} valid={canCopyBetween(pair, pairCopy)} onClose={() => setPairCopy(null)}
+      onExitGuard={onExitGuard} onSaved={result => {
+        const destination = sessions.find(session => session.id === pairCopy.to.id);
+        if (destination) updateConnection(destination, current => ({ ...current, refresh: (current.refresh ?? 0) + 1 }));
+        setPairResult(result);
+      }} />}
     {(ftpDialog || quickFtp) && <FtpConnectDialog key={quickFtp ? JSON.stringify(quickFtp) : "direct"} target={quickFtp}
       onClose={() => { setFtpDialog(false); onQuickFtpHandled(); }} onOpened={ftpOpened} />}
     {directoryRequest && <SshDirectoryDialog request={directoryRequest} onClose={() => setDirectoryRequest(null)}
@@ -1325,7 +1398,9 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, loadBranch, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onProperties, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+function DirectoryPane({ id, visible = true, active, title, sessionPicker, peerCopy, load, loadBranch, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onProperties, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+  sessionPicker?: ReactNode;
+  peerCopy?: { direction: "왼쪽" | "오른쪽"; disabled: boolean; open: (directory: Directory, item: SftpListedItem) => void };
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; directory: Directory | null;
   loadBranch: (location: string, enter: boolean) => Promise<Directory>;
   initialError?: string; initialPath?: string; chooseFolder?: boolean;
@@ -1380,7 +1455,7 @@ function DirectoryPane({ id, visible = true, active, title, load, loadBranch, di
   const actionLabel = action?.kind === "upload" ? "업로드" : "다운로드";
   const batchTransfer = action?.queue;
   const batch = batchTransfer && selection?.mode === "transfer" && selection.key === action?.selectionKey ? selection : null;
-  const deletion = selection?.mode === "delete" && selection.key === directory?.location ? selection : null;
+  const deletion = onBatchDelete && selection?.mode === "delete" && selection.key === directory?.location ? selection : null;
   const selectedItems = deletion?.items ?? batch?.items;
 
   function toggleSelected(item: SftpListedItem) {
@@ -1520,6 +1595,7 @@ function DirectoryPane({ id, visible = true, active, title, load, loadBranch, di
           {onInspect && <FileAction icon={FolderSearch} label="폴더 검사" dialog disabled={busy} onClick={() => onInspect(directory)} />}
         </div>}
     </div>
+    {sessionPicker}
     <form className="files-path" onSubmit={go}>
       <div className="files-path-history">
         <button type="button" className="icon-button" aria-label={`${title} 뒤로`} aria-keyshortcuts="Alt+ArrowLeft"
@@ -1664,6 +1740,12 @@ function DirectoryPane({ id, visible = true, active, title, load, loadBranch, di
               {onEdit && <button type="button" className="icon-button" disabled={busy}
                 aria-label={`${entry.name} 편집`} title="텍스트 편집"
                 onClick={() => onEdit(directory, { ...entry, kind, location })}><FilePenLine size={14} /></button>}
+              {peerCopy && !entry.name_is_lossy && <button type="button" className="icon-button files-pair-copy"
+                disabled={busy || peerCopy.disabled} aria-haspopup="dialog" aria-label={`${entry.name} ${peerCopy.direction}으로 복사`}
+                title={peerCopy.disabled ? "대상 폴더를 먼저 여세요" : `${peerCopy.direction}으로 복사`}
+                onClick={() => peerCopy.open(directory, { ...entry, kind, location })}>
+                {peerCopy.direction === "왼쪽" ? <ArrowLeft size={15} /> : <ArrowRight size={15} />}
+              </button>}
               {action && <button type="button" className="icon-button" disabled={busy}
                 aria-label={`${entry.name} ${actionLabel}`} title={actionLabel} onClick={() => action.run({ name: entry.name, location })}>
                 {action.kind === "upload" ? <Upload size={14} /> : <Download size={14} />}</button>}
