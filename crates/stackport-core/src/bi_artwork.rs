@@ -1,7 +1,7 @@
 //! Compose a frozen chart or dashboard without running its source query.
 mod scene;
 
-use crate::{result_export::visible_columns, Result};
+use crate::{result_export::visible_columns, DashboardPage, Result};
 use serde::Deserialize;
 use std::fmt::Write;
 
@@ -12,6 +12,8 @@ pub struct DashboardArtwork {
     caption: String,
     dark: bool,
     charts: Vec<Chart>,
+    #[serde(default)]
+    pages: Vec<DashboardPage>,
 }
 
 #[derive(Deserialize)]
@@ -50,8 +52,8 @@ fn fit(value: &str, size: usize) -> Result<String> {
 
 impl DashboardArtwork {
     fn validate(&self) -> Result<()> {
-        if !(1..=6).contains(&self.charts.len())
-            || self.name.trim().is_empty()
+        DashboardPage::validate(&self.pages, self.charts.len())?;
+        if self.name.trim().is_empty()
             || self.name.chars().count() > 100
             || self.caption.len() > 2048
         {
@@ -111,7 +113,7 @@ impl DashboardArtwork {
 
     pub fn chart_svg(&self) -> Result<String> {
         self.validate()?;
-        if self.charts.len() != 1 {
+        if self.charts.len() != 1 || !self.pages.is_empty() {
             return Err("SVG 파일은 차트 하나씩 저장하세요.".into());
         }
         self.svg(&self.charts[0], true)
@@ -121,18 +123,37 @@ impl DashboardArtwork {
         self.validate()?;
         let name = escape(&self.name)?;
         let caption = escape(&self.caption)?;
-        let pages = self.charts.len().div_ceil(4);
+        // Partition by dashboard tab first. A new tab always begins on a
+        // fresh sheet, even when there was room on the preceding one.
+        let mut sheets = Vec::new();
+        if self.pages.is_empty() {
+            sheets.extend(self.charts.chunks(4).map(|group| (None, group)));
+        } else {
+            let mut remaining = self.charts.as_slice();
+            for page in &self.pages {
+                let (charts, rest) = remaining.split_at(page.count);
+                sheets.extend(charts.chunks(4).map(|group| (Some(&page.name), group)));
+                remaining = rest;
+            }
+        }
+        let pages = sheets.len();
         let mut html = format!(
             r#"<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>{name}</title><style>{PRINT_STYLE}</style></head><body>"#
         );
-        for (index, charts) in self.charts.chunks(4).enumerate() {
-            write!(html, r#"<section><header><h1>{name}</h1><span>StackPort &nbsp; · &nbsp; {} / {pages}</span></header><p>{caption}</p><main>"#, index + 1).unwrap();
+        for (index, (tab, charts)) in sheets.into_iter().enumerate() {
+            write!(html, "<section><header><h1>{name}</h1>").unwrap();
+            if let Some(tab) = tab {
+                write!(html, "<h2>{}</h2>", escape(tab)?).unwrap();
+            }
+            write!(html, "<span>StackPort &nbsp; · &nbsp; {} / {pages}</span></header><p>{caption}</p><main>", index + 1).unwrap();
             for chart in charts {
                 html.push_str(&self.svg(chart, false)?);
-                if html.len() > 16 * 1024 * 1024 {
-                    return Err("인쇄할 대시보드가 너무 큽니다. 차트를 개별로 저장하세요.".into());
+                if html.len() + "</main></section></body></html>".len() > 16 * 1024 * 1024 {
+                    return Err(
+                        "인쇄할 대시보드가 너무 큽니다. 페이지나 차트를 나눠 저장하세요.".into(),
+                    );
                 }
             }
             html.push_str("</main></section>");
@@ -147,10 +168,11 @@ const PRINT_STYLE: &str = "
 body { margin: 0; color: #213733; font: 10pt 'Segoe UI', 'Malgun Gothic', sans-serif; -webkit-print-color-adjust: exact }
 section { break-inside: avoid }
 section + section { break-before: page }
-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8mm }
+header { display: flex; align-items: baseline; gap: 4mm }
 h1, p { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin: 0 }
-h1 { font-size: 16pt }
-span { flex: none; font-weight: 600; color: #157b69 }
+h1 { min-width: 0; font-size: 16pt }
+h2 { flex: none; margin: 0; border-left: 0.5mm solid #91a8a8; padding-left: 4mm; font-size: 12pt; white-space: pre; color: #33544b }
+span { margin-left: auto; flex: none; font-weight: 600; color: #157b69 }
 p { margin: 1mm 0 3mm; color: #526a5f }
 main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3mm }
 svg { box-sizing: border-box; width: 100%; height: 83mm; border: 1px solid #d6e1dd }

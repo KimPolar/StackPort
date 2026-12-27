@@ -182,23 +182,23 @@ impl DashboardChart {
     }
 }
 
-impl DashboardLayout {
-    fn validate_pages(&self) -> Result<()> {
+impl DashboardPage {
+    pub(super) fn validate(pages: &[Self], chart_count: usize) -> Result<()> {
         // Pages partition the ordered chart list. An omitted page list is the
         // original single page layout and retains its six-chart limit.
         let per_page = 1..=6;
-        if self.pages.is_empty() {
-            if !per_page.contains(&self.charts.len()) {
+        if pages.is_empty() {
+            if !per_page.contains(&chart_count) {
                 return Err("한 페이지에는 1개에서 6개까지 차트를 저장할 수 있습니다.".into());
             }
             return Ok(());
         }
-        if self.pages.len() > 8 {
+        if pages.len() > 8 {
             return Err("대시보드에는 최대 8개 페이지를 저장할 수 있습니다.".into());
         }
         let mut names = HashSet::new();
         let mut total = 0;
-        for page in &self.pages {
+        for page in pages {
             let name = page.name.as_str();
             if !per_page.contains(&page.count)
                 || name.is_empty()
@@ -210,12 +210,14 @@ impl DashboardLayout {
             }
             total += page.count;
         }
-        if total != self.charts.len() {
+        if total != chart_count {
             return Err(BAD_PAGE.into());
         }
         Ok(())
     }
+}
 
+impl DashboardLayout {
     fn validate_controls(&self, text_fields: &HashSet<usize>) -> Result<()> {
         // A control describes one existing filter column. Selections and bounds
         // belong to the open dashboard and must not be stored in the revision.
@@ -260,7 +262,7 @@ impl DashboardLayout {
         {
             return Err(BAD_FIELD.into());
         }
-        self.validate_pages()?;
+        DashboardPage::validate(&self.pages, self.charts.len())?;
         let mut used: HashSet<_> = self.filter_columns.iter().copied().collect();
         let text_fields = fields::validate(&self.fields, sources, &mut used)?;
         self.validate_controls(&text_fields)?;
