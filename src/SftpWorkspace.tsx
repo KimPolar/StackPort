@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutE
 import { sftpRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
@@ -1539,7 +1539,9 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
         const location = entry.location;
         const kind = entry.kind;
         const rights = `${entry.mode === null ? "—" : entry.mode.toString(8).padStart(4, "0")} · ${entry.uid ?? "—"}/${entry.gid ?? "—"}`;
-        const icon = entry.kind === "directory" ? <FolderOpen size={14} /> : entry.kind === "symlink" ? <Link size={14} /> : <File size={14} />;
+        const unknown = kind === "other" && entry.type_unknown;
+        const EntryIcon = kind === "directory" ? FolderOpen : kind === "symlink" ? Link : unknown ? FileQuestionMark : File;
+        const icon = <EntryIcon size={14} aria-hidden />;
         const checked = Boolean(location && selectedItems?.has(location));
         const selectable = location && !entry.name_is_lossy && (kind === "file" || (deletion && kind === "directory"))
           ? { ...entry, kind, location } : null;
@@ -1569,7 +1571,14 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
             ? <button type="button" className="files-sort files-permission-value" disabled={busy} aria-label={`${entry.name} 권한 변경`}
               title="권한·소유자 변경" onClick={() => onPermissions({ parent: directory, item: { ...entry, kind, location } })}>{rights}</button>
             : rights}</td>}
-          <td className="files-actions-cell">{location && (kind === "file" || kind === "directory") && <div className="files-row-actions">
+          <td className="files-actions-cell">{unknown && location && !entry.name_is_lossy &&
+            <button type="button" className="files-try-folder" disabled={busy}
+              title="서버가 유형을 알려주지 않았습니다. 폴더인지 확인하고 엽니다."
+              aria-label={`${entry.name} 폴더로 열어 보기`}
+              onClick={() => void navigate({ kind: "token", value: location })}>
+              <FolderSearch size={14} aria-hidden />폴더로 열어 보기
+            </button>}
+            {location && (kind === "file" || kind === "directory") && <div className="files-row-actions">
             {kind === "file" && <>
               {onPreview && <button type="button" className="icon-button" disabled={busy} aria-label={`${entry.name} 미리보기`} title="미리보기"
                 onClick={() => onPreview({ name: entry.name, location })}><Eye size={14} /></button>}

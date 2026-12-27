@@ -2,6 +2,7 @@ export type Entry = {
   name: string;
   name_is_lossy: boolean;
   kind: "directory" | "file" | "symlink" | "other";
+  type_unknown?: boolean;
   location: string | null;
   size: string | null;
   modified: number | null;

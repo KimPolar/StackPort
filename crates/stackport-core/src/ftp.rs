@@ -609,6 +609,7 @@ fn parse_listing(
         entries.push(BrowseEntry {
             name: name.into(),
             name_is_lossy: lossy,
+            type_unknown: false,
             location,
             kind,
             size: (file.is_file() && size_known).then(|| file.size().to_string()),

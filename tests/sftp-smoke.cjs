@@ -42,6 +42,17 @@ const file = (filename) => {
   return { filename, longname: filename, attrs: { mode: 0o100640, size: (fixture?.data.length ?? 17) + (fixture?.short ? 8 : 0), uid: 42, gid: 9, mtime: 1700000000, atime: 1700000000 } };
 };
 
+function homeWithoutTypeBits(entries) {
+  const listing = entries.map(entry => {
+    const attrs = { ...entry.attrs };
+    if (entry.filename === '문서' || entry.filename === '대시보드.txt') delete attrs.mode;
+    if (entry.filename === '정리') attrs.mode = 0o750;
+    return { ...entry, attrs };
+  });
+  listing.push({ ...file('알려진 링크'), attrs: { mode: 0o120777 } }, { ...file('명명된 파이프'), attrs: { mode: 0o010600 } });
+  return listing;
+}
+
 function sftpChannel(channel, uploads) {
   const lsetstat = 'lsetstat@openssh.com';
   const extensions = [
@@ -113,7 +124,8 @@ function sftpChannel(channel, uploads) {
     const nested = Array.from(uploads.comparisonDirectories.keys()).filter(name => path.posix.dirname(name) === requested)
       .map(name => ({ ...directory(path.posix.basename(name)), attrs: directoryAttrs(name) }));
     const home = requested === '/home/stackport' && uploads.homeResolution;
-    newHandle(id, { entries: [...entries, ...added, ...nested], home });
+    const listed = home?.missingTypeBits ? homeWithoutTypeBits(entries) : entries;
+    newHandle(id, { entries: [...listed, ...added, ...nested], home });
   });
   channel.on('READDIR', (id, handle) => {
     const opened = handles.get(handle.toString('hex'));
@@ -3307,10 +3319,40 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   await ssh.getByRole('button', { name: '지문 확인' }).click();
   await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
   await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
-  await withHomeResolution(server, { dotError: code.OP_UNSUPPORTED }, ['.', ''], async () => {
+  const home = '/home/stackport';
+  const paths = ['.', '', home + '/대시보드.txt', home + '/문서', home];
+  await withHomeResolution(server, { dotError: code.OP_UNSUPPORTED, missingTypeBits: true }, paths, async () => {
     await ssh.getByRole('button', { name: '연결', exact: true }).click();
     await shared.waitFor();
-    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    const entry = name => remote.getByRole('row').filter({ hasText: name });
+    const tryFolder = name => entry(name).getByRole('button', { name: name + ' 폴더로 열어 보기', exact: true });
+    for (const name of ['문서', '대시보드.txt', '정리']) {
+      await tryFolder(name).waitFor();
+      assert.equal(await entry(name).getByRole('button').count(), 1, 'Unknown entries only allow opening as a folder.');
+      assert.equal(await entry(name).locator('[draggable="true"], [data-native-upload-target], input[type="checkbox"]').count(), 0);
+    }
+    assert.equal(await remote.getByRole('button', { name: / 폴더로 열어 보기$/ }).count(), 3);
+    await entry('정리').getByText('0750 · 42/9', { exact: true }).waitFor();
+    for (const name of ['알려진 링크', '명명된 파이프']) {
+      await entry(name).waitFor();
+      assert.equal(await entry(name).getByRole('button').count(), 0);
+    }
+    await tryFolder('문서').scrollIntoViewIfNeeded();
+    await remote.screenshot({ path: path.join(root, 'sftp-unknown-types.png') });
+
+    const address = remote.getByLabel('원격 파일 경로');
+    const error = remote.getByRole('alert').filter({ hasText: /\(OPENDIR\)/ });
+    await tryFolder('대시보드.txt').click();
+    await error.waitFor();
+    assert.equal(await address.inputValue(), home);
+    await tryFolder('대시보드.txt').waitFor();
+    await tryFolder('문서').click();
+    await remote.getByText('보고서.txt', { exact: true }).waitFor();
+    await error.waitFor({ state: 'detached' });
+    assert.equal(await address.inputValue(), home + '/문서');
+    await remote.getByRole('button', { name: '원격 파일 상위 폴더', exact: true }).click();
+    await tryFolder('문서').waitFor();
+    assert.equal(await address.inputValue(), home);
   });
   assert.equal(server.stats.passwords - passwordsBefore, 2, 'Only one login for each of the standalone and terminal connections.');
   assert.equal(server.stats.subsystem - subsystemsBefore, 2);

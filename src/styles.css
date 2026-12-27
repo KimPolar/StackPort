@@ -688,6 +688,19 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .file-merge-saved { overflow-wrap: anywhere; }
 .files-table td .icon-button { width: 24px; height: 24px; }
 .files-row-actions { display: flex; gap: 4px; }
+.files-try-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--divider);
+  border-radius: 4px;
+  color: var(--text-accent);
+  background: var(--surface);
+  font-size: inherit;
+}
+.files-try-folder:hover { background: var(--surface-selected); }
 .dialog.sftp-editor { width: min(760px, calc(100vw - 32px)); }
 .sftp-code-field .code-editor { border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
 .sftp-code-field .editor-footer { font-weight: 400; }

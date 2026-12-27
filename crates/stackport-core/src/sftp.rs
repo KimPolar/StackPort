@@ -111,6 +111,8 @@ pub struct BrowseEntry {
     pub(crate) name: String,
     pub(crate) name_is_lossy: bool,
     pub(crate) kind: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) type_unknown: bool,
     pub(crate) location: Option<String>,
     pub(crate) size: Option<String>,
     pub(crate) modified: Option<u64>,
@@ -425,10 +427,7 @@ async fn start_session(
     };
     let initial = match timeout(BROWSE_TIMEOUT, read_start_directory(&files)).await {
         Ok(Ok(directory)) => Ok(directory),
-        Ok(Err(error)) if error.can_browse_another_path() => Err(format!(
-            "SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.",
-            String::from(error),
-        )),
+        Ok(Err(error)) if error.can_browse_another_path() => Err(error.describe(true)),
         Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error)).into()),
         Err(_) => return Err("SFTP 시작 폴더 응답 시간이 초과되었습니다.".into()),
     };
@@ -464,12 +463,16 @@ enum DirectoryRequest {
 }
 
 impl DirectoryRequest {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Resolve => "경로 확인 (REALPATH)",
-            Self::Open => "폴더 열기 (OPENDIR)",
-            Self::Read => "목록 읽기 (READDIR)",
-            Self::Close => "폴더 닫기 (CLOSE)",
+    fn label(self, initial: bool) -> &'static str {
+        match (self, initial) {
+            (Self::Resolve, true) => "시작 폴더 경로 확인 (REALPATH)",
+            (Self::Open, true) => "시작 폴더 열기 (OPENDIR)",
+            (Self::Read, true) => "시작 폴더 목록 읽기 (READDIR)",
+            (Self::Close, true) => "시작 폴더 닫기 (CLOSE)",
+            (Self::Resolve, false) => "경로 확인 (REALPATH)",
+            (Self::Open, false) => "폴더 열기 (OPENDIR)",
+            (Self::Read, false) => "목록 읽기 (READDIR)",
+            (Self::Close, false) => "폴더 닫기 (CLOSE)",
         }
     }
 }
@@ -480,6 +483,14 @@ enum DirectoryError {
 }
 
 impl DirectoryError {
+    fn describe(self, initial: bool) -> String {
+        let (request, reason) = match self {
+            Self::InvalidCanonicalPath => (DirectoryRequest::Resolve, "서버가 올바른 원격 경로를 반환하지 않았습니다.".into()),
+            Self::Request(request, error) => (request, file_error(error)),
+        };
+        format!("{} 실패. {reason}", request.label(initial))
+    }
+
     fn retry_empty_home(&self) -> bool {
         matches!(self, Self::Request(DirectoryRequest::Resolve, SftpError::Status(status)) if matches!(
             status.status_code, StatusCode::NoSuchFile | StatusCode::Failure | StatusCode::OpUnsupported
@@ -500,12 +511,7 @@ impl DirectoryError {
 
 impl From<DirectoryError> for String {
     fn from(error: DirectoryError) -> Self {
-        match error {
-            DirectoryError::InvalidCanonicalPath => format!(
-                "{} 실패. 서버가 올바른 원격 경로를 반환하지 않았습니다.", DirectoryRequest::Resolve.label()
-            ),
-            DirectoryError::Request(request, error) => format!("{} 실패. {}", request.label(), file_error(error)),
-        }
+        error.describe(false)
     }
 }
 
@@ -637,6 +643,9 @@ fn remote_entry(name: &SftpString, attrs: FileAttributes, location: Option<Strin
         name: name.to_string_lossy().into(),
         name_is_lossy: std::str::from_utf8(name.as_bytes()).is_err(),
         kind,
+        // Some READDIR replies omit the type bits but include access permissions.
+        // Distinguish those entries from known special files before masking mode.
+        type_unknown: attrs.permissions.unwrap_or_default() & 0o170000 == 0,
         location,
         size: attrs.size.map(|size| size.to_string()),
         modified: attrs.mtime.map(u64::from),
@@ -739,6 +748,7 @@ fn read_local_directory(path: &Path, limit: usize) -> Result<BrowseDirectory> {
         let hidden = name.starts_with('.') || metadata.as_ref().is_some_and(local_hidden);
         entries.push(BrowseEntry {
             kind,
+            type_unknown: false,
             location: entry.path().to_str().map(str::to_owned),
             name,
             name_is_lossy,
@@ -870,6 +880,22 @@ mod tests {
             assert!(message.contains(operation));
             assert!(message.contains("접근을 거부"));
             assert!(!message.contains("/private/"));
+        }
+    }
+
+    #[test]
+    fn missing_type_bits_never_grant_file_or_directory_actions() {
+        let name = SftpString::from("item");
+        for permissions in [None, Some(0), Some(0o750), Some(0o4755)] {
+            let entry = remote_entry(&name, FileAttributes { permissions, ..FileAttributes::empty() }, None);
+            assert_eq!(entry.kind, "other");
+            assert!(entry.type_unknown);
+            assert_eq!(entry.mode, permissions);
+        }
+        for mode in [0o040750, 0o100600, 0o120777, 0o010644, 0o140600, 0o020000] {
+            let entry = remote_entry(&name, FileAttributes { permissions: Some(mode), ..FileAttributes::empty() }, None);
+            assert!(!entry.type_unknown);
+            assert!(serde_json::to_value(entry).unwrap().get("type_unknown").is_none());
         }
     }
 
