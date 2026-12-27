@@ -1022,6 +1022,18 @@ async function verifySshResume(page, command, profile, firstProfile, secondProfi
   });
 }
 
+async function addSshFixtureProfile(page, name, port, environment) {
+  await page.getByRole('button', { name: 'SSH 연결 추가' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('연결 이름').fill(name);
+  await dialog.getByLabel('호스트 또는 IP').fill('127.0.0.1');
+  await dialog.getByLabel('포트', { exact: true }).fill(String(port));
+  await dialog.getByLabel('사용자 이름').fill('stackport');
+  await dialog.locator('select').selectOption(environment);
+  await dialog.getByRole('button', { name: '저장', exact: true }).click();
+  await page.getByRole('button', { name: `SSH ${name} 연결`, exact: true }).waitFor();
+}
+
 async function main() {
   assert.ok(root && path.isAbsolute(root), 'The test requires a fresh isolated root.');
   const local = path.join(root, '로컬 폴더');
@@ -1054,7 +1066,8 @@ async function main() {
   const confirm = page.getByLabel('운영 환경 확인');
 
   try {
-    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1') {
+    if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1'
+      || process.env.STACKPORT_SFTP_PAIR_ONLY === '1') {
       await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
       const { data_directory } = await command('get_runtime_info');
       const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
@@ -1095,14 +1108,7 @@ async function main() {
     await page.getByRole('button', { name: '새 프로젝트' }).click();
     await page.getByLabel('이름', { exact: true }).fill('SFTP 검증');
     await page.getByRole('button', { name: '저장', exact: true }).click();
-    await page.getByRole('button', { name: 'SSH 연결 추가' }).click();
-    await page.getByLabel('연결 이름').fill('운영 파일 서버');
-    await page.getByLabel('호스트 또는 IP').fill('127.0.0.1');
-    await page.getByLabel('포트', { exact: true }).fill(String(port));
-    await page.getByLabel('사용자 이름').fill('stackport');
-    await page.getByRole('dialog').locator('select').selectOption('PROD');
-    await page.getByRole('button', { name: '저장', exact: true }).click();
-    await page.getByRole('button', { name: 'SSH 운영 파일 서버 연결' }).waitFor();
+    await addSshFixtureProfile(page, '운영 파일 서버', port, 'PROD');
     await page.getByRole('button', { name: '파일 탐색', exact: true }).click();
     await page.getByRole('button', { name: 'SSH 호스트 키 확인' }).click();
     await page.getByText(original.fingerprint, { exact: true }).waitFor();
@@ -1111,6 +1117,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SFTP_PAIR_ONLY === '1') {
+      await verifySftpPair(page, command, profile, server, identity);
+      assert.deepEqual(errors, []);
+      console.log('Windows SFTP comparison and verified file copy between independent standalone and linked sessions passed.');
+      return;
+    }
     if (process.env.STACKPORT_SSH_GRID_ONLY === '1') {
       await require('./ssh-terminal-grid.cjs')({ page, command, profile, server, password, root });
       assert.deepEqual(errors, []);
@@ -3598,6 +3610,235 @@ async function verifyEntryProperties(page, remote, requests, home) {
   await download.getByRole('button', { name: '다운로드', exact: true }).click();
   await page.getByRole('status').getByText('다운로드 완료', { exact: true }).waitFor();
   assert.deepEqual(fs.readFileSync(destination), expected);
+}
+
+async function verifySftpPairGuards(page, command, id, sourceId, target, fixture) {
+  const list = id => command('list_sftp_directory', { id, path: { kind: 'text', value: path.posix.dirname(target) } });
+  const [from, to] = await Promise.all([list(sourceId), list(id)]);
+  const { location, kind, size, modified } = from.entries.find(entry => entry.name === path.posix.basename(target));
+  const copy = overrides => page.evaluate(async args => {
+    const native = window.__TAURI_INTERNALS__;
+    const progress = native.transformCallback(() => {});
+    try {
+      return await native.invoke('copy_between_sftp_sessions', { ...args, progress: `__CHANNEL__:${progress}` });
+    } finally {
+      native.unregisterCallback(progress);
+    }
+  }, {
+    id, sourceId, parent: from.location, source: { location, kind, size, modified },
+    directory: to.location, name: '거부할 복사.bin', confirmation: 'PROD', ...overrides,
+  });
+  await assert.rejects(copy({ id: sourceId }), /서로 다른 SFTP 연결/);
+  await assert.rejects(copy({ confirmation: '' }), /PROD/);
+  await assert.rejects(copy({ parent: from.parent }), /현재 원격 폴더/);
+  await assert.rejects(copy({ name: '문서/거부할 복사.bin' }), /경로 구분자/);
+  fixture.attrs.mtime++;
+  try {
+    await assert.rejects(copy({}), /목록을 읽은 뒤 변경/);
+  } finally {
+    fixture.attrs.mtime--;
+  }
+}
+
+async function verifySftpPair(page, command, profile, destination, identity) {
+  const host = makeHost();
+  const source = await startHost(host, identity);
+  try {
+    const name = '서버 간 복사.bin';
+    const target = '/home/stackport/' + name;
+    const bytes = Buffer.concat([Buffer.from(name), downloadFixtures.get('전송.bin').data]);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const fixture = { data: Buffer.from(bytes), attrs: { ...file(name).attrs, size: bytes.length } };
+    source.uploads.files.set(target, fixture);
+
+    const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
+    const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
+    await workspace.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await workspace.getByLabel('운영 환경 확인').fill('PROD');
+    await workspace.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.equal(await remote.getByText(name, { exact: true }).count(), 0);
+
+    await addSshFixtureProfile(page, '개발 파일 서버', source.port, 'DEV');
+    await page.getByRole('button', { name: 'SSH 개발 파일 서버 연결', exact: true }).click();
+    const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+    await ssh.getByRole('button', { name: '지문 확인', exact: true }).click();
+    await ssh.getByText(host.fingerprint, { exact: true }).waitFor();
+    await ssh.getByRole('radio').check();
+    await ssh.getByRole('button', { name: '지문을 확인하고 신뢰', exact: true }).click();
+    await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await ssh.getByRole('button', { name: '연결', exact: true }).click();
+    const shared = workspace.getByLabel('SFTP 연결 대상').getByText('SSH 터미널과 공유', { exact: true });
+    await shared.waitFor();
+    await remote.getByText(name, { exact: true }).waitFor();
+
+    // SSH initially opens the file view next to the terminal. Give both remote panes the full workspace.
+    const tools = page.getByRole('navigation', { name: '작업 도구', exact: true });
+    const tool = name => tools.getByRole('button', { name, exact: true });
+    await page.getByRole('button', { name: '화면 분할', exact: true, pressed: true }).click();
+    await tool('파일 탐색').click();
+    const pair = workspace.getByRole('button', { name: '원격 간 탐색', exact: true });
+    const left = workspace.getByRole('region', { name: '왼쪽 원격 파일', exact: true });
+    const right = workspace.getByRole('region', { name: '오른쪽 원격 파일', exact: true });
+    const swap = workspace.getByRole('button', { name: '좌우 바꾸기', exact: true });
+    const leftSession = workspace.getByLabel('왼쪽 SFTP 연결', { exact: true });
+    const rightSession = workspace.getByLabel('오른쪽 SFTP 연결', { exact: true });
+    await pair.click();
+    await right.getByText(name, { exact: true }).waitFor();
+    assert.equal(await pair.getAttribute('aria-pressed'), 'true');
+    const id = await leftSession.inputValue();
+    const sourceId = await rightSession.inputValue();
+    assert.notEqual(id, sourceId);
+    assert.equal(await leftSession.locator('option:disabled').getAttribute('value'), sourceId);
+    assert.equal(await rightSession.locator('option:disabled').getAttribute('value'), id);
+    await left.getByRole('button', { name: '문서', exact: true }).click();
+    await left.getByText('보고서.txt', { exact: true }).waitFor();
+    assert.equal(await right.getByLabel('오른쪽 원격 파일 경로').inputValue(), '/home/stackport');
+    await swap.click();
+    await right.getByText('보고서.txt', { exact: true }).waitFor();
+    await left.getByText(name, { exact: true }).waitFor();
+    assert.equal(await rightSession.inputValue(), id);
+    assert.equal(await leftSession.inputValue(), sourceId);
+    await swap.click();
+    await left.getByRole('button', { name: '왼쪽 원격 파일 상위 폴더', exact: true }).click();
+    await left.getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.equal(await left.getByLabel('왼쪽 원격 파일 경로').inputValue(), '/home/stackport');
+    assert.equal(await left.getByText(name, { exact: true }).count(), 0);
+    const open = right.getByRole('button', { name: name + ' 왼쪽으로 복사', exact: true });
+    await open.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(root, 'sftp-pair.png') });
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 900, height: 650 });
+    await workspace.getByRole('button', { name: '왼쪽 원격 파일 보기', exact: true }).click();
+    await left.getByText('대시보드.txt', { exact: true }).waitFor();
+    assert.ok(await right.isHidden());
+    await workspace.getByRole('button', { name: '오른쪽 원격 파일 보기', exact: true }).click();
+    await open.waitFor();
+    assert.ok(await left.isHidden());
+    await page.setViewportSize(viewport);
+
+    // The two paths are identical, but each belongs to a different SSH server.
+    await verifySftpPairGuards(page, command, id, sourceId, target, fixture);
+    assert.equal(destination.uploads.files.size, 0);
+    const dialog = page.getByRole('dialog', { name: 'SFTP 서버 간 복사', exact: true });
+    const confirm = dialog.getByLabel('운영 환경 확인');
+    const submit = dialog.getByRole('button', { name: '복사', exact: true });
+    await open.click();
+    assert.equal(await dialog.getByLabel('대상 파일 이름').inputValue(), name);
+    assert.ok(await submit.isDisabled(), 'Approve the production destination before copying.');
+    await dialog.screenshot({ path: path.join(root, 'sftp-pair-copy.png') });
+    try {
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+      await page.setViewportSize({ width: 365, height: 410 });
+      await confirm.scrollIntoViewIfNeeded();
+      assert.ok(await dialog.evaluate(element => {
+        const body = element.querySelector('.sftp-pair-body');
+        const actions = element.querySelector('.dialog-actions').getBoundingClientRect();
+        return body.scrollWidth <= body.clientWidth && element.scrollWidth <= element.clientWidth
+          && actions.bottom <= innerHeight && actions.top >= body.getBoundingClientRect().bottom - 1;
+      }), 'Keep copy actions visible in narrow windows.');
+      await dialog.screenshot({ path: path.join(root, 'sftp-pair-copy-narrow.png') });
+    } finally {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: null });
+    }
+    await confirm.fill('PROD');
+    destination.uploads.behavior = 'corrupt';
+    await submit.click();
+    await dialog.getByRole('alert').filter({ hasText: /SHA-256/ }).waitFor();
+    assert.equal(destination.uploads.files.size, 0, 'Remove the corrupted staging file before retrying.');
+    await submit.click();
+    await dialog.waitFor({ state: 'detached' });
+    const result = workspace.getByRole('status').filter({ hasText: '서버 간 복사 완료' });
+    await result.getByText('SHA-256', { exact: true }).click();
+    await result.getByText(digest, { exact: true }).waitFor();
+    await left.getByText(name, { exact: true }).waitFor();
+    assert.deepEqual(destination.uploads.files.get(target).data, bytes);
+    assert.deepEqual(source.uploads.files.get(target).data, bytes);
+    const { events } = await command('list_audit_events', { before: null });
+    const sent = events.find(event => event.operation === 'sftp.copy.send' && event.outcome === 'succeeded');
+    const received = events.find(event => event.operation === 'sftp.copy.receive' && event.outcome === 'succeeded');
+    assert.equal(sent.environment, 'DEV');
+    assert.equal(received.profile_id, profile.id);
+    assert.equal(received.correlation_id, sent.correlation_id);
+    assert.doesNotMatch(JSON.stringify([sent, received]), /서버 간 복사|fixture-sftp-password/);
+
+    // A second copy with different contents must leave the published bytes untouched.
+    fixture.data[0] ^= 0xff;
+    await open.click();
+    await confirm.fill('PROD');
+    await submit.click();
+    await dialog.getByRole('alert').filter({ hasText: /같은 이름/ }).waitFor();
+    await dialog.getByRole('button', { name: '취소', exact: true }).click();
+    assert.deepEqual(destination.uploads.files.get(target).data, bytes);
+    for (const server of [source, destination]) assert.deepEqual([...server.uploads.files.keys()], [target]);
+
+    // Reverse the transfer. Only the destination controls whether production approval is required.
+    const returnName = '운영에서 받은 복사본.bin';
+    const returnPath = '/home/stackport/' + returnName;
+    assert.equal(await right.getByText(returnName, { exact: true }).count(), 0);
+    await left.getByRole('button', { name: name + ' 오른쪽으로 복사', exact: true }).click();
+    await dialog.getByLabel('대상 파일 이름').fill(returnName);
+    assert.equal(await confirm.count(), 0);
+
+    // Hold the first write acknowledgement until the client has cancelled the in-flight transfer.
+    const held = new Promise(resolve => { source.uploads.holdWrite = resolve; });
+    await submit.click();
+    const release = await Promise.race([held, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('The reverse SFTP write was not held.')), 5000).unref();
+    })]);
+    try {
+      await dialog.getByRole('button', { name: '복사 중단', exact: true }).click();
+      await dialog.getByText('복사 중단을 요청했습니다.', { exact: true }).waitFor();
+    } finally {
+      release();
+    }
+    await dialog.getByText('복사가 중단되었습니다.', { exact: true }).waitFor();
+    assert.deepEqual([...source.uploads.files.keys()], [target], 'Cancellation must remove the staging file.');
+    await submit.click();
+    await dialog.waitFor({ state: 'detached' });
+    await right.getByText(returnName, { exact: true }).waitFor();
+    await result.getByText('SHA-256', { exact: true }).click();
+    await result.getByText(digest, { exact: true }).waitFor();
+    assert.deepEqual(source.uploads.files.get(returnPath).data, bytes);
+    assert.deepEqual(destination.uploads.files.get(target).data, bytes);
+    assert.deepEqual([...source.uploads.files.keys()], [target, returnPath]);
+    assert.deepEqual([...destination.uploads.files.keys()], [target]);
+
+    await left.getByRole('button', { name: '문서', exact: true }).click();
+    await left.getByText('보고서.txt', { exact: true }).waitFor();
+    await pair.click();
+    await remote.getByText(returnName, { exact: true }).waitFor();
+    assert.equal(await pair.getAttribute('aria-pressed'), 'false');
+    assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport');
+    await pair.click();
+    await left.getByText('보고서.txt', { exact: true }).waitFor();
+    await right.getByText(returnName, { exact: true }).waitFor();
+    for (const server of [source, destination]) {
+      assert.equal(server.stats.passwords, 1, 'Use the two authenticated sessions without signing in again.');
+      assert.equal(server.stats.subsystem, 1, 'Reuse each SFTP channel.');
+    }
+    assert.equal(source.stats.ptys.length, 1);
+    assert.equal(destination.stats.ptys.length, 0);
+
+    await tool('터미널').click();
+    const closeTerminal = page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ });
+    page.once('dialog', confirmation => confirmation.accept());
+    await closeTerminal.click();
+    await closeTerminal.waitFor({ state: 'detached' });
+    await tool('파일 탐색').click();
+    await pair.waitFor({ state: 'detached' });
+    await left.waitFor({ state: 'detached' });
+    await right.waitFor({ state: 'detached' });
+    await shared.waitFor({ state: 'detached' });
+    await remote.getByText('보고서.txt', { exact: true }).waitFor();
+    assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
+    await workspace.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
+    await verifyHopsClosed(source, destination);
+  } finally {
+    await source.close();
+  }
 }
 
 async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
