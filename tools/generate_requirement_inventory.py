@@ -10,16 +10,16 @@ OUTPUT = ROOT / "docs" / "requirements.csv"
 # Evidence covers only the stated subset, never the full requirement.
 PARTIAL = {
     "SP-BI-001": "관계형 결과 표의 현재 페이지·선택 행 분석, SQLite 테이블·뷰·저장 SQL 템플릿의 원본 참조 등록과 재조회",
-    "SP-BI-002": "화면 복사본과 SQLite 전체 재조회를 구분하고 복사·조회 시각 및 로컬 시간대 표시",
+    "SP-BI-002": "화면 복사본·SQLite 원본 조회·현재 창의 선택적 메모리 캐시를 구분하고 조회 시각·시간대·만료 표시",
     "SP-BI-003": "세로·가로 막대, 롤리팝, 표, KPI, 선, 영역, 폭포, 파레토, 깔때기, 원형, 도넛, 트리맵, 레이더, 히스토그램, 상자그림, 범위, 산점도, 버블, 히트맵, 오프라인 지도 21종",
     "SP-BI-004": "차트 종류별 제목·그룹·두 축·측정값·집계·단위·색상·정렬·그룹 또는 구간 수·값 레이블 설정",
     "SP-BI-005": "원본과 앞선 계산 필드를 조합해 사칙연산, 숫자 조건 분류, 날짜 묶기, 형식 변환과 그룹별 집계를 정의하고 미리보기·편집·저장·재계산",
     "SP-BI-006": "탭 8개와 페이지별 차트 1~6개, 페이지 이름·복제·삭제·순서 변경, 드래그와 키보드로 차트 재배치, 페이지 간 이동과 반응형 정렬",
     "SP-BI-007": "그룹·좌표 쌍·히스토그램 구간의 Ctrl 다중 선택, Shift 연속 범위 선택과 공통 필터 조합, 집계표와 원본 행 탐색",
     "SP-BI-008": "서버 등 열별 값 검색·다중 선택, 날짜와 숫자의 양끝 입력·슬라이더, 조건 조합과 예상 행 수, 필터 이름 및 방식 복원",
-    "SP-BI-009": "SQLite 전체 조회 시 수동·주기 갱신, 실패 시 이전 결과 안내와 자동 갱신 중지",
+    "SP-BI-009": "SQLite 수동·자동 갱신과 화면 복귀 시 지연 처리, 실패·취소·시간 초과 구분, 발표 중에도 오래된 결과 표시",
     "SP-BI-010": "보기 모드의 F11 전체 화면, 탭·버튼·키보드 이동, 5초~1분 자동 전환과 필터 편집·검증·내보내기 중 대기",
-    "SP-BI-012": "SQLite 조회 시간·크기·행·열 제한과 중복 실행 방지, 조회 소요 시간 표시",
+    "SP-BI-012": "SQLite 시간·결과 예산·행·열 제한, 창별 요청 병합, 캐시 만료, 최근 8건·스캔·정렬·SQLite 실행 시간 진단",
     "SP-BI-013": "차트 PNG·SVG, 대시보드 현재 탭 PNG 및 현재·전체·선택 탭 A4 가로 PDF, 표시 그룹과 두 축·구간별 행 수·사분위수·수염·이상치 수의 CSV·XLSX 집계표",
     "SP-BI-014": "로컬 프로젝트별 대시보드 페이지·계산 규칙 생성·검색·버전 추가·이전 버전 열기·복사·삭제, 페이지별 미리보기, 조회 데이터·SQL·매개변수·필터 값 제외",
     "SP-BI-015": "마스킹 열 제외, SQLite 매개변수 바인딩 재사용, CSV·XLSX 수식 보호 및 SVG·PDF 도형 검증",
@@ -292,6 +292,7 @@ PARTIAL = {
     "SP-NFR-004": "내장 SSH 네트워크 단절과 정상 종료 구분, 수동·선택형 자동 재연결, 이전 출력과 로그 보존, 연결된 SFTP와 수동 해제 상태 복구",
     "SP-NFR-005": "작업 공간·연결 복원, 선택형 Windows SQL·SFTP 초안 암호화, 로컬 모델 초안과 비정상 종료 뒤 복구",
     "SP-NFR-006": "v1~v4 작업 공간을 백업한 뒤 트랜잭션으로 v5 이관, 손상된 배치의 이전 스냅샷 복원",
+    "SP-NFR-009": "SQLite 대시보드 최초 조회와 갱신에서 중단 요청, SQLite 중단 확인, 완료 결과 폐기, 시간 초과와 확인 불가를 구분",
     "SP-NFR-010": "단축키 설정 창의 키보드 탐색과 동작 이름, 좁은 화면·강제 색 모드 지원, 도구와 연결·문서 탭 탐색. 전체 화면의 스크린리더·확대 검증은 남아 있음",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
     "SP-SEC-013": "Windows SQLite 예약 백업에 생성 지문 저장, 보존 기간 이후 미리보기와 파일 ID·경로·크기·SHA-256 재확인 및 대상 핸들로 영구 삭제",
@@ -351,6 +352,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/dashboards.rs; crates/stackport-core/src/query.rs; crates/stackport-core/tests/dashboard_sources.rs; crates/stackport-core/tests/dashboards.rs; tests/bi-template.cjs; tests/bi-layout.test.mjs"
                 if requirement_id in {"SP-BI-001", "SP-BI-002", "SP-BI-009", "SP-BI-012", "SP-BI-015", "SP-AT-020"}:
                     evidence += "; src/BiLaunch.tsx; src/useBiDataset.ts; crates/stackport-core/src/query.rs; crates/stackport-core/tests/sqlite_dataset.rs; tests/bi-data.test.mjs"
+                if requirement_id in {"SP-BI-002", "SP-BI-009", "SP-BI-012", "SP-BI-015", "SP-AT-020"}:
+                    evidence += "; src/biRefresh.ts; src/BiRefreshDialog.tsx; src/biRefresh.css; tests/bi-refresh.test.mjs; tests/bi-refresh.cjs"
+                if requirement_id in {"SP-BI-002", "SP-BI-012"}:
+                    evidence += "; src/biStorage.ts; src/BiProjectLibrary.tsx; tests/bi-template.cjs; crates/stackport-core/tests/dashboard_sources.rs"
                 if requirement_id in {"SP-BI-003", "SP-BI-004", "SP-BI-006", "SP-BI-007", "SP-BI-010", "SP-BI-016", "SP-AT-020"}:
                     evidence += "; src/BiInspector.tsx; src/BiChart.tsx; src/biChartGeometry.ts; src/biDashboard.css; tests/bi-chart-geometry.test.mjs; tests/bi-aggregate.test.mjs"
                 if requirement_id in {"SP-BI-006", "SP-BI-010", "SP-BI-013", "SP-BI-014", "SP-AT-020"}:
@@ -514,6 +519,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/sshTerminalSettings.ts; src/terminalInput.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; src/TerminalWorkspace.tsx; src/terminalOutputPath.ts; src/TerminalOutputDialog.tsx; tests/terminal-appearance-smoke.cjs; tests/ssh-terminal-settings.cjs; tests/terminal-input.test.mjs; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-output-path.test.mjs; tests/terminal-output-folder-smoke.cjs; tests/terminal-tool-picker.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id == "SP-NFR-009":
+                evidence = "src/BiProjectLibrary.tsx; src/useBiDataset.ts; src/biRefresh.ts; src/biStorage.ts; src/BiDashboard.tsx; src/BiRefreshDialog.tsx; crates/stackport-core/src/query.rs; crates/stackport-core/tests/sqlite_dataset.rs; tests/bi-refresh.test.mjs; tests/bi-refresh.cjs; tests/bi-template.cjs"
             elif requirement_id in {"SP-UI-016", "SP-NFR-010"}:
                 evidence = "src/KeyboardShortcutsDialog.tsx; src/keyboardShortcuts.css; src/workspaceShortcuts.ts; src/ShortcutContext.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/DatabaseConnectionTabs.tsx; src/SqlTabs.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/workspace-shortcuts.test.mjs; tests/keyboard-shortcuts-smoke.cjs; tests/keyboard-shortcuts-sql.cjs; tests/terminal-smoke.cjs"
             elif requirement_id in {"SP-UI-004", "SP-AT-004"}:
