@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, Trash2, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { type AggregateResult, type DataSet, type Rollup } from "./biAggregate";
@@ -47,7 +47,8 @@ const notes: Partial<Record<ChartKind, string>> = {
   heatmap: "두 열의 조합별로 집계합니다. 조회 순서로 각 축에 표시할 값을 고릅니다.",
 };
 
-export function BiInspector({ data, chart, update, remove, close, fields: calculations }: {
+export function BiInspector({ data, chart, update, remove, close, fields: calculations, children }: {
+  children?: ReactNode;
   fields: CalculatedField[];
   data: DataSet; chart: ChartSpec; update: (patch: Partial<ChartSpec>) => void; remove?: () => void; close: () => void;
 }) {
@@ -152,6 +153,7 @@ export function BiInspector({ data, chart, update, remove, close, fields: calcul
     </div>
     <label className="bi-check"><input type="checkbox" checked={chart.labels}
       onChange={event => update({ labels: event.target.checked })} />값 레이블 표시</label>
+    {children}
     <div className="bi-inline">
       <button type="button" disabled={!remove} className="secondary small" onClick={remove}><Trash2 size={13} /> 차트 삭제</button>
       <button type="button" className="primary small" onClick={close}>완료</button>

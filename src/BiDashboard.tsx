@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState } from "react";
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Calculator, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
@@ -10,7 +10,9 @@ import { BiFilterEditor } from "./BiFilterEditor";
 import { calculateFields } from "./biCalculate";
 import { changesFilter, fieldUsage, removeField, type CalculatedField } from "./biFields";
 import { BiProjectContext, type SavedDashboard } from "./biStorage";
-import { restoreLayout } from "./biLayout";
+import { maxPageCharts, restoreLayout } from "./biLayout";
+import { changePage, nextPage, pageSettings, splitPages, type PageChange, type Sheet } from "./biPages";
+import { BiPageBar, BiPageDialog, type PageEdit } from "./BiPageBar";
 import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type Report } from "./BiInspector";
 import { BiExport, type BiExportRequest, type ExportChart } from "./BiExport";
 import { columnName, filterIndices, filterKey, inferGrouping, type BiSnapshot, type BiSource, type FilterControl, type Parameter } from "./biData";
@@ -42,6 +44,7 @@ function SourceBar({ source, state, data }: { source: BiSource; state: DatasetSt
     </div>
     <div className="bi-actions" role="group" aria-label="분석 데이터 범위">
       {!source.linked && <button type="button" className="secondary small" aria-pressed={data.scope === "page"} disabled={busy}
+        title="결과 표에서 열었던 페이지의 행만 분석합니다."
         onClick={() => choosePage(false)}>현재 페이지</button>}
       {!!source.selected?.size && <button type="button" className="secondary small" aria-pressed={data.scope === "selected"} disabled={busy}
         onClick={() => choosePage(true)}>선택한 행</button>}
@@ -59,8 +62,9 @@ function SourceBar({ source, state, data }: { source: BiSource; state: DatasetSt
   </div>;
 }
 
-function layoutKey(charts: ChartSpec[], columns: number[], fields: CalculatedField[], controls: FilterControl[]) {
-  return JSON.stringify([charts.map(({ id: _id, ...chart }) => chart), [...columns].sort((a, b) => a - b), fields,
+function layoutKey(sheets: Sheet[], columns: number[], fields: CalculatedField[], controls: FilterControl[]) {
+  return JSON.stringify([sheets.map(page => [page.name, page.charts.map(({ id: _id, ...chart }) => chart)]),
+    [...columns].sort((a, b) => a - b), fields,
     [...controls].sort((a, b) => a.column - b.column).map(item => [item.column, item.mode, item.name])]);
 }
 
@@ -73,21 +77,29 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const { data, stats } = useMemo(() => calculateFields(raw, fields), [raw, fields]);
   const rounded = stats.reduce((n, item) => n + item.rounded, 0);
   const missing = stats.reduce((n, item) => n + item.missing, raw.missing);
-  const [charts, setCharts] = useState(() => {
-    if (initial) return initial.charts;
+  const [sheets, setSheets] = useState(() => {
+    if (initial) return splitPages(initial.charts, initial.pages);
     const first = createChart(1, data);
     const second = createChart(2, data);
-    return first.dimension === second.dimension && first.measure === second.measure ? [first] : [first, second];
+    return splitPages(first.dimension === second.dimension && first.measure === second.measure ? [first] : [first, second]);
   });
-  const nextId = useRef(charts.length + 1);
+  const [page, setPage] = useState(0);
+  const panelId = useId();
+  const charts = sheets[page].charts;
+  const exportLabel = sheets.length > 1 ? "이 페이지 내보내기" : "대시보드 내보내기";
+  const allCharts = useMemo(() => sheets.flatMap(sheet => sheet.charts), [sheets]);
+  const nextId = useRef(allCharts.length + 1);
+  function setCharts(next: ChartSpec[]) {
+    setSheets(sheets.map((sheet, i) => i === page ? { ...sheet, charts: next } : sheet));
+  }
   const [current, setCurrent] = useState(initial?.saved);
   const [pendingColumns, setPendingColumns] = useState(initial?.filterColumns ?? []);
   const [controls, setControls] = useState<FilterControl[]>(initial?.controls ?? []);
-  const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | null>(null);
+  const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | "add" | "manage" | null>(null);
   const [filters, setFilters] = useState<Parameter[]>([]);
   const filterColumns = Array.from(new Set([...pendingColumns,
     ...filters.flatMap(filter => filter.axis === undefined ? [filter.column] : [filter.column, filter.axis])]));
-  const layout = layoutKey(charts, filterColumns, fields, controls);
+  const layout = layoutKey(sheets, filterColumns, fields, controls);
   const [baseline, setBaseline] = useState(layout);
   const dirty = !!project && baseline !== layout;
   const [selection, setSelection] = useState<ChartSelection | null>(null);
@@ -99,6 +111,14 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const [hovered, setHovered] = useState<number | null>(null);
   const drag = useRef<number | null>(null);
   const board = useRef<HTMLDivElement>(null);
+  // A timer, a filter action or a page change can remove the focused element.
+  // Keep subsequent presentation keys in this dialog, away from the workspace.
+  useLayoutEffect(() => {
+    if (!expanded || document.activeElement !== document.body || !board.current?.closest("dialog[open]")) return;
+    if (!board.current.closest("dialog")?.querySelector("dialog[open]")) {
+      document.getElementById(panelId + "-" + page)?.focus({ preventScroll: true });
+    }
+  });
   const dark = document.documentElement.dataset.colorScheme === "dark";
   const indices = useMemo(() => filterIndices(data, filters), [data, filters]);
   const reports = useMemo(() => charts.map(chart => {
@@ -124,6 +144,43 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const chosen = reports.find(item => item.chart.id === selection?.id);
   const selected = chosen?.summary.groups.filter(point => selection?.keys.has(point.key)) ?? [];
   const notice = state.error || (state.busy ? "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : "");
+
+  function clearChartState() {
+    setEditing(null);
+    setSelection(null);
+    setHovered(null);
+    drag.current = null;
+  }
+  function visit(index: number) {
+    const grid = board.current;
+    if (grid) {
+      // In narrow windows the outer dialog scrolls instead of the chart grid.
+      grid.scrollTop = 0;
+      const dialog = grid.closest("dialog");
+      if (dialog) dialog.scrollTop = 0;
+    }
+    setPage(index);
+    clearChartState();
+  }
+  function editPage(change: PageEdit | Extract<PageChange, { kind: "transfer" }>) {
+    const action = change.kind === "add" ? { ...change, chart: createChart(nextId.current, raw) }
+      : change.kind === "duplicate" ? { ...change, firstId: nextId.current } : change;
+    const next = changePage(sheets, page, action);
+    if (!next) return;
+    if (change.kind === "add") nextId.current++;
+    if (change.kind === "duplicate") nextId.current += charts.length;
+    setSheets(next.sheets);
+    visit(next.index);
+    show(null);
+  }
+  function transfer(chartId: number, to: number) {
+    editPage({ kind: "transfer", chartId, to });
+  }
+  function viewMode(value: boolean) {
+    clearChartState();
+    setBuilding(null);
+    setExpanded(value);
+  }
 
   function addFilter(next: Parameter, control?: FilterControl) {
     setFilters([...filters.filter(filter => filterKey(filter) !== filterKey(next)), next]);
@@ -173,7 +230,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     }
     pause(true);
     setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
-      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
+      scope: [...(pageSettings(sheets) ? [sheets[page].name + " (" + (page + 1) + "/" + sheets.length + ")"] : []),
+        scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
       captured: time.format(data.captured) + " · " + zone });
   }
   function newChart() {
@@ -205,10 +263,10 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     setBuilding(null);
     show(null);
   }
-  const bindings = { charts, fields, filters, pendingColumns };
+  const bindings = { charts: allCharts, fields, filters, pendingColumns };
   function dropField(index: number) {
     const next = removeField(index, raw.columns.length, bindings);
-    setCharts(next.charts);
+    setSheets(splitPages(next.charts, pageSettings(sheets)));
     setFilters(next.filters);
     setPendingColumns(next.pendingColumns);
     const removed = raw.columns.length + index;
@@ -217,14 +275,14 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   }
   async function apply(saved: SavedDashboard) {
     const restored = await restoreLayout(saved.layout, raw.columns, state.masks);
-    setCharts(restored.charts);
+    const pages = splitPages(restored.charts, restored.pages);
+    setSheets(pages);
+    visit(0);
     setFields(restored.fields ?? []);
-    setBaseline(layoutKey(restored.charts, restored.filterColumns, restored.fields ?? [], restored.controls ?? []));
+    setBaseline(layoutKey(pages, restored.filterColumns, restored.fields ?? [], restored.controls ?? []));
     setControls(restored.controls ?? []);
     nextId.current = restored.charts.length + 1;
     setCurrent(saved);
-    setSelection(null);
-    setEditing(null);
     setBuilding(null);
     setFilters([]);
     setPendingColumns(restored.filterColumns);
@@ -232,6 +290,19 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     show(null);
   }
   return <Dialog title="결과 대시보드" className="bi-dashboard" busy={false} interceptEscape={dirty}
+    onKeyDown={event => {
+      if (!expanded || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey ||
+        event.shiftKey || event.metaKey || (event.target as Element).closest("dialog") !== event.currentTarget) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        viewMode(false);
+      } else if (sheets.length > 1 && !(event.target as Element).closest("input,select,textarea")) {
+        if (event.key.startsWith("Arrow") && (event.target as Element).closest("[role=tab],[role=button]")) return;
+        const step = event.key === "ArrowLeft" || event.key === "PageUp" ? -1 :
+          event.key === "ArrowRight" || event.key === "PageDown" ? 1 : 0;
+        if (step) { event.preventDefault(); visit(nextPage(page, sheets.length, step)); }
+      }
+    }}
     onClose={() => dirty ? show("discard") : close()}
     headingActions={<div className="bi-library-actions">
       {current && <span role="status" title={current.name}>{current.name} · v{current.revision}{dirty && " · 변경됨"}</span>}
@@ -273,13 +344,14 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       <div className="bi-actions">
         {!expanded && <button type="button" className="secondary small" aria-label="계산 필드" disabled={state.busy}
           onClick={() => show("fields")}><Calculator size={14} aria-hidden /> 계산 필드{fields.length ? " " + fields.length : ""}</button>}
-        {!expanded && <button type="button" className="primary small" disabled={charts.length >= 6} onClick={newChart}>
+        {!expanded && <button type="button" className="primary small" disabled={charts.length >= maxPageCharts} onClick={newChart}
+          title={charts.length >= maxPageCharts ? "페이지당 차트 6개까지 · 페이지를 추가하세요" : undefined}>
           <Plus size={14} aria-hidden /> 차트 추가</button>}
-        <button type="button" className="secondary small bi-download" aria-label="대시보드 내보내기" title="대시보드 내보내기"
+        <button type="button" className="secondary small bi-download" aria-label={exportLabel} title={exportLabel}
           disabled={state.busy} onClick={() => openExport()}>
-          <Download size={14} aria-hidden /> <span>대시보드 내보내기</span></button>
-        <button type="button" className="icon-button" aria-label={expanded ? "편집 화면으로" : "보기 모드"} title={expanded ? "편집 화면으로" : "보기 모드"}
-          onClick={() => { setExpanded(!expanded); setEditing(null); }}>
+          <Download size={14} aria-hidden /> <span>{exportLabel}</span></button>
+        <button type="button" className="icon-button" aria-label={expanded ? "편집 화면으로" : "보기 모드"}
+          title={expanded ? "편집 화면으로 (Esc)" : "보기 모드 · 전체 화면과 자동 전환"} onClick={() => viewMode(!expanded)}>
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
       </div>
     </div>
@@ -294,16 +366,24 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       }}>공통 필터로 적용</button>}
       <button type="button" className="bi-link" onClick={() => setSelection(null)}>선택 해제</button>
     </div>}
-    <div className="bi-layout">
+    <BiPageBar sheets={sheets} index={page} expanded={expanded} panelId={panelId} drag={drag} select={visit}
+      hold={building !== null || !!selected.length || !!exporting || diagnosing !== null || !!panel || !!state.error}
+      manage={adding => show(adding ? "add" : "manage")} transfer={transfer} />
+    <div className="bi-layout" role="tabpanel" id={panelId} aria-labelledby={panelId + "-" + page}>
       <div className="bi-grid" ref={board}>
         {reports.map((item, i) => {
           const { chart, summary, title, subtitle } = item;
           const id = chart.id;
-          return <section className="bi-tile" data-chart={id} data-active={editing === id} data-drop={hovered === id}
+          const from = hovered === id ? charts.findIndex(c => c.id === drag.current) : -1;
+          return <section className="bi-tile" data-chart={id} data-active={editing === id}
+            data-drop={from < 0 || from === i ? undefined : from < i ? "after" : "before"}
             aria-label={title} key={id} onDragOver={event => {
               if (drag.current === null) return;
               event.preventDefault();
               setHovered(id);
+            }} onDragLeave={event => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+              setHovered(current => current === id ? null : current);
             }} onDrop={event => {
               if (drag.current === null) return;
               event.preventDefault();
@@ -312,7 +392,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
               setHovered(null);
             }}>
             <header>
-              {!expanded && <button type="button" className="bi-grip" title="드래그하거나 좌우 방향키로 이동" aria-label={"차트 " + (i + 1) + " 순서 변경"}
+              {!expanded && <button type="button" className="bi-grip" title="다른 차트나 페이지 탭으로 끌기 · 좌우 방향키로 순서 변경" aria-label={"차트 " + (i + 1) + " 순서 변경"}
                 draggable onDragStart={event => { drag.current = id; event.dataTransfer.effectAllowed = "move"; }}
                 onDragEnd={() => { setHovered(null); drag.current = null; }}
                 onKeyDown={event => {
@@ -347,27 +427,39 @@ function Dashboard({ source, state, data: raw, pause, close }: {
         if (selection?.id === active.id) setSelection(null);
       }} remove={charts.length <= 1 ? undefined : () => {
         setCharts(charts.filter(item => item !== active)); setEditing(null); setSelection(null);
-      }} />}
+      }}>
+        {sheets.length > 1 && <label>다른 페이지로 이동
+          <select value="" disabled={charts.length === 1 || !sheets.some((s, i) => i !== page && s.charts.length < maxPageCharts)}
+            onChange={event => transfer(active.id, Number(event.target.value))}>
+            <option value="" disabled>{charts.length === 1 ? "페이지에 차트 1개 필요" : "페이지 선택"}</option>
+            {sheets.map((sheet, i) => i !== page && <option key={sheet.name} value={i}
+              disabled={sheet.charts.length >= maxPageCharts}>{sheet.name}</option>)}
+          </select>
+        </label>}
+      </BiInspector>}
     </div>
     <footer className="bi-bottom">
       <span>{data.scope === "dataset" ? "SQLite 읽기 전용" : "화면에 불러온 행만 분석"} · {raw.columns.length}열
         {!!fields.length && " · 계산 필드 " + fields.length + "개"}{!!rounded && " · 계산 반올림 " + number(rounded) + "셀"}
         {!!data.omitted && " · 마스킹 " + data.omitted + "열 제외"}{!!missing && " · 분석 불가 " + number(missing) + "셀"}</span>
-      <span>Ctrl 개별 선택 · Shift 범위 선택 · 필터 값은 창을 닫으면 삭제</span>
+      <span>{expanded ? (sheets.length > 1 ? "Page Up / Down 페이지 이동 · " : "") + "F11 전체 화면 · Esc 편집 화면"
+        : "Ctrl 개별 선택 · Shift 범위 선택 · 필터 값은 창을 닫으면 삭제"}</span>
     </footer>
     {report && <BiDiagnostics report={report} data={data} count={indices.length} initial={selection?.id === report.chart.id ? selected[0]?.key : undefined}
       filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
     {exporting && <BiExport request={exporting} close={() => { setExporting(null); pause(false); }} />}
-    {panel === "fields" && <BiFieldEditor data={data} sourceCount={raw.columns.length} fields={fields} masks={state.masks} charts={charts}
+    {(panel === "add" || panel === "manage") && <BiPageDialog sheets={sheets} index={page} adding={panel === "add"}
+      edit={editPage} close={() => show(null)} />}
+    {panel === "fields" && <BiFieldEditor data={data} sourceCount={raw.columns.length} fields={fields} masks={state.masks} charts={allCharts}
       usage={column => fieldUsage(column, bindings)} update={changeFields} remove={dropField} close={() => show(null)} />}
-    {panel === "save" && project && <BiSave project={project} source={source} columns={raw.columns} charts={charts} fields={fields}
+    {panel === "save" && project && <BiSave project={project} source={source} columns={raw.columns} charts={allCharts} pages={pageSettings(sheets)} fields={fields}
       filterColumns={filterColumns} controls={controls} current={current} close={() => show(null)} complete={saved => {
         setCurrent(saved); setBaseline(layout); state.savedVersion(saved); show(null);
       }} />}
     {panel === "library" && project && <BiLibrary key={project.id} projectId={project.id} projectName={project.name} mode="apply"
       choose={apply} deleted={id => { if (current?.id === id) setCurrent(undefined); }} close={() => show(null)} />}
     {panel === "discard" && <Dialog title="변경한 차트 닫기" className="bi-discard" role="alertdialog" busy={false} onClose={() => show(null)}>
-      <div className="bi-confirm">저장하지 않은 차트와 계산 필드, 공통 필터 열 설정이 사라집니다.
+      <div className="bi-confirm">저장하지 않은 페이지와 차트, 계산 필드, 공통 필터 열 설정이 사라집니다.
         <div className="dialog-actions">
           <button type="button" className="secondary small" onClick={() => show(null)}>계속 편집</button>
           <button type="button" className="secondary small" onClick={close}>저장하지 않고 닫기</button>
