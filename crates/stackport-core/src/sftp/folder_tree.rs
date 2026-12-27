@@ -191,7 +191,7 @@ impl SftpManager {
             }
             read_resolved_directory(files, path, MAX_ITEMS)
                 .await
-                .map_err(super::file_error)
+                .map_err(String::from)
         })
         .await;
         let root = match root {
@@ -216,7 +216,7 @@ impl SftpManager {
                 ensure_current_directory(files, &path).await?;
                 read_resolved_directory(files, path, limit)
                     .await
-                    .map_err(super::file_error)
+                    .map_err(String::from)
             })
             .await;
             match result {

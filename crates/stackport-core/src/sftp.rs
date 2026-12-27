@@ -405,7 +405,7 @@ pub(crate) async fn prepare_session(
 }
 
 pub(crate) async fn test_start_directory(prepared: &PreparedSftp) -> Result<()> {
-    timeout(BROWSE_TIMEOUT, read_directory(&prepared.files, SftpString::from(".")))
+    timeout(BROWSE_TIMEOUT, read_start_directory(&prepared.files))
         .await
         .map_err(|_| "SFTP 시작 폴더 응답 시간이 초과되었습니다.")?
         .map(|_| ())
@@ -423,7 +423,7 @@ async fn start_session(
         Some(prepared) => prepared,
         None => prepare_session(&ssh).await?,
     };
-    let initial = match timeout(BROWSE_TIMEOUT, read_directory(&files, SftpString::from("."))).await {
+    let initial = match timeout(BROWSE_TIMEOUT, read_start_directory(&files)).await {
         Ok(Ok(directory)) => Ok(directory),
         Ok(Err(error)) if error.can_browse_another_path() => Err(format!(
             "SFTP 시작 폴더를 열 수 없습니다. {} 접근 가능한 원격 경로를 입력하세요.",
@@ -455,20 +455,45 @@ async fn start_session(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum DirectoryRequest {
+    Resolve,
+    Open,
+    Read,
+    Close,
+}
+
+impl DirectoryRequest {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Resolve => "경로 확인 (REALPATH)",
+            Self::Open => "폴더 열기 (OPENDIR)",
+            Self::Read => "목록 읽기 (READDIR)",
+            Self::Close => "폴더 닫기 (CLOSE)",
+        }
+    }
+}
+
 enum DirectoryError {
     InvalidCanonicalPath,
-    Request(SftpError),
+    Request(DirectoryRequest, SftpError),
 }
 
 impl DirectoryError {
+    fn retry_empty_home(&self) -> bool {
+        matches!(self, Self::Request(DirectoryRequest::Resolve, SftpError::Status(status)) if matches!(
+            status.status_code, StatusCode::NoSuchFile | StatusCode::Failure | StatusCode::OpUnsupported
+        ))
+    }
+
     fn can_browse_another_path(&self) -> bool {
         match self {
             Self::InvalidCanonicalPath => true,
-            Self::Request(SftpError::Status(status)) => matches!(
+            Self::Request(_, SftpError::Status(status)) => matches!(
                 status.status_code,
                 StatusCode::NoSuchFile | StatusCode::PermissionDenied | StatusCode::Failure | StatusCode::OpUnsupported
             ),
-            Self::Request(_) => false,
+            Self::Request(_, _) => false,
         }
     }
 }
@@ -476,14 +501,19 @@ impl DirectoryError {
 impl From<DirectoryError> for String {
     fn from(error: DirectoryError) -> Self {
         match error {
-            DirectoryError::InvalidCanonicalPath => "서버가 올바른 원격 경로를 반환하지 않았습니다.".into(),
-            DirectoryError::Request(error) => file_error(error),
+            DirectoryError::InvalidCanonicalPath => format!(
+                "{} 실패. 서버가 올바른 원격 경로를 반환하지 않았습니다.", DirectoryRequest::Resolve.label()
+            ),
+            DirectoryError::Request(request, error) => format!("{} 실패. {}", request.label(), file_error(error)),
         }
     }
 }
 
 async fn canonical_remote_path(files: &RawSftpSession, requested: SftpString) -> std::result::Result<SftpString, DirectoryError> {
-    let mut canonical = transfer::request(files.realpath(requested)).await.map_err(DirectoryError::Request)?.files;
+    let mut canonical = transfer::request(files.realpath(requested))
+        .await
+        .map_err(|error| DirectoryError::Request(DirectoryRequest::Resolve, error))?
+        .files;
     if canonical.len() != 1 {
         return Err(DirectoryError::InvalidCanonicalPath);
     }
@@ -496,15 +526,32 @@ async fn canonical_remote_path(files: &RawSftpSession, requested: SftpString) ->
 
 async fn read_directory(files: &RawSftpSession, requested: SftpString) -> std::result::Result<BrowseDirectory, DirectoryError> {
     let path = canonical_remote_path(files, requested).await?;
-    read_resolved_directory(files, path, MAX_ITEMS).await.map_err(DirectoryError::Request)
+    read_resolved_directory(files, path, MAX_ITEMS).await
+}
+
+async fn read_start_directory(files: &RawSftpSession) -> std::result::Result<BrowseDirectory, DirectoryError> {
+    // Some servers only resolve the login directory for an empty REALPATH.
+    // Keep this out of explicit navigation and write-time path verification.
+    let path = match canonical_remote_path(files, SftpString::from(".")).await {
+        Err(first) if first.retry_empty_home() => {
+            match canonical_remote_path(files, SftpString::from("")).await {
+                Err(second) if second.retry_empty_home() => return Err(first),
+                result => result?,
+            }
+        }
+        result => result?,
+    };
+    read_resolved_directory(files, path, MAX_ITEMS).await
 }
 
 async fn read_resolved_directory(
     files: &RawSftpSession,
     path: SftpString,
     limit: usize,
-) -> std::result::Result<BrowseDirectory, SftpError> {
-    let handle = files.opendir(path.clone()).await?.handle;
+) -> std::result::Result<BrowseDirectory, DirectoryError> {
+    let handle = files.opendir(path.clone()).await
+        .map_err(|error| DirectoryError::Request(DirectoryRequest::Open, error))?
+        .handle;
     let result = async {
         let mut entries = Vec::new();
         loop {
@@ -539,8 +586,8 @@ async fn read_resolved_directory(
     }
     .await;
     let closed = files.close(handle).await;
-    let (mut entries, truncated) = result?;
-    closed?;
+    let (mut entries, truncated) = result.map_err(|error| DirectoryError::Request(DirectoryRequest::Read, error))?;
+    closed.map_err(|error| DirectoryError::Request(DirectoryRequest::Close, error))?;
     sort_entries(&mut entries);
     let parent = parent_remote(path.as_bytes()).map(token);
     Ok(BrowseDirectory {
@@ -787,6 +834,44 @@ fn sort_entries(entries: &mut [BrowseEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rejected(request: DirectoryRequest, status_code: StatusCode) -> DirectoryError {
+        DirectoryError::Request(request, SftpError::Status(russh_sftp::protocol::Status {
+            id: 0,
+            status_code,
+            error_message: "/private/server/path".into(),
+            language_tag: String::new(),
+        }))
+    }
+
+    #[test]
+    fn only_selected_home_resolution_errors_allow_an_empty_path_retry() {
+        use DirectoryRequest::*;
+        for code in [StatusCode::NoSuchFile, StatusCode::Failure, StatusCode::OpUnsupported] {
+            assert!(rejected(Resolve, code).retry_empty_home());
+        }
+        let denied = rejected(Resolve, StatusCode::PermissionDenied);
+        assert!(!denied.retry_empty_home());
+        assert!(denied.can_browse_another_path());
+        assert!(!DirectoryError::InvalidCanonicalPath.retry_empty_home());
+        let timeout = DirectoryError::Request(Resolve, SftpError::Timeout);
+        assert!(!timeout.retry_empty_home());
+        assert!(!timeout.can_browse_another_path());
+        for request in [Open, Read, Close] {
+            assert!(!rejected(request, StatusCode::Failure).retry_empty_home());
+        }
+    }
+
+    #[test]
+    fn directory_errors_identify_the_request_without_server_details() {
+        use DirectoryRequest::*;
+        for (request, operation) in [(Resolve, "REALPATH"), (Open, "OPENDIR"), (Read, "READDIR"), (Close, "CLOSE")] {
+            let message = String::from(rejected(request, StatusCode::PermissionDenied));
+            assert!(message.contains(operation));
+            assert!(message.contains("접근을 거부"));
+            assert!(!message.contains("/private/"));
+        }
+    }
 
     #[test]
     fn remote_paths_round_trip_raw_filenames_and_drive_roots() {
