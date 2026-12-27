@@ -1,5 +1,5 @@
 use super::SftpTransferOutcome;
-use crate::{insert_audit, AuditRecord, Result, SshProfile, Store};
+use crate::{db_error, insert_audit, AuditRecord, Result, SshProfile, Store};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -20,6 +20,8 @@ pub(super) enum FileOperation {
     Chown,
     Move,
     Copy,
+    CopySend,
+    CopyReceive,
     ArchiveCreate,
     ArchiveExtract,
     Delete,
@@ -46,6 +48,10 @@ impl FileOperation {
             (Self::Move, _) => "sftp.move",
             (Self::Copy, false) => "sftp.copy",
             (Self::Copy, true) => "sftp.copy.cancel",
+            (Self::CopySend, false) => "sftp.copy.send",
+            (Self::CopySend, true) => "sftp.copy.send.cancel",
+            (Self::CopyReceive, false) => "sftp.copy.receive",
+            (Self::CopyReceive, true) => "sftp.copy.receive.cancel",
             (Self::ArchiveCreate, false) => "sftp.archive.create",
             (Self::ArchiveCreate, true) => "sftp.archive.create.cancel",
             (Self::ArchiveExtract, false) => "sftp.archive.extract",
@@ -66,9 +72,8 @@ impl FileOperation {
 
 pub(super) struct FileAudit {
     store: Store,
-    profile: Option<SshProfile>,
     correlation_id: String,
-    operation: FileOperation,
+    events: Vec<(FileOperation, Option<SshProfile>)>,
 }
 
 impl FileAudit {
@@ -78,11 +83,21 @@ impl FileAudit {
         correlation_id: &str,
         operation: FileOperation,
     ) -> Result<Self> {
+        Self::start_events(store, correlation_id, &[(operation, profile)]).await
+    }
+
+    pub(super) async fn start_events(
+        store: &Store,
+        correlation_id: &str,
+        events: &[(FileOperation, Option<&SshProfile>)],
+    ) -> Result<Self> {
         let audit = Self {
             store: store.clone(),
-            profile: profile.cloned(),
             correlation_id: correlation_id.to_owned(),
-            operation,
+            events: events
+                .iter()
+                .map(|&(op, profile)| (op, profile.cloned()))
+                .collect(),
         };
         const ERROR: &str = "작업 시작 기록을 저장할 수 없습니다. 작업 공간을 확인하세요.";
         tokio::task::spawn_blocking(move || {
@@ -166,31 +181,94 @@ impl FileAudit {
     }
 
     fn record(&self, outcome: &'static str, cancelled: bool, count: Option<i64>) -> Result<()> {
-        insert_audit(
-            &self.store.connect()?,
-            AuditRecord {
-                correlation_id: &self.correlation_id,
-                operation: self.operation.name(cancelled),
-                project_id: self
-                    .profile
-                    .as_ref()
-                    .map(|profile| profile.project_id.as_str()),
-                profile_id: self.profile.as_ref().map(|profile| profile.id.as_str()),
-                environment: self
-                    .profile
-                    .as_ref()
-                    .map(|profile| profile.environment.as_str()),
-                object_name: None,
-                outcome,
-                affected_count: count,
-            },
-        )
+        // Both projects must see the same start and completion, even on a write failure.
+        let mut db = self.store.connect()?;
+        let tx = db.transaction().map_err(db_error)?;
+        for (operation, profile) in &self.events {
+            let profile = profile.as_ref();
+            insert_audit(
+                &tx,
+                AuditRecord {
+                    correlation_id: &self.correlation_id,
+                    operation: operation.name(cancelled),
+                    project_id: profile.map(|p| p.project_id.as_str()),
+                    profile_id: profile.map(|p| p.id.as_str()),
+                    environment: profile.map(|p| p.environment.as_str()),
+                    object_name: None,
+                    outcome,
+                    affected_count: count,
+                },
+            )?;
+        }
+        tx.commit().map_err(db_error)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile(id: &str, environment: &str) -> SshProfile {
+        SshProfile {
+            id: id.into(),
+            project_id: format!("project-{id}"),
+            name: "fixture".into(),
+            host: "fixture.example".into(),
+            port: 22,
+            username: "user".into(),
+            environment: environment.into(),
+            revision: 1,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn paired_copy_events_are_correlated_and_written_atomically() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("workspace.sqlite")).unwrap();
+        let reader = profile("reader", "DEV");
+        let writer = profile("writer", "PROD");
+        let events = [
+            (FileOperation::CopySend, Some(&reader)),
+            (FileOperation::CopyReceive, Some(&writer)),
+        ];
+        let audit = FileAudit::start_events(&store, "paired", &events)
+            .await
+            .unwrap();
+        let report = audit
+            .finish_transfer(Ok(SftpTransferOutcome::Cancelled {
+                cleanup_warning: None,
+            }))
+            .await
+            .unwrap();
+        assert!(report.audit_warning.is_none());
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_receiver BEFORE INSERT ON audit_events
+             WHEN NEW.operation = 'sftp.copy.receive'
+             BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END;",
+        )
+        .unwrap();
+        assert!(FileAudit::start_events(&store, "rejected", &events)
+            .await
+            .is_err());
+        let page = store.list_audit_events(None).unwrap();
+        assert_eq!(page.events.len(), 4);
+        for (operation, profile) in [("sftp.copy.send", &reader), ("sftp.copy.receive", &writer)] {
+            for (suffix, status) in [("", "started"), (".cancel", "cancelled")] {
+                let row = page
+                    .events
+                    .iter()
+                    .find(|row| row.operation == format!("{operation}{suffix}"))
+                    .unwrap();
+                assert_eq!(row.correlation_id, "paired");
+                assert_eq!(row.profile_id.as_ref(), Some(&profile.id));
+                assert_eq!(row.project_id.as_ref(), Some(&profile.project_id));
+                assert_eq!(row.environment.as_ref(), Some(&profile.environment));
+                assert_eq!(row.display_outcome, status);
+                assert!(row.object_name.is_none());
+            }
+        }
+    }
 
     #[test]
     fn a_failed_audit_blocks_start_but_preserves_a_published_outcome() {
@@ -200,16 +278,7 @@ mod tests {
         runtime.block_on(async {
             let folder = tempfile::tempdir().unwrap();
             let store = Store::open(folder.path().join("workspace.sqlite")).unwrap();
-            let profile = SshProfile {
-                id: "profile-fixture".into(),
-                project_id: "project-fixture".into(),
-                name: "fixture".into(),
-                host: "fixture.example".into(),
-                port: 22,
-                username: "user".into(),
-                environment: "DEV".into(),
-                revision: 1,
-            };
+            let profile = profile("fixture", "DEV");
             let audit = FileAudit::start(&store, Some(&profile), "first", FileOperation::Upload)
                 .await
                 .unwrap();

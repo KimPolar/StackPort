@@ -152,6 +152,15 @@ pub(super) struct TransferState {
     unconfirmed_publication: Option<String>,
 }
 
+impl TransferState {
+    fn close(&mut self) {
+        self.closing = true;
+        if let Some(active) = &self.active {
+            active.cancel();
+        }
+    }
+}
+
 pub(super) struct Registration<'a> {
     state: &'a Mutex<TransferState>,
     pub transfer: Arc<Transfer>,
@@ -167,30 +176,43 @@ impl Drop for Registration<'_> {
     }
 }
 
-impl FilesSession {
-    pub(super) fn register_transfer(&self) -> Result<Registration<'_>> {
-        let mut state = self
-            .transfers
+impl<'a> Registration<'a> {
+    fn acquire(
+        transfers: &'a Mutex<TransferState>,
+        destination: Option<&Arc<Transfer>>,
+    ) -> Result<Self> {
+        let mut state = transfers
             .lock()
             .map_err(|_| "SFTP 전송 상태를 열 수 없습니다.")?;
         if state.closing {
             return Err("SFTP 연결이 닫혔습니다. 다시 연결하세요.".into());
         }
-        let transfer = Arc::new(Transfer::new());
-        state.unconfirmed_publication = None;
+        if state.active.is_some() {
+            return Err("이 SFTP 연결에서 다른 작업이 진행 중입니다.".into());
+        }
+        let transfer = match destination {
+            Some(active) => Arc::clone(active),
+            None => {
+                state.unconfirmed_publication = None;
+                Arc::new(Transfer::new())
+            }
+        };
         state.active = Some(Arc::clone(&transfer));
         Ok(Registration {
-            state: &self.transfers,
+            state: transfers,
             transfer,
         })
+    }
+}
+
+impl FilesSession {
+    pub(super) fn register_transfer(&self) -> Result<Registration<'_>> {
+        Registration::acquire(&self.transfers, None)
     }
 
     pub(super) fn cancel_transfer_on_close(&self) {
         if let Ok(mut state) = self.transfers.lock() {
-            state.closing = true;
-            if let Some(active) = state.active.as_ref() {
-                active.cancel();
-            }
+            state.close();
         }
     }
 
@@ -209,19 +231,55 @@ impl SftpManager {
     where
         F: Future<Output = Result<SftpTransferOutcome>>,
     {
+        self.run_transfer_from(id, operation, None, run).await
+    }
+
+    pub(super) async fn run_transfer_from<F>(
+        &self,
+        id: &str,
+        operation: FileOperation,
+        source: Option<(&FilesSession, FileOperation)>,
+        run: impl FnOnce(Arc<FilesSession>, Arc<Transfer>) -> F,
+    ) -> Result<SftpTransferReport>
+    where
+        F: Future<Output = Result<SftpTransferOutcome>>,
+    {
         let session = self.session(id)?;
         let _operation = session
             .operation
             .try_lock()
             .map_err(|_| "이 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
+        // Neither lock waits, including when a reverse copy starts concurrently.
+        let _source_operation = source
+            .map(|(reader, _)| reader.operation.try_lock())
+            .transpose()
+            .map_err(|_| "원본 SFTP 연결에서 다른 작업이 진행 중입니다.")?;
         let active = session.register_transfer()?;
-        let audit = FileAudit::start(
-            &self.store,
-            session.profile.as_ref(),
-            &active.transfer.id,
-            operation,
-        )
-        .await?;
+        let _source_active = source
+            .map(|(reader, _)| Registration::acquire(&reader.transfers, Some(&active.transfer)))
+            .transpose()?;
+        let audit = match source {
+            Some((reader, send)) => {
+                FileAudit::start_events(
+                    &self.store,
+                    &active.transfer.id,
+                    &[
+                        (send, reader.profile.as_ref()),
+                        (operation, session.profile.as_ref()),
+                    ],
+                )
+                .await?
+            }
+            None => {
+                FileAudit::start(
+                    &self.store,
+                    session.profile.as_ref(),
+                    &active.transfer.id,
+                    operation,
+                )
+                .await?
+            }
+        };
         let result = run(Arc::clone(&session), Arc::clone(&active.transfer)).await;
         if let Ok(mut publication) = active.transfer.unconfirmed_publication.lock() {
             if let Some(path) = publication.take() {
@@ -354,5 +412,26 @@ mod tests {
         let publishing = Transfer::new();
         publishing.begin_publication().unwrap();
         assert!(!publishing.cancel());
+    }
+
+    #[test]
+    fn closing_either_endpoint_cancels_and_releases_the_shared_copy() {
+        for close_source in [false, true] {
+            let source = Mutex::new(TransferState::default());
+            let destination = Mutex::new(TransferState::default());
+            let closed = if close_source { &source } else { &destination };
+            {
+                let writer = Registration::acquire(&destination, None).unwrap();
+                let reader = Registration::acquire(&source, Some(&writer.transfer)).unwrap();
+                assert!(Arc::ptr_eq(&reader.transfer, &writer.transfer));
+                assert!(Registration::acquire(&source, None).is_err());
+                closed.lock().unwrap().close();
+                assert!(writer.transfer.begin_publication().is_err());
+                assert!(reader.transfer.cancelled());
+            }
+            assert!(source.lock().unwrap().active.is_none());
+            assert!(destination.lock().unwrap().active.is_none());
+            assert!(Registration::acquire(closed, None).is_err());
+        }
     }
 }

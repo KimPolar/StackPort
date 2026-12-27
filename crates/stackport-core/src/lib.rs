@@ -1230,6 +1230,10 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "sftp.chmod" | "sftp.chown" => "sftp-pinned-host-attributes-verified",
         "sftp.move" => "sftp-pinned-host-move-no-overwrite",
         "sftp.copy" | "sftp.copy.cancel" => "sftp-pinned-host-verified-copy-no-overwrite",
+        "sftp.copy.send" | "sftp.copy.send.cancel" => "sftp-pinned-host-copy-source-read-only",
+        "sftp.copy.receive" | "sftp.copy.receive.cancel" if record.environment == Some("PROD") =>
+            "sftp-pinned-host-verified-copy-no-overwrite-prod-required",
+        "sftp.copy.receive" | "sftp.copy.receive.cancel" => "sftp-pinned-host-verified-copy-no-overwrite",
         "sftp.delete" if record.environment == Some("PROD") => "sftp-delete-preview-prod-required",
         "sftp.delete" => "sftp-delete-preview-single-item",
         "sftp.edit" | "sftp.edit.cancel" => "sftp-edit-hash-verified-posix-replace",
