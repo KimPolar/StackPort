@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ArrowRight, ChevronRight, ShieldCheck } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { displayFilePath } from "./fileBrowse";
 import { SqlParameterFields, type SqlParameter, type SqlParameterValue } from "./SqlParameterFields";
 import { sqliteStatCell } from "./gridStatistics";
 import { BiLibrary } from "./BiLibrary";
@@ -13,6 +15,7 @@ import { queryDataset, readMasks, runDashboard, type BiProject, type DashboardPr
 type Review = { saved: SavedDashboard; profile: DashboardProfile; label: string };
 
 export default function BiProjectLibrary({ project, close }: { project: BiProject; close: () => void }) {
+  const accessId = useId();
   const [review, setReview] = useState<Review>();
   const [parameters, setParameters] = useState<SqlParameter[]>();
   const [source, setSource] = useState<BiSource>();
@@ -118,19 +121,30 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
   if (source) return <BiDashboard source={source} opening={opening} close={close} />;
   return <>
     <BiLibrary projectId={projectId} projectName={project.name} mode="open" close={close} choose={choose} />
-    {review && !parameters && <Dialog title="대시보드 원본 확인" className="bi-reopen" onClose={back} busy={busy}>
-      <div className="bi-confirm">
-        <strong>{review.saved.name} · v{review.saved.revision}</strong>
-        <p>{review.profile.name} · {review.profile.environment}</p>
-        <p>{review.label}</p>
-        <p className="form-note">{review.profile.path}</p>
-        <p className="form-note">읽기 전용으로 전체 결과를 조회합니다. 공통 필터 값은 다시 선택하세요. 자동 갱신은 꺼진 상태로 시작합니다.</p>
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="dialog-actions">
-          <button type="button" className="secondary small" disabled={cancelling} onClick={busy ? cancel : back}>
-            {busy ? cancelling ? "중단 요청 중" : "조회 중단" : "취소"}</button>
-          <button type="button" className="primary small" disabled={busy} onClick={() => void run(review)}>조회 후 열기</button>
+    {review && !parameters && <Dialog title="대시보드 원본 확인" className="bi-reopen" onClose={back} busy={busy} describedBy={accessId}>
+      <div className="bi-origin">
+        <h3>{review.saved.name} <span>v{review.saved.revision}</span></h3>
+        <dl>
+          <dt>연결</dt><dd>{review.profile.name} · {review.profile.environment}</dd>
+          <dt>조회 대상</dt><dd>{review.label}</dd>
+          <dt>SQLite 파일</dt><dd dir="ltr">{displayFilePath(review.profile.path)}</dd>
+        </dl>
+        <div className="bi-origin-access" id={accessId}>
+          <div><ShieldCheck size={16} aria-hidden /><strong>현재 Windows 계정</strong><span>읽기 전용</span></div>
+          <p>위 파일을 읽을 권한이 있어야 합니다. 대시보드를 저장한 사람의 권한은 공유되지 않습니다.</p>
+          <details>
+            <summary><ChevronRight size={14} aria-hidden />원본 권한이 없다면</summary>
+            <p>담당자에게 공유가 승인된 차트를 PDF 또는 PNG로 요청하세요. 파일은 원본에 연결하지 않고 볼 수 있으며, 새 데이터로 갱신되지는 않습니다.</p>
+          </details>
         </div>
+        <p className="form-note">전체 결과를 한 번 조회합니다. 공통 필터와 자동 갱신은 다시 설정하세요.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </div>
+      <div className="dialog-actions">
+        <button type="button" className="secondary small" disabled={cancelling} onClick={busy ? cancel : back}>
+          {busy ? cancelling ? "중단 요청 중" : "조회 중단" : "취소"}</button>
+        <button type="button" className="primary small" disabled={busy} onClick={() => void run(review)}>
+          {busy ? "조회 중…" : "조회 후 열기"} <ArrowRight size={14} aria-hidden /></button>
       </div>
     </Dialog>}
     {review && parameters && <Dialog title="대시보드 매개변수" className="bi-parameters" onClose={back} busy={busy}>

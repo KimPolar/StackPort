@@ -135,7 +135,7 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
             [name, mode === "date" ? "날짜 범위" : mode === "number" ? "숫자 범위" : "값 선택"].filter(Boolean).join(" · ")).join(", ")}</p>}
           {!!entry.layout.fields?.length && <p>계산 필드 {entry.layout.fields.length}개 · {entry.layout.fields.map(field => field.name).join(", ")}</p>}
           <p>{apply ? "현재 결과에 적용하면 편집 중인 페이지와 차트 구성이 교체되고 필터 값이 지워집니다. 쿼리를 다시 실행하지 않습니다."
-            : linked ? "원본 연결을 확인한 뒤 조회할 수 있습니다."
+            : linked ? "여기서는 차트 구성만 볼 수 있습니다. 값을 조회하려면 현재 Windows 계정에 SQLite 파일 읽기 권한이 필요합니다."
             : "결과 표에서 대시보드를 열고 이 구성을 현재 결과에 적용하세요."}</p>
         </>}
       </section>

@@ -106,7 +106,7 @@ export function BiSave({ source, columns, charts, pages, fields, filterColumns, 
       {warning && <p className="bi-save-warning">{warning}</p>}
       <p className="form-note">{selected?.kind === "result"
         ? "같은 열을 포함한 결과 표에서 불러오세요. 원본을 연결하려면 필터와 정렬이 없는 SQLite 테이블·뷰 또는 저장된 SQL 템플릿을 사용하세요."
-        : "다시 열 때 연결을 확인한 후 전체 결과를 조회합니다. 결과 표에서 선택한 행과 페이지는 유지되지 않습니다."}</p>
+        : "다시 열 때마다 여는 사람의 Windows 계정으로 SQLite 파일을 읽습니다. 선택한 행과 페이지 대신 전체 결과를 조회합니다."}</p>
       <p className="form-note">조회 데이터, SQL 원문, 매개변수와 필터 값은 저장하지 않습니다. {!!pages?.length && "페이지 이름, "}필터 이름, 차트 제목과 단위에 민감한 정보를 입력하지 마세요.</p>
       {!!pages?.length && <p className="form-note">페이지 이름과 순서, 각 페이지의 차트 배치를 저장합니다.</p>}
       {!!controls.length && <p className="form-note">공통 필터의 이름과 입력 방식은 저장됩니다. 다시 열 때 값과 범위를 선택하세요.</p>}

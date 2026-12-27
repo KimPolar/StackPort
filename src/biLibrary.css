@@ -64,7 +64,55 @@
 .bil-footer button:first-child:not(:only-child) { margin-right: auto; }
 .bi-library > .bil-footer button:first-child:not(:only-child) { color: var(--danger-text); }
 .bil-confirm p { margin: 16px 18px; color: var(--text); }
+.dialog.bi-reopen {
+  --origin-inset: 20px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+.dialog.bi-reopen[open] { display: flex; flex-direction: column; }
+.bi-reopen > .dialog-heading {
+  flex: none;
+  padding: 11px var(--origin-inset);
+  border-bottom: 1px solid var(--divider);
+}
+.bi-origin {
+  padding: 16px var(--origin-inset);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.bi-origin h3 { margin: 0; color: var(--text-strong); font-size: 15px; }
+.bi-origin h3 span { margin-left: 4px; font-weight: 400; color: var(--text-muted); font-size: 12px; }
+.bi-origin dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 12px 0 16px; }
+.bi-origin dt { color: var(--text-muted); }
+.bi-origin dd { margin: 0; user-select: text; }
+.bi-origin dd[dir] { font-size: 12px; }
+.bi-origin p { margin: 0; word-break: keep-all; }
+.bi-origin-access { padding: 12px 14px; background: var(--surface-inset); border-radius: 6px; }
+.bi-origin-access > div, .bi-origin summary { display: flex; align-items: center; gap: 6px; color: var(--text-accent); }
+.bi-origin-access > div { flex-wrap: wrap; }
+.bi-origin-access span { margin-left: auto; font-size: 12px; }
+.bi-origin-access p { margin-top: 6px; }
+.bi-origin details { margin-top: 8px; }
+.bi-origin summary { width: fit-content; font-weight: 600; font-size: 12px; cursor: pointer; }
+.bi-origin summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.bi-origin details[open] svg { transform: rotate(90deg); }
+.bi-origin .form-note { margin-top: 12px; }
+.bi-origin .form-error { margin-top: 10px; padding: 8px 10px; background: var(--danger-surface); border-radius: 4px; }
+.bi-reopen > .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 11px var(--origin-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-raised);
+}
 @media (max-width: 620px) {
+  :root:has(.bi-reopen:modal) { overflow: hidden; }
+  .dialog.bi-reopen { --origin-inset: 14px; }
+  .bi-origin dl { column-gap: 10px; }
   .bil-browser { display: block; min-height: 0; max-height: none; }
   .bil-catalog { border: none; padding: 12px 14px; }
   .bil-catalog select { display: block; width: 100%; }

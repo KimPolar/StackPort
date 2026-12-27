@@ -223,7 +223,7 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
         : "데이터가 없거나 그릴 수 없는 차트가 있습니다."}</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
       {progress ? <p role="status">{progress}</p> : result ? <p role="status"><CheckCircle2 size={15} aria-hidden /> {result}</p>
-        : <p className="form-note">그룹 이름과 값에 민감한 정보가 없는지 확인하세요.</p>}
+        : <p className="form-note">원본 권한이 없어도 파일의 내용을 볼 수 있습니다. 공유 전에 제목, 그룹 이름과 값을 확인하세요.</p>}
       <div className="dialog-actions">
         <button className="secondary small" type="button" disabled={busy && !canCancel} onClick={() => {
           if (preparing.current) preparing.current.abort();
