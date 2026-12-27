@@ -71,6 +71,7 @@ pub(super) async fn owner<'a>(
     let hello = client
         .database("admin")
         .run_command(doc! { "hello": 1 })
+        .selection_criteria(super::monitor_route())
         .await
         .ok()?;
     Some(Owner {
@@ -145,6 +146,7 @@ pub(super) async fn read(
     let mut cursor = client
         .database("admin")
         .aggregate(pipeline(all_users, &marker, id))
+        .selection_criteria(super::monitor_route())
         .comment(marker)
         .max_time(SERVER_TIME)
         .await

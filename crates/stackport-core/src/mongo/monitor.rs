@@ -5,6 +5,7 @@ use super::{Client, ErrorKind, MongoManager, MongoProfile, READ_TIMEOUT, SERVER_
 use crate::Result;
 use bson::doc;
 use metrics::{Connections, Profiler};
+use mongodb::options::{ReadPreference, SelectionCriteria};
 use operations::{Operation, Target, LIMIT};
 use serde::Serialize;
 use std::{
@@ -19,6 +20,13 @@ const STALE: &str = "활성 명령이 종료되었거나 대상이 변경되었�
 const UNKNOWN: &str = "취소 요청의 결과를 확인하지 못했습니다. 활성 명령을 다시 조회하세요.";
 const EVENT: &str = "mongo.operation.cancel";
 const TTL: Duration = Duration::from_secs(60);
+
+// Raw run_command and driver find/aggregate have different defaults for a
+// profile with a secondary read preference. Keep all monitoring reads on
+// the primary (or the explicitly connected node) without changing app queries.
+fn monitor_route() -> SelectionCriteria {
+    SelectionCriteria::ReadPreference(ReadPreference::Primary)
+}
 
 fn safe_namespace(name: &str) -> bool {
     name.len() <= 320 && !name.chars().any(|c| c.is_control() || matches!(c,
@@ -165,7 +173,16 @@ impl MongoManager {
         let client = &context.client;
         // Finish the active-operation snapshot before reading the counters and
         // history, so this monitor never reports its own profiler reads.
-        let (rows, operations_error) = section(operations::read(client, all_users, None)).await;
+        let (rows, operations_error) = if !all_users && context.auth_database.is_none() {
+            (
+                None,
+                Some(
+                    "인증된 계정이 없습니다. 서버 전체를 보려면 ‘모든 사용자’를 선택하세요.".into(),
+                ),
+            )
+        } else {
+            section(operations::read(client, all_users, None)).await
+        };
         let mut rows = rows.unwrap_or_default();
         let truncated = rows.len() > LIMIT;
         rows.truncate(LIMIT);

@@ -55,6 +55,7 @@ pub(super) async fn connections(client: &Client) -> Result<Connections> {
             "serverStatus": 1, "connections": 1, "maxTimeMS": MAX_TIME_MS,
             "metrics": 0, "wiredTiger": 0, "tcmalloc": 0, "locks": 0,
         })
+        .selection_criteria(super::monitor_route())
         .await
         .map_err(message)?;
     connection_metrics(&status)
@@ -92,6 +93,7 @@ pub(super) async fn profiler(client: &Client, database: &str) -> Result<Profiler
     let (settings, history) = tokio::join!(
         timeout(SERVER_TIME, async {
             db.run_command(doc! { "profile": -1, "maxTimeMS": MAX_TIME_MS })
+                .selection_criteria(super::monitor_route())
                 .await
         }),
         recent_entries(&db)
@@ -126,6 +128,7 @@ async fn recent_entries(db: &Database) -> Result<(Vec<Entry>, bool)> {
     let mut cursor = db
         .collection::<Document>("system.profile")
         .find(doc! {})
+        .selection_criteria(super::monitor_route())
         .projection(doc! {
             "_id": 0, "ts": 1, "ns": 1, "op": 1,
             "millis": 1, "docsExamined": 1, "nreturned": 1,
