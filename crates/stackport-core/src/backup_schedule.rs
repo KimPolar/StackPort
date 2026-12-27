@@ -1034,6 +1034,17 @@ impl Store {
         now: i64,
         tunnels: Option<&SshTunnelManager>,
     ) -> Result<Option<BackupRun>> {
+        let accepted = manual.and_then(|request| request.api).map(|api| api.accepted);
+        self.process_backup_with_start(manual, now, tunnels, accepted)
+    }
+
+    fn process_backup_with_start(
+        &self,
+        manual: Option<ManualBackup<'_>>,
+        now: i64,
+        tunnels: Option<&SshTunnelManager>,
+        accepted: Option<&dyn Fn(&str)>,
+    ) -> Result<Option<BackupRun>> {
         let workspace = self.backup_workspace_path()?;
         let mut db = self.connect()?;
         if manual.is_none() && due_profile(&db, &workspace, now)?.is_none() {
@@ -1186,8 +1197,8 @@ impl Store {
             automation_auth::run_audit(&tx, "backup.api.run.start", api.grant, &profile_id, &id, "started")?;
         }
         tx.commit().map_err(db_error)?;
-        if let Some(api) = api {
-            (api.accepted)(&id);
+        if let Some(accepted) = accepted {
+            accepted(&id);
         }
         let control = &control;
 
@@ -1803,15 +1814,35 @@ mod tests {
         }
     }
 
-    fn wait_for_active(store: &Store, profile_id: &str) -> BackupRun {
-        let started = std::time::Instant::now();
-        loop {
-            let state = store.sqlite_backup_plan(profile_id).unwrap();
-            if let Some(run) = state.runs.into_iter().find(|run| run.can_cancel) {
-                return run;
-            }
-            assert!(started.elapsed() < Duration::from_secs(3));
-            std::thread::sleep(Duration::from_millis(10));
+    // Hold the real worker slot after the claim is committed. An exclusive
+    // SQLite lock expires after five seconds and can race slow CI assertions.
+    struct HeldBackup {
+        id: String,
+        resume: std::sync::mpsc::Sender<()>,
+        worker: std::thread::JoinHandle<BackupRun>,
+    }
+
+    impl HeldBackup {
+        fn start(store: &Store, now: i64) -> Self {
+            let store = store.clone();
+            let (claimed, started) = std::sync::mpsc::channel();
+            let (resume, wait) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let hold = |id: &str| {
+                    claimed.send(id.to_owned()).unwrap();
+                    wait.recv().unwrap();
+                };
+                store.process_backup_with_start(None, now, None, Some(&hold)).unwrap().unwrap()
+            });
+            let id = started.recv_timeout(Duration::from_secs(30)).expect("backup slot was not claimed");
+            Self { id, resume, worker }
+        }
+
+        fn finish(self) -> BackupRun {
+            self.resume.send(()).unwrap();
+            let run = self.worker.join().unwrap();
+            assert_eq!(run.id, self.id);
+            run
         }
     }
 
@@ -2215,10 +2246,10 @@ mod tests {
             source.execute_batch("CREATE TABLE document(value TEXT); INSERT INTO document VALUES ('extra');").unwrap();
             let profile = f.store.create_sqlite_profile(&f.project_id, name, path.to_str().unwrap(), "DEV").unwrap();
             f.store.save_sqlite_backup_plan(&profile.id, f.plan_input(due, None)).unwrap();
-            (profile.id, source)
+            profile.id
         };
-        let (second, second_source) = add_profile("second", first + 1);
-        let (third, _third_source) = add_profile("third", first + 2);
+        let second = add_profile("second", first + 1);
+        let third = add_profile("third", first + 2);
         let other = Store::open(&f.workspace).unwrap();
         let policy = f.current().execution_policy;
         assert_eq!(policy.max_concurrent, 1);
@@ -2227,14 +2258,10 @@ mod tests {
         assert!(f.store.set_backup_concurrency(policy.revision, 1).is_err());
         assert_eq!(f.current().execution_policy.max_concurrent, 2);
 
-        f._source.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;").unwrap();
-        second_source.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-        let work = f.store.clone();
-        let first_task = std::thread::spawn(move || work.process_backup(None, first + 2, None).unwrap().unwrap());
-        let first_run = wait_for_active(&f.store, &f.profile_id);
-        let work = f.store.clone();
-        let second_task = std::thread::spawn(move || work.process_backup(None, first + 2, None).unwrap().unwrap());
-        let second_run = wait_for_active(&f.store, &second);
+        let first_run = HeldBackup::start(&f.store, first + 2);
+        let second_run = HeldBackup::start(&f.store, first + 2);
+        assert_eq!(f.current().runs[0].id, first_run.id);
+        assert_eq!(other.sqlite_backup_plan(&second).unwrap().runs[0].id, second_run.id);
         assert!(f.current().runs[0].can_cancel);
         assert!(other.sqlite_backup_plan(&second).unwrap().runs[0].can_cancel);
         assert!(other.run_sqlite_backup_plan(&f.profile_id, 1).err().unwrap().contains("이미 실행 중"));
@@ -2255,12 +2282,10 @@ mod tests {
 
         other.set_backup_concurrency(enabled.revision, 1).unwrap();
         assert!(other.cancel_backup_plan_run(&f.profile_id, &first_run.id).unwrap());
-        f._source.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(first_task.join().unwrap().status, "cancelled");
+        assert_eq!(first_run.finish().status, "cancelled");
         assert!(other.process_backup(None, first + 2, None).unwrap().is_none());
         assert!(f.store.cancel_backup_plan_run(&second, &second_run.id).unwrap());
-        second_source.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(second_task.join().unwrap().status, "cancelled");
+        assert_eq!(second_run.finish().status, "cancelled");
         let third_run = other.process_backup(None, first + 2, None).unwrap().unwrap();
         assert_eq!((third_run.profile_id, third_run.status.as_str()), (third, "succeeded"));
     }
@@ -2292,18 +2317,13 @@ mod tests {
         let f = Fixture::new();
         let first = unix_now().unwrap() + 120;
         f.plan(first, Some(60));
-        f._source.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;").unwrap();
-        let worker = f.store.clone();
-        let task = std::thread::spawn(move || worker.process_backup(None, first, None).unwrap().unwrap());
-        let active = wait_for_active(&f.store, &f.profile_id);
+        let active = HeldBackup::start(&f.store, first);
         let another_instance = Store::open(&f.workspace).unwrap();
         assert!(another_instance.sqlite_backup_plan(&f.profile_id).unwrap().runs[0].can_cancel);
         assert!(!f.store.cancel_backup_plan_run("other-profile", &active.id).unwrap());
         assert!(another_instance.cancel_backup_plan_run(&f.profile_id, &active.id).unwrap());
         assert!(!f.store.cancel_backup_plan_run(&f.profile_id, &active.id).unwrap());
-        f._source.execute_batch("ROLLBACK").unwrap();
-        let run = task.join().unwrap();
-        assert_eq!(run.id, active.id);
+        let run = active.finish();
         assert_eq!(run.status, "cancelled");
         assert!(run.artifact.is_none());
         assert_eq!(fs::read_dir(&f.output).unwrap().count(), 0);
