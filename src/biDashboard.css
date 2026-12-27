@@ -187,7 +187,7 @@
 .bi-export-preview { display: grid; gap: 2px; border: 1px solid var(--divider); background: var(--divider); }
 .bi-export-preview img { display: block; width: 100%; min-width: 0; aspect-ratio: 2; }
 .bi-export .field { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
-.bi-export .form-note { font-weight: 400; margin: 0; line-height: 1.55; }
+.bi-export .form-note { font-weight: 400; margin: 0; line-height: 1.55; word-break: keep-all; text-wrap: pretty; }
 .bi-export-summary .form-note { margin-top: 4px; }
 .bi-export .field :is(select, input) { height: 34px; font-size: 13px; }
 .bi-export .file-input input { flex: 1; }
@@ -200,6 +200,9 @@
 @media (max-width: 410px) {
   .dialog.bi-export { --export-gap: 12px; }
   .bi-export-summary { grid-template-columns: 84px minmax(0, 1fr); gap: 10px; }
+  .bi-export .file-input button span { display: none; }
+  .bi-export .file-input button { width: 34px; padding: 0; justify-content: center; }
+  .bi-export .form-note { text-wrap: balance; }
 }
 .bi-dashboard > .dialog-heading { gap: 10px; flex: none; }
 .bi-dashboard > .dialog-heading > :is(h2, button) { flex: none; }

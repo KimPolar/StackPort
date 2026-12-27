@@ -9,7 +9,11 @@ import { plotNodes } from "./biScene";
 
 type Summary = { kind: ChartKind; dimension: string | null; axis: string | null; measure: string | null; rollup: Rollup; groups: Point[] };
 export type ExportChart = { title: string; subtitle: string; total: string; svg: SVGSVGElement; summary: Summary };
-export type BiExportRequest = { name: string; charts: ExportChart[]; caption: string; dark: boolean; dashboard: boolean };
+export type BiExportRequest = { name: string; charts: ExportChart[]; scope: string; captured: string; dark: boolean; dashboard: boolean };
+
+function caption(request: BiExportRequest) {
+  return request.scope + " · " + request.captured;
+}
 
 function saveSummary(destination: string, format: "csv" | "xlsx", { kind, dimension, axis, measure, rollup, groups }: Summary) {
   if (paired(kind) || statistical(kind)) {
@@ -45,7 +49,8 @@ async function drawChart(canvas: CanvasRenderingContext2D, chart: ExportChart, x
   canvas.fillText(chart.subtitle, x + 18, y + 50, 524);
 }
 
-async function encodeDashboard({ charts, caption, dark }: BiExportRequest) {
+async function encodeDashboard(request: BiExportRequest) {
+  const { charts, dark } = request;
   const canvas = document.createElement("canvas");
   const columns = Math.min(charts.length, 2);
   canvas.width = (columns * 576 + 16) * 2;
@@ -57,7 +62,7 @@ async function encodeDashboard({ charts, caption, dark }: BiExportRequest) {
   ctx.fillRect(0, 0, canvas.width / 2, canvas.height / 2);
   ctx.font = '14px "Malgun Gothic", sans-serif';
   ctx.fillStyle = dark ? "#d9eeea" : "#33544b";
-  ctx.fillText(caption, 16, 29, canvas.width / 2 - 32);
+  ctx.fillText(caption(request), 16, 29, canvas.width / 2 - 32);
   for (const [index, chart] of charts.entries()) {
     await drawChart(ctx, chart, 16 + (index % columns) * 576, 48 + Math.floor(index / columns) * 360, dark);
   }
@@ -100,7 +105,7 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
           (report.masked_fields ? " · 마스킹 " + report.masked_fields + "개" : ""));
       } else {
         const artwork = {
-          name: request.name, caption: request.caption, dark: request.dark,
+          name: request.name, caption: caption(request), dark: request.dark,
           charts: charts.map(({ title, subtitle, total, summary, svg }) => ({
             title, subtitle, total, nodes: plotNodes(svg),
             columns: [summary.dimension, summary.axis, summary.measure].filter(name => name !== null),
@@ -121,7 +126,7 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
         </div>
         <div>
           <strong>{dashboard ? request.name + " · 차트 " + charts.length + "개" : title}</strong>
-          <p className="form-note">{request.caption}</p>
+          <p className="form-note">{request.scope}<br />{request.captured}</p>
         </div>
       </div>
       <label className="field">파일 형식
@@ -137,7 +142,7 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
           ? "표시된 그룹 " + summary.groups.length + "개의 집계값을 저장합니다. " + (format === "csv"
             ? "수식으로 읽힐 수 있는 텍스트 앞에 작은따옴표를 붙입니다." : "15자리를 넘는 숫자는 텍스트로 보존합니다.")
           : format === "pdf" ? "A4 가로 " + Math.ceil(charts.length / 4) + "쪽 · 한 쪽에 차트를 최대 4개씩 배치합니다."
-          : format === "svg" ? "차트와 글자를 확대해도 선명한 벡터 이미지로 저장합니다."
+          : format === "svg" ? "확대해도 선명한 벡터 이미지로 저장합니다."
           : "현재 표시된 " + (dashboard ? "차트를 한 장의 이미지" : "차트를 이미지") + "로 저장합니다."}</span>
       </label>
       <div className="field">
@@ -145,14 +150,14 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
         <span className="file-input">
           <input id="bi-export-path" value={destination} placeholder="저장할 파일을 선택하거나 경로 입력" required disabled={busy} onChange={event => edit(event.target.value)} />
           <button className="secondary small" aria-label="저장 경로 선택" type="button" disabled={busy} onClick={() => void run(true)}>
-            <FolderOpen size={15} aria-hidden /> 찾아보기
+            <FolderOpen size={15} aria-hidden /> <span>찾아보기</span>
           </button>
         </span>
       </div>
       {!canSave && <p role="alert" className="form-error">데이터가 없거나 그릴 수 없는 차트가 있습니다.</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
       {result ? <p role="status"><CheckCircle2 size={15} aria-hidden /> {result}</p>
-        : <p className="form-note">그룹 이름과 표시값에 민감한 정보가 있는지 확인하세요.</p>}
+        : <p className="form-note">그룹 이름과 값에 민감한 정보가 없는지 확인하세요.</p>}
       <div className="dialog-actions">
         <button className="secondary small" type="button" disabled={busy} onClick={close}>{result ? "완료" : "취소"}</button>
         {!result && <button className="primary small" disabled={busy || !destination.trim() || !canSave}>

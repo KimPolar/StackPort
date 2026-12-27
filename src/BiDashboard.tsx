@@ -180,7 +180,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     }
     pause(true);
     setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
-      caption: [scopes[data.scope], time.format(data.captured), zone, "공통 필터 " + filters.length + "개", number(indices.length) + "행"].join(" · ") });
+      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
+      captured: time.format(data.captured) + " · " + zone });
   }
   function newChart() {
     const id = nextId.current++;
