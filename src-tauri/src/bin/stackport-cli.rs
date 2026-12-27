@@ -18,6 +18,7 @@ use std::{
 
 const USAGE: &str = "StackPort CLI\n\
     사용법: stackport-cli [--data-dir 폴더 | --portable] backup <명령>\n\
+    --data-dir에는 데스크톱 앱이 만든 workspace.sqlite가 있는 폴더를 지정하세요.\n\
       plans                                  저장된 백업 계획 조회\n\
       run PROFILE_ID --revision N [--confirm PROD]\n\
                                              백업 실행 후 결과 출력\n\
@@ -179,7 +180,7 @@ fn main() -> ExitCode {
     let result = DataLocation::resolve_with(portable, directory, standard_data_dir)
         .map_err(|failure| failure.to_string())
         .and_then(|location| {
-            let metadata = location.directory.join("workspace.sqlite");
+            let metadata = workspace_file(&location.directory)?;
             match command {
                 Command::PreviewBatch(file) => {
                     json(&preview_backup_batch_in_workspace(&metadata, read_backup_json(&file)?)?)?;
@@ -191,6 +192,28 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => error(1, &message),
+    }
+}
+
+fn workspace_file(directory: &Path) -> Result<PathBuf> {
+    let path = directory.join("workspace.sqlite");
+    let hint = "데스크톱 앱에서 작업 공간을 먼저 열고 --data-dir에 workspace.sqlite가 있는 폴더를 지정하세요.";
+    match path.metadata() {
+        Ok(info) if !info.is_file() || info.len() == 0 => Err(format!(
+            "[WORKSPACE_INVALID] workspace.sqlite가 일반 파일이 아니거나 비어 있습니다. {hint}"
+        )),
+        Ok(_) => Ok(path),
+        // Windows can report NotFound for a child path under a regular file.
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory
+            || (error.kind() == io::ErrorKind::NotFound && directory.is_file()) => Err(
+            "[WORKSPACE_NOT_DIRECTORY] --data-dir에는 workspace.sqlite 파일이 들어 있는 상위 폴더를 지정하세요.".into(),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(format!(
+            "[WORKSPACE_NOT_FOUND] 데이터 폴더에 workspace.sqlite가 없습니다. {hint}"
+        )),
+        Err(error) => Err(format!(
+            "[WORKSPACE_UNAVAILABLE] workspace.sqlite를 확인할 수 없습니다. 데이터 폴더의 접근 권한과 저장 장치 연결을 확인하세요. {error}"
+        )),
     }
 }
 

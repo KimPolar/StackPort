@@ -1151,6 +1151,15 @@ PostgreSQL 작업 공간의 **백업 계획**은 Windows에 저장한 자격 증
 
 Windows 릴리스의 `StackPort-CLI-Windows-x64.exe`는 데스크톱 앱에서 저장한 백업 계획을 실행합니다. 기본 작업 공간을 사용하며, 다른 데이터 폴더는 명령 앞의 `--data-dir` 또는 `STACKPORT_DATA_DIR`로 지정합니다. 휴대형 작업 공간은 CLI를 데스크톱 EXE와 같은 폴더에 놓고 `--portable` 또는 기존 `StackPort.portable` 표시 파일을 사용합니다. 대상 폴더에는 앱에서 초기화한 `workspace.sqlite`가 있어야 합니다.
 
+| CLI 오류 코드 | 확인할 사항 |
+| --- | --- |
+| `WORKSPACE_NOT_FOUND` | 데이터 폴더에 작업 공간 파일이 없습니다. 앱에서 사용할 작업 공간을 열고 데이터 폴더를 확인하세요. |
+| `WORKSPACE_NOT_DIRECTORY` | `--data-dir`에 파일 경로를 지정했다면 파일 이름을 빼고 상위 폴더만 입력하세요. |
+| `WORKSPACE_INVALID` | `workspace.sqlite`가 비었거나 일반 파일이 아닙니다. 앱에서 정상적으로 열리는 작업 공간을 지정하세요. |
+| `WORKSPACE_UNAVAILABLE` | 파일 정보를 확인할 수 없습니다. 저장 장치 연결과 폴더 접근 권한을 확인하세요. |
+
+위 오류는 종료 코드 1과 함께 표준 오류로 출력합니다. CLI는 누락된 작업 공간을 새로 만들지 않습니다.
+
 ```powershell
 $cli = '.\StackPort-CLI-Windows-x64.exe'
 & $cli backup plans

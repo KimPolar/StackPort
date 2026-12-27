@@ -52,13 +52,42 @@ impl Drop for Running {
 }
 
 #[test]
+fn missing_workspace_explains_how_to_select_existing_data_without_creating_anything() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("private-test-folder");
+    let check = |directory: &Path, args: &[&str], code: &str| {
+        let failed = cli(directory, args).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let message = String::from_utf8(failed.stderr).unwrap();
+        assert!(message.contains(code), "{message}");
+        assert!(message.contains("workspace.sqlite") && message.contains("--data-dir"));
+        assert!(!message.contains("private-test-folder"));
+    };
+    check(&data, &["backup", "plans"], "WORKSPACE_NOT_FOUND");
+    assert!(!data.exists());
+    fs::create_dir(&data).unwrap();
+    check(&data, &["backup", "history"], "WORKSPACE_NOT_FOUND");
+    check(
+        &data,
+        &["backup", "batch", "preview", "--file", "absent.json"],
+        "WORKSPACE_NOT_FOUND",
+    );
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    let path = data.join("workspace.sqlite");
+    fs::write(&path, []).unwrap();
+    check(&data, &["backup", "plans"], "WORKSPACE_INVALID");
+    check(&path, &["backup", "plans"], "WORKSPACE_NOT_DIRECTORY");
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    check(&data, &["backup", "plans"], "WORKSPACE_INVALID");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[test]
 fn cli_and_desktop_store_share_runs_review_and_cancellation() {
     let root = tempfile::tempdir().unwrap();
-    let missing = root.path().join("없는 작업 공간");
-    let failed = cli(&missing, &["backup", "plans"]).output().unwrap();
-    assert_eq!(failed.status.code(), Some(1));
-    assert!(!missing.exists());
-
     let data = root.path().join("백업 작업 공간");
     let store = Store::open(data.join("workspace.sqlite")).unwrap();
     let project = store.create_project("CLI 프로젝트").unwrap();

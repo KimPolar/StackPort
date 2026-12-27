@@ -63,7 +63,7 @@ PARTIAL = {
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 공간·도구 전환·터미널 단축키의 충돌 확인·변경·해제·복원, Ctrl+Shift+E와 방향키로 탐색기 검색·폴더 이동, 터미널·DB·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
     "SP-UI-017": "F1 단축키 도움말과 키 조합·기능·사용 위치별 검색, DB 엔진과 문서 모드에 따른 SQL 실행 범위 표시. SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
-    "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내",
+    "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내, CLI 작업 공간 누락·폴더 지정 오류와 복구 방법 구분",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
     "SP-CN-002": "SSH·SFTP의 DNS·TCP·키 교환·지문 검증·인증·채널 또는 폴더 접근 단계 검사와 주소 계열별 호스트 키 재조회, 지원 DBMS 9종의 저장 전 파일 또는 네트워크 검사·드라이버 연결·기본 읽기",
     "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, 개별·그룹 DB 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
@@ -610,6 +610,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/tests/network.rs; crates/stackport-core/src/network.rs; crates/stackport-core/src/ssh.rs; crates/stackport-core/src/ssh_diagnostics.rs; crates/stackport-core/src/database_diagnostics.rs; src/SshDiagnosticResult.tsx; src/DatabaseProfileTest.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs; tests/database-profile-test.cjs; tests/desktop-smoke.cjs; src-tauri/"
                 if requirement_id == "SP-UI-017":
                     evidence += "; src/KeyboardShortcutsDialog.tsx; src/shortcutReference.ts; src/workspaceShortcuts.ts; tests/keyboard-shortcuts-smoke.cjs"
+                if requirement_id == "SP-UI-020":
+                    evidence += "; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_cli.rs"
             elif requirement_id in {"SP-UI-014", "SP-SQ-009"}:
                 evidence = "crates/stackport-core/tests/query_cancel.rs; crates/stackport-core/src/query.rs; tests/desktop-smoke.cjs; src/; src-tauri/"
             elif requirement_id == "SP-SQ-001":
