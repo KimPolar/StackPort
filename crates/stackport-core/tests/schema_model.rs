@@ -186,7 +186,26 @@ fn model_versions_keep_scope_and_resolve_draft_conflicts() {
     let opened = other_window.open_schema_model(&project, &id).unwrap();
     assert_eq!(opened.document.name, "Orders");
     assert_eq!(opened.draft.unwrap().document.name, "");
-    assert!(store.list_schema_models(&project).unwrap()[0].has_draft);
+    let entry = store.list_schema_models(&project).unwrap().pop().unwrap();
+    assert!(entry.has_draft);
+    assert_eq!(entry.draft_stamp.as_deref(), Some(stamp.as_str()));
+    let stamp = other_window
+        .save_schema_model_draft(
+            &project,
+            &id,
+            1,
+            Some(&stamp),
+            Some(document("Private draft")),
+        )
+        .unwrap()
+        .unwrap();
+    let changed = store.list_schema_models(&project).unwrap().pop().unwrap();
+    assert_eq!(changed.draft_stamp.as_deref(), Some(stamp.as_str()));
+    assert_ne!(entry.draft_stamp, changed.draft_stamp);
+    assert_eq!(entry.version.revision, changed.version.revision);
+    assert!(!serde_json::to_string(&changed)
+        .unwrap()
+        .contains("Private draft"));
 
     assert_eq!(
         store
@@ -218,6 +237,7 @@ fn model_versions_keep_scope_and_resolve_draft_conflicts() {
     let copy = store.list_schema_models(&duplicate).unwrap().pop().unwrap();
     assert_ne!(copy.id, id);
     assert!(!copy.has_draft);
+    assert!(copy.draft_stamp.is_none());
     assert_eq!(
         store
             .list_schema_model_versions(&duplicate, &copy.id)

@@ -47,7 +47,7 @@ export type ModelDocument = {
   diagram?: ModelDiagramLayout;
 };
 export type ModelVersion = { revision: number; name: string; saved_at: number };
-export type ModelListEntry = ModelVersion & { id: string; has_draft: boolean };
+export type ModelListEntry = ModelVersion & { id: string; has_draft: boolean; draft_stamp: string | null };
 export type OpenSchemaModel = {
   revision: number;
   document: ModelDocument;

@@ -33,9 +33,11 @@ pub(crate) fn parse_link(input: &str) -> Result<WorkspaceLink, String> {
     let project_id = canonical_id(parts.next().ok_or(INVALID_LINK)?)?;
     let (kind, target_id) = match (parts.next(), parts.next(), parts.next()) {
         (None, None, None) => ("project", None),
-        (Some(kind @ ("ssh" | "database" | "dashboard" | "query" | "backup")), Some(id), None) => {
-            (kind, Some(canonical_id(id)?))
-        }
+        (
+            Some(kind @ ("ssh" | "database" | "dashboard" | "query" | "backup" | "model")),
+            Some(id),
+            None,
+        ) => (kind, Some(canonical_id(id)?)),
         _ => return Err(INVALID_LINK.into()),
     };
     Ok(WorkspaceLink {
@@ -89,7 +91,7 @@ mod tests {
             serde_json::to_value(project).unwrap(),
             json!({"projectId": PROJECT, "kind": "project", "targetId": null})
         );
-        for kind in ["ssh", "database", "dashboard", "query", "backup"] {
+        for kind in ["ssh", "database", "dashboard", "query", "backup", "model"] {
             let link = parse_link(&format!("{base}/{kind}/{TARGET}")).unwrap();
             assert_eq!(
                 serde_json::to_value(link).unwrap(),
@@ -169,6 +171,7 @@ mod tests {
             format!("{base}/database/%2e%2e/{TARGET}"),
             format!("{base}/query/{TARGET}?sql=private"),
             format!("{base}/backup/{TARGET}#run"),
+            format!("{base}/model/{TARGET}/apply"),
             format!("{base}/dashboard/{TARGET}\n"),
             format!("{base}\\database\\{TARGET}"),
         ] {

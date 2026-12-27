@@ -254,6 +254,7 @@ pub struct ModelListEntry {
     #[serde(flatten)]
     pub version: ModelVersion,
     pub has_draft: bool,
+    pub draft_stamp: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -596,12 +597,13 @@ impl Store {
         let db = self.connect()?;
         active(&db, project)?;
         let mut query = db.prepare(
-            "SELECT m.id, v.revision, v.name, v.saved_at, d.model_id IS NOT NULL
+            "SELECT m.id, v.revision, v.name, v.saved_at, d.stamp
              FROM schema_models m JOIN schema_model_versions v ON v.model_id=m.id AND v.revision=m.revision
              LEFT JOIN schema_model_drafts d ON d.model_id=m.id
              WHERE m.project_id=?1 ORDER BY v.name COLLATE NOCASE, m.id").map_err(db_error)?;
         let rows = query
             .query_map([project], |row| {
+                let draft_stamp: Option<String> = row.get(4)?;
                 Ok(ModelListEntry {
                     id: row.get(0)?,
                     version: ModelVersion {
@@ -609,7 +611,8 @@ impl Store {
                         name: row.get(2)?,
                         saved_at: row.get(3)?,
                     },
-                    has_draft: row.get(4)?,
+                    has_draft: draft_stamp.is_some(),
+                    draft_stamp,
                 })
             })
             .map_err(db_error)?;
