@@ -106,6 +106,7 @@ pub(crate) struct SshConnection {
     transport_lost: Arc<AtomicBool>,
     prompt_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
     pub(crate) interactive_method: Option<&'static str>,
+    banners: Option<interactive::Banners>,
     first_deadline: Instant,
 }
 
@@ -281,12 +282,24 @@ enum HostKeyVerifier {
 
 pub(crate) struct HostVerifier {
     key: HostKeyVerifier,
+    banners: Option<interactive::Banners>,
     remote: Option<Arc<RemoteForward>>,
     transport_lost: Arc<AtomicBool>,
 }
 
 impl client::Handler for HostVerifier {
     type Error = russh::Error;
+
+    async fn auth_banner(
+        &mut self,
+        banner: &str,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        if let Some(banners) = &self.banners {
+            banners.record(banner);
+        }
+        Ok(())
+    }
 
     async fn disconnected(
         &mut self,
@@ -497,7 +510,10 @@ async fn handshake(
         None => return Err("먼저 이 서버의 SSH 호스트 키 지문을 확인하고 신뢰하세요.".into()),
     };
     let transport_lost = Arc::new(AtomicBool::new(false));
-    let verifier = HostVerifier { key, remote, transport_lost: Arc::clone(&transport_lost) };
+    let banners = credentials.is_interactive().then(interactive::Banners::default);
+    let verifier = HostVerifier {
+        key, remote, transport_lost: Arc::clone(&transport_lost), banners: banners.clone(),
+    };
     let config = Arc::new(config);
     let mut prompt_disconnect = None;
     let connection = match source {
@@ -555,7 +571,7 @@ async fn handshake(
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
     Ok(Handshake::Verified {
         connection: SshConnection {
-            handle: connection, transport_lost, prompt_disconnect, first_deadline,
+            handle: connection, transport_lost, prompt_disconnect, first_deadline, banners,
             interactive_method: credentials.interactive_method(),
         },
         public_key,
@@ -583,6 +599,10 @@ pub(crate) async fn authenticate(
     } else {
         attempt.await?
     };
+    if let Some(ask) = follow_up.as_ref().filter(|_| result.success()) {
+        // Some servers accept the first factor alone and still send a notice.
+        interactive::show_banner(connection, ask).await?;
+    }
     if let Some(ask) = interactive::next_prompt(result, key, follow_up)? {
         interactive::authenticate(connection, username, ask).await?;
     }
@@ -717,6 +737,7 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         let mut verifier = HostVerifier {
             key: HostKeyVerifier::Capture(Arc::new(Mutex::new(None))),
+            banners: None,
             remote: None,
             transport_lost: Arc::clone(&flag),
         };

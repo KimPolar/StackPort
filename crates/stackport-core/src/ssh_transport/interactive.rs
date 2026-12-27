@@ -5,7 +5,12 @@ use russh::{
     MethodKind,
 };
 use serde::Serialize;
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{self, AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::oneshot,
@@ -17,6 +22,36 @@ const MAX_ROUNDS: usize = 8;
 const MAX_PROMPTS: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_BANNER: usize = 8192;
+
+// SSH_MSG_USERAUTH_BANNER is independent of keyboard-interactive questions.
+// The handler must not block the SSH reader or issue a protocol response.
+#[derive(Default, Clone)]
+pub(super) struct Banners(Arc<Mutex<String>>);
+
+impl Banners {
+    pub(super) fn record(&self, text: &str) {
+        let Ok(mut pending) = self.0.lock() else {
+            return;
+        };
+        let separator = usize::from(!pending.is_empty());
+        let remaining = MAX_BANNER.saturating_sub(pending.len() + separator);
+        if !valid_text(text, remaining) {
+            *pending =
+                "서버 공지가 너무 길거나 지원하지 않는 문자가 있어 표시할 수 없습니다.".into();
+        } else if !text.trim().is_empty() {
+            if !pending.is_empty() {
+                pending.push('\n');
+            }
+            pending.push_str(text.trim());
+        }
+    }
+
+    fn take(&self) -> Option<String> {
+        let mut pending = self.0.lock().ok()?;
+        (!pending.is_empty()).then(|| std::mem::take(&mut *pending))
+    }
+}
 
 #[derive(Serialize)]
 pub struct SshChallenge {
@@ -206,6 +241,29 @@ async fn answers(
     Ok(replies)
 }
 
+async fn wait_for_input(
+    connection: &mut SshConnection,
+    ask: &Ask,
+    name: String,
+    instructions: String,
+    prompts: Vec<Prompt>,
+) -> Result<Vec<String>> {
+    tokio::select! {
+        biased;
+        _ = connection.prompt_disconnect.as_mut().ok_or("SSH 연결 상태를 확인할 수 없습니다.")? => {
+            Err("대화형 인증 중 SSH 연결이 종료되었습니다.".into())
+        }
+        result = answers(ask, name, instructions, prompts) => result,
+    }
+}
+
+pub(super) async fn show_banner(connection: &mut SshConnection, ask: &Ask) -> Result<()> {
+    if let Some(notice) = connection.banners.as_ref().and_then(Banners::take) {
+        wait_for_input(connection, ask, "SSH 서버 공지".into(), notice, vec![]).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn authenticate(
     connection: &mut SshConnection,
     username: &str,
@@ -221,6 +279,7 @@ pub(super) async fn authenticate(
     .map_err(|_| network_timeout)?
     .map_err(|_| unavailable)?;
     for round in 0..=MAX_ROUNDS {
+        show_banner(connection, &ask).await?;
         let replies = match response {
             Response::Success => return Ok(()),
             Response::Failure {
@@ -237,14 +296,7 @@ pub(super) async fn authenticate(
                 name,
                 instructions,
                 prompts,
-            } => tokio::select! {
-                // Drop the pending prompt as soon as its SSH transport ends.
-                biased;
-                _ = connection.prompt_disconnect.as_mut().ok_or(unavailable)? => {
-                    return Err("대화형 인증 중 SSH 연결이 종료되었습니다.".into());
-                }
-                result = answers(&ask, name, instructions, prompts) => result?,
-            },
+            } => wait_for_input(connection, &ask, name, instructions, prompts).await?,
         };
         response = timeout(
             CONNECT_TIMEOUT,
@@ -260,6 +312,26 @@ pub(super) async fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banners_are_bounded_plain_text_and_delivered_once_per_connection() {
+        let notices = Banners::default();
+        let handler = notices.clone();
+        handler.record(" \r\n");
+        assert_eq!(notices.take(), None);
+        handler.record("첫 줄\r\n");
+        handler.record("<b>둘째 줄</b>");
+        assert_eq!(notices.take().as_deref(), Some("첫 줄\n<b>둘째 줄</b>"));
+        assert_eq!(notices.take(), None);
+        for unsafe_text in [
+            "방향\u{202e}반전",
+            "제어\x1b[1m",
+            &"A".repeat(MAX_BANNER + 1),
+        ] {
+            handler.record(unsafe_text);
+            assert!(notices.take().unwrap().contains("표시할 수 없습니다"));
+        }
+    }
 
     #[tokio::test]
     async fn monitor_reports_disconnect_while_question_blocks_reads_and_preserves_data() {

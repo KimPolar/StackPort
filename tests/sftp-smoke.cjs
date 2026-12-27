@@ -382,6 +382,7 @@ const challengeAccount = 'fixture-session-alias';
 const challengeSecret = 'fixture-interactive-secret';
 const challengeCode = request => 'fixture-once-' + request;
 const challengeBanner = '테스트 서버입니다. <b>접속 안내</b>를 확인하세요.';
+const authBanner = '승인된 사용자만 접속하세요. <b>서버 공지</b>\r\n테스트 환경입니다.';
 
 function promptForInteractiveSession(context, stats) {
   const request = stats.interactiveRequests;
@@ -404,7 +405,7 @@ function promptForInteractiveSession(context, stats) {
   });
 }
 
-async function startHost(host, identity, port = 0, terminal = false) {
+async function startHost(host, identity, port = 0, terminal = false, banner) {
   const clients = new Set();
   const stats = { passwords: 0, signatures: 0, subsystem: 0, ptys: [], windowChanges: [], rejectPty: false, rejectSftp: false, dropSftp: false,
     sharedSftpFailure: '', sharedSftpFailures: 0,
@@ -412,7 +413,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
   const uploads = { files: new Map(), behavior: '', aliases: new Map(), unavailableDirectories: new Set(), comparisonDirectories: new Map(), moves: 0, moveCollision: false,
     openDirectories: 0, deletions: 0, edits: 0, editRace: null, advertiseEdit: true, advertisePermissions: true,
     permissionDirectories: new Map(), permissionRequests: [] };
-  const server = new Server({ hostKeys: [host.privateKey] }, client => {
+  const server = new Server({ hostKeys: [host.privateKey], banner }, client => {
     stats.transports++;
     clients.add(client);
     client.on('error', () => {});
@@ -1178,7 +1179,8 @@ async function main() {
   const identity = utils.parseKey(fs.readFileSync(keyFile + '.pub'));
   if (identity instanceof Error) throw identity;
   const original = makeHost();
-  let server = await startHost(original, identity);
+  const showBanner = process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1' || process.env.STACKPORT_SFTP_SECOND_ONLY === '1';
+  let server = await startHost(original, identity, 0, false, showBanner ? authBanner : undefined);
   const port = server.port;
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9331');
   const page = browser.contexts().flatMap(context => context.pages())[0];
@@ -1244,7 +1246,7 @@ async function main() {
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
     if (process.env.STACKPORT_SFTP_SECOND_ONLY === '1') {
-      await verifySecondFactorSftp(page, command, server, keyFile);
+      await verifySecondFactorSftp(page, command, server, keyFile, true);
       assert.deepEqual(errors, []);
       console.log('Password and signed encrypted-key logins with separate SSH challenges, cancellation, shared SFTP and fresh manual fallback passed.');
       return;
@@ -4561,7 +4563,17 @@ async function waitForSshDisconnect(server) {
   assert.equal(server.clients.size, 0, 'The interactive SSH transport should be closed.');
 }
 
-async function verifySecondFactorSftp(page, command, server, keyFile) {
+async function confirmAuthBanner(prompt, action = '계속') {
+  const title = prompt.getByText('SSH 서버 공지', { exact: true });
+  await title.waitFor();
+  assert.ok((await prompt.innerText()).replaceAll('\r', '').includes(authBanner.replaceAll('\r', '')));
+  assert.equal(await prompt.locator('input, b').count(), 0, 'The SSH banner is text only, never a request for input.');
+  if (action === '취소') await prompt.screenshot({ path: path.join(root, 'ssh-server-banner.png') });
+  await prompt.getByRole('button', { name: action, exact: true }).click();
+  await title.waitFor({ state: 'detached' });
+}
+
+async function verifySecondFactorSftp(page, command, server, keyFile, showBanner = false) {
   const { stats } = server;
   const files = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = files.getByRole('region', { name: '원격 파일', exact: true });
@@ -4574,6 +4586,7 @@ async function verifySecondFactorSftp(page, command, server, keyFile) {
   const secret = files.getByLabel('SSH 암호', { exact: true });
   const before = { ...stats, terminals: stats.ptys.length };
   async function answer(request, action = 'submit') {
+    if (showBanner) await confirmAuthBanner(prompt);
     const code = prompt.getByLabel('확인 코드:', { exact: true });
     await code.waitFor();
     assert.equal(stats.interactiveRequests, before.interactiveRequests + request);
@@ -4717,6 +4730,22 @@ async function verifySecondFactorSftp(page, command, server, keyFile) {
   }
   await closeShell();
   stats.requireSecondAfter = '';
+  if (showBanner) {
+    // The first factor can suffice on some hosts. No OTP is invented, but
+    // cancelling their real login banner must still stop before PTY setup.
+    await button(page, 'SSH 운영 파일 서버 연결').click();
+    await button(ssh, '지문 확인').click();
+    await ssh.getByLabel('SSH 인증 방식').selectOption('password_interactive');
+    await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+    await button(ssh, '연결').click();
+    await confirmAuthBanner(prompt, '취소');
+    await ssh.getByText(/대화형 인증.*취소/).waitFor();
+    await waitForSshDisconnect(server);
+    assert.equal(stats.interactiveRequests, before.interactiveRequests + 6);
+    assert.equal(stats.ptys.length, before.terminals + 2);
+    assert.equal(stats.subsystem, subsystems);
+  }
 }
 
 async function verifyNativeInteractiveSftp(page, command, server) {
@@ -4732,6 +4761,8 @@ async function verifyNativeInteractiveSftp(page, command, server) {
   const noConnection = () => waitForSshDisconnect(server);
 
   async function answer(request, action = 'submit') {
+    await confirmAuthBanner(prompt);
+    await prompt.getByText('접속 안내', { exact: true }).waitFor();
     await button(prompt, '계속').waitFor();
     assert.ok((await prompt.innerText()).includes(endpoint));
     assert.ok((await prompt.innerText()).includes(challengeBanner));
