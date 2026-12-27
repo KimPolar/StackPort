@@ -1,0 +1,36 @@
+.database-explorer-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0 2px 3px;
+}
+.database-explorer-filters select {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 27px;
+  padding-inline: 5px 1px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.database-explorer-filters select + select { flex: 0 0 78px; }
+.database-explorer-filters select:hover { border-color: var(--text-subtle); color: var(--text); }
+.database-explorer-filters select[data-active="true"] {
+  color: var(--text-accent);
+  border-color: var(--primary);
+  background: var(--surface-selected);
+  font-weight: 600;
+}
+.database-explorer-filters option { color: var(--text); background: var(--surface); font-weight: 400; }
+.database-explorer-filters .icon-button { flex: 0 0 24px; height: 27px; }
+.app-shell[data-density="compact"] .database-explorer-filters :is(select, .icon-button) { height: 24px; }
+@container explorer (max-width: 220px) {
+  .database-explorer-filters { margin-inline: 0; gap: 3px; }
+  .database-explorer-filters select { padding-inline-start: 2px; }
+  .database-explorer-filters select + select { flex-basis: 72px; }
+}

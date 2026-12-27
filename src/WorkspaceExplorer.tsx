@@ -36,7 +36,9 @@ import type { BackupBatchConnection } from "./BackupBatchView";
 import { ConnectionDeleteDialog, type ConnectionDeleteTarget, type LocalSqlImpact } from "./ConnectionDeleteDialog";
 import { ConnectionRenameDialog, type ConnectionName } from "./ConnectionRenameDialog";
 import { connectionTargetKey, type ConnectionProfileTarget } from "./connectionTarget";
+import { allDatabases, databaseExplorerFilter, type DatabaseFilter, type ExplorerEngine } from "./databaseExplorerFilter";
 import "./workspaceExplorer.css";
+import "./databaseExplorerFilter.css";
 
 type Project = { id: string; name: string };
 type SqliteProfile = { id: string; project_id: string; name: string; path: string; environment: string };
@@ -105,6 +107,39 @@ const projectActions = [
 ] as const;
 const connectionEngineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake", ssh: "SSH" };
 const databaseEngineNames = new Set<string>(Object.values(folderEngines));
+const profileEngines = Object.keys(folderEngines) as ExplorerEngine[];
+
+function DatabaseFilters({ value, engines, environments, change }: {
+  value: DatabaseFilter; engines: Set<ExplorerEngine>; environments: Set<string>; change: (next: DatabaseFilter) => void;
+}) {
+  const engine = useRef<HTMLSelectElement>(null);
+  const environment = useRef<HTMLSelectElement>(null);
+  const active = Boolean(value.engine || value.environment);
+  if (!active && engines.size < 2 && environments.size < 2) return null;
+  function clear() {
+    if (engines.size > 1) engine.current?.focus();
+    else if (environments.size > 1) environment.current?.focus();
+    else document.querySelector<HTMLElement>('[aria-controls="explorer-databases"], .explorer-search input')?.focus();
+    change(allDatabases);
+  }
+  return <div className="database-explorer-filters" role="group" aria-label="데이터베이스 연결 필터">
+    {(engines.size > 1 || value.engine) && <select ref={engine} aria-label="엔진 필터" value={value.engine}
+      title={value.engine ? connectionEngineLabels[folderEngines[value.engine]] : "전체 엔진"} data-active={!!value.engine}
+      onChange={event => change({ ...value, engine: event.target.value as DatabaseFilter["engine"] })}>
+      <option value="">전체 엔진</option>
+      {profileEngines.filter(key => engines.has(key) || key === value.engine).map(key =>
+        <option key={key} value={key}>{connectionEngineLabels[folderEngines[key]]}</option>)}
+    </select>}
+    {(environments.size > 1 || value.environment) && <select ref={environment} aria-label="환경 필터" value={value.environment}
+      title={value.environment || "전체 환경"} data-active={!!value.environment}
+      onChange={event => change({ ...value, environment: event.target.value })}>
+      <option value="">전체 환경</option>
+      {["DEV", "STAGING", "PROD"].filter(key => environments.has(key) || key === value.environment).map(key =>
+        <option key={key}>{key}</option>)}
+    </select>}
+    {active && <ExplorerButton label="데이터베이스 필터 지우기" Icon={X} onClick={clear} />}
+  </div>;
+}
 
 function ExplorerButton({ label, Icon, onClick, disabled, pressed, busy }: {
   label: string; Icon: LucideIcon; onClick: () => void; disabled?: boolean; pressed?: boolean; busy?: boolean;
@@ -230,6 +265,9 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
   const [folderRevision, setFolderRevision] = useState(0);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(() => new Set());
+  const [databaseFilter, setDatabaseFilter] = useState(allDatabases);
+  const [filteredClosedFolders, setFilteredClosedFolders] = useState<Set<string>>(() => new Set());
+  const filteringDatabases = Boolean(databaseFilter.engine || databaseFilter.environment);
   const [databasesExpanded, setDatabasesExpanded] = useState(true);
   const [selection, setSelection] = useState<{ projectId: string; keys: Set<string> } | null>(null);
   const [deleteReview, setDeleteReview] = useState<{ projectId: string; targets: ConnectionDeleteTarget[] } | null>(null);
@@ -249,6 +287,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   useEffect(() => {
     setQuery(""); setMenuOpen(false); setRemoteSearch(null); setFolderAction(null); setClosedFolders(new Set()); setSelection(null); setDeleteReview(null); setRenameReview(null);
+    changeDatabaseFilter(allDatabases);
   }, [projectId]);
 
   const folderArgs = useMemo(() => desktop && projectId ? { projectId } : null, [desktop, projectId]);
@@ -267,8 +306,12 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const placement = (engine: keyof typeof folderEngines, id: string) => placements.get(`${folderEngines[engine]}:${id}`) ?? null;
   const folderName = (engine: keyof typeof folderEngines, id: string) => paths.get(placement(engine, id) ?? "");
 
-  const sqliteProfiles = sqlite.profiles.filter(item => item.project_id === projectId);
-  const postgresProfiles = postgres.profiles.filter(item => item.project_id === projectId);
+  const databaseProfiles = { sqlite: sqlite.profiles, postgres: postgres.profiles, redis: redis.profiles, mysql: mysql.profiles,
+    mongo: mongo.profiles, sqlServer: sqlServer.profiles, oracle: oracle.profiles, snowflake: snowflake.profiles };
+  const db = databaseExplorerFilter(databaseProfiles, projectId, desktop, databaseFilter);
+  const hasSavedDatabase = db.engines.size > 0;
+  const sqliteProfiles = sqlite.profiles.filter(item => db.matches("sqlite", item));
+  const postgresProfiles = postgres.profiles.filter(item => db.matches("postgres", item));
   const pg = postgres.connection;
   const activePostgres = pg && postgresProfiles.find(item => item.id === postgres.activeId && item.id === pg.profileId && item.revision === pg.revision);
   const term = query.trim();
@@ -291,17 +334,17 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     ? postgresProfiles.filter(item => item === activePostgres || postgresMatches.includes(item)) : postgresMatches;
   const sshMatches = sshProfiles.filter(item => matchesWorkspaceSearch(terms,
     item.name, item.host, item.port, item.environment, "SSH 서버"));
-  const redisMatches = redis.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const redisMatches = redis.profiles.filter(item => db.matches("redis", item) && matchesWorkspaceSearch(terms,
     item.settings.name, item.settings.host, item.settings.port, item.settings.database, item.settings.environment, "Redis 데이터베이스", folderName("redis", item.id)));
-  const mysqlMatches = mysql.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const mysqlMatches = mysql.profiles.filter(item => db.matches("mysql", item) && matchesWorkspaceSearch(terms,
     item.settings.name, item.settings.host, item.settings.port, item.settings.database ?? undefined, item.settings.environment, "MySQL MariaDB 데이터베이스", folderName("mysql", item.id)));
-  const mongoMatches = mongo.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const mongoMatches = mongo.profiles.filter(item => db.matches("mongo", item) && matchesWorkspaceSearch(terms,
     item.settings.name, mongoAddress(item.settings.uri), item.settings.environment, "MongoDB 데이터베이스", folderName("mongo", item.id)));
-  const sqlServerMatches = sqlServer.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const sqlServerMatches = sqlServer.profiles.filter(item => db.matches("sqlServer", item) && matchesWorkspaceSearch(terms,
     item.settings.name, item.settings.host, item.settings.port, item.settings.database, item.settings.environment, "SQL Server MSSQL 데이터베이스", folderName("sqlServer", item.id)));
-  const oracleMatches = oracle.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const oracleMatches = oracle.profiles.filter(item => db.matches("oracle", item) && matchesWorkspaceSearch(terms,
     item.settings.name, item.settings.host, item.settings.port, item.settings.service, item.settings.environment, "Oracle Database 데이터베이스", folderName("oracle", item.id)));
-  const snowflakeMatches = snowflake.profiles.filter(item => item.project_id === projectId && matchesWorkspaceSearch(terms,
+  const snowflakeMatches = snowflake.profiles.filter(item => db.matches("snowflake", item) && matchesWorkspaceSearch(terms,
     item.settings.name, item.settings.host, item.settings.database, item.settings.warehouse ?? undefined, item.settings.role ?? undefined,
     item.settings.environment, "Snowflake 데이터베이스", folderName("snowflake", item.id)));
   const databaseItems = [
@@ -328,13 +371,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     if (children) children.push(folder);
     else childrenByFolder.set(folder.parent_id, [folder]);
   }
-  const matchingFolders = filtering ? [...paths.values()].filter(path => matchesWorkspaceSearch(terms, path)).length : 0;
   const connections = sqliteMatches.length + postgresMatches.length + redisMatches.length + mysqlMatches.length
     + mongoMatches.length + sqlServerMatches.length + oracleMatches.length + snowflakeMatches.length + sshMatches.length;
-  const databaseProfiles = { sqlite: sqliteProfiles, postgres: postgresProfiles, redis: redis.profiles, mysql: mysql.profiles,
-    mongo: mongo.profiles, sqlServer: sqlServer.profiles, oracle: oracle.profiles, snowflake: snowflake.profiles };
-  const profileEngines = Object.keys(folderEngines) as (keyof typeof folderEngines)[];
-  const hasSavedDatabase = profileEngines.some(engine => databaseProfiles[engine].some(item => item.project_id === projectId));
   const selectedDb = selected?.size ? profileEngines.flatMap(engine => databaseProfiles[engine]
     .filter(item => item.project_id === projectId && selected.has(`${folderEngines[engine]}:${item.id}`))
     .map(item => ({ engine: folderEngines[engine], id: item.id, name: "name" in item ? item.name : item.settings.name,
@@ -353,7 +391,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       if (entry.engine === "postgres") return postgresMatches.includes(entry.item);
       return true;
     }).map(entry => `${folderEngines[entry.engine]}:${entry.item.id}`),
-    ...sshMatches.map(item => `ssh:${item.id}`),
+    ...(filteringDatabases ? [] : sshMatches.map(item => `ssh:${item.id}`)),
   ] : [];
   const pinned = new Set(favorites.items.filter(item => item.scope === favoriteScope).map(item => favoriteKey(item.target)));
   const groups = useWorkspaceGroups();
@@ -417,7 +455,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         Icon: TerminalSquare, open: () => ssh.open(profile) };
     }
     if (target.kind === "postgres" || target.kind === "postgres_object") {
-      const profile = postgresProfiles.find(item => item.id === target.profile_id);
+      const profile = postgres.profiles.find(item => item.project_id === projectId && item.id === target.profile_id);
       if (target.kind === "postgres_object") return profile && { name: `${target.schema_name}.${target.object_name}`,
         detail: `PostgreSQL · ${profile.settings.name}`, environment: profile.settings.environment,
         Icon: Table2, open: () => postgres.openObject(target) };
@@ -443,7 +481,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       case "oracle": return serverFavorite(oracle, id, "Oracle Database", settings => `${networkAddressText(settings)} / ${settings.service}`);
       case "snowflake": return serverFavorite(snowflake, id, "Snowflake", settings => `${settings.host} / ${settings.database}`);
     }
-    const profile = sqliteProfiles.find(item => item.id === id);
+    const profile = sqlite.profiles.find(item => item.project_id === projectId && item.id === id);
     if (!profile) return undefined;
     if (target.kind === "sqlite_object") return { name: target.object_name, detail: `SQLite · ${profile.name}`, environment: profile.environment,
       Icon: Table2, open: () => sqlite.openPinnedObject(profile.id, target.object_name) };
@@ -521,6 +559,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     input.current?.focus();
   }
 
+  function changeDatabaseFilter(next: DatabaseFilter) {
+    setDatabaseFilter(next);
+    setFilteredClosedFolders(new Set());
+    // Clearing a local filter must not resubmit a previously hidden server search.
+    if (activePostgres && ((next.engine && next.engine !== "postgres") ||
+      (next.environment && next.environment !== activePostgres.settings.environment))) setRemoteSearch(null);
+  }
+
   function duplicateButton(name: string, engine: string, onClick: () => void) {
     return desktop ? <ExplorerButton label={`${name} ${engine} 연결 복제`} Icon={Copy} onClick={onClick} /> : null;
   }
@@ -533,7 +579,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   }
 
   function toggleFolder(id: string) {
-    setClosedFolders(current => {
+    const update = filteringDatabases ? setFilteredClosedFolders : setClosedFolders;
+    update(current => {
       const next = new Set(current);
       if (!next.delete(id)) next.add(id);
       return next;
@@ -551,6 +598,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   function openFavoriteFolder(folderId: string) {
     onRevealExplorer();
     setQuery(""); setRemoteSearch(null);
+    changeDatabaseFilter(allDatabases);
     setDatabasesExpanded(true);
     expandFolderPath(folderId);
     requestAnimationFrame(() => {
@@ -562,20 +610,25 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   function finishFolderAction(parent: string | null) {
     setFolderAction(null);
     setFolderRevision(value => value + 1);
+    setFilteredClosedFolders(new Set());
     expandFolderPath(parent);
     void favorites.refresh();
   }
 
-  function folderBranches(parent: string | null, depth = 0): { rows: ReactNode[]; count: number } {
+  function folderBranches(parent: string | null, depth = 0): { rows: ReactNode[]; count: number; matches: number } {
     const rows: ReactNode[] = [];
     let count = 0;
+    let matches = 0;
     for (const folder of childrenByFolder.get(parent) ?? []) {
       const children = folderBranches(folder.id, depth + 1);
       const entries = entriesByFolder.get(folder.id) ?? [];
       const total = entries.length + children.count;
-      if (filtering && !total && !children.rows.length && !matchesWorkspaceSearch(terms, paths.get(folder.id))) continue;
+      if (filteringDatabases && !total) continue;
+      const pathMatch = filtering && matchesWorkspaceSearch(terms, paths.get(folder.id));
+      if (filtering && !total && !children.rows.length && !pathMatch) continue;
       count += total;
-      const open = filtering || !closedFolders.has(folder.id);
+      matches += children.matches + Number(pathMatch);
+      const open = filtering || !(filteringDatabases ? filteredClosedFolders : closedFolders).has(folder.id);
       const contentId = `explorer-database-folder-${folder.id}`;
       rows.push(<div key={folder.id} className="database-folder-branch">
         <div className="database-folder-row">
@@ -597,7 +650,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         </div>
       </div>);
     }
-    return { rows, count };
+    return { rows, count, matches };
   }
 
   function databaseEntry(entry: (typeof databaseItems)[number]) {
@@ -737,7 +790,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     </ExplorerProfile>;
   }
 
-  const folders = folderBranches(null).rows;
+  const { rows: folders, matches: matchingFolders } = folderBranches(null);
   return <><aside className="explorer" id="workspace-explorer" aria-label="작업 공간 탐색기" hidden={hidden}
     onKeyDown={event => navigateExplorer(event, input.current, filtering)}>
     <div className="explorer-fixed">
@@ -796,7 +849,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         <div className="explorer-batch-actions">
           <button type="button" className="secondary small" disabled={matchingKeys.every(key => selected.has(key))}
             onClick={() => setSelection({ projectId, keys: new Set([...selected, ...matchingKeys]) })}>
-            {filtering ? "검색 결과 선택" : "모두 선택"}
+            {filteringDatabases ? "DB 결과 선택" : filtering ? "검색 결과 선택" : "모두 선택"}
           </button>
           <button type="button" className="secondary small" disabled={selectedSsh.length < 2}
             onClick={() => onSshGroupOpen(selectedSsh)}>SSH 그룹 접속</button>
@@ -830,6 +883,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           ].filter(Boolean).join(" · ") :
             sqlite.loading && loaded ? "SQLite 객체를 불러오는 중…" : submitted ? "로컬 탐색기 결과 0개" :
               projectCatalog.loading ? "프로젝트 항목을 불러오는 중…" :
+              filteringDatabases ? "검색어와 DB 필터를 함께 적용했습니다." :
               projectCatalog.items.length || sessions.length ? "일치하는 항목이 없습니다." : "일치하는 연결이나 객체가 없습니다."}
         </p>}
         {sessions.length > 0 && <ExplorerGroup id="explorer-sessions" name="열린 세션" unit="세션" Icon={TerminalSquare}
@@ -908,7 +962,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             })}
         </ExplorerGroup>}
         <ExplorerGroup id="explorer-databases" name="데이터베이스" label="데이터베이스 연결 목록" Icon={Database} count={databaseItems.length} filtering={filtering}
-          disclosure={{ expanded: databasesExpanded, change: setDatabasesExpanded }} showEmpty={folders.length > 0} actions={<>
+          disclosure={{ expanded: databasesExpanded, change: setDatabasesExpanded }} showEmpty={folders.length > 0 || filteringDatabases} actions={<>
           {desktop && <>
             <ExplorerButton label="연결 폴더 만들기" Icon={FolderPlus} disabled={folderRead.loading && !layout}
               onClick={() => setFolderAction({ kind: "create", parentId: null })} />
@@ -918,11 +972,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           <ExplorerButton label="SQLite 백업 복원" Icon={RotateCcw} onClick={sqlite.restore} />
           <ExplorerButton label="데이터베이스 연결 추가" Icon={Plus} onClick={onAddDatabase} />
         </>}>
+          <DatabaseFilters value={databaseFilter} engines={db.engines} environments={db.environments} change={changeDatabaseFilter} />
           {folderRead.error && <div className="explorer-favorite-error">
             <p role="alert">{folderRead.error}</p>
             <button type="button" className="secondary small" onClick={() => setFolderRevision(value => value + 1)}>폴더 다시 읽기</button>
           </div>}
-          {!databaseItems.length && !folders.length && <p className="sidebar-empty">저장된 데이터베이스 연결이 없습니다.</p>}
+          {!databaseItems.length && !folders.length && <p className="sidebar-empty" role="status">
+            {filteringDatabases ? "조건에 맞는 연결이 없습니다." : "저장된 데이터베이스 연결이 없습니다."}
+          </p>}
           {folders}
           {entriesByFolder.get(null)?.map(databaseEntry)}
         </ExplorerGroup>
