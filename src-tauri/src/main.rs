@@ -2302,6 +2302,23 @@ async fn close_mongo(mongo: State<'_, stackport_core::MongoManager>, id: String)
 }
 
 #[tauri::command]
+async fn mongo_activity(mongo: State<'_, stackport_core::MongoManager>, id: String, database: Option<String>, all_users: bool)
+    -> Result<stackport_core::MongoActivity, String> {
+    mongo.activity(&id, database.as_deref(), all_users).await
+}
+
+#[tauri::command]
+async fn discard_mongo_activity(mongo: State<'_, stackport_core::MongoManager>, id: String, snapshot_id: String) -> Result<(), String> {
+    mongo.discard_activity(&id, &snapshot_id)
+}
+
+#[tauri::command]
+async fn cancel_mongo_operation(mongo: State<'_, stackport_core::MongoManager>, id: String, token: String, approval: String, confirmation: String)
+    -> Result<stackport_core::MongoCancellation, String> {
+    mongo.cancel_operation(&id, &token, &approval, &confirmation).await
+}
+
+#[tauri::command]
 async fn mongo_databases(mongo: State<'_, stackport_core::MongoManager>, id: String, search: String, page: u32)
     -> Result<stackport_core::MongoCatalogPage<String>, String> { mongo.databases(&id, &search, page).await }
 
@@ -5333,6 +5350,9 @@ fn main() {
             open_mongo,
             close_mongo,
             mongo_databases,
+            mongo_activity,
+            discard_mongo_activity,
+            cancel_mongo_operation,
             mongo_collections,
             resolve_mongo_catalog_collection,
             mongo_indexes,

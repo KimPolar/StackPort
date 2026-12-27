@@ -10,6 +10,7 @@ mod find_builder;
 mod import;
 mod import_file;
 mod index_admin;
+mod monitor;
 mod namespace_admin;
 mod pipeline;
 mod pipeline_store;
@@ -29,6 +30,7 @@ pub use find_builder::{build_mongo_find_filter, MongoFindNode};
 pub use import::{MongoImportReport, MongoImportReview};
 pub use import_file::{MongoCsvInspection, MongoImportSource};
 pub use index_admin::{MongoIndexChange, MongoIndexReport, MongoIndexReview};
+pub use monitor::{MongoActivity, MongoCancellation};
 pub use namespace_admin::{MongoCollectionDropReview, MongoCollectionRenameReview, MongoNamespaceCreate, MongoNamespaceReport, MongoNamespaceReview, MongoValidationChange, MongoValidationSettings, MongoViewSettings};
 pub use pipeline::{MongoPipelinePreview, MongoPipelineStage};
 pub use pipeline_store::{MongoPipelineSummary, MongoPipelineWrite, SavedMongoPipeline};
@@ -113,6 +115,7 @@ struct Session {
     client: Client,
     profile: MongoProfile,
     auth_database: Option<String>,
+    monitor: monitor::Monitor,
     editor: Option<Arc<document_edit::DocumentEditor>>,
     index_admin: Option<Arc<index_admin::IndexAdmin>>,
     namespace_admin: Option<Arc<namespace_admin::NamespaceAdmin>>,
@@ -178,6 +181,7 @@ impl MongoManager {
                     client,
                     profile,
                     auth_database,
+                    monitor: monitor::Monitor::default(),
                     editor,
                     index_admin,
                     namespace_admin,

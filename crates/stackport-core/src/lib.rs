@@ -47,6 +47,7 @@ pub use mysql::{MysqlActivityInput, MysqlActivitySnapshot};
 pub use mysql::{MysqlObjectSearch, MysqlObjectSearchHit};
 pub use mongo::{MongoCatalogPage, MongoCollection, MongoDocumentPage, MongoIndex, MongoManager, MongoPassword, MongoProfile, MongoQuery, MongoSchemaSample, MongoSessionInfo, MongoSettings};
 pub use mongo::{MongoAuthentication, MongoCredentialStatus};
+pub use mongo::{MongoActivity, MongoCancellation};
 pub use mongo::{build_mongo_find_filter, MongoFindNode};
 pub use mongo::{MongoIndexChange, MongoIndexReport, MongoIndexReview};
 pub use mongo::{MongoCollectionDropReview, MongoCollectionRenameReview, MongoNamespaceCreate, MongoNamespaceReport, MongoNamespaceReview, MongoValidationChange, MongoValidationSettings, MongoViewSettings};
@@ -1254,6 +1255,8 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "mongo.namespace.rename_collection" | "mongo.namespace.rename_collection.unconfirmed" if record.environment == Some("PROD") => "mongo-collection-rename-uuid-prod-reviewed",
         "mongo.namespace.rename_collection" | "mongo.namespace.rename_collection.unconfirmed" => "mongo-collection-rename-uuid-reviewed",
         "mongo.export.csv" | "mongo.export.json" => "mongo-readonly-file-no-overwrite",
+        "mongo.operation.cancel" | "mongo.operation.cancel.unconfirmed" if record.environment == Some("PROD") => "mongo-own-read-cancel-prod-reviewed",
+        "mongo.operation.cancel" | "mongo.operation.cancel.unconfirmed" => "mongo-own-read-cancel-reviewed",
         "mongo.archive.backup" => "mongo-native-archive-no-overwrite",
         "mongo.archive.restore" | "mongo.archive.restore.unconfirmed" if record.environment == Some("PROD") => "mongo-archive-new-collection-prod-reviewed",
         "mongo.archive.restore" | "mongo.archive.restore.unconfirmed" => "mongo-archive-new-collection-reviewed",
