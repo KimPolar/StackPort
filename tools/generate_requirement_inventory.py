@@ -114,8 +114,8 @@ PARTIAL = {
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
     "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 경로 재조회와 단계별 오류 안내·다른 경로 탐색, 공유 SFTP 시작 거부·채널 종료 시 호스트 키를 검증하는 별도 파일 연결 자동 시도",
-    "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널과 세션별 폴더 트리, 한 단계씩 펼치기·키보드 탐색, 이름 검색과 독립 정렬·방문 기록, 경로 이동과 새로고침, 좁은 창에서 패널 전환",
-    "SP-FL-003": "SFTP·FTP·FTPS 원격 폴더 생성, 파일·폴더 이름 변경과 이동, 파일·빈 폴더 단일 삭제, SFTP 일반 파일 복사 및 검토 후 일괄 삭제, 세 프로토콜의 다중 선택과 로컬·원격 창 간 드래그앤드롭 전송, Windows 탐색기 파일 업로드",
+    "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널, 두 SFTP 세션 간 탐색과 좌우 전환, 세션별 폴더 트리와 키보드 탐색, 이름 검색과 독립 정렬·방문 기록, 경로 이동과 새로고침, 좁은 창에서 패널 전환",
+    "SP-FL-003": "SFTP·FTP·FTPS 원격 폴더 생성, 파일·폴더 이름 변경과 이동, 파일·빈 폴더 단일 삭제, SFTP 같은 세션 및 세션 간 일반 파일 복사와 SHA-256 확인, 검토 후 일괄 삭제, 세 프로토콜의 다중 선택과 로컬·원격 창 간 드래그앤드롭 전송, Windows 탐색기 파일 업로드",
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
     "SP-FL-005": "평문 전송 확인, FTPS 제어·데이터 채널 TLS와 CA 인증서, Active·Passive, 바이너리·ASCII, UTF-8·CP949·Windows-1252, 수동 전송의 SOCKS5 및 선택적 사용자 인증",
     "SP-FL-006": "SFTP·FTP·FTPS 업·다운로드의 다중 선택과 순차 대기열, 파일별 진행 바이트·속도·잔여 시간 및 전송 중단",
@@ -573,6 +573,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/SftpExternalEditor.tsx; src/SftpEditorDialog.tsx; crates/stackport-core/src/sftp/editor/external.rs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-FL-003", "SP-FL-024"}:
                 evidence = "crates/stackport-core/src/sftp/mutation.rs; crates/stackport-core/src/sftp/copy.rs; crates/stackport-core/src/sftp/delete.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/; crates/stackport-core/src/ftp/mutation.rs; src/FtpMutationDialog.tsx; tests/ftp-smoke.cjs"
+                if requirement_id == "SP-FL-003":
+                    evidence += "; src/SftpPairDialog.tsx; src/sftpPair.ts; crates/stackport-core/src/sftp/transfer.rs; crates/stackport-core/src/sftp/audit.rs; tests/sftp-pair.test.mjs"
             elif requirement_id == "SP-FL-015":
                 evidence = "src/FilePairCompareDialog.tsx; src/FileDifferenceDialog.tsx; src/FileMergeDialog.tsx; src/fileDifference.ts; src/FolderCompareDialog.tsx; crates/stackport-core/src/sftp/compare.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-016":
@@ -605,6 +607,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     if requirement_id in {"SP-FL-002", "SP-FL-009"}:
                         evidence += "; src/fileBrowse.ts"
                     if requirement_id == "SP-FL-002":
+                        evidence += "; src/sftpPair.ts; src/sftp-pair.css; tests/sftp-pair.test.mjs"
                         evidence += "; crates/stackport-core/src/sftp/folder_tree.rs; crates/stackport-core/src/ftp/mutation.rs; src-tauri/src/main.rs; src/FolderNavigation.tsx; src/folderOutline.ts; src/folder-navigation.css; tests/folder-outline.test.mjs"
                     if requirement_id == "SP-FL-009":
                         evidence += "; crates/stackport-core/src/sftp/properties.rs; src-tauri/src/main.rs; src/SftpPropertiesDialog.tsx; src/sftpProperties.ts; tests/sftp-properties.test.mjs"
