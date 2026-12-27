@@ -70,6 +70,135 @@ async function exportChart(page, chart, name, format, rows) {
   }
 }
 
+async function verifyVersions(page, invoke, projectId, dashboard, explorer, db) {
+  const first = dashboard.locator('.bi-tile').first();
+  const library = role(page, 'dialog', '저장한 대시보드');
+  const save = role(page, 'dialog', '대시보드 저장');
+  const name = '분기별 지역 실적';
+  const version = n => dashboard.getByText(name + ' · v' + n, { exact: true });
+  const discard = role(page, 'alertdialog', '변경한 차트 닫기');
+  const close = async dialog => {
+    await button(dialog, '닫기').click();
+    await dialog.waitFor({ state: 'detached' });
+  };
+  await page.keyboard.press('Escape');
+  await button(discard, '계속 편집').click();
+  await button(dashboard, '공통 필터').click();
+  await dashboard.getByLabel('필터 값 검색').fill('대전');
+  await button(dashboard, '적용').click();
+  await dashboard.getByText('필터 결과 40행').waitFor();
+  await button(dashboard, '대시보드 저장').click();
+  await save.getByLabel('대시보드 이름').fill(name);
+  await save.getByLabel('다시 열 때').selectOption({ label: 'SQLite · sales' });
+  await save.screenshot({ path: path.join(root, 'save-dashboard.png') });
+  await button(save, '저장').click();
+  await version(1).waitFor();
+  const [record] = await invoke('list_dashboards', { projectId });
+  const read = revision => invoke('read_dashboard', { projectId, id: record.id, revision });
+  const original = await read(1);
+  assert.equal(original.source.kind, 'sqlite_object');
+  assert.equal(original.layout.filter_columns.length, 1);
+  assert.doesNotMatch(JSON.stringify(original), /대전|region|units|amount|protected|fixture-private|SELECT|\.sqlite/i);
+  await button(first, '차트 설정').click();
+  const inspector = role(dashboard, 'region', '차트 설정');
+  await inspector.getByLabel('제목').fill('지역별 매출 수정');
+  await button(inspector, '완료').click();
+  await button(dashboard, '닫기').click();
+  await button(role(page, 'alertdialog', '변경한 차트 닫기'), '계속 편집').click();
+  await button(dashboard, '대시보드 저장').click();
+  await button(save, '저장').click();
+  await version(2).waitFor();
+  assert.equal((await read(2)).layout.charts[0].title, '지역별 매출 수정');
+  assert.deepEqual((await read(1)).layout, original.layout);
+  await close(dashboard);
+
+  await button(explorer, '저장한 대시보드').click();
+  await library.getByLabel('대시보드 검색').fill('없는 이름');
+  await library.getByText('검색 결과가 없습니다.').waitFor();
+  await library.getByLabel('대시보드 검색').fill('지역');
+  await library.getByText('지역별 매출 수정', { exact: true }).waitFor();
+  await library.getByLabel('버전 이력').selectOption('1');
+  await library.getByText('지역별 매출', { exact: true }).waitFor();
+  await library.screenshot({ path: path.join(root, 'saved-dashboard-library.png') });
+  await page.setViewportSize({ width: 470, height: 750 });
+  await library.getByLabel('대시보드 목록', { exact: true }).waitFor();
+  assert.ok(await library.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await library.screenshot({ path: path.join(root, 'saved-dashboard-narrow.png') });
+  await page.setViewportSize({ width: 1450, height: 930 });
+  await button(library, '원본 확인').click();
+  const review = role(page, 'dialog', '대시보드 원본 확인');
+  await review.getByText('테이블 또는 뷰 · sales').waitFor();
+  await button(review, '조회 후 열기').click();
+  await version(1).waitFor();
+  await dashboard.getByText('필터 결과 160행', { exact: true }).waitFor();
+  await button(dashboard, '필터 모두 해제').click();
+  await page.keyboard.press('Escape');
+  await button(discard, '계속 편집').click();
+  await button(dashboard, '공통 필터').click();
+  await dashboard.getByLabel('필터 값 검색').fill('부산');
+  await button(dashboard, '적용').click();
+  await version(1).waitFor();
+  await close(dashboard);
+  await button(explorer, '저장한 대시보드').click();
+  await library.getByLabel('버전 이력').selectOption('1');
+  await library.getByText('지역별 매출', { exact: true }).waitFor();
+  await button(library, '원본 확인').click();
+  await button(review, '조회 후 열기').click();
+  await button(dashboard, 'region · 값 선택').click();
+  await dashboard.getByLabel('필터 값 검색').fill('부산');
+  await button(dashboard, '적용').click();
+  await dashboard.getByText('필터 결과 40행').waitFor();
+  await first.getByText('지역별 매출', { exact: true }).first().waitFor();
+  await button(dashboard, '대시보드 저장').click();
+  await button(save, '저장').click();
+  await version(3).waitFor();
+  assert.deepEqual((await read(3)).layout, original.layout);
+  await close(dashboard);
+
+  await button(page, '대시보드').click();
+  await button(dashboard, '저장한 대시보드').click();
+  await library.getByLabel('버전 이력').selectOption('2');
+  await library.getByText('지역별 매출 수정', { exact: true }).waitFor();
+  await button(library, '현재 결과에 적용').click();
+  await version(2).waitFor();
+  await dashboard.getByText('필터 결과 100행', { exact: true }).waitFor();
+  await first.getByText('지역별 매출 수정', { exact: true }).first().waitFor();
+  await button(dashboard, '저장한 대시보드').click();
+  await button(library, '대시보드 삭제').click();
+  const remove = role(page, 'alertdialog', '대시보드 삭제');
+  await button(remove, '취소').click();
+  assert.equal((await read(1)).latest_revision, 3);
+  await close(library);
+  await close(dashboard);
+
+  // A saved copy uses its own revision to resolve the original SQLite source.
+  await button(explorer, '저장한 대시보드').click();
+  await button(library, '원본 확인').click();
+  await button(review, '조회 후 열기').click();
+  await version(3).waitFor();
+  await button(dashboard, '대시보드 저장').click();
+  await save.getByLabel('저장 방식').selectOption('copy');
+  await save.getByLabel('대시보드 이름').fill('지역별 사본');
+  await button(save, '저장').click();
+  await dashboard.getByText('지역별 사본 · v1').waitFor();
+  await button(dashboard, '저장한 대시보드').click();
+  await button(library, name).click();
+  await role(library, 'heading', name).waitFor();
+  await button(library, '대시보드 삭제').click();
+  await button(remove, '모든 버전 삭제').click();
+  await role(library, 'heading', '지역별 사본').waitFor();
+  await close(library);
+  db.exec("UPDATE sales SET amount=amount+1 WHERE region='광주'");
+  await button(dashboard, '새로고침').click();
+  await first.getByRole('button', { name: /^광주 · 240 ·/ }).waitFor();
+  await button(dashboard, '저장한 대시보드').click();
+  await button(library, '대시보드 삭제').click();
+  await button(remove, '모든 버전 삭제').click();
+  await library.getByText('저장한 대시보드가 없습니다').waitFor();
+  assert.deepEqual(await invoke('list_dashboards', { projectId }), []);
+  await close(library);
+}
+
 async function verifyDashboard(page, invoke, file, db) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -187,6 +316,7 @@ async function verifyDashboard(page, invoke, file, db) {
   assert.equal(fs.readFileSync(destination).readUInt32BE(16), 2336);
   await exportAll.waitFor({ state: 'detached' });
   await dashboard.screenshot({ path: path.join(root, 'dashboard-dark.png') });
+  await verifyVersions(page, invoke, project.id, dashboard, explorer, db);
   await button(dashboard, '닫기').click();
   await dashboard.waitFor({ state: 'detached' });
 

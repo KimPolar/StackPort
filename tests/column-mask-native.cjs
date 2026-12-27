@@ -182,6 +182,17 @@ async function verifySqlHistory(page, pg) {
   assert.doesNotMatch(html, /mask_email|••••/i);
   assert.match(html, /visible-next/);
   assert.equal(await button(dashboard, '전체 조회').count(), 0);
+  await button(dashboard, '대시보드 저장').click();
+  const save = role(page, 'dialog', '대시보드 저장');
+  await save.getByLabel('대시보드 이름').fill('값 없는 구성');
+  assert.deepEqual(await save.getByLabel('다시 열 때').locator('option').allTextContents(), ['결과 표에서 구성만 적용']);
+  await button(save, '저장').click();
+  await dashboard.getByText('값 없는 구성 · v1', { exact: true }).waitFor();
+  await button(dashboard, '저장한 대시보드').click();
+  const library = role(page, 'dialog', '저장한 대시보드');
+  await button(library, '현재 결과에 적용').click();
+  await library.waitFor({ state: 'detached' });
+  assert.doesNotMatch(await dashboard.evaluate(node => node.outerHTML), /mask_email|hidden@mask\.invalid|••••/i);
   await button(dashboard, '닫기').click();
   await dashboard.waitFor({ state: 'detached' });
 }
@@ -255,6 +266,10 @@ async function verify(page, fixture, engine, password, admin) {
     verifyText(fs.readFileSync(output, 'utf8'), format.toLowerCase());
   }
   await verifySqlHistory(page, pg);
+  const [summary] = await invoke('list_dashboards', { projectId });
+  const savedChart = await invoke('read_dashboard', { projectId, id: summary.id, revision: 1 });
+  assert.deepEqual(savedChart.source, { kind: 'result' });
+  assert.doesNotMatch(JSON.stringify(savedChart), /mask_email|hidden@mask\.invalid|visible-next|SELECT|••••/i);
   console.log(engine + ' masked native replies, query/script results, history privacy, search, relations, grid, record form, CSV and JSON passed' +
     (pg ? ' including blocked raw cell access, script export and all clipboard formats.' : '.'));
 }
