@@ -36,6 +36,7 @@ import { SshRouteDialog } from "./SshRouteDialog";
 import { SshDirectoryDialog, type SshDirectoryRequest } from "./SshDirectoryDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { AdditionalAuthHint, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
+import { SshAgentKeyField, useSshAgentKeys } from "./SshAgentKeyField";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 import type { ResumeSftpSelection } from "./WorkspaceResume";
@@ -1318,6 +1319,8 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   const [method, setMethod] = useState<NativeSshMethod>(initialMethod);
   const first = firstFactor(method);
   const interactive = useSshInteractive();
+  const agent = useSshAgentKeys(first === "agent" && info?.status === "trusted");
+  const [agentFingerprint, setAgentFingerprint] = useState("");
   const [secret, setSecret] = useState("");
   const [keyPath, setKeyPath] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -1332,6 +1335,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   const production = profile?.environment === "PROD";
   const password = useSshPassword(first === "password" ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
   const credentialsReady = first === "password" ? password.useSaved || Boolean(secret)
+    : first === "agent" ? agent.has(agentFingerprint)
     : method === "keyboard_interactive" || Boolean(keyPath.trim());
   const testReady = !password.clearing && credentialsReady && (!production || confirmation === "PROD") && Boolean(username.trim());
 
@@ -1377,6 +1381,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     const prompts = interactive.begin(method, { ...target, username: username.trim() });
     if (first === "keyboard_interactive") return prompts;
     if (first === "password") return { ...password.argumentsFor(secret), ...prompts };
+    if (first === "agent") return { authentication: { kind: "agent" as const, fingerprint: agentFingerprint }, ...prompts };
     return { authentication: { kind: first, path: keyPath, passphrase: secret }, ...prompts };
   }
 
@@ -1420,7 +1425,9 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     </fieldset>}
     {info?.status === "trusted" && <fieldset className="files-credentials" disabled={busy || password.clearing}>
       <legend className="sr-only">SFTP 사용자 인증</legend>
-      <label className="field">인증 방식<select value={method} onChange={event => { setMethod(event.target.value as typeof method); setSecret(""); password.resetChoice(); setConnectionTest(null); setError(""); }}>
+      <label className="field">인증 방식<select value={method} onChange={event => {
+        setMethod(event.target.value as typeof method); setAgentFingerprint(""); setSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
+      }}>
         <NativeAuthOptions />
       </select></label>
       {first === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
@@ -1430,7 +1437,10 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
           if (path) setKeyPath(path);
         })}>키 선택</button>
       </span></label>}
-      {method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 서버가 요청하는 암호와 인증 코드를 직접 입력합니다.</p>
+      {first === "agent" ? <SshAgentKeyField agent={agent} fingerprint={agentFingerprint} onChange={value => {
+        setAgentFingerprint(value); setConnectionTest(null); setError("");
+      }} />
+      : method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 서버가 요청하는 암호와 인증 코드를 직접 입력합니다.</p>
       : !password.useSaved && <label className="field">{first === "password" ? "SSH 암호" : "개인 키 암호 (선택)"}
         <input required={first === "password"} type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={secret} onChange={event => setSecret(event.target.value)} />
       </label>}
@@ -1438,7 +1448,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
       {profile && first === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
       {production && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <button type="button" className="secondary small" disabled={!testReady} onClick={testConnection}>연결 테스트</button>
-      <button type="submit" className="primary small" disabled={password.clearing}>SFTP 연결</button>
+      <button type="submit" className="primary small" disabled={password.clearing || (first === "agent" && !credentialsReady)}>SFTP 연결</button>
     </fieldset>}
     {networkTest && <NetworkDiagnosticResult result={networkTest} ssh />}
     {connectionTest && <SshDiagnosticResult result={connectionTest} />}

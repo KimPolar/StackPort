@@ -3,10 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { SshProfile } from "./ssh-profile-types";
 import { AdditionalAuthHint, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
+import { SshAgentKeyField, useSshAgentKeys } from "./SshAgentKeyField";
 import { SshPasswordOptions, type SshPasswordChoice, type SshPasswordStatus } from "./SshPasswordOptions";
 import { tunnelPath, type SavedSshTunnel } from "./sshTunnel";
 
-type Credentials = { method: NativeSshMethod; path: string; secret: string; passwordChoice?: SshPasswordChoice };
+type Credentials = { method: NativeSshMethod; path: string; secret: string; fingerprint: string; passwordChoice?: SshPasswordChoice };
 type CredentialReview = SshPasswordStatus & { fingerprint: string };
 type Hop = { profile: SshProfile; credentials: Credentials };
 type TrustRequest = { status: "trust_required"; stage: string; host: {
@@ -15,7 +16,7 @@ type TrustRequest = { status: "trust_required"; stage: string; host: {
 type RouteResponse<Session> = { status: "open"; session: Session } | TrustRequest;
 
 const maxHops = 3;
-const emptyCredentials: Credentials = { method: "password", path: "", secret: "" };
+const emptyCredentials: Credentials = { method: "password", path: "", secret: "", fingerprint: "" };
 const address = ({ host, port }: Pick<SshProfile, "host" | "port">) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, initialMethod = "password", queueRecovery = false, onBusy, onClose, onOpened }: ({
@@ -60,6 +61,9 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   const heading = tool === "sftp" ? "SSH 경유로 SFTP 연결" : tool === "tunnel" ? "SSH 터널 시작" : "경유 서버로 SSH 터미널 연결";
   const command = tool === "sftp" ? "open_routed_sftp" : tool === "tunnel" ? "start_ssh_tunnel" : "open_routed_ssh_terminal";
   const confirmScope = tunnel?.settings.kind === "dynamic" || tunnel?.settings.kind === "remote";
+  const agentLogins = [credentials, ...hops.map(hop => hop.credentials)].filter(item => firstFactor(item.method) === "agent");
+  const agent = useSshAgentKeys(agentLogins.length > 0);
+  const canConnect = (tunnel || hops.length > 0) && (!confirmScope || scopeConfirmed) && agentLogins.every(item => agent.has(item.fingerprint));
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => { if (trust) trustHeading.current?.focus(); }, [trust]);
@@ -94,18 +98,19 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
     });
   }
 
-  function authenticationArguments(profile: SshProfile, { method, path, secret, passwordChoice }: Credentials, stage: string) {
+  function authenticationArguments(profile: SshProfile, { method, path, secret, fingerprint, passwordChoice }: Credentials, stage: string) {
     const prompts = interactive.begin(method, profile, stage);
     const first = firstFactor(method);
     if (first === "keyboard_interactive") return prompts;
     if (first === "private_key") return { authentication: { kind: first, path, passphrase: secret }, ...prompts };
+    if (first === "agent") return { authentication: { kind: first, fingerprint }, ...prompts };
     if (passwordChoice?.mode === "saved") return { passwordChoice, ...prompts };
     return { authentication: { kind: first, password: secret }, passwordChoice, ...prompts };
   }
 
   function open(event: FormEvent) {
     event.preventDefault();
-    if ((!tunnel && !hops.length) || (confirmScope && !scopeConfirmed)) return;
+    if (!canConnect) return;
     void perform(async () => {
       const result = await invoke<RouteResponse<Session>>(command, {
         profile: target, confirmation, ...authenticationArguments(target, credentials, "대상 서버"),
@@ -156,7 +161,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
                 <button type="button" className="icon-button" aria-label={`경유 ${index + 1} 삭제`} onClick={() => editHops(hops.filter((_, position) => index !== position))}><X size={15} aria-hidden /></button>
               </div>}
               <p className={`files-target ${hop.profile.environment.toLowerCase()}`}>{fixedHops && `${hop.profile.name} · `}{hop.profile.username}@{address(hop.profile)} · {hop.profile.environment}</p>
-              <CredentialFields profile={hop.profile} value={hop.credentials} onChange={value => setHops(current => current.map(row =>
+              <CredentialFields agent={agent} profile={hop.profile} value={hop.credentials} onChange={value => setHops(current => current.map(row =>
                 row.profile.id === hop.profile.id ? { ...row, credentials: value } : row))} onChoose={chooseKey} onOperation={perform} />
             </fieldset>
           </li>)}
@@ -165,7 +170,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
         <fieldset className="sftp-route-stage">
           <legend>{tunnel ? "SSH 서버" : "대상"} · {target.name}</legend>
           <p className={`files-target ${target.environment.toLowerCase()}`}>{target.username}@{address(target)} · {target.environment}</p>
-          <CredentialFields profile={target} value={credentials} onChange={setCredentials} onChoose={chooseKey} onOperation={perform} />
+          <CredentialFields agent={agent} profile={target} value={credentials} onChange={setCredentials} onChoose={chooseKey} onOperation={perform} />
         </fieldset>
         {production && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
         {tool === "terminal" && <label className="files-check"><input type="checkbox" checked={withFiles}
@@ -176,7 +181,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
           {tunnel.settings.kind === "remote" ? "SSH 서버가 루프백에서만 수신하도록 설정했음을 확인했습니다." : "이 PC의 앱이 SOCKS5 인증 없이 터널에 연결할 수 있음을 확인했습니다."}
         </label>}
         {notice && <p className="form-note" role="status">{notice}</p>}
-        <div className="dialog-actions"><button type="submit" className="primary" disabled={(!tunnel && !hops.length) || (confirmScope && !scopeConfirmed)}>{connectLabel}</button></div>
+        <div className="dialog-actions"><button type="submit" className="primary" disabled={!canConnect}>{connectLabel}</button></div>
       </fieldset>}
       {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -184,7 +189,8 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   </dialog>{interactive.dialog}</>;
 }
 
-function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
+function CredentialFields({ agent, profile, value, onChange, onChoose, onOperation }: {
+  agent: ReturnType<typeof useSshAgentKeys>;
   profile: SshProfile;
   value: Credentials;
   onChange: (value: Credentials) => void;
@@ -234,7 +240,9 @@ function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
       <input required value={value.path} onChange={event => onChange({ ...value, path: event.target.value })} />
       <button type="button" className="secondary" onClick={() => void onChoose(path => onChange({ ...value, path }))}>키 선택</button>
     </span></label>}
-    {value.method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 이 서버의 질문에 직접 답합니다.</p>
+    {first === "agent" ? <SshAgentKeyField agent={agent} fingerprint={value.fingerprint}
+      onChange={fingerprint => onChange({ ...value, fingerprint })} />
+    : value.method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 이 서버의 질문에 직접 답합니다.</p>
     : !useSaved && <label className="field">{pass ? "SSH 암호" : "개인 키 암호 (선택)"}
       <input required={pass} type="password" autoComplete="off" maxLength={4096} value={value.secret}
         onChange={event => onChange({ ...value, secret: event.target.value, passwordChoice: currentChoice })} />

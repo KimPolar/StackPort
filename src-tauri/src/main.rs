@@ -1714,6 +1714,11 @@ async fn close_terminal(
 }
 
 #[tauri::command]
+async fn list_ssh_agent_keys() -> Result<Vec<stackport_core::SshAgentKey>, String> {
+    stackport_core::list_ssh_agent_keys().await
+}
+
+#[tauri::command]
 async fn inspect_ssh_host(
     ssh: State<'_, Arc<SshManager>>,
     host: String,
@@ -5299,6 +5304,7 @@ fn main() {
             resize_terminal,
             close_terminal,
             inspect_ssh_host,
+            list_ssh_agent_keys,
             diagnose_ssh_network,
             test_ssh_connection,
             ssh_interactive::answer_ssh_challenge,

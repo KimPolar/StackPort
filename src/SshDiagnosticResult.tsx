@@ -11,7 +11,8 @@ type Step = { phase: Phase } & ({ status: "passed" } | { status: "failed"; code:
 export type SshDiagnostic = { access: Access; network: NetworkDiagnostics; steps: Step[] };
 type NativeCredentials = {
   interactive?: Channel<SshChallenge>;
-  authentication?: { kind: "password"; password: string } | { kind: "private_key"; path: string; passphrase: string };
+  authentication?: { kind: "password"; password: string } | { kind: "private_key"; path: string; passphrase: string }
+    | { kind: "agent"; fingerprint: string };
   passwordChoice?: SshPasswordChoice;
 };
 

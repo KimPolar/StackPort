@@ -34,6 +34,7 @@ import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
 import { AdditionalAuthHint, AdditionalAuthOptions, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
+import { SshAgentKeyField, useSshAgentKeys } from "./SshAgentKeyField";
 import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
@@ -156,10 +157,14 @@ function tabName(tab: Tab) {
   return `${shellName(tab.shell)} ${tab.number}${detail ? ` · ${detail}` : ""}`;
 }
 
+function nativeOnly(method: string): method is Exclude<NativeSshMethod, "password" | "private_key" | "keyboard_interactive"> {
+  return method === "agent" || combinedLogin(method);
+}
+
 function nativeSsh(launch: TerminalLaunch) {
   if (launch.kind === "routed_ssh") return true;
   if (launch.kind !== "direct_ssh" && launch.kind !== "saved_ssh") return false;
-  return launch.withFiles || launch.authentication === "profile_password" || combinedLogin(launch.authentication);
+  return launch.withFiles || launch.authentication === "profile_password" || nativeOnly(launch.authentication);
 }
 
 function broadcastTarget(tab: LiveTab, closing: string[]): BroadcastTarget {
@@ -1679,7 +1684,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [authentication, setAuthentication] = useState(initialAuthentication);
   const [withFiles, setWithFiles] = useState(initialFiles);
   const [fileMethod, setFileMethod] = useState<NativeSshMethod>(
-    initialAuthentication === "keyboard_interactive" || combinedLogin(initialAuthentication) ? initialAuthentication : "password");
+    initialAuthentication === "keyboard_interactive" || nativeOnly(initialAuthentication) ? initialAuthentication : "password");
   const interactive = useSshInteractive();
   const [attempts, setAttempts] = useState(0);
   const [fileSecret, setFileSecret] = useState("");
@@ -1693,15 +1698,19 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [busy, setBusy] = useState<"" | "file" | "diagnose" | "test" | "inspect" | "trust" | "open">("");
   const [error, setError] = useState("");
   const profilePassword = !withFiles && authentication === "profile_password";
-  const native = withFiles || profilePassword || combinedLogin(authentication);
-  const method = withFiles ? fileMethod : combinedLogin(authentication) ? authentication : "password";
+  const native = withFiles || profilePassword || nativeOnly(authentication);
+  const method = withFiles ? fileMethod : nativeOnly(authentication) ? authentication : "password";
   const askServer = method === "keyboard_interactive";
-  const passwordMode = firstFactor(method) === "password";
+  const first = firstFactor(method);
+  const passwordMode = first === "password";
+  const agent = useSshAgentKeys(first === "agent" && info?.status === "trusted");
+  const [agentFingerprint, setAgentFingerprint] = useState("");
   const allowRetry = native && method === "password" && info?.status === "trusted" && profile?.environment !== "PROD";
   const reconnectAttempts = allowRetry && attempts ? attempts : null;
-  useEffect(() => { setAttempts(0); }, [info, withFiles, authentication, fileMethod]);
+  useEffect(() => { setAttempts(0); setAgentFingerprint(""); }, [info, withFiles, authentication, fileMethod]);
   const password = useSshPassword(profile && native && passwordMode ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
-  const credentialsReady = !native || askServer || (passwordMode ? password.useSaved || Boolean(fileSecret) : Boolean(identityPaths[0].trim()));
+  const credentialsReady = !native || askServer || (passwordMode ? password.useSaved || Boolean(fileSecret)
+    : first === "agent" ? agent.has(agentFingerprint) : Boolean(identityPaths[0].trim()));
   const prodReady = profile?.environment !== "PROD" || prodConfirmation === "PROD";
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -1760,6 +1769,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
     const prompts = interactive.begin(method, profile ?? { host: verified.host, port: verified.port, username });
     if (askServer) return prompts;
     if (passwordMode) return { ...password.argumentsFor(fileSecret), ...prompts };
+    if (first === "agent") return { authentication: { kind: "agent" as const, fingerprint: agentFingerprint }, ...prompts };
     return { authentication: { kind: "private_key" as const, path: identityPaths[0], passphrase: fileSecret }, ...prompts };
   }
 
@@ -1791,7 +1801,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
           host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80, ...(native ? { withFiles, reconnectAttempts } : {}),
         });
       }
-      const mode = withFiles ? (combinedLogin(fileMethod) || fileMethod === "keyboard_interactive" ? fileMethod : "automatic") : authentication;
+      const mode = withFiles ? (nativeOnly(fileMethod) || fileMethod === "keyboard_interactive" ? fileMethod : "automatic") : authentication;
       const launch: TerminalLaunch = profile
         ? { kind: "saved_ssh", projectId: profile.project_id, profileId: profile.id, name: profile.name, revision: profile.revision, authentication: mode, withFiles }
         : { kind: "direct_ssh", target: { host: info.host, port: info.port, username }, authentication: mode, withFiles };
@@ -1822,8 +1832,8 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {encoding && <p className="form-note">{native ? `터미널 인코딩 · ${encodingLabel(encoding)}`
         : `Windows OpenSSH에서는 UTF-8을 사용합니다. ${encodingLabel(encoding)} 연결은 파일 탐색을 함께 열거나 프로필 암호를 선택하세요.`}</p>}
       <label className="files-check"><input type="checkbox" checked={withFiles} disabled={Boolean(busy)} onChange={event => {
-        if (event.target.checked && combinedLogin(authentication)) setFileMethod(authentication);
-        if (!event.target.checked && combinedLogin(fileMethod)) setAuthentication(fileMethod);
+        if (event.target.checked && nativeOnly(authentication)) setFileMethod(authentication);
+        if (!event.target.checked && nativeOnly(fileMethod)) setAuthentication(fileMethod);
         setWithFiles(event.target.checked); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
       }} /> 파일 탐색 함께 열기</label>
       <div className="ssh-login-address" data-files={withFiles}>
@@ -1836,6 +1846,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
         {!withFiles && <label className="field">SSH 인증 방식<select autoFocus={Boolean(profile)} disabled={Boolean(busy)} value={authentication} onChange={event => { setAuthentication(event.target.value as SshAuthenticationMode); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError(""); }}>
           <option value="automatic">자동</option>
           <option value="key_files">지정한 키 파일</option>
+          <option value="agent">SSH 에이전트</option>
           <option value="password">암호</option>
           {profile && <option value="profile_password">프로필 암호</option>}
           <option value="keyboard_interactive">서버 대화형 인증</option>
@@ -1857,22 +1868,25 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {!withFiles && authentication === "keyboard_interactive" && <p className="form-note">연결한 뒤 터미널에서 서버의 질문에 답하세요. 각 답변의 화면 표시 여부는 서버가 지정합니다.</p>}
       <div className="ssh-diagnostic-actions"><button type="button" className="secondary small" disabled={Boolean(busy) || !host.trim() || !port} onClick={() => void diagnose()}>DNS·TCP 진단</button><span>네트워크 연결을 시도하며 로그인하지 않습니다.</span></div>
       {diagnostic && <NetworkDiagnosticResult result={diagnostic} ssh />}
-      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "암호, 개인 키 또는 서버 대화형 인증으로 터미널과 파일 탐색을 함께 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
+      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "인증 방식을 선택하고 터미널과 파일 탐색을 함께 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : first === "agent" ? "지문을 확인한 뒤 SSH 에이전트에서 사용할 키를 선택하세요." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
       {info && <div className="ssh-verification">
         <strong>{info.host.includes(":") ? `[${info.host}]` : info.host}:{info.port} · {info.status === "trusted" ? "저장된 호스트 키" : info.status === "replacement" ? "호스트 키 재확인" : "확인이 필요한 호스트 키"}</strong>
         {info.status !== "trusted" ? <>{info.previous && <div className="ssh-previous"><span>기존에 신뢰한 지문</span><code>{info.previous.fingerprint}</code></div>}<p>이 지문은 서버가 제공한 값입니다. 서버 관리자에게 받은 지문과 별도의 경로로 비교한 후 신뢰할 키를 선택하세요.{info.previous && " 교체 후 새 연결에서는 기존 키가 차단되며, 이미 열린 세션은 유지됩니다."}</p><fieldset><legend>서버 지문 선택</legend>{info.keys.map(key => <label className="ssh-key" key={key.fingerprint}><input type="radio" name="ssh-key" value={key.fingerprint} disabled={Boolean(busy) || key.fingerprint === info.previous?.fingerprint} checked={fingerprint === key.fingerprint} onChange={() => setFingerprint(key.fingerprint)} /><span><strong>{key.algorithm}{key.fingerprint === info.previous?.fingerprint ? " · 현재 신뢰 키" : ""}</strong><code>{key.fingerprint}</code></span></label>)}</fieldset>{info.status === "replacement" && <label className="field ssh-confirm">키를 바꾸려면 교체 입력<input disabled={Boolean(busy)} value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="교체" /></label>}</> : <><p>실제 접속에서는 저장된 키만 허용합니다. 서버 키가 달라지면 연결이 차단됩니다.</p>{info.keys.map(key => <div className="ssh-key-value" key={key.fingerprint}><strong>{key.algorithm}</strong><code>{key.fingerprint}</code></div>)}<button type="button" className="secondary small ssh-reinspect" disabled={Boolean(busy)} onClick={() => void reinspect()}>다른 호스트 키 확인</button></>}
       </div>}
       {native && info?.status === "trusted" && <fieldset className="ssh-identity-fields ssh-native-auth" disabled={Boolean(busy) || password.clearing}>
-        <legend>{withFiles ? "터미널 및 SFTP 인증" : profilePassword ? "프로필 암호 인증" : "SSH 추가 인증"}</legend>
+        <legend>{withFiles ? "터미널 및 SFTP 인증" : profilePassword ? "프로필 암호 인증" : method === "agent" ? "SSH 에이전트 인증" : "SSH 추가 인증"}</legend>
         {withFiles && <label className="field">SSH 인증 방식<select value={fileMethod} onChange={event => {
           setFileMethod(event.target.value as typeof fileMethod); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
         }}><NativeAuthOptions password="암호" /></select></label>}
         {askServer && <p className="form-note ssh-interactive-hint">서버가 요청하는 암호와 인증 코드를 직접 입력합니다. 자동 재연결은 사용하지 않습니다.</p>}
-        {!passwordMode && !askServer && <div className="ssh-identity-row">
+        {first === "agent" && <SshAgentKeyField agent={agent} fingerprint={agentFingerprint} onChange={value => {
+          setAgentFingerprint(value); setConnectionTest(null); setError("");
+        }} />}
+        {first === "private_key" && <div className="ssh-identity-row">
           <label className="field">개인 키 파일 경로<input value={identityPaths[0]} onChange={event => updateIdentity(0, event.target.value)} autoComplete="off" /></label>
           <button type="button" className="secondary" onClick={() => void chooseIdentity(0)}>키 선택</button>
         </div>}
-        {!askServer && !password.useSaved && <label className="field">{passwordMode ? "SSH 암호" : "개인 키 암호 (선택)"}
+        {(passwordMode || first === "private_key") && !password.useSaved && <label className="field">{passwordMode ? "SSH 암호" : "개인 키 암호 (선택)"}
           <input type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={fileSecret} onChange={event => setFileSecret(event.target.value)} />
         </label>}
         {profile && passwordMode && <SshPasswordOptions credentials={password} clearPassword={() => setFileSecret("")} />}

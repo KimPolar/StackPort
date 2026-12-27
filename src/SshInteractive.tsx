@@ -5,16 +5,17 @@ import { Dialog } from "./Dialog";
 import type { SshEndpoint } from "./terminalDirectory";
 import "./sshInteractive.css";
 
-type Combined = "password_interactive" | "private_key_interactive";
-export type NativeSshMethod = "password" | "private_key" | "keyboard_interactive" | Combined;
+type Combined = "password_interactive" | "private_key_interactive" | "agent_interactive";
+export type NativeSshMethod = "password" | "private_key" | "agent" | "keyboard_interactive" | Combined;
 
 export function combinedLogin(method: string): method is Combined {
-  return method === "password_interactive" || method === "private_key_interactive";
+  return method === "password_interactive" || method === "private_key_interactive" || method === "agent_interactive";
 }
 
 export function firstFactor(method: NativeSshMethod) {
   if (method === "password_interactive") return "password";
   if (method === "private_key_interactive") return "private_key";
+  if (method === "agent_interactive") return "agent";
   return method;
 }
 
@@ -22,6 +23,7 @@ export function AdditionalAuthOptions() {
   return <optgroup label="추가 인증">
     <option value="password_interactive">암호 + 서버 대화형 인증</option>
     <option value="private_key_interactive">개인 키 + 서버 대화형 인증</option>
+    <option value="agent_interactive">SSH 에이전트 + 서버 대화형 인증</option>
   </optgroup>;
 }
 
@@ -29,6 +31,7 @@ export function NativeAuthOptions({ password = "SSH 암호" }: { password?: stri
   return <>
     <option value="password">{password}</option>
     <option value="private_key">개인 키 파일</option>
+    <option value="agent">SSH 에이전트</option>
     <option value="keyboard_interactive">서버 대화형 인증</option>
     <AdditionalAuthOptions />
   </>;
