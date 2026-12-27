@@ -109,7 +109,7 @@ PARTIAL = {
     "SP-TM-022": "탭별 검색·정규식 줄 필터, 일반 화면의 오류·경고와 사용자 정규식 강조 설정, HTTP(S)·OSC 8 웹 주소 인식과 확인 후 복사·Windows 기본 브라우저 열기",
     "SP-TM-023": "활성 SSH 탭의 OSC 7 경로를 SFTP에서 따라가고, 열린 원격 폴더의 POSIX cd 명령을 검토 후 연결된 탭에 입력. 실행은 직접 Enter로 확인",
     "SP-TM-024": "탭별 선택 녹화, 일반 셸의 명령 제출·Ctrl+C·Ctrl+L 시각과 동작만 저장, 민감 입력 제외, 출력과 입력을 검토한 뒤 ZIP의 output.log·input.jsonl로 분리 저장",
-    "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 도구 전환 후 포트 필터 유지",
+    "SP-NW-001": "Windows 로컬 IPv4·IPv6 TCP 연결·UDP 바인딩과 주소·PID·프로세스명 조회, 마지막 조회 시각, 도구 전환 후 필터 유지와 일괄 초기화, 분할 크기에 맞춘 페이지 탐색",
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
@@ -567,7 +567,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-CN-005", "SP-CN-014"}:
                 evidence = "crates/stackport-core/tests/ssh_exchange.rs; tests/ssh-profile-exchange-smoke.cjs; src/SshProfileExchange.tsx; crates/stackport-core/src/database_exchange.rs; crates/stackport-core/tests/database_exchange.rs; src/DatabaseProfileExchange.tsx; tests/desktop-smoke.cjs; src-tauri/"
             elif requirement_id == "SP-NW-001":
-                evidence = "crates/stackport-core/tests/ports.rs; tests/ports-smoke.cjs; src/NetworkWorkspace.tsx; src-tauri/"
+                evidence = "crates/stackport-core/tests/ports.rs; tests/ports-smoke.cjs; src/NetworkWorkspace.tsx; src/styles.css; src-tauri/"
             elif requirement_id == "SP-NW-002":
                 evidence = "crates/stackport-core/tests/network.rs; tests/ports-smoke.cjs; src/NetworkDiagnosticsPanel.tsx; src-tauri/"
             elif requirement_id == "SP-NW-003":

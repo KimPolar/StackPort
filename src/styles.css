@@ -934,6 +934,41 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .network-filters input, .network-filters select { min-height: 31px; min-width: 0; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; background: var(--surface); color: var(--text-subtle); }
 .network-card .table-wrap { max-height: min(55vh, 600px); overflow: auto; }
 .network-card th { position: sticky; top: 0; z-index: 1; }
+#workspace-pane-network { container: network-pane / size; }
+.network-workspace[data-mode="ports"],
+#network-ports:not([hidden]),
+#network-ports > section,
+#network-ports .network-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+#network-ports .network-card { min-height: 196px; }
+#network-ports .network-panel-heading { justify-content: start; }
+#network-ports .ports-updated { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+#network-ports .network-panel-heading button { margin-left: auto; }
+#network-ports .network-filters { align-items: end; }
+#network-ports .network-filters label:first-child { flex: 1 1 170px; min-width: 0; }
+#network-ports .network-filters button { width: 31px; height: 31px; }
+#network-ports .table-wrap { flex: 1; max-height: none; min-height: 68px; }
+#network-ports .table-wrap:focus-visible { outline-offset: -2px; }
+#network-ports .pagination { flex: none; }
+@container network-pane (max-width: 558px) {
+  #network-ports .network-filters { display: grid; grid-template-columns: 1fr 1fr 1.4fr auto; gap: 6px; padding: 8px; }
+  #network-ports .network-filters label { min-width: 0; }
+  #network-ports .network-filters label:first-child { grid-column: 1 / -1; }
+  #network-ports .network-card { min-height: 237px; }
+  #network-ports .ports-updated { display: none; }
+}
+@container network-pane (max-height: 440px) {
+  .network-workspace[data-mode="ports"] .network-heading { margin-bottom: 5px; }
+  .network-workspace[data-mode="ports"] .network-heading h1 { display: none; }
+  #network-ports .network-card { margin-top: 5px; }
+  #network-ports .network-filters { padding-block: 6px; }
+  #network-ports .pagination { padding-block: 3px; }
+  #network-ports .table-wrap :is(th, td) { padding-block: 6px; }
+}
 .network-navigation { display: flex; flex-wrap: wrap; gap: 6px; }
 .network-navigation button[aria-pressed="true"] { color: var(--text-accent); background: var(--surface-selected); border-color: var(--border-accent); }
 .network-diagnostic-form { min-height: 0; margin: 9px 0 12px; }

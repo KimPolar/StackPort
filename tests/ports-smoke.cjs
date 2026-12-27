@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { once } = require('events');
+const assert = require('node:assert/strict');
 const { chromium } = require(process.env.STACKPORT_PLAYWRIGHT_PATH || 'playwright');
 
 async function main() {
@@ -32,6 +33,46 @@ async function main() {
   const table = page.getByRole('table', { name: '로컬 포트 목록' });
   const rowAt = endpoint => table.getByRole('row').filter({ has: page.getByRole('cell', { name: endpoint, exact: true }) });
   const endpoint4 = '127.0.0.1:' + tcp.address().port;
+  await table.waitFor();
+  const pane = page.locator('#workspace-pane-network');
+  const split = page.getByRole('button', { name: '화면 분할', exact: true });
+  async function checkLayout(width, height) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('#workspace-pane-network');
+      const pager = pane?.querySelector('#network-ports .pagination');
+      if (!pager) return false;
+      const outer = pane.getBoundingClientRect();
+      const inner = pager.getBoundingClientRect();
+      return inner.bottom <= outer.bottom + 1 && inner.right <= outer.right + 1 &&
+        pane.scrollHeight <= pane.clientHeight + 1 && pane.scrollWidth <= pane.clientWidth + 1;
+    }, undefined, { timeout: 4000 });
+  }
+  await checkLayout(900, 600);
+  await split.click();
+  await checkLayout(900, 600);
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.getByRole('combobox', { name: '분할 방향' }).selectOption('stack');
+  await checkLayout(1280, 820);
+  await split.click();
+  await checkLayout(1280, 820);
+  const list = pane.getByRole('region', { name: '포트 조회 결과' });
+  const nextPage = pane.getByRole('button', { name: '다음 포트 페이지' });
+  if (await nextPage.isEnabled()) {
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    assert.ok(await list.evaluate(el => el.scrollTop > 0));
+    await nextPage.click();
+    await pane.getByText(/페이지 2\//).waitFor();
+    await page.waitForFunction(() => document.querySelector('#network-ports .table-wrap').scrollTop === 0);
+  }
+  await filter.fill('no-fixture-should-match-this-search');
+  await transport.selectOption('TCP');
+  await ipVersion.selectOption('IPv4');
+  await state.selectOption('LISTEN');
+  await pane.getByText('표시할 포트가 없습니다.', { exact: true }).waitFor();
+  await pane.getByRole('button', { name: '포트 필터 초기화' }).click();
+  assert.deepEqual(await Promise.all([filter, transport, ipVersion, state].map(field => field.inputValue())), ['', '', '', '']);
+  assert.equal(await filter.evaluate(el => el === document.activeElement), true);
   await filter.fill(endpoint4);
   await table.waitFor();
   await state.selectOption('LISTEN');
