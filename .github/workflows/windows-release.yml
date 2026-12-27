@@ -84,8 +84,8 @@ jobs:
       - name: Build desktop and CLI executables
         run: cargo build --locked --release --bins --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
-      - name: Test the release CLI
-        run: cargo test --locked --release --test backup_cli --test backup_http --test backup_batch --features custom-protocol --manifest-path src-tauri/Cargo.toml
+      - name: Test desktop launch and release CLI
+        run: cargo test --locked --release --bin stackport --test backup_cli --test backup_http --test backup_batch --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Prepare executables and checksums
         shell: pwsh
