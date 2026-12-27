@@ -71,6 +71,16 @@ fn printable_sheets_have_up_to_four_charts_in_order() {
         for (i, sheet) in html.split("<section>").skip(1).enumerate() {
             let n = (count - 4 * i).min(4);
             assert_eq!(sheet.matches("<svg ").count(), n);
+            let wide_rows = match n {
+                2 => 2,
+                3 => 1,
+                _ => 0,
+            };
+            assert_eq!(sheet.matches("<article>").count(), wide_rows);
+            assert_eq!(
+                sheet.matches("<strong>전체 평균 32.5개</strong>").count(),
+                wide_rows
+            );
             assert!(sheet.contains(&format!("차트 {} &lt;&amp;&gt;", i * 4 + 1)));
         }
     }

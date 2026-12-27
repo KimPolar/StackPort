@@ -111,6 +111,20 @@ impl DashboardArtwork {
         Ok(svg)
     }
 
+    // A wide row leaves room for a full-height 2:1 plot and a separate
+    // caption. Use it for two plots, or for the last of three on a sheet.
+    fn print_row(&self, chart: &Chart) -> Result<String> {
+        let ink = if self.dark { "#edf5f0" } else { "#213733" };
+        let title = escape(&chart.title)?;
+        let subtitle = escape(&chart.subtitle)?;
+        let total = escape(&chart.total)?;
+        let plot = scene::render(&chart.nodes)?;
+        Ok(format!(
+            r#"<article><div><h3>{title}</h3><small>{subtitle}</small><strong>{total}</strong></div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 280" font-family="Segoe UI, Malgun Gothic, sans-serif" font-size="13" fill="{ink}"><title>{title}</title>{plot}</svg></article>"#
+        ))
+    }
+
     pub fn chart_svg(&self) -> Result<String> {
         self.validate()?;
         if self.charts.len() != 1 || !self.pages.is_empty() {
@@ -148,8 +162,12 @@ impl DashboardArtwork {
                 write!(html, "<h2>{}</h2>", escape(tab)?).unwrap();
             }
             write!(html, "<span>StackPort &nbsp; · &nbsp; {} / {pages}</span></header><p>{caption}</p><main>", index + 1).unwrap();
-            for chart in charts {
-                html.push_str(&self.svg(chart, false)?);
+            for (position, chart) in charts.iter().enumerate() {
+                if charts.len() == 2 || (charts.len() == 3 && position == 2) {
+                    html.push_str(&self.print_row(chart)?);
+                } else {
+                    html.push_str(&self.svg(chart, false)?);
+                }
                 if html.len() + "</main></section></body></html>".len() > 16 * 1024 * 1024 {
                     return Err(
                         "인쇄할 대시보드가 너무 큽니다. 페이지나 차트를 나눠 저장하세요.".into(),
@@ -177,4 +195,11 @@ p { margin: 1mm 0 3mm; color: #526a5f }
 main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3mm }
 svg { box-sizing: border-box; width: 100%; height: 83mm; border: 1px solid #d6e1dd }
 svg:only-child { grid-column: span 2; height: 169mm }
+article { grid-column: span 2; display: grid; grid-template-columns: minmax(0, 1fr) 165mm; height: 83mm; box-sizing: border-box; border: 1px solid #d6e1dd; overflow: hidden }
+article svg { border: 0; height: 100% }
+article div { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 7mm; background: #f3f7f5; overflow-wrap: anywhere; line-height: 1.4 }
+article h3, article small, article strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+article h3 { font-size: 15pt; margin: 0 }
+article small { margin-top: 2mm; color: #526a5f; font-size: 10pt; -webkit-line-clamp: 3 }
+article strong { padding-top: 3mm; margin-top: 5mm; border-top: 1px solid #d6e1dd; color: #126a5a; font-size: 13pt }
 ";
