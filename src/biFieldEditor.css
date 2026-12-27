@@ -1,0 +1,92 @@
+.dialog.bi-field-editor {
+  width: min(528px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow: auto;
+}
+.dialog.bi-field-editor:has(nav) { width: min(706px, calc(100vw - 28px)); }
+.bi-field-editor .dialog-heading { padding: 11px 18px; border-bottom: 1px solid var(--divider); }
+.dialog.bi-field-editor form { padding: 0; }
+.bif-body, .bi-field-editor footer, .bif-preview > div { display: flex; }
+.bi-field-editor nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 0 0 180px;
+  min-width: 0;
+  padding: 15px 10px;
+  border-right: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.bi-field-editor nav > div { overflow: auto; max-height: 365px; scrollbar-width: thin; }
+.bi-field-editor nav > div button {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 8px 10px;
+  text-align: left;
+  color: var(--text-strong);
+  background: transparent;
+}
+.bi-field-editor nav strong, .bif-preview :is(th,td) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bi-field-editor nav strong { font-size: 13px; }
+.bi-field-editor nav small { font-size: 11px; color: var(--text-muted); }
+.bi-field-editor nav > div button:hover { background: var(--surface-hover); }
+.bi-field-editor nav button[aria-pressed="true"] {
+  background: var(--surface-selected);
+  border-color: var(--border-accent);
+  color: var(--text-accent);
+}
+.bif-main { flex: 1; min-width: 0; padding: 16px 20px 20px; }
+.bif-controls { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px 16px; }
+.bif-controls label { display: grid; gap: 5px; font-weight: 600; }
+.bif-controls :is(input,select) {
+  width: 100%;
+  min-width: 0;
+  height: 33px;
+  padding: 0 9px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  background: var(--surface);
+}
+.bif-guide { margin: 12px 0 0; line-height: 1.6; color: var(--text-muted); word-break: keep-all; }
+.bif-preview { border-top: 1px solid var(--divider); margin-top: 15px; padding-top: 13px; }
+.bif-preview > div { align-items: baseline; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; }
+.bif-preview strong { font-size: 13px; }
+.bif-preview :is(span,em), .bi-field-editor footer span { color: var(--text-muted); }
+.bif-preview b { color: var(--warning-text); }
+.bif-preview table { margin-top: 9px; width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
+.bif-preview :is(th,td) { padding: 5px 10px; user-select: text; border-bottom: 1px solid var(--divider); }
+.bif-preview th { background: var(--surface-inset); }
+.bif-preview :is(td,th):last-child { color: var(--text-accent); background: var(--surface-selected); font-weight: 600; }
+.bi-field-editor footer { padding: 11px 18px; gap: 8px; border-top: 1px solid var(--divider); align-items: center; }
+.bi-field-editor footer span { margin-right: auto; word-break: keep-all; overflow-wrap: anywhere; }
+.bi-field-editor footer button { flex: none; }
+@media (max-width: 630px) {
+  .bif-body { flex-direction: column; }
+  .bi-field-editor nav { flex: auto; border: none; border-bottom: 1px solid var(--divider); flex-direction: row; padding: 8px 12px; }
+  .bi-field-editor nav > button { flex: none; }
+  .bi-field-editor nav > div { display: flex; gap: 4px; }
+  .bi-field-editor nav > div button { width: auto; max-width: 152px; flex: none; padding: 4px 8px; }
+  .bi-field-editor nav small { display: none; }
+  .bif-main { padding: 12px; }
+  .bif-controls { gap: 10px; }
+  .bi-field-editor footer { padding: 10px 12px; }
+}
+@media (max-width: 385px) {
+  .bi-field-editor footer { flex-wrap: wrap; justify-content: flex-end; }
+  .bi-field-editor footer span { order: -1; width: 100%; }
+}

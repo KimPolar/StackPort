@@ -1,10 +1,13 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
+import { Calculator, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { BiChart } from "./BiChart";
 import { BiLibrary } from "./BiLibrary";
 import { BiSave } from "./BiSave";
+import { BiFieldEditor } from "./BiFieldEditor";
+import { calculateFields } from "./biCalculate";
+import { changesFilter, fieldUsage, removeField, type CalculatedField } from "./biFields";
 import { BiProjectContext, type SavedDashboard } from "./biStorage";
 import { restoreLayout } from "./biLayout";
 import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type Report } from "./BiInspector";
@@ -81,15 +84,19 @@ function FilterBuilder({ data, initial, add, close }: { data: BiSnapshot; initia
   </div>;
 }
 
-function layoutKey(charts: ChartSpec[], columns: number[]) {
-  return JSON.stringify([charts.map(({ id: _id, ...chart }) => chart), [...columns].sort((a, b) => a - b)]);
+function layoutKey(charts: ChartSpec[], columns: number[], fields: CalculatedField[]) {
+  return JSON.stringify([charts.map(({ id: _id, ...chart }) => chart), [...columns].sort((a, b) => a - b), fields]);
 }
 
-function Dashboard({ source, state, data, pause, close }: {
+function Dashboard({ source, state, data: raw, pause, close }: {
   source: BiSource; state: DatasetState; data: BiSnapshot; pause: (value: boolean) => void; close: () => void;
 }) {
   const project = useContext(BiProjectContext);
   const initial = source.linked?.initial;
+  const [fields, setFields] = useState<CalculatedField[]>(initial?.fields ?? []);
+  const { data, stats } = useMemo(() => calculateFields(raw, fields), [raw, fields]);
+  const rounded = stats.reduce((n, item) => n + item.rounded, 0);
+  const missing = stats.reduce((n, item) => n + item.missing, raw.missing);
   const [charts, setCharts] = useState(() => {
     if (initial) return initial.charts;
     const first = createChart(1, data);
@@ -99,11 +106,11 @@ function Dashboard({ source, state, data, pause, close }: {
   const nextId = useRef(charts.length + 1);
   const [current, setCurrent] = useState(initial?.saved);
   const [pendingColumns, setPendingColumns] = useState(initial?.filterColumns ?? []);
-  const [panel, setPanel] = useState<"save" | "library" | "discard" | null>(null);
+  const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | null>(null);
   const [filters, setFilters] = useState<Parameter[]>([]);
   const filterColumns = Array.from(new Set([...pendingColumns,
     ...filters.flatMap(filter => filter.axis === undefined ? [filter.column] : [filter.column, filter.axis])]));
-  const layout = layoutKey(charts, filterColumns);
+  const layout = layoutKey(charts, filterColumns, fields);
   const [baseline, setBaseline] = useState(layout);
   const dirty = !!project && baseline !== layout;
   const [selection, setSelection] = useState<{ id: number; keys: Set<string> } | null>(null);
@@ -172,7 +179,7 @@ function Dashboard({ source, state, data, pause, close }: {
   }
   function newChart() {
     const id = nextId.current++;
-    setCharts([...charts, createChart(id, data)]);
+    setCharts([...charts, createChart(id, raw)]);
     setEditing(id);
     requestAnimationFrame(() => board.current?.querySelector('[data-chart="' + id + '"]')?.scrollIntoView({ block: "nearest" }));
   }
@@ -181,10 +188,35 @@ function Dashboard({ source, state, data, pause, close }: {
     setPanel(next);
     pause(next !== null);
   }
+  function changeFields(next: CalculatedField[]) {
+    if (next.length === fields.length) {
+      const changed = (column: number) => column >= raw.columns.length &&
+        changesFilter(fields[column - raw.columns.length], next[column - raw.columns.length]);
+      const reset = filters.filter(f => changed(f.column) || (f.axis !== undefined && changed(f.axis)));
+      if (reset.length) {
+        const keep = filters.filter(f => !reset.includes(f));
+        setFilters(keep);
+        setPendingColumns(filterColumns.filter(i => !keep.some(f => f.column === i || f.axis === i)));
+      }
+    }
+    setFields(next);
+    setSelection(null);
+    setBuilding(null);
+    show(null);
+  }
+  const bindings = { charts, fields, filters, pendingColumns };
+  function dropField(index: number) {
+    const next = removeField(index, raw.columns.length, bindings);
+    setCharts(next.charts);
+    setFilters(next.filters);
+    setPendingColumns(next.pendingColumns);
+    changeFields(next.fields);
+  }
   async function apply(saved: SavedDashboard) {
-    const restored = await restoreLayout(saved.layout, data.columns);
+    const restored = await restoreLayout(saved.layout, raw.columns, state.masks);
     setCharts(restored.charts);
-    setBaseline(layoutKey(restored.charts, restored.filterColumns));
+    setFields(restored.fields ?? []);
+    setBaseline(layoutKey(restored.charts, restored.filterColumns, restored.fields ?? []));
     nextId.current = restored.charts.length + 1;
     setCurrent(saved);
     setSelection(null);
@@ -225,6 +257,8 @@ function Dashboard({ source, state, data, pause, close }: {
         <span role="status">필터 결과 {number(indices.length)}행</span>
       </div>
       <div className="bi-actions">
+        {!expanded && <button type="button" className="secondary small" aria-label="계산 필드" disabled={state.busy}
+          onClick={() => show("fields")}><Calculator size={14} aria-hidden /> 계산 필드{fields.length ? " " + fields.length : ""}</button>}
         {!expanded && <button type="button" className="primary small" disabled={charts.length >= 6} onClick={newChart}>
           <Plus size={14} aria-hidden /> 차트 추가</button>}
         <button type="button" className="secondary small" disabled={state.busy} onClick={() => openExport()}>
@@ -290,7 +324,7 @@ function Dashboard({ source, state, data, pause, close }: {
           </section>;
         })}
       </div>
-      {active && <BiInspector data={data} chart={active} close={() => setEditing(null)} update={patch => {
+      {active && <BiInspector data={data} chart={active} fields={fields} close={() => setEditing(null)} update={patch => {
         setCharts(charts.map(item => item === active ? { ...item, ...patch } : item));
         if (selection?.id === active.id) setSelection(null);
       }} remove={charts.length <= 1 ? undefined : () => {
@@ -298,21 +332,24 @@ function Dashboard({ source, state, data, pause, close }: {
       }} />}
     </div>
     <footer className="bi-bottom">
-      <span>{data.scope === "dataset" ? "SQLite 읽기 전용" : "화면에 불러온 행만 분석"} · {data.columns.length}열
-        {!!data.omitted && " · 마스킹 " + data.omitted + "열 제외"}{!!data.missing && " · 분석 불가 " + number(data.missing) + "셀"}</span>
+      <span>{data.scope === "dataset" ? "SQLite 읽기 전용" : "화면에 불러온 행만 분석"} · {raw.columns.length}열
+        {!!fields.length && " · 계산 필드 " + fields.length + "개"}{!!rounded && " · 계산 반올림 " + number(rounded) + "셀"}
+        {!!data.omitted && " · 마스킹 " + data.omitted + "열 제외"}{!!missing && " · 분석 불가 " + number(missing) + "셀"}</span>
       <span>Ctrl 또는 Shift로 여러 그룹 선택 · 필터 값은 창을 닫으면 삭제</span>
     </footer>
     {report && <BiDiagnostics report={report} data={data} count={indices.length} initial={selection?.id === report.chart.id ? selected[0]?.key : undefined}
       filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
     {exporting && <BiExport request={exporting} close={() => { setExporting(null); pause(false); }} />}
-    {panel === "save" && project && <BiSave project={project} source={source} columns={data.columns} charts={charts}
+    {panel === "fields" && <BiFieldEditor data={data} sourceCount={raw.columns.length} fields={fields} masks={state.masks} charts={charts}
+      usage={column => fieldUsage(column, bindings)} update={changeFields} remove={dropField} close={() => show(null)} />}
+    {panel === "save" && project && <BiSave project={project} source={source} columns={raw.columns} charts={charts} fields={fields}
       filterColumns={filterColumns} current={current} close={() => show(null)} complete={saved => {
         setCurrent(saved); setBaseline(layout); state.savedVersion(saved); show(null);
       }} />}
     {panel === "library" && project && <BiLibrary key={project.id} projectId={project.id} projectName={project.name} mode="apply"
       choose={apply} deleted={id => { if (current?.id === id) setCurrent(undefined); }} close={() => show(null)} />}
     {panel === "discard" && <Dialog title="변경한 차트 닫기" className="bi-discard" role="alertdialog" busy={false} onClose={() => show(null)}>
-      <div className="bi-confirm">저장하지 않은 차트와 공통 필터 열 설정이 사라집니다.
+      <div className="bi-confirm">저장하지 않은 차트와 계산 필드, 공통 필터 열 설정이 사라집니다.
         <div className="dialog-actions">
           <button type="button" className="secondary small" onClick={() => show(null)}>계속 편집</button>
           <button type="button" className="secondary small" onClick={close}>저장하지 않고 닫기</button>

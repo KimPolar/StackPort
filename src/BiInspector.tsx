@@ -4,6 +4,7 @@ import { Dialog } from "./Dialog";
 import { type AggregateResult, type DataSet, type Rollup } from "./biAggregate";
 import { columnName, type BiSnapshot } from "./biData";
 import { chartFamilies, kinds, paired, statistical, type ChartKind, type ChartGrouping } from "./biKinds";
+import { numericField, type CalculatedField } from "./biFields";
 
 export { kinds };
 export const rollups: Record<Rollup, string> = {
@@ -46,10 +47,13 @@ const notes: Partial<Record<ChartKind, string>> = {
   heatmap: "두 열의 조합별로 집계합니다. 조회 순서로 각 축에 표시할 값을 고릅니다.",
 };
 
-export function BiInspector({ data, chart, update, remove, close }: {
+export function BiInspector({ data, chart, update, remove, close, fields: calculations }: {
+  fields: CalculatedField[];
   data: DataSet; chart: ChartSpec; update: (patch: Partial<ChartSpec>) => void; remove?: () => void; close: () => void;
 }) {
-  const numeric = data.columns.map((_, i) => data.rows.some(row => row[i].kind === "number"));
+  const sourceCount = data.columns.length - calculations.length;
+  const numeric = data.columns.map((_, i) => i >= sourceCount ? numericField(calculations[i - sourceCount])
+    : data.rows.some(row => row[i].kind === "number"));
   const fields = data.columns.map((_, i) => i);
   const numbers = fields.filter(i => numeric[i]);
   const pair = paired(chart.kind);
@@ -140,6 +144,8 @@ export function BiInspector({ data, chart, update, remove, close }: {
       </select></label>
     </div>}
     {notes[chart.kind] && <p className="bi-explanation">{notes[chart.kind]}</p>}
+    {chart.rollup === "sum" && chart.measure !== null && calculations[chart.measure - sourceCount]?.kind === "window" &&
+      <p className="bi-explanation" role="status">그룹 집계값이 행마다 반복됩니다. 같은 그룹에서 한 번만 사용하려면 최댓값을 선택하세요.</p>}
     <div className="bi-inline">
       <label>단위<input value={histogram ? "행" : chart.unit} disabled={histogram} maxLength={12} placeholder="예) 원" onChange={event => update({ unit: event.target.value })} /></label>
       <label>기준 색상<input type="color" value={chart.color} onChange={event => update({ color: event.target.value })} /></label>
@@ -194,7 +200,8 @@ export function BiDiagnostics({ data, report, count, initial, filterNames, close
           <table aria-label="집계 원본 행"><thead><tr><th>순번</th>{data.columns.map((_, i) => <th key={i}>{columnName(data, i)}</th>)}</tr></thead>
             <tbody>{group.rows.slice(offset, offset + 50).map(i => <tr key={i}><th>{data.rowNumbers[i]}</th>
               {data.rows[i].map((cell, j) => <td key={j}>{cell.kind === "null" ? <em>NULL</em>
-                : cell.kind === "unavailable" ? <em>분석 제외</em> : cell.value === "" ? <em>빈 문자열</em> : cell.value}</td>)}
+                : cell.kind === "unavailable" ? <em>분석 제외</em> : cell.value === "" ? <em>빈 문자열</em>
+                : cell.kind === "number" && cell.rounded ? "≈" + cell.value : cell.value}</td>)}
             </tr>)}</tbody></table>
         </div>
       </>}

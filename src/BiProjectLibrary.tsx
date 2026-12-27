@@ -77,7 +77,7 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
         read: (row, col) => sqliteStatCell(page.rows[row][col]),
       };
       const data = snapshot(loaded, "dataset", masks);
-      const initial = { saved, ...await restoreLayout(saved.layout, data.columns) };
+      const initial = { saved, ...await restoreLayout(saved.layout, data.columns, masks) };
       if (active.current === job && !job.cancelled) {
         setSource({ ...loaded, linked: { request, initial, data, masks, duration } });
         setReview(undefined);

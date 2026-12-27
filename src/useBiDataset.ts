@@ -98,6 +98,6 @@ export function useBiDataset(source: BiSource, paused: boolean) {
     return () => window.clearInterval(timer);
   }, [interval, data, busy, paused]);
 
-  return { data, busy, error, interval, duration, setInterval, choosePage, refresh, savedVersion,
+  return { data, masks: names ?? [], busy, error, interval, duration, setInterval, choosePage, refresh, savedVersion,
     cancel() { if (request.current) stop(request.current); }, retry() { setRetry(n => n + 1); } };
 }
