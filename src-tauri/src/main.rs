@@ -4275,11 +4275,13 @@ async fn copy_between_sftp_sessions(
     directory: String,
     name: Option<String>,
     confirmation: String,
+    collision: Option<SftpCollisionPolicy>,
     progress: Channel<SftpTransferProgress>,
 ) -> Result<SftpTransferReport, String> {
-    sftp.copy_between_sessions(&source_id, &id, parent, source, directory, name, confirmation, |update| {
-        let _ = progress.send(update);
-    }).await
+    sftp.copy_between_sessions(
+        &source_id, &id, parent, source, directory, name, confirmation, collision.unwrap_or_default(),
+        |update| { let _ = progress.send(update); },
+    ).await
 }
 
 #[tauri::command]

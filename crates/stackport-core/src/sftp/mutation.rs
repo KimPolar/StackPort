@@ -286,9 +286,16 @@ pub(super) async fn ensure_vacant(files: &RawSftpSession, path: &SftpString) -> 
 }
 
 pub(super) async fn path_exists(files: &RawSftpSession, path: &SftpString) -> Result<bool> {
+    Ok(existing_attributes(files, path).await?.is_some())
+}
+
+pub(super) async fn existing_attributes(
+    files: &RawSftpSession,
+    path: &SftpString,
+) -> Result<Option<FileAttributes>> {
     match request(files.lstat(path.clone())).await {
-        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(false),
-        Ok(_) => Ok(true),
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+        Ok(entry) => Ok(Some(entry.attrs)),
         Err(error) => Err(file_error(error)),
     }
 }

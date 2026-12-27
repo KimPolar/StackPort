@@ -2,14 +2,16 @@
 
 use super::{
     audit::FileOperation,
+    collision::{available_remote_name, resolve_remote_copy},
+    compare::SessionFile,
     file_error,
-    mutation::{direct_child_name, ensure_current_directory, new_child_path},
+    mutation::{direct_child_name, ensure_current_directory, existing_attributes, new_child_path},
     remote_stage::{stage_new_file, StagingTarget},
     transfer::{
         check_remote_snapshot, read_chunk, remote_file_size, request, Transfer, CHUNK_SIZE,
     },
-    FilesSession, RemotePath, SftpEntrySource, SftpManager, SftpTransferOutcome,
-    SftpTransferProgress, SftpTransferReport, MAX_REMOTE_PATH,
+    FilesSession, RemotePath, SftpCollisionPolicy, SftpEntrySource, SftpManager,
+    SftpTransferOutcome, SftpTransferProgress, SftpTransferReport, MAX_REMOTE_PATH,
 };
 use crate::Result;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpString};
@@ -31,7 +33,14 @@ impl SftpManager {
             return Err("다른 대상 폴더나 새 파일 이름을 선택하세요.".into());
         }
         self.run_transfer(id, FileOperation::Copy, |session, transfer| async move {
-            plan.copy(&session, &session, &transfer, progress).await
+            plan.copy(
+                &session,
+                &session,
+                &transfer,
+                SftpCollisionPolicy::Error,
+                progress,
+            )
+            .await
         })
         .await
     }
@@ -45,6 +54,7 @@ impl SftpManager {
         directory: String,
         name: Option<String>,
         confirmation: String,
+        collision: SftpCollisionPolicy,
         progress: impl Fn(SftpTransferProgress),
     ) -> Result<SftpTransferReport> {
         if source_id == destination_id {
@@ -67,7 +77,8 @@ impl SftpManager {
                         )
                         .await?;
                 }
-                plan.copy(reader, &writer, &transfer, progress).await
+                plan.copy(reader, &writer, &transfer, collision, progress)
+                    .await
             },
         )
         .await
@@ -121,6 +132,7 @@ impl CopyPlan {
         reader: &FilesSession,
         writer: &FilesSession,
         transfer: &Transfer,
+        collision: SftpCollisionPolicy,
         progress: impl Fn(SftpTransferProgress),
     ) -> Result<SftpTransferOutcome> {
         let Self {
@@ -128,7 +140,7 @@ impl CopyPlan {
             source,
             source_path,
             directory,
-            destination,
+            mut destination,
         } = self;
         let update = |bytes, total, verifying| progress(transfer.report(bytes, total, verifying));
         update(0, None, false);
@@ -144,6 +156,43 @@ impl CopyPlan {
             .attrs;
         source.check_snapshot(&listed)?;
         let expected = remote_file_size(&listed)?;
+        let mut saved_as = None;
+        if collision != SftpCollisionPolicy::Error {
+            transfer.check()?;
+            if let Some(existing) = existing_attributes(&writer.files, &destination).await? {
+                if collision != SftpCollisionPolicy::Rename {
+                    return resolve_remote_copy(
+                        collision,
+                        SessionFile {
+                            files,
+                            parent,
+                            path: source_path,
+                            listed,
+                        },
+                        SessionFile {
+                            files: &writer.files,
+                            parent: directory,
+                            path: destination,
+                            listed: existing,
+                        },
+                        transfer,
+                        &progress,
+                    )
+                    .await;
+                }
+                let leaf = direct_child_name(&directory, &destination)?;
+                let filename = std::str::from_utf8(leaf)
+                    .map_err(|_| "파일 이름을 정확히 읽을 수 없습니다. 새 이름을 입력하세요.")?;
+                let (candidate, name) =
+                    available_remote_name(&writer.files, &directory, filename, transfer).await?;
+                // A long search for an unused name can outlive either original directory.
+                transfer.check()?;
+                ensure_current_directory(files, &parent).await?;
+                ensure_current_directory(&writer.files, &directory).await?;
+                destination = candidate;
+                saved_as = Some(name);
+            }
+        }
         let target = StagingTarget {
             directory: &directory,
             path: &destination,
@@ -216,6 +265,7 @@ impl CopyPlan {
             },
         )
         .await
+        .map(|outcome| outcome.with_name(saved_as))
     }
 }
 

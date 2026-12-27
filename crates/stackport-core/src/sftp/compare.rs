@@ -144,10 +144,7 @@ impl SftpManager {
             SessionFile::inspect(&right_session.files, right),
         ))?;
         // Wait for both readers to close their handles even when one fails.
-        let digests = tokio::join!(
-            digest_remote_contents_checked(left.files, &left.path, &left.listed, check),
-            digest_remote_contents_checked(right.files, &right.path, &right.listed, check),
-        );
+        let digests = tokio::join!(left.digest(check), right.digest(check));
         check()?;
         let (left_digest, right_digest) = checked_pair(digests)?;
         // The faster file may have changed while the other side was still reading.
@@ -200,11 +197,11 @@ async fn checked_listing(
     Ok(listed)
 }
 
-struct SessionFile<'a> {
-    files: &'a RawSftpSession,
-    parent: SftpString,
-    path: SftpString,
-    listed: FileAttributes,
+pub(super) struct SessionFile<'a> {
+    pub(super) files: &'a RawSftpSession,
+    pub(super) parent: SftpString,
+    pub(super) path: SftpString,
+    pub(super) listed: FileAttributes,
 }
 
 impl<'a> SessionFile<'a> {
@@ -224,7 +221,11 @@ impl<'a> SessionFile<'a> {
         })
     }
 
-    async fn recheck(&self) -> Result<()> {
+    pub(super) async fn digest(&self, check: impl Fn() -> Result<()>) -> Result<FileDigest> {
+        digest_remote_contents_checked(self.files, &self.path, &self.listed, check).await
+    }
+
+    pub(super) async fn recheck(&self) -> Result<()> {
         ensure_current_directory(self.files, &self.parent).await?;
         let current = request(self.files.lstat(self.path.clone()))
             .await

@@ -2,7 +2,7 @@
 
 use super::{
     audit::FileOperation,
-    collision::{alternative_names, resolve_existing, NO_FREE_NAME},
+    collision::{available_remote_name, resolve_existing},
     file_error,
     mutation::{ensure_current_directory, ensure_directory, new_child_path, path_exists},
     open_local_file,
@@ -69,18 +69,11 @@ impl SftpManager {
                         )
                         .await;
                     }
-                    for name in alternative_names(&filename) {
-                        transfer.check()?;
-                        let candidate = new_child_path(&directory, &name)?;
-                        if !path_exists(&session.files, &candidate).await? {
-                            destination = candidate;
-                            saved_as = Some(name);
-                            break;
-                        }
-                    }
-                    if saved_as.is_none() {
-                        return Err(NO_FREE_NAME.into());
-                    }
+                    let (candidate, name) =
+                        available_remote_name(&session.files, &directory, &filename, &transfer)
+                            .await?;
+                    destination = candidate;
+                    saved_as = Some(name);
                 }
             }
             upload_file(
