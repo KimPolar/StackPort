@@ -7,6 +7,7 @@ import { windowToken } from "./terminalMirror";
 import { WindowFullscreen } from "./WindowFullscreen";
 import { ShortcutContext } from "./ShortcutContext";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
+import { DiagnosticJournal } from "./DiagnosticJournal";
 import {
   readShortcuts, saveShortcuts, shortcutActions, shortcutAria, shortcutFor, shortcutTitle, type ShortcutAction, type ShortcutMap,
 } from "./workspaceShortcuts";
@@ -231,6 +232,7 @@ function WorkspaceRoot() {
 function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) {
   const shortcuts = React.useContext(ShortcutContext);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
@@ -2411,6 +2413,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     });
     if (desktop) {
       commands.push(
+        { id: "open:diagnostic-journal", title: "진단 기록", group: "작업", keywords: "연결 테스트 오류 로그 서버 SSH SFTP DB 네트워크 JSON diagnostics logs report", Icon: History, run: () => setDiagnosticsOpen(true) },
         { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: shortcuts.quickTerminal, keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
           run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
@@ -3205,6 +3208,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
       onWorkspaceLink={startup => { setQuickConnectOpen(false); setLinks({ startup }); }}
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
+    {desktop && diagnosticsOpen && <DiagnosticJournal onClose={() => setDiagnosticsOpen(false)} />}
     {shortcutsOpen && <KeyboardShortcutsDialog desktop={desktop} bindings={shortcuts} onClose={() => setShortcutsOpen(false)}
       onSave={value => {
         if (!saveShortcuts(value)) return false;

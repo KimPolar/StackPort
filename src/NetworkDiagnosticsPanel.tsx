@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { WebDiagnosticResult, type WebDiagnostic } from "./WebDiagnosticResult";
+import { DiagnosticResultNote, JournalButton, type DiagnosticReceipt } from "./DiagnosticResultNote";
 
 type TcpStatus = "connected" | "refused" | "unreachable" | "timed_out" | "failed" | "not_tested";
-export type NetworkDiagnostics = { host: string; port: number; dns: { status: "literal" | "resolved" | "failed" | "timed_out" | "busy"; elapsed_ms: number }; tcp: { status: TcpStatus; elapsed_ms: number }; addresses: string[]; attempts: { address: string; status: Exclude<TcpStatus, "not_tested">; elapsed_ms: number }[]; connected_address: string | null };
-type RouteDiagnostic = { target: string; timed_out: boolean; exit_code: number | null; elapsed_ms: number; output: string; errors: string; truncated: boolean };
+export type NetworkDiagnostics = { diagnostic?: DiagnosticReceipt; host: string; port: number; dns: { status: "literal" | "resolved" | "failed" | "timed_out" | "busy"; elapsed_ms: number }; tcp: { status: TcpStatus; elapsed_ms: number }; addresses: string[]; attempts: { address: string; status: Exclude<TcpStatus, "not_tested">; elapsed_ms: number }[]; connected_address: string | null };
+type RouteDiagnostic = { target: string; timed_out: boolean; exit_code: number | null; elapsed_ms: number; output: string; errors: string; truncated: boolean; diagnostic: DiagnosticReceipt };
 type Tool = "tcp" | "ping" | "trace" | "web";
 
 export function NetworkDiagnosticResult({ result, ssh = false, showScope = true }: {
@@ -19,6 +20,7 @@ export function NetworkDiagnosticResult({ result, ssh = false, showScope = true 
     {result.addresses.length > 0 && <p>대상 주소: {result.addresses.join(", ")}{result.connected_address && ` · 연결된 주소: ${result.connected_address}`}</p>}
     {result.attempts.length > 1 && <ul>{result.attempts.map(attempt => <li key={attempt.address}>{attempt.address} · {attemptLabels[attempt.status]} · {attempt.elapsed_ms} ms</li>)}</ul>}
     {showScope && <p>{ssh ? "SSH 호스트 키, 인증 및 서버 권한은 검사하지 않았습니다." : "TCP 연결을 검사하며 애플리케이션 데이터를 전송하지 않습니다."}</p>}
+    {result.diagnostic && <DiagnosticResultNote receipt={result.diagnostic} />}
   </section>;
 }
 
@@ -55,7 +57,7 @@ export function NetworkDiagnosticsPanel() {
   }
 
   return <section className="network-diagnostics" aria-label="연결 진단 도구">
-    <div className="network-panel-heading"><h2>연결 진단</h2></div>
+    <div className="network-panel-heading"><h2>연결 진단</h2><JournalButton /></div>
     <form className="results-card network-diagnostic-form" onSubmit={event => { event.preventDefault(); void diagnose(); }}>
       <fieldset className="network-filters" disabled={busy}>
         <label>진단 유형<select value={tool} onChange={event => {
@@ -82,6 +84,7 @@ export function NetworkDiagnosticsPanel() {
       {route.output && <pre>{route.output}</pre>}
       {route.errors && <pre>{route.errors}</pre>}
       {route.truncated && <p className="form-note">긴 출력의 앞부분을 표시합니다.</p>}
+      <DiagnosticResultNote receipt={route.diagnostic} />
     </section>}
   </section>;
 }

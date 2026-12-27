@@ -1,0 +1,31 @@
+.diagnostic-result-note {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.ssh-diagnostic-result .diagnostic-result-note {
+  border-top: 1px solid var(--divider);
+  margin-top: 9px;
+}
+.results-card > .diagnostic-result-note { padding: 0 14px 10px; }
+.diagnostic-recovery { padding-block: 10px 2px; }
+.diagnostic-recovery > div, .diagnostic-reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+.diagnostic-recovery code { color: var(--danger-text); font-weight: 600; user-select: text; }
+.diagnostic-recovery strong { font-size: 12px; color: var(--text-strong); }
+.diagnostic-result-note .diagnostic-recovery p { margin: 5px 0 0; color: var(--text); }
+.diagnostic-reference {
+  margin-top: 8px;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.diagnostic-reference bdi { font-variant-numeric: tabular-nums; user-select: all; }
+.diagnostic-reference .secondary.small { flex: none; font-size: 12px; min-height: 28px; padding: 4px 8px; }
+.network-diagnostics .network-panel-heading { flex-wrap: wrap; gap: 8px; }

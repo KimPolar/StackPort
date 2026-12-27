@@ -1,9 +1,11 @@
+import { DiagnosticResultNote, type DiagnosticReceipt } from "./DiagnosticResultNote";
+
 type WebTls = { protocol: string | null; cipher_suite: string | null; cipher_bits: number | null };
 type WebSample = { elapsed_ms: number } & (
   | { result: "received"; status_code: number; headers: { name: string; value: string }[]; tls: WebTls | null }
   | { result: "failed"; reason: keyof typeof failures; os_error: number }
 );
-export type WebDiagnostic = { origin: string; samples: WebSample[] };
+export type WebDiagnostic = { origin: string; samples: WebSample[]; diagnostic: DiagnosticReceipt };
 
 const failures = {
   timeout: "요청 시간 초과",
@@ -39,5 +41,6 @@ export function WebDiagnosticResult({ diagnostic }: { diagnostic: WebDiagnostic 
             </details>}
       </li>)}
     </ol>
+    <DiagnosticResultNote receipt={diagnostic.diagnostic} />
   </section>;
 }

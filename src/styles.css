@@ -1008,8 +1008,7 @@ button.files-entry { background: transparent; padding: 0; border: 0; text-decora
 .ssh-probe-result { margin-block: 12px; }
 .ssh-probe-result dl > div { display: contents; }
 .ssh-probe-result dd[data-status="passed"] { color: var(--success-text); }
-.ssh-probe-result dd[data-status="failed"], .ssh-probe-failure code { color: var(--danger-text); }
-.ssh-probe-failure { border-top: 1px solid var(--divider); padding-top: 8px; }
+.ssh-probe-result dd[data-status="failed"] { color: var(--danger-text); }
 .dialog.database-test-dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
 .profile-test-trigger { margin-inline-end: auto; }
 dialog.ssh-exchange-dialog { width: min(580px, calc(100vw - 32px)); }

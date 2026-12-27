@@ -1,3 +1,4 @@
+import { DiagnosticResultNote, type DiagnosticReceipt } from "./DiagnosticResultNote";
 import { useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,6 +23,7 @@ type Target =
   | { engine: "snowflake"; settings: SnowflakeProfile["settings"] };
 
 type Diagnostic = {
+  diagnostic: DiagnosticReceipt;
   network: NetworkDiagnostics | null;
   outcome: { status: "not_run" | "passed" } | { status: "failed"; phase: "connection" | "read"; detail: string };
 };
@@ -110,13 +112,6 @@ function DatabaseTestResult({ result, engine }: { result: Diagnostic; engine: (t
   const { outcome, network } = result;
   const failure = outcome.status === "failed" ? outcome : null;
   const connectionPassed = outcome.status === "passed" || failure?.phase === "read";
-  const networkFailure = outcome.status === "not_run" && network
-    ? network.tcp.status === "not_tested" ? { code: `DB_DNS_${network.dns.status.toUpperCase()}`,
-      action: "호스트 이름과 DNS 설정을 확인한 뒤 다시 시도하세요." }
-      : { code: `DB_TCP_${network.tcp.status.toUpperCase()}`,
-        action: "서버 포트와 방화벽 또는 VPN 경로를 확인한 뒤 다시 시도하세요." }
-    : null;
-
   return <section className="ssh-probe-result" aria-label="데이터베이스 연결 테스트 결과">
     {network && <NetworkDiagnosticResult result={network} showScope={false} />}
     <div className="ssh-diagnostic-result">
@@ -131,13 +126,7 @@ function DatabaseTestResult({ result, engine }: { result: Diagnostic; engine: (t
         </dd>
       </dl>
       {outcome.status === "passed" && <p role="status">연결 테스트를 통과했습니다.</p>}
-      {failure && <div className="ssh-probe-failure" role="alert">
-        <code>{failure.phase === "connection" ? "DB_CONNECTION_FAILED" : "DB_READ_FAILED"}</code>
-        <p>{failure.detail}</p>
-      </div>}
-      {networkFailure && <div className="ssh-probe-failure" role="alert">
-        <code>{networkFailure.code}</code><p>{networkFailure.action}</p>
-      </div>}
+      <DiagnosticResultNote receipt={result.diagnostic} detail={failure?.detail} />
     </div>
   </section>;
 }
