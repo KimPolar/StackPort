@@ -12,7 +12,7 @@ PARTIAL = {
     "SP-BI-001": "관계형 결과 표의 현재 페이지·선택 행 분석, SQLite 테이블·뷰·저장 SQL 템플릿의 원본 참조 등록과 재조회",
     "SP-BI-002": "화면 복사본·SQLite 원본 조회·현재 창의 선택적 메모리 캐시를 구분하고 조회 시각·시간대·만료 표시",
     "SP-BI-003": "세로·가로 막대, 롤리팝, 표, KPI, 선, 영역, 폭포, 파레토, 깔때기, 원형, 도넛, 트리맵, 레이더, 히스토그램, 상자그림, 범위, 산점도, 버블, 히트맵, 오프라인 지도 21종",
-    "SP-BI-004": "차트 종류별 제목·그룹·두 축·측정값·집계·단위·색상·정렬·그룹 또는 구간 수·값 레이블 설정",
+    "SP-BI-004": "차트 종류별 제목·그룹·두 축·측정값·집계·단위·색상·정렬·그룹 또는 구간 수·값 레이블·범례·격자선·툴팁 설정과 저장 및 내보내기",
     "SP-BI-005": "원본과 앞선 계산 필드를 조합해 사칙연산, 숫자 조건 분류, 날짜 묶기, 형식 변환과 그룹별 집계를 정의하고 미리보기·편집·저장·재계산",
     "SP-BI-006": "탭 8개와 페이지별 차트 1~6개, 페이지 이름·복제·삭제·순서 변경, 드래그와 키보드로 차트 재배치, 페이지 간 이동과 반응형 정렬",
     "SP-BI-007": "그룹·좌표 쌍·히스토그램 구간의 Ctrl 다중 선택, Shift 연속 범위 선택과 공통 필터 조합, 집계표와 원본 행 탐색",
@@ -358,6 +358,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/biStorage.ts; src/BiProjectLibrary.tsx; tests/bi-template.cjs; crates/stackport-core/tests/dashboard_sources.rs"
                 if requirement_id in {"SP-BI-003", "SP-BI-004", "SP-BI-006", "SP-BI-007", "SP-BI-010", "SP-BI-016", "SP-AT-020"}:
                     evidence += "; src/BiInspector.tsx; src/BiChart.tsx; src/biChartGeometry.ts; src/biDashboard.css; tests/bi-chart-geometry.test.mjs; tests/bi-aggregate.test.mjs"
+                if requirement_id in {"SP-BI-004", "SP-BI-013", "SP-BI-014", "SP-BI-015", "SP-AT-020"}:
+                    evidence += "; src/BiChartTips.tsx; tests/bi-style.cjs"
+                if requirement_id == "SP-BI-004":
+                    evidence += "; src/BiReport.tsx; src/biLayout.ts; crates/stackport-core/src/dashboards.rs; crates/stackport-core/tests/dashboards.rs; tests/bi-layout.test.mjs"
                 if requirement_id in {"SP-BI-006", "SP-BI-010", "SP-BI-013", "SP-BI-014", "SP-AT-020"}:
                     evidence += "; src/biPages.ts; src/BiPageBar.tsx; src/biPages.css; tests/bi-pages.test.mjs; tests/bi-pages.cjs"
                 if requirement_id == "SP-BI-010":
