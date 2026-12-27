@@ -1923,6 +1923,14 @@ async function main() {
     }
     assert.ok(listening, 'The isolated MongoDB server did not start.');
     run(python, [path.join(__dirname, 'mongo-fixture.py'), String(port), ca, ...(replica ? ['initialize_replica'] : [])]);
+    if (process.env.STACKPORT_MONGO_MONITOR_ONLY === '1') {
+      assert.ok(!noAuthPlan, 'Monitor tests require the authenticated fixture.');
+      const { verifyMongoMonitor } = require('./mongo-monitor.cjs');
+      await require('./database-workspace.cjs').runDatabaseWorkspace((page, invoke) =>
+        verifyMongoMonitor(page, invoke, { python, port, ca, replica, root, secret }));
+      console.log(`MongoDB Windows monitor passed (${replica ? 'replica set, read only' : 'standalone, confirmed interruption'}, TLS, scoped activity, permissions, connection metrics and profiler).`);
+      return;
+    }
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     if (process.env.STACKPORT_DB_PROFILE_TEST_ONLY === '1') {
       await require('./database-profile-test.cjs').verifyDatabaseProfileTest(browser.contexts()[0].pages()[0], {
