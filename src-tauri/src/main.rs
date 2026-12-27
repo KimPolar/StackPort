@@ -14,6 +14,7 @@ mod terminal_link;
 mod terminal_window;
 mod tool_packages;
 mod workspace_link;
+mod workspace_presentation;
 mod workspace_protocol;
 mod workspace_shortcut;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
@@ -5160,6 +5161,7 @@ fn main() {
         .invoke_handler(terminal_window::restrict_commands(tauri::generate_handler![
             list_projects,
             get_runtime_info,
+            workspace_presentation::get_workspace_presentation,
             take_startup_link,
             parse_workspace_link,
             workspace_protocol::workspace_protocol_status,
