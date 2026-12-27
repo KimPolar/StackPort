@@ -13,6 +13,7 @@ mod terminal_link;
 mod terminal_window;
 mod tool_packages;
 mod workspace_link;
+mod workspace_shortcut;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -4972,6 +4973,7 @@ fn main() {
             get_runtime_info,
             take_startup_link,
             parse_workspace_link,
+            workspace_shortcut::save_workspace_shortcut,
             get_workspace_resume,
             list_workspace_favorites,
             resolve_workspace_task_favorite,
