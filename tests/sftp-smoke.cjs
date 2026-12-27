@@ -338,7 +338,7 @@ function sftpChannel(channel, uploads) {
         objects.delete(name);
       }
     }
-    if (uploads.beforeRenameReply?.(to, channel)) return;
+    if (uploads.beforeRenameReply?.(to, channel, id)) return;
     channel.status(id, code.OK);
   });
   channel.on('REMOVE', (id, remotePath) => {
@@ -1967,7 +1967,7 @@ async function verifyQueueRecovery(page, command, profile, authentication, remot
   await ssh.getByRole('button', { name: '연결', exact: true }).click();
   const shell = page.locator('[role=tabpanel]:visible .xterm-rows');
   await shell.getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
-  await page.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  await page.getByLabel('SFTP 연결 대상').getByText('SSH 터미널과 공유', { exact: true }).waitFor();
   await remote.getByText('대시보드.txt', { exact: true }).waitFor();
   const shared = '공유 채널 복구.txt';
   fs.writeFileSync(path.join(folder, shared), payload);
@@ -3640,6 +3640,199 @@ async function verifySftpPairGuards(page, command, id, sourceId, target, fixture
   }
 }
 
+async function verifySftpPairQueue(page, left, right, production, development, different, newFile) {
+  const home = '/home/stackport/';
+  const nested = home + '정리/';
+  const matching = '대시보드.txt';
+  const report = '보고서.html';
+  const original = Buffer.from(production.files.get(home + different).data);
+  const changed = Buffer.from(development.files.get(home + different).data);
+  assert.notDeepEqual(changed, original);
+  const queue = page.getByRole('dialog', { name: 'SFTP 서버 간 일괄 복사', exact: true });
+  const list = queue.getByRole('list', { name: '전송 파일', exact: true });
+  const item = name => list.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+  const action = name => queue.getByRole('button', { name, exact: true });
+  const approval = queue.getByLabel('운영 환경 확인', { exact: true });
+  const policy = queue.getByLabel('이름 충돌 시', { exact: true });
+  const dragged = (pane, name) => pane.locator('.files-entry[draggable="true"]').filter({ has: page.getByText(name, { exact: true }) });
+  const folder = pane => pane.getByRole('button', { name: '정리', exact: true });
+  const select = async (pane, names) => {
+    const mode = pane.getByRole('button', { name: '여러 파일 선택', exact: true });
+    if (await mode.getAttribute('aria-pressed') === 'true') await mode.click();
+    await mode.click();
+    for (const name of names) await pane.getByRole('checkbox', { name: name + ' 선택', exact: true }).check();
+  };
+  const open = async (pane, names) => {
+    await select(pane, names);
+    const direction = pane === left ? '오른쪽' : '왼쪽';
+    await pane.getByRole('button', { name: `선택 ${names.length}개 ${direction}으로 복사`, exact: true }).click();
+    await list.waitFor();
+    assert.deepEqual(await list.getByRole('listitem').locator('strong').allTextContents(), names);
+  };
+  const start = async (collision, target, label = '복사 시작') => {
+    await policy.selectOption(collision);
+    const button = action(label);
+    if (target === production) {
+      assert.equal(await approval.inputValue(), '');
+      assert.ok(await button.isDisabled());
+      await approval.fill('PROD');
+    } else assert.equal(await approval.count(), 0);
+    await button.click();
+  };
+  const close = async (button = '확인') => {
+    await action(button).click();
+    await queue.waitFor({ state: 'detached' });
+    for (const uploads of [production, development]) {
+      assert.ok([...uploads.files.keys()].every(key => !path.posix.basename(key).startsWith('.stackport-upload-')));
+    }
+  };
+
+  // Foreign drags and drops within the source pane cannot start a cross-session transfer.
+  for (const pane of [left, right]) {
+    assert.equal(await pane.getAttribute('data-native-upload-target'), null);
+    assert.equal(await pane.locator('[data-native-upload-target]').count(), 0);
+  }
+  assert.equal(await folder(right).evaluate(target => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('application/x-stackport-files', 'foreign-marker');
+    return target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }), true);
+  await dragged(left, report).dragTo(folder(left));
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  // A drop on the size cell still targets its directory, never the parent.
+  const directoryRow = right.getByRole('row').filter({ has: page.getByRole('button', { name: '정리', exact: true }) });
+  await dragged(left, report).dragTo(directoryRow.getByRole('cell').nth(1));
+  await queue.getByText('/home/stackport/정리', { exact: true }).waitFor();
+  await item(report).getByText('대기', { exact: true }).waitFor();
+  assert.equal(await approval.count(), 0);
+  await close('닫기');
+  assert.equal(development.files.has(nested + report), false);
+
+  // Dragging a selected row includes the whole selection. A failed write must be retryable on its own.
+  await select(right, [matching, report]);
+  await dragged(right, report).dragTo(folder(left));
+  await queue.getByText('/home/stackport/정리', { exact: true }).waitFor();
+  assert.deepEqual(await list.getByRole('listitem').locator('strong').allTextContents(), [matching, report]);
+  assert.deepEqual(await policy.locator('option').evaluateAll(options => options.map(option => option.value)),
+    ['error', 'skip', 'rename', 'match_metadata', 'match_sha256']);
+  assert.equal(production.files.has(nested + report), false);
+  production.behavior = 'corrupt';
+  await start('error', production);
+  await item(matching).getByText(/SHA-256/).waitFor();
+  await item(report).getByText('완료', { exact: true }).waitFor();
+  assert.equal(production.files.has(nested + matching), false);
+  const saved = production.files.get(nested + report);
+  assert.deepEqual(saved.data, downloadFixtures.get(report).data);
+  await item(report).getByText('SHA-256', { exact: true }).click();
+  await item(report).getByText(createHash('sha256').update(saved.data).digest('hex'), { exact: true }).waitFor();
+  await queue.screenshot({ path: path.join(root, 'sftp-pair-queue.png') });
+  const viewport = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: 380, height: 720 });
+    await item(report).getByText('SHA-256', { exact: true }).scrollIntoViewIfNeeded();
+    assert.ok(await queue.evaluate(el => {
+      const body = el.querySelector('.sftp-queue-body');
+      const footer = el.querySelector('.sftp-queue-footer').getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && body.scrollWidth <= body.clientWidth
+        && footer.bottom <= innerHeight && footer.top >= body.getBoundingClientRect().bottom - 1;
+    }), 'Keep the queue actions visible in narrow windows.');
+    await queue.screenshot({ path: path.join(root, 'sftp-pair-queue-narrow.png') });
+  } finally {
+    await page.setViewportSize(viewport);
+  }
+  await start('error', production, '남은 파일 전송');
+  await item(matching).getByText('완료', { exact: true }).waitFor();
+  await close();
+  assert.strictEqual(production.files.get(nested + report), saved);
+  assert.deepEqual(production.files.get(nested + matching).data, downloadFixtures.get(matching).data);
+
+  // Metadata matches even for the modified binary. SHA-256 detects the one-byte change.
+  await open(left, [different, matching]);
+  await start('match_metadata', development);
+  for (const name of [different, matching]) await item(name).getByText('파일 크기와 수정 시각이 같습니다.', { exact: true }).waitFor();
+  await close();
+  await open(left, [different, matching]);
+  await start('match_sha256', development);
+  await item(different).getByText(/SHA-256이 다릅니다/).waitFor();
+  await item(matching).getByText('SHA-256이 같습니다.', { exact: true }).waitFor();
+  await start('rename', development, '남은 파일 전송');
+  const alternate = different.replace(/\.bin$/, ' (2).bin');
+  await item(different).getByText('저장 이름 · ' + alternate, { exact: true }).waitFor();
+  await close();
+  await right.getByText(alternate, { exact: true }).waitFor();
+  assert.deepEqual(development.files.get(home + alternate).data, original);
+  assert.deepEqual(development.files.get(home + different).data, changed);
+
+  await open(right, [newFile, different]);
+  await start('error', production);
+  await item(newFile).getByText('완료', { exact: true }).waitFor();
+  await item(different).getByText('실패', { exact: true }).waitFor();
+  await start('skip', production, '남은 파일 전송');
+  await item(different).getByText('건너뜀', { exact: true }).waitFor();
+  await close();
+  await left.getByText(newFile, { exact: true }).waitFor();
+  assert.deepEqual(production.files.get(home + newFile).data, development.files.get(home + newFile).data);
+  assert.deepEqual(production.files.get(home + different).data, original);
+
+  const before = [...development.files.keys()];
+  await open(left, ['느린 파일.bin', '전송.bin']);
+  const held = new Promise(resolve => { development.holdWrite = resolve; });
+  await start('rename', development);
+  const release = await Promise.race([held, new Promise((_, reject) => {
+    setTimeout(() => reject(new Error('The first queued SFTP write was not held.')), 5000).unref();
+  })]);
+  try {
+    await action('전송 중지').click();
+    await queue.getByText('복사 중단을 요청했습니다.', { exact: true }).waitFor();
+  } finally {
+    release();
+  }
+  await item('느린 파일.bin').getByText('중단', { exact: true }).waitFor();
+  await item('전송.bin').getByText('대기', { exact: true }).waitFor();
+  await close('닫기');
+  assert.deepEqual([...development.files.keys()], before);
+
+  // Changing a listed source invalidates the selection even for a skip policy.
+  await open(left, [different]);
+  const fixture = production.files.get(home + different);
+  const attrs = fixture.attrs;
+  try {
+    fixture.attrs = { ...attrs, size: original.length + 1 };
+    await start('skip', development);
+    await item(different).getByText(/목록을 읽은 뒤 변경/).waitFor();
+    await close('닫기');
+  } finally {
+    fixture.attrs = attrs;
+  }
+  assert.deepEqual([...development.files.keys()], before);
+
+  // The server committed a rename but lost the publication acknowledgement.
+  // The queue must stop and never issue another copy of that same source.
+  const published = home + '보고서 (2).html';
+  const following = home + '대시보드 (2).txt';
+  development.beforeRenameReply = (to, channel, id) => {
+    if (to !== published) return false;
+    development.beforeRenameReply = null;
+    channel.status(id, code.CONNECTION_LOST);
+    return true;
+  };
+  await open(left, [report, matching]);
+  await start('rename', development);
+  await item(report).getByText('저장 미확인', { exact: true }).waitFor();
+  await item(report).getByText(/보고서 \(2\)\.html/).waitFor();
+  await item(matching).getByText('대기', { exact: true }).waitFor();
+  const unconfirmed = development.files.get(published);
+  assert.deepEqual(unconfirmed.data, downloadFixtures.get(report).data);
+  assert.equal(development.files.has(following), false);
+  await start('rename', development, '남은 파일 전송');
+  await item(matching).getByText('완료', { exact: true }).waitFor();
+  await item(report).getByText('저장 미확인', { exact: true }).waitFor();
+  await close();
+  assert.strictEqual(development.files.get(published), unconfirmed);
+  assert.equal(development.files.has(home + '보고서 (3).html'), false);
+  assert.deepEqual(development.files.get(following).data, downloadFixtures.get(matching).data);
+}
+
 async function verifySftpPair(page, command, profile, destination, identity) {
   const host = makeHost();
   const source = await startHost(host, identity);
@@ -3693,6 +3886,14 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     assert.equal(await rightSession.locator('option:disabled').getAttribute('value'), id);
     const currentSession = page.locator('.explorer-session[aria-current="true"]');
     await currentSession.filter({ hasText: '개발 파일 서버' }).waitFor();
+    const selecting = right.getByRole('button', { name: '여러 파일 선택', exact: true });
+    await selecting.click();
+    await right.getByRole('checkbox', { name: name + ' 선택', exact: true }).check();
+    await swap.click();
+    await swap.click();
+    assert.equal(await selecting.getAttribute('aria-pressed'), 'false', 'Swapping sessions twice must not restore an old selection.');
+    await selecting.click();
+    await right.getByRole('checkbox', { name: name + ' 선택', exact: true }).check();
     await left.getByRole('button', { name: '문서', exact: true }).click();
     await currentSession.filter({ hasText: '운영 파일 서버' }).waitFor();
     await left.getByText('보고서.txt', { exact: true }).waitFor();
@@ -3708,6 +3909,7 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     await left.getByText('대시보드.txt', { exact: true }).waitFor();
     assert.equal(await left.getByLabel('왼쪽 원격 파일 경로').inputValue(), '/home/stackport');
     assert.equal(await left.getByText(name, { exact: true }).count(), 0);
+    assert.equal(await selecting.getAttribute('aria-pressed'), 'false', 'Restoring a folder must not restore an old selection.');
     const open = right.getByRole('button', { name: name + ' 왼쪽으로 복사', exact: true });
     await open.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(root, 'sftp-pair.png') });
@@ -3954,6 +4156,7 @@ async function verifySftpPair(page, command, profile, destination, identity) {
       await page.setViewportSize(viewport);
     }
     await closeDialog(folders);
+    await verifySftpPairQueue(page, left, right, destination.uploads, source.uploads, name, returnName);
 
     await left.getByRole('button', { name: '문서', exact: true }).click();
     await left.getByText('보고서.txt', { exact: true }).waitFor();
