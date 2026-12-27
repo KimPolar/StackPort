@@ -682,3 +682,5 @@ fn valid_text(value: &[u8], format: ExportFormat) -> Result<&str> {
 
 #[cfg(test)]
 mod masking;
+
+mod chart;
