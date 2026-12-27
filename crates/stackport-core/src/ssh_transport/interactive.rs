@@ -3,7 +3,11 @@ use crate::Result;
 use russh::client::{KeyboardInteractiveAuthResponse as Response, Prompt};
 use serde::Serialize;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::time::{timeout, Instant};
+use tokio::{
+    io::{self, AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::oneshot,
+    time::{timeout, Instant},
+};
 use zeroize::Zeroize;
 
 const MAX_ROUNDS: usize = 8;
@@ -26,6 +30,33 @@ pub struct SshPrompt {
 
 type Answers = Pin<Box<dyn Future<Output = Result<Vec<String>>> + Send>>;
 pub(super) type Ask = Arc<dyn Fn(SshChallenge) -> Answers + Send + Sync>;
+
+// russh waits for AuthInfoResponse without reading the transport. Keep
+// reading into a bounded buffer so EOF can dismiss a pending human prompt.
+// Dropping the connection also stops a pump blocked on an idle peer.
+pub(super) fn monitor<S>(
+    stream: S,
+) -> (
+    impl AsyncRead + AsyncWrite + Unpin + Send,
+    oneshot::Receiver<()>,
+)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut source, writer) = io::split(stream);
+    let (reader, mut sink) = io::simplex(64 * 1024);
+    let (mut ended, closed) = oneshot::channel();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = ended.closed() => {}
+            _ = io::copy(&mut source, &mut sink) => { let _ = ended.send(()); }
+        }
+        // A split SimplexStream shares its lifetime with the reader. Signal
+        // EOF explicitly so russh can drain any final bytes and then exit.
+        let _ = sink.shutdown().await;
+    });
+    (io::join(reader, writer), closed)
+}
 
 impl SshCredentials {
     pub fn interactive<F, Fut>(ask: F) -> Self
@@ -136,7 +167,7 @@ pub(super) async fn authenticate(
             } => tokio::select! {
                 // Drop the pending prompt as soon as its SSH transport ends.
                 biased;
-                _ = &mut connection.handle => {
+                _ = connection.prompt_disconnect.as_mut().ok_or(unavailable)? => {
                     return Err("대화형 인증 중 SSH 연결이 종료되었습니다.".into());
                 }
                 result = answers(&ask, name, instructions, prompts) => result?,
@@ -156,6 +187,39 @@ pub(super) async fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn monitor_reports_disconnect_while_question_blocks_reads_and_preserves_data() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut peer, stream) = io::duplex(64);
+        let (mut local, closed) = monitor(stream);
+        peer.write_all(b"notice").await.unwrap();
+        local.write_all(b"out").await.unwrap();
+        let mut outgoing = [0; 3];
+        peer.read_exact(&mut outgoing).await.unwrap();
+        assert_eq!(&outgoing, b"out");
+        drop(peer);
+        timeout(Duration::from_secs(2), closed)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut received = Vec::new();
+        timeout(Duration::from_secs(2), local.read_to_end(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, b"notice");
+    }
+
+    #[tokio::test]
+    async fn cancelling_prompt_drops_an_idle_transport() {
+        use tokio::io::AsyncReadExt;
+        let (mut peer, stream) = io::duplex(64);
+        drop(monitor(stream));
+        let mut received = [0; 1];
+        let read = timeout(Duration::from_secs(2), peer.read(&mut received)).await;
+        assert_eq!(read.unwrap().unwrap(), 0);
+    }
 
     fn prompt(text: &str, echo: bool) -> Prompt {
         Prompt {

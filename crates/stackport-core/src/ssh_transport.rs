@@ -99,6 +99,7 @@ fn secret<'de, D: Deserializer<'de>>(
 pub(crate) struct SshConnection {
     handle: Handle<HostVerifier>,
     transport_lost: Arc<AtomicBool>,
+    prompt_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl std::ops::Deref for SshConnection {
@@ -490,14 +491,35 @@ async fn handshake(
     let transport_lost = Arc::new(AtomicBool::new(false));
     let verifier = HostVerifier { key, remote, transport_lost: Arc::clone(&transport_lost) };
     let config = Arc::new(config);
+    let mut prompt_disconnect = None;
     let connection = match source {
+        ConnectionSource::Direct if credentials.is_interactive() => {
+            let socket = tokio::net::TcpStream::connect((host.as_str(), port))
+                .await
+                .map_err(|_| "SSH 서버에 연결할 수 없습니다. 주소와 포트를 확인하세요.")?;
+            let _ = socket.set_nodelay(config.nodelay);
+            let (stream, closed) = interactive::monitor(socket);
+            prompt_disconnect = Some(closed);
+            client::connect_stream(config, stream, verifier).await
+        }
         ConnectionSource::Direct => client::connect(config, (host.as_str(), port), verifier).await,
         ConnectionSource::Forwarded(previous) => {
             let channel = previous
                 .channel_open_direct_tcpip(host.as_str(), port.into(), "127.0.0.1", 0)
                 .await
                 .map_err(|_| "이전 경유 서버가 이 주소로의 TCP 연결을 열지 못했습니다.")?;
-            client::connect_stream(config, channel.into_stream(), verifier).await
+            if credentials.is_interactive() {
+                let (stream, closed) = interactive::monitor(channel.into_stream());
+                prompt_disconnect = Some(closed);
+                client::connect_stream(config, stream, verifier).await
+            } else {
+                client::connect_stream(config, channel.into_stream(), verifier).await
+            }
+        }
+        ConnectionSource::OpenSocket(socket) if credentials.is_interactive() => {
+            let (stream, closed) = interactive::monitor(socket);
+            prompt_disconnect = Some(closed);
+            client::connect_stream(config, stream, verifier).await
         }
         ConnectionSource::OpenSocket(socket) => client::connect_stream(config, socket, verifier).await,
     };
@@ -524,7 +546,7 @@ async fn handshake(
     };
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
     Ok(Handshake::Verified {
-        connection: SshConnection { handle: connection, transport_lost },
+        connection: SshConnection { handle: connection, transport_lost, prompt_disconnect },
         public_key,
     })
 }
