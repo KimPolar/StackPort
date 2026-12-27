@@ -14,8 +14,10 @@ export type BiScope = "page" | "selected" | "dataset";
 export type BiSnapshot = DataSet & {
   rowNumbers: number[]; scope: BiScope; captured: number; omitted: number; missing: number;
 };
+export type FilterControl = { column: number; mode: "value" | "number" | "date"; name: string };
 export type Parameter = {
   column: number; axis?: number; values: { key: string; label: string }[];
+  range?: { kind: "number" | "date"; lower: string; upper: string };
   accepts?: (row: StatCell[], filter: Parameter) => boolean;
 };
 
