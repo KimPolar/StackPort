@@ -164,9 +164,43 @@
 .bi-table thead th { position: sticky; top: 0; background: var(--surface-inset); z-index: 1; }
 .bi-table tr[data-selected="true"] { background: var(--surface-selected); }
 .bi-table em { color: var(--text-muted); }
-.bi-export form { font-size: 13px; overflow-wrap: anywhere; }
+.dialog.bi-export {
+  --export-gap: 18px;
+  width: min(500px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bi-export > .dialog-heading { padding: 12px var(--export-gap); border-bottom: 1px solid var(--divider); }
+.bi-export > form { padding: 0 var(--export-gap); }
+.bi-export-summary {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  margin: 0 calc(-1 * var(--export-gap)) 16px;
+  padding: 14px var(--export-gap);
+  background: var(--surface-inset);
+  border-bottom: 1px solid var(--divider);
+}
+.bi-export-summary strong { display: block; font-size: 14px; line-height: 1.5; }
+.bi-export-preview { display: grid; gap: 2px; border: 1px solid var(--divider); background: var(--divider); }
+.bi-export-preview img { display: block; width: 100%; min-width: 0; aspect-ratio: 2; }
+.bi-export .field { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
+.bi-export .form-note { font-weight: 400; margin: 0; line-height: 1.55; }
+.bi-export-summary .form-note { margin-top: 4px; }
+.bi-export .field :is(select, input) { height: 34px; font-size: 13px; }
 .bi-export .file-input input { flex: 1; }
-.bi-export [role="status"] { color: var(--text-accent); }
+.bi-export [role="status"] { color: var(--text-accent); display: flex; align-items: center; gap: 6px; }
+.bi-export .dialog-actions {
+  margin: 16px calc(-1 * var(--export-gap)) 0;
+  border-top: 1px solid var(--divider);
+  padding: 12px var(--export-gap);
+}
+@media (max-width: 410px) {
+  .dialog.bi-export { --export-gap: 12px; }
+  .bi-export-summary { grid-template-columns: 84px minmax(0, 1fr); gap: 10px; }
+}
 .bi-dashboard > .dialog-heading { gap: 10px; flex: none; }
 .bi-dashboard > .dialog-heading > :is(h2, button) { flex: none; }
 .bi-library-actions {

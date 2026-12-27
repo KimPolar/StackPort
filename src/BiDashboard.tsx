@@ -166,7 +166,12 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     for (const { chart, summary, title, subtitle } of item ? [item] : reports) {
       const svg = board.current?.querySelector<SVGSVGElement>('[data-chart="' + chart.id + '"] .bi-plot > svg');
       if (!svg) return;
-      items.push({ title, subtitle, svg: svg.cloneNode(true) as SVGSVGElement, summary: {
+      const total = [
+        chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값",
+        (summary.approximate ? "≈ " : "") + (summary.total ?? "없음"),
+        chart.kind === "histogram" ? "행" : chart.unit,
+      ].join(" ").trim();
+      items.push({ title, subtitle, total, svg: svg.cloneNode(true) as SVGSVGElement, summary: {
         kind: chart.kind, axis: chart.axis === undefined ? null : data.columns[chart.axis],
         dimension: chart.dimension === null ? null : data.columns[chart.dimension],
         measure: chart.measure === null ? null : data.columns[chart.measure],
@@ -174,7 +179,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       } });
     }
     pause(true);
-    setExporting({ charts: items, dark, dashboard: !item,
+    setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
       caption: [scopes[data.scope], time.format(data.captured), zone, "공통 필터 " + filters.length + "개", number(indices.length) + "행"].join(" · ") });
   }
   function newChart() {
