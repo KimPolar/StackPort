@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
+import { MonitorControlChoice, useMonitorActions } from "./MonitorActions";
 import { PostgresPager } from "./PostgresPager";
 import { PostgresStatementStats } from "./PostgresStatementStats";
 import { usePostgresRead } from "./usePostgresRead";
@@ -10,7 +11,8 @@ import type { PostgresProfile } from "./PostgresWorkspace";
 type Filter = "all" | "running" | "blocked" | "slow" | "idle_in_transaction";
 type ActivitySession = { pid: number; username: string | null; application: string; state: string | null;
   wait_type: string | null; wait_event: string | null; query_elapsed_ms: number | null; transaction_elapsed_ms: number | null;
-  blocker_pids: number[]; more_blockers: boolean; query: string | null; query_truncated: boolean };
+  blocker_pids: number[]; more_blockers: boolean; query: string | null; query_truncated: boolean;
+  cancel_token: string | null; terminate_token: string | null };
 type Snapshot = { sampled_at_ms: number; server_uptime_seconds: number; database_backends: number; max_connections: number;
   commits: string; rollbacks: string; blocks_read: string; cache_hits: string; cache_hit_percent: number | null;
   temp_bytes: string; deadlocks: string; stats_reset_ms: number | null; track_counts: boolean;
@@ -33,11 +35,13 @@ function uptime(seconds: number) {
   return `${seconds}초`;
 }
 
-export function PostgresServerMonitor({ workspace, profile, environment, database, visible }: {
+export function PostgresServerMonitor({ workspace, profile, environment, database, visible, onBusy }: {
   workspace: { id: string; tunnel: string | null }; profile: PostgresProfile; environment: string; database: string; visible: boolean;
+  onBusy: (busy: boolean) => void;
 }) {
   const [id, setId] = useState<string | null>(null);
   const [login, setLogin] = useState(false);
+  const [control, setControl] = useState(false);
   const [closing, setClosing] = useState(false);
   const [loss, setLoss] = useState("");
   const [view, setView] = useState<"activity" | "statements">("activity");
@@ -48,10 +52,15 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
   const [revision, setRevision] = useState(0);
   const [automatic, setAutomatic] = useState(false);
   const active = useRef<string | null>(null);
-  const args = useMemo(() => id && view === "activity" ? { id, input: { filter, slow_seconds: slowSeconds, page } } : null,
-    [id, view, filter, slowSeconds, page]);
+  const args = useMemo(() => visible && id && view === "activity" ? { id, input: { filter, slow_seconds: slowSeconds, page } } : null,
+    [visible, id, view, filter, slowSeconds, page]);
   const read = usePostgresRead<Snapshot>("postgres_server_activity", args, revision, true);
   const snapshot = read.data;
+  const actions = useMonitorActions({
+    server: { engine: "PostgreSQL", name: profile.settings.name, environment }, route: { engine: "postgres" },
+    monitorId: id, snapshot: control ? snapshot : null, loading: read.loading || closing, onBusy,
+    refresh: () => setRevision(value => value + 1),
+  });
 
   useEffect(() => () => { if (active.current) void invoke("close_postgres", { id: active.current }).catch(() => {}); }, []);
   useEffect(() => {
@@ -65,10 +74,10 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
     return () => { watching = false; };
   }, [id]);
   useEffect(() => {
-    if (!visible || !args || !automatic || read.loading || read.error) return;
+    if (!visible || !args || !automatic || read.loading || read.error || actions.reviewing) return;
     const timer = window.setTimeout(() => setRevision(value => value + 1), 5000);
     return () => window.clearTimeout(timer);
-  }, [visible, args, automatic, read.loading, read.error, revision]);
+  }, [visible, args, automatic, read.loading, read.error, revision, actions.reviewing]);
 
   async function stop() {
     if (!id || closing) return;
@@ -89,7 +98,8 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
       </div> : <button type="button" className="primary small" onClick={() => setLogin(true)}>모니터 연결</button>}
     </div>
     {loss && <p className="error-banner" role="alert">{loss}</p>}
-    {!id && <p className="result-empty">같은 데이터베이스에 별도의 읽기 전용 연결을 열어 실행 중인 쿼리와 잠금 대기를 확인합니다.</p>}
+    {actions.notice}
+    {!id && <p className="result-empty">별도 연결에서 실행 중인 쿼리와 잠금 대기를 확인합니다. 기본 설정은 읽기 전용입니다.</p>}
     {id && <nav className="postgres-result-views postgres-monitor-views" aria-label="서버 모니터 보기">
       <button type="button" className="secondary small" aria-pressed={view === "activity"} onClick={() => setView("activity")}>활동 세션</button>
       <button type="button" className="secondary small" aria-pressed={view === "statements"} onClick={() => setView("statements")}>누적 쿼리</button>
@@ -112,6 +122,9 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
         </>}
         <label className="postgres-monitor-auto"><input type="checkbox" checked={automatic} onChange={event => setAutomatic(event.target.checked)} /> 5초마다 새로 고침</label>
       </form>
+      {control && <p className="form-note monitor-control-note">{actions.expired
+        ? "명령을 제어하려면 목록을 새로 고치세요."
+        : "현재 계정으로 이 데이터베이스에 연결한 외부 세션만 제어할 수 있습니다."}</p>}
       {read.error && <p className="error-banner" role="alert">{read.error}</p>}
       {read.loading && !snapshot && <p className="result-empty" role="status">서버 활동을 읽는 중…</p>}
       {snapshot && <>
@@ -119,6 +132,7 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
           <table aria-label="PostgreSQL 세션 활동"><thead><tr>
             <th scope="col">PID</th><th scope="col">사용자 · 앱</th><th scope="col">상태</th><th scope="col">대기 · 차단 세션</th>
             <th scope="col">실행 시간</th><th scope="col">열린 트랜잭션</th><th scope="col">실행 SQL</th>
+            {control && <th scope="col">작업</th>}
           </tr></thead><tbody>{snapshot.sessions.map(item => <tr key={item.pid}>
             <th scope="row">{item.pid}</th>
             <td>{item.username ?? "—"}{item.application && <small>{item.application}</small>}</td>
@@ -129,20 +143,26 @@ export function PostgresServerMonitor({ workspace, profile, environment, databas
             <td>{item.transaction_elapsed_ms === null ? "—" : duration(item.transaction_elapsed_ms)}</td>
             <td>{item.query ? <details><summary>SQL 보기</summary><pre tabIndex={0}>{item.query}</pre>
               {item.query_truncated && <small>표시 한도 2,048자</small>}</details> : "—"}</td>
+            {control && <td>{actions.buttons({
+              id: String(item.pid), user: item.username ?? "—", database, application: item.application,
+              state: item.state ? statuses[item.state] ?? item.state : "세부 정보 제한", sql: item.query, truncated: item.query_truncated,
+              cancel_token: item.cancel_token, terminate_token: item.terminate_token,
+            })}</td>}
           </tr>)}</tbody></table>
         </div> : <p className="result-empty">조건에 맞는 세션이 없습니다.</p>}
         <PostgresPager label="세션" page={page} next={snapshot.has_next} change={setPage} />
       </>}
     </>}
-    {login && visible && <MonitorLogin workspace={workspace} profile={profile} environment={environment} onClose={() => setLogin(false)} onOpened={next => {
-      active.current = next; setId(next); setLoss(""); setLogin(false); setPage(0);
+    {actions.dialog}
+    {login && visible && <MonitorLogin workspace={workspace} profile={profile} environment={environment} onClose={() => setLogin(false)} onOpened={(next, enabled) => {
+      active.current = next; setId(next); setControl(enabled); setLoss(""); setLogin(false); setPage(0);
     }} />}
   </section>;
 }
 
 function MonitorTotals({ snapshot }: { snapshot: Snapshot }) {
   return <>
-    <dl className="postgres-monitor-totals">
+    <dl className="monitor-totals">
       <div><dt>서버 가동 시간</dt><dd>{uptime(snapshot.server_uptime_seconds)}</dd></div>
       <div><dt>현재 DB 백엔드</dt><dd>{number.format(snapshot.database_backends)}</dd><small>서버 연결 한도 {number.format(snapshot.max_connections)}</small></div>
       <div><dt>트랜잭션 커밋 · 롤백</dt><dd>{count(snapshot.commits)} · {count(snapshot.rollbacks)}</dd></div>
@@ -158,10 +178,12 @@ function MonitorTotals({ snapshot }: { snapshot: Snapshot }) {
 }
 
 function MonitorLogin({ workspace, profile, environment, onClose, onOpened }: {
-  workspace: { id: string; tunnel: string | null }; profile: PostgresProfile; environment: string; onClose: () => void; onOpened: (id: string) => void;
+  workspace: { id: string; tunnel: string | null }; profile: PostgresProfile; environment: string;
+  onClose: () => void; onOpened: (id: string, allowControl: boolean) => void;
 }) {
   const credentials = useDatabaseCredentials("postgres", profile);
   const [confirmation, setConfirmation] = useState("");
+  const [allowControl, setAllowControl] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const live = useRef(false);
@@ -173,8 +195,8 @@ function MonitorLogin({ workspace, profile, environment, onClose, onOpened }: {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try {
-      const opened = await invoke<{ id: string }>("open_postgres_monitor", { id: workspace.id, ...credentials.take(), confirmation });
-      if (live.current) onOpened(opened.id);
+      const opened = await invoke<{ id: string }>("open_postgres_monitor", { id: workspace.id, ...credentials.take(), confirmation, allowControl });
+      if (live.current) onOpened(opened.id, allowControl);
       else await invoke("close_postgres", { id: opened.id });
     } catch (reason) { if (live.current) setError(String(reason)); }
     finally { pending.current = false; if (live.current) setBusy(false); }
@@ -182,10 +204,13 @@ function MonitorLogin({ workspace, profile, environment, onClose, onOpened }: {
 
   return <Dialog title="PostgreSQL 모니터 연결" onClose={onClose} busy={busy}>
     <form onSubmit={submit} aria-busy={busy}>
-      <p className="form-note">읽기 전용 · {workspace.tunnel ? `SSH 터널 ${workspace.tunnel}` : "직접 연결"}</p>
+      <p className="form-note">{allowControl ? "명령 제어 허용" : "읽기 전용"} · {workspace.tunnel ? `SSH 터널 ${workspace.tunnel}` : "직접 연결"}</p>
       <DatabasePasswordField credentials={credentials} disabled={busy} autoFocus />
       {environment === "PROD" && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation}
         disabled={busy} onChange={event => setConfirmation(event.target.value)} /></label>}
+      <MonitorControlChoice checked={allowControl} disabled={busy} onChange={setAllowControl}>
+        현재 계정의 외부 세션에 쿼리 취소 또는 세션 종료를 요청할 수 있습니다. 요청할 때마다 PID를 확인합니다.
+      </MonitorControlChoice>
       {busy && <p className="form-note" role="status">서버 모니터에 연결하는 중…</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" className="secondary" onClick={onClose} disabled={busy}>취소</button>

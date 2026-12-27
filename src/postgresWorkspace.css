@@ -87,10 +87,6 @@
 .postgres-monitor small { display: block; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
 .postgres-monitor pre { min-width: 150px; max-width: min(420px, 60vw); max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .postgres-monitor summary { cursor: pointer; white-space: nowrap; }
-.postgres-monitor-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin: 0; padding: 12px 12px 0; }
-.postgres-monitor-totals > div { padding: 8px 10px; border-radius: 6px; background: var(--surface-inset); overflow-wrap: anywhere; }
-.postgres-monitor-totals dt { font-size: 11px; color: var(--text-muted); }
-.postgres-monitor-totals dd { margin: 4px 0 2px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .postgres-monitor-sample { margin: 8px 12px; }
 .postgres-monitor-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; padding: 10px 12px; }
 .postgres-monitor-controls .field { min-width: 0; margin: 0; }

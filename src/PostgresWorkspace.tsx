@@ -254,7 +254,8 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
     <div hidden={view !== "sql"}><PostgresSqlWorkspace session={online ? session.id : null} projectId={profile.project_id} environment={environment}
       connection={profile.settings.name} database={session?.database ?? profile.settings.database} editor={editor} onExport={requestExport}
       onQueryActivity={onQueryActivity} onRunFile={() => setSqlFileFor(activeId)} /></div>
-    {online && <PostgresServerMonitor key={session.id} workspace={session} profile={profile} environment={environment} database={database} visible={visible && view === "monitor"} />}
+    {online && <PostgresServerMonitor key={session.id} workspace={session} profile={profile} environment={environment} database={database}
+      visible={visible && view === "monitor"} onBusy={onFileBusy} />}
     {exportTarget && <PostgresResultExport profile={profile.settings} projectId={profile.project_id} target={exportTarget}
       unavailable={online && session.id === exportTarget.session ? "" : loss || "PostgreSQL에 다시 연결한 뒤 내보내세요."}
       onClose={() => setExportTarget(null)} onExported={report => { setExportTarget(null); setExportReport(report); }} />}

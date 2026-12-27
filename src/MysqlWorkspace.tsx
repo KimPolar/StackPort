@@ -58,9 +58,9 @@ type Sample = {
   edit?: { rows: (MysqlRowStamp | null)[]; keys: string[]; columns: string[] };
 };
 
-export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource, onStatusChange,
+export function MysqlWorkspace({ profile, editor, visible, initialLogin = false, onOpenTunnels, displayPath, onFileBusy, catalogObjectRequest, publishCatalogSource, onStatusChange,
   favoriteRequest, onFavoriteHandled, favoriteScope, favorites }: {
-  profile: MysqlProfile; editor: SqlEditorState; onOpenTunnels: () => void;
+  profile: MysqlProfile; editor: SqlEditorState; visible: boolean; onOpenTunnels: () => void;
   initialLogin?: boolean;
   onStatusChange: ReportDatabaseConnection;
   displayPath: (value: string) => string; onFileBusy: (busy: boolean) => void;
@@ -428,7 +428,8 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       </div>
       </div>
     </div></div>}
-    {session && monitorOpen && <MysqlServerMonitor key={session.id} id={session.id} />}
+    {session && monitorOpen && <MysqlServerMonitor key={session.id} id={session.id} engine={session.engine} visible={visible}
+      name={settings.name} environment={settings.environment} onBusy={onFileBusy} />}
     {session && searchOpen && <RelationalObjectSearchDialog<SearchHit> id={session.id}
       title={`${session.engine} 객체 검색`} command="mysql_search_objects" overallScope="접근 가능한 데이터베이스 전체"
       currentScope={database ? { name: database, label: `현재 데이터베이스 · ${database}` } : undefined}

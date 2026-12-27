@@ -57,7 +57,7 @@ export function DatabaseNetworkPane({ target, editor, visible, initialLogin, cat
       onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity} onStatusChange={onStatusChange}
       onFileBusy={onBusy} onEditExitGuard={onEditExitGuard} favorites={favorites} favoriteScope={favoriteScope}
       objectRequest={visible && postgresObjectRequest?.profile_id === id ? postgresObjectRequest : null} onObjectHandled={onPostgresObjectHandled} />;
-    case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
+    case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} visible={visible} {...catalog} {...favoritesProps}
       favoriteRequest={request?.kind === "mysql_object" ? request : null} onOpenTunnels={onOpenTunnels} displayPath={displayPath} onFileBusy={onBusy} />;
     case "redis": return <RedisWorkspace profile={target.profile} {...catalog} displayPath={displayPath} onBusy={onBusy} />;
     case "mongo": return <MongoWorkspace profile={target.profile} {...catalog} {...favoritesProps}

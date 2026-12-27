@@ -1,0 +1,119 @@
+.mysql-monitor, .postgres-monitor { container: monitor / inline-size; }
+.monitor-totals {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--divider);
+  border-bottom: 1px solid var(--divider);
+  font-variant-numeric: tabular-nums;
+}
+.monitor-totals > div {
+  background: var(--surface-inset);
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.monitor-totals dt { font-size: 12px; color: var(--text-muted); }
+.monitor-totals dd { margin: 4px 0 2px; font-size: 15px; font-weight: 650; color: var(--text-strong); }
+.monitor-totals small { display: block; font-size: 11px; color: var(--text-muted); }
+@container monitor (width < 970px) {
+  .monitor-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container monitor (width < 500px) {
+  .monitor-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container monitor (width < 300px) {
+  .monitor-totals { grid-template-columns: minmax(0, 1fr); }
+}
+.monitor-control-choice {
+  border-top: 1px solid var(--divider);
+  padding-top: 12px;
+}
+.mysql-monitor .monitor-control-choice { padding: 12px; border: 0; }
+.monitor-control-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.monitor-control-choice input { margin: 0; accent-color: var(--primary); }
+.monitor-control-choice p { margin: 4px 0 0 19px; word-break: keep-all; overflow-wrap: anywhere; }
+.monitor-control-note { margin: 0 12px 10px; }
+.monitor-row-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.monitor-row-actions .secondary.small { min-height: 27px; padding: 4px 8px; }
+.monitor-row-actions .monitor-terminate { color: var(--danger-text); }
+.monitor-row-actions .monitor-terminate:not(:disabled):hover { background: var(--danger-surface); }
+.monitor-action-notice, .monitor-action-warning {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 0;
+  color: var(--warning-text);
+  background: var(--warning-surface);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: 12px;
+}
+.monitor-action-notice svg, .monitor-action-warning svg { flex: none; margin-top: 2px; }
+.monitor-action-notice.success { color: var(--success-text); background: var(--success-surface); }
+.monitor-action-notice.error { color: var(--danger-text); background: var(--danger-surface); }
+.dialog.monitor-action {
+  --action-gutter: 18px;
+  width: min(470px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.dialog.monitor-action[open], .dialog.monitor-action form { display: flex; flex-direction: column; }
+.dialog.monitor-action form { padding: 0; min-height: 0; }
+.monitor-action .dialog-heading {
+  flex: none;
+  padding: 10px var(--action-gutter);
+  border-bottom: 1px solid var(--divider);
+}
+.monitor-action-body { min-height: 0; overflow: auto; padding: 15px var(--action-gutter); }
+.monitor-action-target { font-size: 13px; }
+.monitor-action-target header { display: flex; align-items: center; gap: 8px; }
+.monitor-action-target header > strong { min-width: 0; color: var(--text-strong); }
+.monitor-action-target dl, .monitor-action-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+.monitor-action-target dl { margin-top: 13px; }
+.monitor-action-target dt { color: var(--text-muted); font-size: 12px; }
+.monitor-action-target dd { margin: 3px 0 0; line-height: 1.45; }
+.monitor-action-target details { margin-top: 10px; }
+.monitor-action-target summary { cursor: pointer; color: var(--text-accent); font-size: 12px; }
+.monitor-action-target pre {
+  padding: 9px;
+  margin: 6px 0 0;
+  max-height: min(125px, 25dvh);
+  overflow: auto;
+  border-radius: 5px;
+  background: var(--surface-inset);
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.monitor-action-warning { margin: 14px 0; border-radius: 5px; }
+.monitor-action-checks .field { min-width: 0; margin: 0; }
+.monitor-action .form-error { margin: 10px 0 0; }
+.monitor-action .dialog-actions {
+  flex: none;
+  margin: 0;
+  padding: 12px var(--action-gutter);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+@media (max-width: 370px) {
+  .dialog.monitor-action { --action-gutter: 12px; }
+  .monitor-action-target dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
