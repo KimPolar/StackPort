@@ -411,7 +411,8 @@ function PostgresSqlResult({ outcome, jump, onExport }: { outcome: QueryStatus; 
     <div className="panel-heading"><strong>마지막 실행 결과</strong>
       <div className="sql-editor-actions"><span className="result-count">{outcome.rows.length}행 · {outcome.elapsed_ms}ms</span>
         {rows.length > 0 && <GridSelectionButton selection={rowSelection} />}
-        <DatabaseStatistics find={gridFind} engine="postgres" data={{ columns: outcome.columns, rows }} selected={rowSelection.rows} snapshot={snapshot} />
+        <DatabaseStatistics find={gridFind} engine="postgres" data={{ columns: outcome.columns, rows }} offset={start}
+          selected={rowSelection.rows} snapshot={snapshot} />
         {onExport && <button type="button" className="secondary small" onClick={onExport}>결과 내보내기</button>}
       </div></div>
     {(outcome.more_rows || outcome.total_columns > outcome.columns.length) && <p className="form-note postgres-page-note">

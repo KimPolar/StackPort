@@ -417,7 +417,7 @@ function ObjectDetail({ id, profile, object, revision, refresh, headingRef, view
       {view === "data" && !!data.data?.rows.length && <RecordFormButton snapshot={data.data} disabled={data.loading}
         source={previewRecords({ engine: prefix, profile: profile.id, revision: profile.revision,
           schema: object.schema, table: object.name, clauses }, data.data, id, page, object.id)} />}
-      {view === "data" && data.data && <DatabaseStatistics find={gridFind} engine={prefix} data={data.data} disabled={data.loading} />}
+      {view === "data" && data.data && <DatabaseStatistics find={gridFind} engine={prefix} data={data.data} offset={page * 50} disabled={data.loading} />}
       {view === "data" && <button type="button" className="secondary small"
         disabled={!data.data} onClick={() => { setExportReport(null); setExportOpen(true); }}>
         <Download size={14} aria-hidden /> 결과 내보내기

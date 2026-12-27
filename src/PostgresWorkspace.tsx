@@ -695,7 +695,8 @@ function PostgresBrowse({ id, profile, gridEdit, onOpenSql, onExport, onBackup, 
               engine: "postgres", profile: profile.id, revision: profile.revision, schema: result.schema,
               table: result.name, clauses: tableQuery, projection: result.columns.map(c => c.name),
             }, result, pageArgs)} />}
-          {!structureOpen && result && <DatabaseStatistics find={gridFind} engine="postgres" data={result} selected={rowSelection.rows} disabled={page.loading} />}
+          {!structureOpen && result && <DatabaseStatistics find={gridFind} engine="postgres" data={result} offset={rowPage * 100}
+            selected={rowSelection.rows} disabled={page.loading} />}
           {!structureOpen && result?.row_update && rowSelection.active && <button type="button" className="secondary small"
             disabled={page.loading || Boolean(unavailable) || !canEditSelection} onClick={event => openGridEdit(event.currentTarget)}>선택한 행 편집</button>}
           {result?.row_insert && !structureOpen && <button type="button" className="secondary small" disabled={page.loading || Boolean(unavailable)}

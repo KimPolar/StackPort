@@ -32,6 +32,7 @@ import { GridColumnLayoutDialog } from "./GridColumnLayoutDialog";
 import { GridStatistics } from "./GridStatisticsDialog";
 import { GridFindButton, SearchableGrid, useGridFind } from "./GridFindBar";
 import { sqliteStatCell } from "./gridStatistics";
+import { BiLaunch } from "./BiLaunch";
 import { gridGeometry, useGridLayout, visibleColumns } from "./GridColumnLayout";
 import { gridDisplay, gridTypeLabels, rawCellFormat, sqliteGridValueType } from "./gridValuePresentation";
 import { TableQueryControls, defaultTableQuery, type TableQuery } from "./TableQueryControls";
@@ -2672,6 +2673,19 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
             readCell={(row, col) => sqliteStatCell(result.rows[row][displayColumns[col].index])}
             table={tableLayoutTarget && executedQuery?.kind === "table"
               ? { profileId: tableLayoutTarget.profile, request: executedQuery.request } : undefined} />}
+          {result && executedQuery && <BiLaunch snapshot={result} disabled={querying} source={{
+            title: [profile.name, profile.environment, executedQuery.kind === "table" ? executedQuery.request.object
+              : pinned ? "고정 " + pinned.id : sqlDraft ? sqlTabTitle(sqlDraft) : "SQL"].join(" · "),
+            columns: displayColumns.map(item => item.name), count: result.rows.length, offset: result.page * 100, selected: rowSelection.rows,
+            read: (row, col) => sqliteStatCell(result.rows[row][displayColumns[col].index]),
+            masked: displayColumns.flatMap((item, i) => maskedColumns.has(item.index) ? [i] : []),
+            sqlite: pinned ? undefined : {
+              profileId: profile.id, schema: result.columns, projection: displayColumns.map(column => column.index),
+              query: executedQuery.kind === "table" ? executedQuery : {
+                kind: "sql", sql: executedQuery.sql, parameters: executedQuery.parameters,
+              },
+            },
+          }} />}
           {!pinned && liveQueryResult?.target.kind === "sql" && <button type="button" className="secondary small"
             disabled={querying || alreadyPinned || sqlView.pins.length >= maxResultPins}
             title={sqlView.pins.length >= maxResultPins ? "SQL 탭마다 최대 8개 페이지를 고정할 수 있습니다." : "현재 조회 페이지를 메모리에 고정합니다."}

@@ -5,7 +5,7 @@ import type { QueryPage } from "./sqlResults";
 
 export type BiSource = {
   title: string; columns: string[]; count: number; read: (row: number, column: number) => StatCell;
-  selected?: ReadonlySet<number>; masked?: readonly number[];
+  offset?: number; selected?: ReadonlySet<number>; masked?: readonly number[];
   sqlite?: { profileId: string; query: ExportSource; schema: string[]; projection: number[] };
 };
 export type BiScope = "page" | "selected" | "dataset";
@@ -24,7 +24,7 @@ export function projectedSource(source: BiSource, page: QueryPage): BiSource {
   }
   const masked = new Set(page.masked_columns);
   return {
-    ...source, count: page.rows.length, selected: undefined,
+    ...source, count: page.rows.length, offset: 0, selected: undefined,
     masked: live.projection.flatMap((original, i) => masked.has(original) || source.masked?.includes(i) ? [i] : []),
     read: (row, col) => sqliteStatCell(page.rows[row][live.projection[col]]),
   };
@@ -45,7 +45,7 @@ export function snapshot(source: BiSource, scope: BiScope, protectedNames: reado
   let missing = 0;
   for (let row = 0; row < source.count; row++) {
     if (scope === "selected" && !source.selected?.has(row)) continue;
-    rowNumbers.push(row + 1);
+    rowNumbers.push((source.offset ?? 0) + row + 1);
     rows.push(visible.map(column => {
       const cell = source.read(row, column);
       if (cell.kind === "unavailable" || cell.kind === "binary" || (cell.kind !== "null" && cell.value === undefined)) {

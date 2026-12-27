@@ -1,0 +1,184 @@
+.dialog.bi-dashboard {
+  --bi-gap: 16px;
+  width: min(1180px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+.dialog.bi-dashboard[open], .bi-body, .bi-inspector {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dialog.bi-dashboard:has([data-expanded="true"]) {
+  width: calc(100vw - 12px);
+  height: calc(100dvh - 12px);
+  max-height: calc(100dvh - 12px);
+}
+.bi-body[data-expanded="true"] { flex: 1; }
+.bi-dashboard > .dialog-heading, .bi-diagnostics .dialog-heading {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--divider);
+}
+.bi-loading { padding: 20px; }
+.bi-dashboard button, .bi-diagnostics button { font-family: inherit; }
+.bi-body :is(input:not([type="checkbox"]), select) {
+  height: 31px;
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--text);
+  font: inherit;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  text-overflow: ellipsis;
+}
+.bi-actions, .bi-inline, .bi-source, .bi-toolbar, .bi-filter-editor, .bi-selected, .bi-bottom, .bi-tile header, .bi-tile footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bi-source, .bi-toolbar, .bi-bottom, .bi-tile footer { justify-content: space-between; }
+.bi-actions, .bi-source, .bi-toolbar, .bi-filter-editor, .bi-selected, .bi-bottom { flex-wrap: wrap; }
+.bi-source, .bi-toolbar, .bi-bottom, .bi-selected, .bi-filter-editor {
+  padding: 9px var(--bi-gap);
+  border-bottom: 1px solid var(--divider);
+}
+.bi-source, .bi-bottom { background: var(--surface-inset); }
+.bi-source > div:first-child {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+}
+.bi-source strong { font-size: 14px; max-width: min(300px, 65vw); }
+.bi-source span, .bi-toolbar span, .bi-bottom, .bi-tile p, .bi-review p, .bi-tile footer {
+  color: var(--text-muted);
+}
+.bi-source strong, .bi-tile h3, .bi-tile p, .bi-tile footer span, .bi-chip span, .bi-selected span, .bi-inline > strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bi-source button[aria-pressed="true"], .bi-toolbar button[aria-expanded="true"], .bi-tile button[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text-accent);
+  border-color: var(--border-accent);
+}
+.bi-notice { padding: 7px var(--bi-gap); color: var(--text-accent); }
+.bi-notice[role="alert"] { background: var(--warning-surface); color: var(--warning-text); }
+.bi-link, .bi-grip, .bi-chip, .bi-table button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text-accent);
+}
+.bi-link { flex: none; font-weight: 600; white-space: nowrap; }
+.bi-link:hover, .bi-table button:hover, .bi-chip:hover, .bi-grip:hover { background: var(--surface-hover); }
+.bi-chip { max-width: min(220px, 66vw); padding: 4px 8px; background: var(--surface-selected); }
+.bi-chip span { color: inherit; }
+.bi-chip svg { flex: none; }
+.bi-selected { background: var(--surface-selected); }
+.bi-selected span { max-width: 38%; }
+.bi-filter-editor { background: var(--surface-inset); }
+.bi-filter-editor :is(input,select) { flex: 1 1 128px; max-width: 260px; }
+.bi-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--surface-inset);
+}
+.bi-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  align-content: start;
+  gap: var(--bi-gap);
+  overflow-y: auto;
+  padding: var(--bi-gap);
+  scrollbar-width: thin;
+}
+.bi-tile {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+:root[data-color-scheme="dark"] .bi-tile { background: #202b29; }
+.bi-tile:is([data-active="true"], [data-drop="true"]) { border-color: var(--border-accent); outline: 1px solid var(--primary); }
+.bi-tile header { gap: 4px; padding: 11px 12px 4px; }
+.bi-grip { color: var(--text-muted); cursor: grab; }
+.bi-tile header div { min-width: 0; flex: 1; }
+.bi-tile :is(h3, p) { margin: 0; }
+.bi-tile h3 { font-size: 14px; }
+.bi-tile p { margin-top: 2px; }
+.bi-plot { max-width: 720px; margin: 0 auto; }
+.bi-plot [role="button"]:focus-visible { outline: 2px solid var(--primary); }
+.bi-tile footer { padding: 8px 14px; border-top: 1px solid var(--divider); }
+.bi-tile footer strong { color: var(--text); margin-left: 4px; }
+.bi-bottom { border: 0; border-top: 1px solid var(--divider); font-size: 11px; background: var(--surface); }
+.bi-inspector {
+  flex: 0 0 252px;
+  width: 252px;
+  gap: 12px;
+  padding: 12px var(--bi-gap) var(--bi-gap);
+  background: var(--surface);
+  border-inline-start: 1px solid var(--divider);
+  overflow: auto;
+}
+.bi-inspector label:not(.bi-check) { display: grid; gap: 4px; color: var(--text-muted); min-width: 0; flex: 1; }
+.bi-inspector .bi-inline { justify-content: space-between; }
+.bi-inspector :is(select,input:not([type="checkbox"])) { width: 100%; }
+.bi-check { display: flex; align-items: center; gap: 6px; }
+.bi-check input { accent-color: var(--primary); }
+.dialog.bi-diagnostics {
+  width: min(800px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: auto;
+}
+.bi-review { padding: 12px 18px 18px; overflow-wrap: anywhere; }
+.bi-review h3 { margin: 0 0 8px; }
+.bi-review p { margin: 4px 0; line-height: 1.5; }
+.bi-review strong { color: var(--text); margin-right: auto; }
+.bi-review .bi-inline { margin: 12px 0 4px; }
+.bi-table { overflow: auto; max-height: 28dvh; margin-top: 10px; border: 1px solid var(--divider); border-radius: 6px; }
+.bi-table table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: start; }
+.bi-table th, .bi-table td { padding: 6px 10px; text-align: start; white-space: pre; user-select: text; }
+.bi-table tr:not(:last-child) > * { border-bottom: 1px solid var(--divider); }
+.bi-table thead th { position: sticky; top: 0; background: var(--surface-inset); z-index: 1; }
+.bi-table tr[data-selected="true"] { background: var(--surface-selected); }
+.bi-table em { color: var(--text-muted); }
+.bi-export form { font-size: 13px; overflow-wrap: anywhere; }
+.bi-export .file-input input { flex: 1; }
+.bi-export [role="status"] { color: var(--text-accent); }
+@media (max-width: 850px), (max-height: 540px) {
+  .dialog.bi-dashboard { --bi-gap: 11px; overflow-y: auto; }
+  .bi-body { min-height: auto; }
+  .bi-layout { flex-direction: column; }
+  .bi-grid { flex: auto; overflow: visible; grid-template-columns: minmax(0, 1fr); }
+  .bi-inspector { order: -1; flex: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: auto; border: 0; }
+  .bi-inspector .bi-inline { grid-column: 1 / -1; }
+  .bi-inspector .bi-check { grid-column: 1 / -1; }
+  .bi-bottom span { overflow-wrap: anywhere; }
+  .bi-dashboard > .dialog-heading { position: sticky; top: 0; background: var(--surface); z-index: 2; }
+}
+@media (max-width: 490px) {
+  .bi-filter-editor :is(input,select) { max-width: none; flex-basis: 100%; }
+  .bi-inspector { grid-template-columns: minmax(0, 1fr); }
+  .bi-source .bi-actions button { padding-inline: 8px; }
+  .bi-tile footer { padding-inline: 9px; }
+  .bi-bottom { font-size: 12px; }
+}

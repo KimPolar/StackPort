@@ -383,7 +383,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
               disabled={rows.loading} source={previewRecords({
                 engine: "mysql", profile: profile.id, revision: profile.revision, schema: database, table: object.name, clauses: tableQuery,
               }, rows.data, session.id, rowPage)} />}
-            {view === "rows" && rows.data && <DatabaseStatistics find={gridFind} engine="mysql" data={rows.data} disabled={rows.loading} />}
+            {view === "rows" && rows.data && <DatabaseStatistics find={gridFind} engine="mysql" data={rows.data} offset={rowPage * 50} disabled={rows.loading} />}
             {view === "rows" && database && <button type="button" className="secondary small" disabled={!rows.data}
               onClick={() => beginExport({ kind: "table", database, table: object.name, clauses: tableQuery })}>
               <Download size={14} aria-hidden /> 결과 내보내기</button>}

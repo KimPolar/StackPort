@@ -35,7 +35,7 @@ test("protected duplicate aliases and positional masks are excluded before a cel
 test("refresh applies displayed projection order, remaps raw masks and clears page selection", () => {
   const columns = ["id", "hidden", "name", "amount"];
   const source = {
-    title: "선택 열", columns: ["amount", "id", "name"], count: 1, selected: new Set([0]),
+    title: "선택 열", columns: ["amount", "id", "name"], count: 1, offset: 100, selected: new Set([0]),
     read: () => assert.fail("used old snapshot"),
     sqlite: { profileId: "fixture", query: { kind: "sql", sql: "private_sql" }, schema: columns, projection: [3, 0, 2] },
   };
@@ -108,6 +108,20 @@ test("selected snapshots preserve source row numbers for drill-down and remove i
   assert.deepEqual(report.groups[0].rows.map(i => data.rowNumbers[i]), [1, 3]);
   assert.deepEqual(snapshot(source, "page", []).rowNumbers, [1, 2, 3, 4]);
   assert.deepEqual(snapshot({ ...source, selected: undefined }, "selected", []).rows, []);
+});
+
+test("drill-down uses absolute grid numbers but reads and selects by local page index", () => {
+  const rows = [text("A"), text("B"), text("A"), text("C")];
+  for (const offset of [25, 50, 100, 300]) {
+    const source = { title: "page", columns: ["name"], count: rows.length, offset,
+      selected: new Set([0, 2, 3]), read: row => rows[row] };
+    const page = snapshot(source, "page", []);
+    assert.deepEqual(page.rowNumbers, [1, 2, 3, 4].map(n => offset + n));
+    const data = snapshot(source, "selected", []);
+    assert.deepEqual(data.rowNumbers, [offset + 1, offset + 3, offset + 4]);
+    const result = aggregate(data, inferGrouping(data, false));
+    assert.deepEqual(result.groups[0].rows.map(i => data.rowNumbers[i]), [offset + 1, offset + 3]);
+  }
 });
 
 test("SQLite truncation, lossy text and binary previews are unavailable, SQL NULL is still filterable", () => {

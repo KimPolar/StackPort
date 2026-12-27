@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
 import { databaseStatCell, type DatabaseStatValue, type StatEngine } from "./databaseStatCell";
 import { GridStatistics } from "./GridStatisticsDialog";
+import { BiLaunch } from "./BiLaunch";
 import { GridFindButton, SearchableGrid, type GridFindRef } from "./GridFindBar";
 import { RelationButton } from "./RelationBrowser";
 import type { RelationSource } from "./relationNavigation";
 
 export type DatabasePreviewValue = { text: string; encoding: "utf8" | "hex"; bytes: number | null; truncated: boolean };
 
-export function DatabaseStatistics({ find, engine, data, selected, disabled, snapshot }: {
+export function DatabaseStatistics({ find, engine, data, offset, selected, disabled, snapshot }: {
   find: GridFindRef;
   engine: StatEngine;
   data: { columns: { name: string; data_type: string }[]; rows: DatabaseStatValue[][] };
+  offset?: number;
   selected?: ReadonlySet<number>;
   disabled?: boolean;
   snapshot?: object;
@@ -22,6 +24,11 @@ export function DatabaseStatistics({ find, engine, data, selected, disabled, sna
     <GridStatistics columns={columns.map(column => column.name)} rowCount={rows.length} disabled={disabled}
       selected={selected} snapshot={snapshot ?? rows}
       readCell={(row, column) => databaseStatCell(engine, columns[column].data_type, rows[row][column])} />
+    <BiLaunch snapshot={snapshot ?? rows} disabled={disabled} source={{
+      title: { postgres: "PostgreSQL", mysql: "MySQL · MariaDB", sql_server: "SQL Server", oracle: "Oracle", snowflake: "Snowflake" }[engine],
+      columns: columns.map(column => column.name), count: rows.length, offset, selected,
+      read: (row, column) => databaseStatCell(engine, columns[column].data_type, rows[row][column]),
+    }} />
   </>;
 }
 
