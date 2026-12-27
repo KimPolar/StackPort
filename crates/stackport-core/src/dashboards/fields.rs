@@ -126,11 +126,14 @@ pub(super) fn validate(
     fields: &[CalculatedField],
     sources: usize,
     used: &mut HashSet<usize>,
-) -> Result<()> {
+) -> Result<HashSet<usize>> {
     if fields.len() > 12 {
         return Err(INVALID.into());
     }
     let mut names = HashSet::new();
+    // Source fingerprints carry no type information. Only calculated outputs
+    // are known to be text before a fresh result is read.
+    let mut text = HashSet::new();
     for (position, field) in fields.iter().enumerate() {
         let (name, column, other) = match field {
             CalculatedField::Math {
@@ -175,8 +178,31 @@ pub(super) fn validate(
         {
             return Err(INVALID.into());
         }
+        match field {
+            CalculatedField::Math { .. } | CalculatedField::Condition { .. } => {
+                if text.contains(&column) || other.is_some_and(|i| text.contains(&i)) {
+                    return Err(INVALID.into());
+                }
+            }
+            CalculatedField::Window {
+                rollup: Rollup::Sum | Rollup::Mean | Rollup::Min | Rollup::Max,
+                ..
+            } if text.contains(&column) => return Err(INVALID.into()),
+            _ => {}
+        }
+        if matches!(
+            field,
+            CalculatedField::Condition { .. }
+                | CalculatedField::Date { .. }
+                | CalculatedField::Convert {
+                    format: Format::Text,
+                    ..
+                }
+        ) {
+            text.insert(available);
+        }
         used.insert(column);
         used.extend(other);
     }
-    Ok(())
+    Ok(text)
 }

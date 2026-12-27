@@ -43,6 +43,28 @@ export function inputs(field: CalculatedField) {
   return refs;
 }
 
+export function numericField(field: CalculatedField) {
+  return field.kind === "window" || field.kind === "math" || (field.kind === "convert" && field.format === "number");
+}
+
+// A new threshold can keep its selected label, but a different label or
+// data type needs a fresh choice. Keep other filters in place.
+export function changesFilter(before: CalculatedField, after: CalculatedField) {
+  if (numericField(before) !== numericField(after)) return true;
+  if (before.kind !== after.kind) return !numericField(before);
+  if (before.kind === "date" && after.kind === "date") return before.part !== after.part;
+  return before.kind === "condition" && after.kind === "condition" && (before.yes !== after.yes || before.no !== after.no);
+}
+
+export function checkChartTypes(charts: readonly Omit<ChartSpec, "id">[], fields: readonly CalculatedField[], sourceCount: number) {
+  const text = (n: number | null | undefined) => n != null && n >= sourceCount && !numericField(fields[n - sourceCount]);
+  for (const chart of charts) {
+    if ((chart.rollup !== "distinct" && text(chart.measure))
+      || (chart.axis !== undefined && chart.kind !== "heatmap" && (text(chart.dimension) || text(chart.axis))))
+      throw new Error("차트의 측정값이나 좌표에 사용하는 필드는 숫자여야 합니다.");
+  }
+}
+
 type Bindings = {
   fields: CalculatedField[]; charts: ChartSpec[]; filters: Parameter[]; pendingColumns: number[];
 };
@@ -78,19 +100,22 @@ export function mapFields(fields: readonly CalculatedField[], sourceCount: numbe
   if (!Array.isArray(fields) || fields.length > maxFields) throw new Error("계산 필드는 최대 12개까지 만들 수 있습니다.");
   checkFieldNames(fields, []);
   return fields.map((field: CalculatedField, index): CalculatedField => {
-    function ref(n: number) {
+    function ref(n: number, numeric = false) {
       if (!Number.isInteger(n) || n < 0 || n >= sourceCount + index)
         throw new Error("원본 열이나 앞에서 만든 계산 필드를 선택하세요.");
+      if (numeric && n >= sourceCount && !numericField(fields[n - sourceCount]))
+        throw new Error("‘" + field.name + "’ 계산에 사용하는 필드는 숫자여야 합니다.");
       return resolve(n);
     }
     const { name, kind } = field;
-    const column = ref(field.column);
+    const column = ref(field.column, kind === "math" || kind === "condition" ||
+      (kind === "window" && field.rollup !== "count" && field.rollup !== "distinct"));
     if (kind === "math" || kind === "condition") {
       const { op, operand } = field;
       if (!operand || typeof operand !== "object" || ("literal" in operand) === ("column" in operand))
         throw new Error("대상 열이나 숫자 상수를 선택하세요.");
       let target: Operand;
-      if ("column" in operand) target = { column: ref(operand.column) };
+      if ("column" in operand) target = { column: ref(operand.column, true) };
       else {
         const { literal } = operand;
         if (typeof literal !== "string" || literal.length > 64 || !/^-?[0-9]+(?:\.[0-9]+)?$/.test(literal))

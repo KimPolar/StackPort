@@ -76,7 +76,11 @@ fn calculated_fields_round_trip_and_tampered_revisions_fail_closed() {
     }
 
     let db = Connection::open(&path).unwrap();
-    for (key, value) in [("column", json!(4)), ("rows", json!(["private"]))] {
+    for (key, value) in [
+        ("column", json!(4)),
+        ("rows", json!(["private"])),
+        ("format", json!("text")), // Would feed text to the multiplication.
+    ] {
         let mut bad = item["layout"].clone();
         bad["fields"][0][key] = value;
         db.execute(
@@ -187,6 +191,70 @@ fn calculated_fields_reject_invalid_labels_numbers_and_forward_references() {
     assert!(store.save_dashboard(&project, input(&item)).is_err());
     item["layout"]["fields"].as_array_mut().unwrap().pop();
     item["layout"]["filter_columns"] = json!([6, 7, 14]);
+    store.save_dashboard(&project, input(&item)).unwrap();
+}
+
+#[test]
+fn calculations_and_chart_bindings_respect_known_output_types() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    // The fixture groups by calculated month (5) and classification (7).
+    for (path, value) in [
+        ("/fields/0/format", json!("text")),
+        ("/fields/4/column", json!(5)),
+        ("/fields/4/operand", json!({"column":5})),
+        ("/fields/5/column", json!(7)),
+        ("/fields/5/operand", json!({"column":7})),
+        ("/charts/0/measure", json!(5)),
+    ] {
+        let mut item = calculated_layout();
+        *item["layout"].pointer_mut(path).unwrap() = value;
+        assert!(
+            store.save_dashboard(&project, input(&item)).is_err(),
+            "{path}"
+        );
+    }
+    for rollup in ["sum", "mean", "min", "max", "count", "distinct"] {
+        let mut item = calculated_layout();
+        item["name"] = json!(rollup);
+        let window = &mut item["layout"]["fields"][3];
+        window["rollup"] = json!(rollup);
+        window["column"] = json!(5);
+        let valid = matches!(rollup, "count" | "distinct");
+        assert_eq!(
+            store.save_dashboard(&project, input(&item)).is_ok(),
+            valid,
+            "{rollup}"
+        );
+    }
+    for kind in ["scatter", "map", "bubble"] {
+        for (x, y) in [(5, 6), (4, 7), (4, 6)] {
+            let mut item = calculated_layout();
+            item["name"] = json!(kind);
+            let chart = &mut item["layout"]["charts"][0];
+            chart["kind"] = json!(kind);
+            chart["dimension"] = json!(x);
+            chart["axis"] = json!(y);
+            chart["measure"] = Value::Null;
+            chart["rollup"] = json!("count");
+            assert_eq!(
+                store.save_dashboard(&project, input(&item)).is_ok(),
+                (x, y) == (4, 6),
+                "{kind} {x} {y}"
+            );
+        }
+    }
+    let mut item = calculated_layout();
+    let chart = &mut item["layout"]["charts"][0];
+    chart.as_object_mut().unwrap().remove("axis");
+    chart["kind"] = json!("histogram");
+    chart["dimension"] = Value::Null;
+    chart["measure"] = json!(7);
+    chart["rollup"] = json!("count");
+    assert!(store.save_dashboard(&project, input(&item)).is_err());
+    item["layout"]["charts"][0]["kind"] = json!("bar");
+    item["layout"]["charts"][0]["rollup"] = json!("distinct");
     store.save_dashboard(&project, input(&item)).unwrap();
 }
 

@@ -1,6 +1,6 @@
 import type { ChartSpec } from "./BiInspector";
 import { validGrouping } from "./biKinds";
-import { checkFieldNames, mapFields, type CalculatedField } from "./biFields";
+import { checkChartTypes, checkFieldNames, mapFields, type CalculatedField } from "./biFields";
 
 type SavedChart = Omit<ChartSpec, "id">;
 export type BiLayout = { columns: string[]; charts: SavedChart[]; filter_columns: number[]; fields?: CalculatedField[] };
@@ -60,6 +60,7 @@ export async function makeLayout(columns: readonly string[], charts: readonly Ch
   const layout = remap(charts, filterColumns, count, register);
   mapFields(fields, columns.length, register);
   checkFieldNames(fields, columns);
+  checkChartTypes(charts, fields, columns.length);
   if (!indices.size) register(0); // Anchor an ungrouped COUNT(*) to this result.
   const names = Array.from(indices.keys(), index => fingerprint(columns[index]));
   const hashes = await Promise.all(names);
@@ -90,6 +91,7 @@ export async function restoreLayout(layout: BiLayout, columns: readonly string[]
   const fields = mapFields(layout.fields === undefined ? [] : layout.fields, indices.length, unpack);
   checkFieldNames(fields, columns, masked);
   const restored = remap(layout.charts, layout.filter_columns, indices.length + fields.length, unpack);
+  checkChartTypes(restored.charts, fields, columns.length);
   if (indices.length !== Math.max(1, used.size)) throw new Error(invalid);
   return { charts: restored.charts.map((chart, index) => ({ ...chart, id: index + 1 })), filterColumns: restored.filter_columns,
     ...(fields.length ? { fields } : {}) };

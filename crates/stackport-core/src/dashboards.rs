@@ -118,12 +118,17 @@ fn plain_text(value: &str, limit: usize) -> bool {
 }
 
 impl DashboardChart {
-    fn valid_grouping(&self, len: usize) -> bool {
+    fn valid_grouping(&self, len: usize, text_fields: &HashSet<usize>) -> bool {
         let pair = matches!(self.kind.as_str(), "scatter" | "bubble" | "map" | "heatmap");
+        let text = |i| text_fields.contains(&i);
         if pair != self.axis.is_some()
             || self
                 .axis
                 .is_some_and(|y| y >= len || self.dimension.is_none() || self.dimension == Some(y))
+            || (self.rollup != "distinct" && self.measure.is_some_and(text))
+            || (pair
+                && self.kind != "heatmap"
+                && (self.dimension.is_some_and(text) || self.axis.is_some_and(text)))
         {
             return false;
         }
@@ -163,7 +168,7 @@ impl DashboardLayout {
             return Err("대시보드에는 1개에서 6개까지 차트를 저장할 수 있습니다.".into());
         }
         let mut used: HashSet<_> = self.filter_columns.iter().copied().collect();
-        fields::validate(&self.fields, sources, &mut used)?;
+        let text_fields = fields::validate(&self.fields, sources, &mut used)?;
         for chart in &self.charts {
             if !plain_text(&chart.title, 60)
                 || !plain_text(&chart.unit, 12)
@@ -202,7 +207,7 @@ impl DashboardLayout {
                 || !chart.color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
                 || chart.dimension.is_some_and(|i| i >= len)
                 || chart.measure.is_some_and(|i| i >= len)
-                || !chart.valid_grouping(len)
+                || !chart.valid_grouping(len, &text_fields)
             {
                 return Err(BAD_CHART.into());
             }

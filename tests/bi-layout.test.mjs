@@ -6,6 +6,7 @@ const hooks = registerHooks({ resolve(name, context, next) {
 } });
 const { makeLayout, restoreLayout } = await import("../src/biLayout.ts");
 const { kinds, chartFamilies } = await import("../src/biKinds.ts");
+const { changesFilter } = await import("../src/biFields.ts");
 hooks.deregister();
 
 const sales = {
@@ -152,6 +153,23 @@ test("calculated fields forbid cycles, unknown operations, ambiguous definitions
   const full = Array.from({ length: 13 }, (_, i) => ({ ...field, name: String(i), column: i }));
   await assert.rejects(makeLayout(["raw"], [count], [], full));
   assert.equal((await makeLayout(["raw"], [count], [], full.slice(0, 12))).fields.length, 12);
+});
+
+test("a calculation used by a numeric operation or chart cannot change to text", async () => {
+  const field = { name: "금액", column: 1, kind: "convert", format: "number" };
+  const chart = { ...sales, measure: columns.length };
+  const layout = await makeLayout(columns, [chart], [], [field]);
+  layout.fields[0].format = "text";
+  await assert.rejects(restoreLayout(layout, columns), /숫자/);
+  const text = { ...field, format: "text" };
+  const formula = { name: "곱", column: 1, kind: "math", op: "multiply", operand: { column: columns.length } };
+  await assert.rejects(makeLayout(columns, [sales], [], [text, formula]), /숫자/);
+  await assert.rejects(makeLayout(columns, [{ ...chart, kind: "bubble", dimension: 3, axis: 5 }], [], [text]), /숫자/);
+  assert.ok(await makeLayout(columns, [{ ...chart, rollup: "distinct" }], [], [text]));
+  const grade = { name: "등급", kind: "condition", column: 1, op: "gte", operand: { literal: "100" }, yes: "높음", no: "낮음" };
+  assert.ok(changesFilter(grade, { ...grade, yes: "고액" }));
+  assert.ok(changesFilter(field, text));
+  assert.equal(changesFilter(grade, { ...grade, operand: { literal: "300" } }), false);
 });
 
 test("malformed axes and incompatible chart aggregations are rejected", async () => {
