@@ -269,7 +269,11 @@ MySQL·MariaDB 직접 연결에서 **DB 백업** 또는 **테이블 백업**으�
 
 **SQL 편집기 → SQL 파일 실행**에서 선택한 MySQL·MariaDB 연결과 시작 DB에 UTF-8 파일을 순서대로 실행합니다. 최대 32 MiB의 실행 단위를 디스크에서 읽으며 프로시저용 구분자, 덤프의 버전 조건부 주석과 MariaDB 덤프의 시작 표시를 처리합니다. 초기 자동 커밋은 켜져 있고, 파일의 트랜잭션 명령과 `USE`를 적용합니다. 서버 세션의 SQL 모드가 바뀌면 이후 구문에 적용하며 UTF-8 이외의 입력 문자셋으로 바뀌면 중단합니다. 파일 입력은 서버 쿼리와 `DELIMITER` 지시문을 지원합니다. 상태 창에 파일 읽기 진행률·완료된 실행 단위·오류 행을 표시합니다. 실행 한도는 30분입니다. 작업이 끝나면 열린 트랜잭션을 정리하고 결과를 기록합니다. 이전에 커밋된 문장과 비트랜잭션 테이블의 변경은 남을 수 있습니다. SQL을 보내기 전에 중단된 경우 같은 창에서 확인을 거쳐 처음부터 다시 실행할 수 있습니다. [MySQL 클라이언트 명령](https://dev.mysql.com/doc/refman/8.4/en/mysql-commands.html) · [MariaDB 덤프 형식](https://mariadb.com/docs/server/clients-and-utilities/backup-restore-and-import-clients/mariadb-dump)
 
-**실행 계획**은 선택 영역이나 전체 편집기의 단일 SELECT 또는 WITH 조회에 대한 예상 계획을 표시합니다. **실행 분석**은 확인을 받은 뒤 읽기 전용 트랜잭션에서 문장을 실제 실행합니다. MySQL의 TREE와 MariaDB의 JSON 결과에서 단계, 테이블·인덱스, 서버가 제공하는 비용과 예상 행, 실제 행·루프·시간을 읽어 단계 트리와 텍스트로 표시합니다. MySQL은 회당 시간, MariaDB는 누적 시간을 표시하며 가장 오래 걸린 리프 단계에 표시를 붙입니다. 계획 결과와 데이터 결과를 오갈 수 있습니다. 서버 식은 바인딩 값 노출을 막기 위해 계획 표시에서 제외합니다. 요청을 중단해도 서버 실행이 끝났는지는 확인되지 않을 수 있습니다. [MySQL EXPLAIN](https://dev.mysql.com/doc/refman/8.4/en/explain.html) · [MariaDB ANALYZE FORMAT=JSON](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/analyze-and-explain-statements/analyze-format-json)
+MySQL과 MariaDB에 접속하면 서버 버전 옆의 **실행 계획 지원 정보**에서 SQL 방언과 버전, 예상 계획과 실행 분석에 사용할 구문을 확인할 수 있습니다. 연결 시 고정된 `SELECT 1`의 계획 문장을 준비하고 실행 없이 해제합니다. MySQL은 TREE를 우선하며 TREE 준비가 거부되면 예상 계획에 한해 JSON도 확인합니다. JSON 해석은 `query_block`이 있는 MySQL 형식과 MariaDB 형식을 구분합니다. 문장 준비 성공은 개별 테이블에 대한 접근 권한이나 쿼리의 실행 성공을 보장하지 않습니다.
+
+확인하지 못한 기능은 해당 연결에서 비활성화되며 네이티브 계층에서도 요청을 거절합니다. 서버의 준비 문장 한도나 권한을 조정했다면 다시 연결하세요. 실행 계획용 별도 연결에서 서버 버전이 처음 확인한 버전과 다르면 사용자 SQL을 보내기 전에 중단합니다.
+
+**실행 계획**은 선택 영역이나 전체 편집기의 단일 SELECT 또는 WITH 조회에 대한 예상 계획을 표시합니다. **실행 분석**은 확인을 받은 뒤 읽기 전용 트랜잭션에서 문장을 실제 실행합니다. MySQL의 TREE·JSON과 MariaDB의 JSON 결과에서 단계, 테이블·인덱스, 서버가 제공하는 비용과 예상 행, 실제 행·루프·시간을 읽어 단계 트리와 텍스트로 표시합니다. MySQL은 회당 시간, MariaDB는 누적 시간을 표시하며 가장 오래 걸린 리프 단계에 표시를 붙입니다. 계획 결과와 데이터 결과를 오갈 수 있습니다. 서버 식은 바인딩 값 노출을 막기 위해 계획 표시에서 제외합니다. 요청을 중단해도 서버 실행이 끝났는지는 확인되지 않을 수 있습니다. [MySQL EXPLAIN](https://dev.mysql.com/doc/refman/8.4/en/explain.html) · [MariaDB ANALYZE FORMAT=JSON](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/analyze-and-explain-statements/analyze-format-json)
 
 읽기 전용 조회 결과는 타입과 값, 조회 시간, 행·열 표시 한도를 보여줍니다. 실행에는 탐색과 별도의 연결을 사용합니다. 이 모드에서 중단하거나 20초가 지나면 실행용 연결을 닫고, 서버에서 중단됐는지는 미확인으로 표시합니다. 결과는 최대 50행과 128열을 표시하며, 화면을 전환해도 같은 연결 안에서는 SQL 초안과 마지막 결과를 다시 볼 수 있습니다.
 
@@ -1800,6 +1804,10 @@ Snowflake는 격리된 HTTPS 서버에서 인증 헤더, 인증서 검증, 상�
 실제 계정에 대한 Windows 검사는 `tests/snowflake-smoke.cjs`를 사용합니다. 시험용 계정의 `STACKPORT_SNOWFLAKE_TEST_ACCOUNT`, `STACKPORT_SNOWFLAKE_TEST_DATABASE`, `STACKPORT_SNOWFLAKE_TEST_SCHEMA`, `STACKPORT_SNOWFLAKE_TEST_OBJECT`, `STACKPORT_SNOWFLAKE_TEST_TOKEN`을 지정합니다. 객체에는 미리보기에 사용할 행이 한 개 이상 있어야 합니다. 필요하면 `STACKPORT_SNOWFLAKE_TEST_WAREHOUSE`, `STACKPORT_SNOWFLAKE_TEST_ROLE`, OAuth 사용 시 `STACKPORT_SNOWFLAKE_TEST_AUTH=oauth`를 지정합니다. 현재 역할에 객체 정의가 공개된 경우 `STACKPORT_SNOWFLAKE_TEST_DEFINITION=1`로 원문 복사와 파일 저장을 검증합니다. 소량의 시험 데이터로 `STACKPORT_SNOWFLAKE_TEST_EXPORT=1`을 설정하면 전체 결과의 JSON 저장도 검증합니다. 격리된 Windows 앱의 디버깅 주소는 `STACKPORT_CDP_URL`로 지정합니다.
 
 MySQL 계열 E2E는 `tests/mysql-smoke.cjs`를 사용합니다. `STACKPORT_TEST_ROOT`에 빈 테스트 폴더, `STACKPORT_MYSQL_BIN`에 Windows ZIP에서 꺼낸 `mysqld.exe` 또는 `mariadbd.exe`의 절대 경로, `STACKPORT_MYSQL_ENGINE`에 `MySQL` 또는 `MariaDB`를 지정합니다. 테스트용 앱에 `STACKPORT_CDP_URL`을 연결하고 필요한 경우 `STACKPORT_TEST_OPENSSL`을 설정합니다. MySQL 8.4.13과 MariaDB 11.8.10에서 TLS 서버 검증과 `REQUIRE X509` 클라이언트 인증, SSH 점프 경유 및 터널 중단 후 재연결, 예상 실행 계획과 실제 분석 및 중단, 테이블·뷰 탐색, 그리드 필터·정렬과 조건 재적용, 읽기 전용 SQL 실행과 중단·시간 초과 후 재조회, 50행·128열을 넘는 전체 결과 저장, CSV·JSON 값 보존과 내보내기 중단을 확인합니다. 스크립트의 범위, 프로시저의 여러 결과 집합, 운영 환경 확인과 계정 권한, 저장점·커밋·롤백, 중단과 서버 시간 초과 후의 데이터도 검증합니다.
+
+`STACKPORT_MYSQL_CAPABILITIES_ONLY=1`은 새 테스트 서버에서 실행 계획 감지만 집중 검사합니다. 로그인 전후의 준비 문장 개수와 실행 횟수, 준비 문장 한도에 도달한 연결과 정상 연결의 격리, 일반 조회 복구, 재연결 후 예상 계획과 분석 승인·취소를 검증합니다. 한도는 테스트가 시작한 루프백 서버에서만 변경하고 로그인 직후 원래 값으로 복원합니다.
+
+MySQL 8.4.13에서는 TREE 준비가 성공합니다. 이 서버의 JSON 예상 계획을 별도로 요청한 결과가 `crates/stackport-core/tests/support/mysql-plan-8.4.json`입니다. 테스트 루트에 생성되는 `mysql-estimate.json`과 같은 쿼리입니다. Rust 단위 테스트로 이 응답의 비용·인덱스·행 수와 조건식 제외를 검사하고, TREE만 거부하는 경우의 형식 선택은 모의 응답으로 확인합니다. TREE를 지원하지 않는 구버전 서버와의 전체 연결 흐름은 별도 검증이 필요합니다.
 
 `STACKPORT_MYSQL_FILE_ONLY=1`은 큰 UTF-8 파일과 엔진별 공식 덤프를 Windows 앱에서 실행합니다. SQL 모드 변경과 프로시저 구분자, 운영 환경 확인, 암시적으로 커밋된 변경의 보존, 중단과 열린 트랜잭션 롤백, 시작 전 실패의 재시도 및 감사 기록을 검사합니다.
 

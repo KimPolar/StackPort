@@ -164,6 +164,7 @@ PARTIAL = {
     "SP-DB-026": "두 SQLite 연결에서 객체·열·외래 키·인덱스·트리거·정의 SQL 비교, 생성·삭제·뷰 재정의 초안",
     "SP-DB-028": "SQLite·PostgreSQL의 읽기 전용 SQL 연결, PostgreSQL 그리드의 SELECT·INSERT·UPDATE·DELETE 권한 확인과 편집 제한 안내",
     "SP-DB-029": "PostgreSQL 접속마다 독립적인 세션, 읽기 전용 쿼리 후 롤백과 세션 상태 정리",
+    "SP-DB-030": "MySQL·MariaDB 접속 시 버전·SQL 모드와 예상 계획·실행 분석 문법을 별도로 확인하고 지원 미확인 기능을 연결별로 제한. Redis·Valkey 버전과 JSON 명령 지원 확인",
     "SP-DT-001": "SQLite·PostgreSQL 100행, MySQL·MariaDB 50행 결과 페이지, PostgreSQL 열 페이지, SQL Server·Oracle·Snowflake 기본 키 기준 50행 페이지. Snowflake 실제 계정 검증 대기",
     "SP-DT-002": "관계형 7개 엔진 테이블·뷰의 표시 열을 행 단위 읽기 전용 폼으로 확인. PostgreSQL 일반 힙 테이블에서 원문 텍스트·bytea HEX 페이지와 JSON·JSONB 들여쓰기·XML 트리·정적 PNG 보기",
     "SP-DT-003": "SQLite·PostgreSQL의 행 추가·삭제 및 다중 셀 수정, 탭 구분 복사·붙여넣기, 현재 페이지의 여러 행 수정 및 같은 열 채우기, MySQL·MariaDB 한 행의 다중 셀 수정",
@@ -422,6 +423,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "tests/postgres-smoke.cjs"
             elif requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025"}:
                 evidence = "crates/stackport-core/src/postgres/monitor.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresServerMonitor.tsx; tests/postgres-smoke.cjs"
+            elif requirement_id == "SP-DB-030":
+                evidence = "crates/stackport-core/src/mysql.rs; crates/stackport-core/src/mysql/capabilities.rs; crates/stackport-core/src/mysql/plan.rs; crates/stackport-core/src/mysql/sql.rs; src/MysqlPlanSupport.tsx; src/MysqlSqlWorkspace.tsx; tests/mysql-smoke.cjs"
+                evidence += "; crates/stackport-core/tests/support/mysql-plan-8.4.json"
+                evidence += "; crates/stackport-core/src/redis.rs; crates/stackport-core/src/redis/json.rs; src/RedisWorkspace.tsx; tests/redis-smoke.cjs"
             elif requirement_id in {"SP-DT-002", "SP-DT-008"}:
                 evidence = "crates/stackport-core/src/postgres/value.rs; crates/stackport-core/src/local_file.rs; crates/stackport-core/src/png_preview.rs; src/PostgresValueDialog.tsx; src/StructuredPreviewView.tsx; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DT-017":
