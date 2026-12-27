@@ -1427,6 +1427,7 @@ function DirectoryPane({ id, visible = true, active, title, load, loadBranch, di
   async function navigate(path: BrowsePath | null, historyIndex?: number, origin?: "terminal" | "tree") {
     if (pending.current) return;
     pending.current = true;
+    setBranchStatus(null);
     setBusy(true);
     setError("");
     try {

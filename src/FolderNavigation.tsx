@@ -1,10 +1,18 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { displayFilePath } from "./fileBrowse";
 import { folderRows, type FolderOutline, type FolderRow } from "./folderOutline";
 import "./folder-navigation.css";
 
 export type BranchStatus = { location: string; error?: string };
+
+function RootPath({ name }: { name: string }) {
+  const last = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  if (last <= 0 || last === name.length - 1) return <span className="folder-navigation-name" title={name}>{name}</span>;
+  return <span className="folder-navigation-name folder-navigation-root" title={name}>
+    <span>{name.slice(0, last)}</span><span>{name.slice(last)}</span>
+  </span>;
+}
 
 export function FolderNavigation({ label, outline, current, hidden, busy, status, onToggle, onOpen, onDismiss }: {
   label: string; outline: FolderOutline; current: string; hidden: boolean; busy: boolean; status: BranchStatus | null;
@@ -14,6 +22,17 @@ export function FolderNavigation({ label, outline, current, hidden, busy, status
   const [focused, setFocused] = useState(current);
   const rows = useMemo(() => folderRows(outline, hidden), [outline, hidden]);
   const tabStop = rows.find(row => row.location === focused) ?? rows.find(row => row.location === current) ?? rows[0];
+
+  useLayoutEffect(() => {
+    setFocused(current);
+    const container = tree.current;
+    const selected = container?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!container || !selected) return;
+    const area = container.getBoundingClientRect();
+    const item = selected.getBoundingClientRect();
+    if (item.top < area.top) container.scrollTop += item.top - area.top;
+    if (item.bottom > area.bottom) container.scrollTop += item.bottom - area.bottom;
+  }, [current]);
 
   function focus(index: number) {
     const item = tree.current?.querySelectorAll<HTMLElement>('[role="treeitem"]')[index];
@@ -62,7 +81,7 @@ export function FolderNavigation({ label, outline, current, hidden, busy, status
           <span data-disclosure="" aria-hidden title={row.expanded ? "접기" : "펼치기"}
             onClick={event => { event.stopPropagation(); onToggle(row); }}><Chevron size={14} /></span>
           <Icon size={14} aria-hidden />
-          <span className="folder-navigation-name" title={name}>{name}</span>
+          {row.parent === null ? <RootPath name={name} /> : <span className="folder-navigation-name" title={name}>{name}</span>}
         </div>
         {request && <p role={request.error ? "alert" : "status"}>{request.error ?? "읽는 중…"}</p>}
         {row.empty && <p>하위 폴더 없음</p>}

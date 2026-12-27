@@ -3428,12 +3428,26 @@ async function verifyFolderTrees(page, remote, local, server) {
   await empty.waitFor({ state: 'hidden' });
   await node.press('ArrowRight');
   await empty.waitFor();
+  const focused = item => item.evaluate(element => element === document.activeElement);
+  await node.press('ArrowRight');
+  assert.ok(await focused(empty));
+  await empty.press('ArrowLeft');
+  assert.ok(await focused(node));
+  await node.press('Home');
+  assert.ok(await focused(treeItem(remoteTree, home)));
+  await page.keyboard.press('End');
+  assert.ok(await focused(treeItem(remoteTree, '삭제 중 변경 폴더')));
+  await page.keyboard.press('ArrowUp');
+  assert.ok(await focused(empty));
   assert.equal(await localAddress.inputValue(), localRoot);
   assert.equal(await remoteAddress.inputValue(), home);
   assert.equal(await localFilter.inputValue(), '로컬 파일');
   assert.equal(await remoteFilter.inputValue(), '대시보드');
   assert.ok(await button(localPane, '로컬 파일 뒤로').isDisabled());
   assert.ok(await button(remote, '원격 파일 뒤로').isDisabled());
+  const treeTop = tree => tree.evaluate(el => el.getBoundingClientRect().top);
+  assert.ok(Math.abs((await treeTop(localTree)) - (await treeTop(remoteTree))) <= 2,
+    'Local and remote tools must leave the two folder trees aligned in the default desktop layout.');
   await page.screenshot({ path: path.join(root, 'file-folder-trees.png') });
 
   // Expansion is only a preview. Both transfer dialogs must still use the file list's folder.
@@ -3482,9 +3496,26 @@ async function verifyFolderTrees(page, remote, local, server) {
     await localTree.waitFor({ state: 'hidden' });
     await button(page, '원격 파일 보기').click();
     await remoteTree.waitFor();
+    await treeItem(remoteTree, leaf.split('/').at(-1)).press('Escape');
+    await remoteTree.waitFor({ state: 'detached' });
+    assert.ok(await focused(remoteToggle));
   } finally {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: null });
+  }
+  await remoteToggle.click();
+  await treeItem(remoteTree, leaf).waitFor();
+  await button(remote, '원격 파일 뒤로').click();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  const previous = opens();
+  server.uploads.aliases.set(branch, '/home');
+  try {
+    await node.press('ArrowRight');
+    await remoteTree.getByRole('alert').getByText(/경로가 바뀌었습니다/).waitFor();
+    assert.deepEqual(opens(), previous, 'Changed branch paths must be rejected before OPENDIR.');
+    assert.equal(await remoteAddress.inputValue(), home);
+  } finally {
+    server.uploads.aliases.delete(branch);
   }
   assert.equal(server.stats.passwords, 1);
   assert.equal(server.stats.subsystem, 1);

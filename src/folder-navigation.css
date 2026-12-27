@@ -4,7 +4,7 @@
   box-shadow: inset 0 0 0 1px var(--border-accent);
 }
 .files-browser { display: grid; flex: 1; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.files-panes:has(.files-browser[data-outline="true"]) { min-height: 470px; }
+.files-panes:has(.files-browser[data-outline="true"]) { min-height: 410px; }
 .files-browser[data-outline="true"] { grid-template-columns: clamp(164px, 31%, 280px) minmax(0, 1fr); }
 .folder-navigation {
   min-height: 0;
@@ -35,6 +35,9 @@
 .folder-navigation [data-disclosure]:hover { background: var(--surface-selected); border-radius: 4px; }
 .folder-navigation svg { flex: none; }
 .folder-navigation-name { min-width: 0; margin-inline-start: 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.folder-navigation-root { display: flex; }
+.folder-navigation-root > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.folder-navigation-root > span:last-child { flex-shrink: 0; max-width: 75%; }
 .folder-navigation p { margin: 2px 5px 5px 24px; font-size: 11px; color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .folder-navigation [role="alert"] { color: var(--danger-text); }
 @container files-pane (max-width: 605px) {
