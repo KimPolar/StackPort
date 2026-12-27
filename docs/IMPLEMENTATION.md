@@ -10,6 +10,14 @@ React/TypeScript 화면은 Tauri 명령을 통해 Rust 코어를 호출합니다
 
 MongoDB 작업 공간은 계정 권한 안에서 데이터베이스·컬렉션·뷰를 검색합니다. 문서는 필터·표시 필드·정렬을 서버에 전달해 20개씩 읽고, BSON 타입을 보존하는 Canonical Extended JSON으로 표시합니다. BSON과 표시 문자열 모두 문서당 64 KiB까지 미리 볼 수 있고, 페이지의 표시 문자열 합계는 384 KiB까지입니다. 큰 문서는 표시 필드를 줄여 다시 조회할 수 있습니다. 컬렉션 인덱스는 64개까지 키 순서·고유 여부·TTL·숨김 상태를 읽습니다. [MongoDB Rust 드라이버 데이터베이스와 컬렉션](https://www.mongodb.com/docs/drivers/rust/current/database-collection/)
 
+데이터베이스 목록의 **서버 모니터**에서 [연결 통계](https://www.mongodb.com/docs/manual/reference/command/serverstatus/)와 [활성 명령](https://www.mongodb.com/docs/manual/reference/operator/aggregation/currentop/), 선택한 데이터베이스의 [프로파일러 기록](https://www.mongodb.com/docs/manual/reference/database-profiler/)을 확인합니다. 각 항목은 계정에 허용된 범위에서 독립적으로 읽습니다. 활성 명령은 서버 전체에서 실행 시간이 긴 순서로 최대 50개를 표시합니다. 기본 범위는 현재 계정이며 **모든 사용자**를 켜면 서버에 더 넓은 범위를 요청합니다. 자동 새로 고침은 기본적으로 꺼져 있습니다. 켜면 조회가 끝난 뒤 5초마다 다시 읽고, 취소를 확인하는 동안 멈춥니다.
+
+모니터 조회는 [복제 세트의 주 노드](https://www.mongodb.com/docs/manual/core/read-preference/)를 기준으로 하며 직접 연결이면 지정한 노드에서 읽습니다. 일반 문서 조회에 사용하는 읽기 설정은 바꾸지 않습니다. 각 항목의 조회 시점은 다를 수 있습니다. 인증된 계정이 없으면 기본 화면에서 활성 명령을 조회하지 않습니다.
+
+프로파일러 탭은 기존 `system.profile`에서 최근 50건의 시각·작업 유형·대상·소요 시간·검사 및 반환 문서 수만 읽습니다. 수집 설정을 변경하지 않습니다. 모니터는 조회 조건과 원문 명령, 클라이언트 주소를 화면과 감사 기록에 포함하지 않습니다.
+
+**명령 취소**는 인증한 단독 서버에서 현재 계정의 일반 `find`, `count`, `distinct`만 대상으로 합니다. 다른 앱에서 해당 계정으로 실행한 조회도 중단될 수 있습니다. 시스템 컬렉션, 트랜잭션, 쓰기, 모든 사용자 보기, 복제 세트, 라우터, SRV 및 다중 호스트 연결에서는 취소를 제공하지 않습니다. 목록을 새로 고치거나 닫으면 이전 확인은 만료됩니다. 60초 안에 명령 ID를 입력하고 운영 환경에서는 `PROD`도 입력해야 합니다. 서버 프로세스와 명령·연결 ID, 계정, 대상, 경과 시간을 다시 확인한 뒤 [killOp](https://www.mongodb.com/docs/manual/reference/command/killop/)를 요청합니다. 재확인과 요청은 원자적이지 않습니다. 요청이 접수되면 활성 목록을 다시 조회해 명령이 사라졌는지 표시합니다. 응답을 잃으면 결과를 미확인으로 기록하며 자동으로 다시 요청하지 않습니다.
+
 **문서 → 문서 내보내기**는 적용된 필터·표시 필드·정렬로 컬렉션이나 뷰의 전체 결과를 다시 읽습니다. UTF-8 JSON은 Canonical Extended JSON 배열입니다. 각 문서를 BSON으로 되돌려 원본 바이트와 일치하는지 확인하며, 변환 결과가 일치하지 않으면 파일 저장을 중단합니다. CSV는 한 줄에 한 필드 경로를 지정하고 점으로 하위 필드나 배열 위치를 선택합니다. 누락된 값과 BSON null은 `\N`으로 쓰고, 문자열 수식 보호 옵션과 CSV의 BSON 타입 손실을 표시합니다. 문서는 나눠 읽고 진행 건수를 표시합니다. 파일 준비 중 작업을 취소하거나 5분 제한을 넘기면 부분 결과를 저장하지 않습니다. 기존 파일은 보존됩니다. 감사 기록에는 연결, 대상, 형식과 결과를 남깁니다. [MongoDB Extended JSON](https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/)
 
 Windows 앱과 TLS를 적용한 MongoDB 8.0.38에서 읽기 전용 계정으로 컬렉션·뷰를 내보냈습니다. 화면의 페이지와 문서 크기 한도를 넘는 전체 결과, BSON 타입 왕복, CSV 필드 순서와 수식 보호, 취소·변환 오류·기존 파일 충돌을 확인했습니다.
@@ -1766,6 +1774,8 @@ node tests/desktop-smoke.cjs
 ```
 
 MongoDB 검사는 `tests/mongo-smoke.cjs`를 사용합니다. `STACKPORT_CDP_URL`에 격리 앱의 디버깅 주소, `STACKPORT_TEST_ROOT`에 빈 테스트 폴더, `STACKPORT_MONGO_BIN`에 Windows ZIP에서 꺼낸 `mongod.exe`의 절대 경로를 지정합니다. `STACKPORT_TEST_PYTHON`으로 PyMongo가 설치된 Python을 실행해 임시 서버의 문서와 제한 계정을 만듭니다. `STACKPORT_TEST_OPENSSL`은 테스트용 TLS 인증서 생성에 사용합니다. `STACKPORT_MONGO_TOOLS_BIN`에 공식 데이터베이스 도구 폴더의 절대 경로를 지정하면 아카이브 백업·복원도 검사합니다.
+
+`STACKPORT_MONGO_MONITOR_ONLY=1`로 실행하면 임시 MongoDB 8.0.38 서버에서만 프로파일러를 잠시 켜고 예제 기록 60건을 만듭니다. 수집을 끈 뒤 계정별 권한과 최근 50건, 자동 새로 고침, 단독 서버의 별도 클라이언트 두 개에서 실제 조회 중단, 자연 종료한 명령 및 다른 세션의 승인 거부를 검사합니다. `STACKPORT_MONGO_REPLICA=1`도 지정하면 단일 노드 복제 세트에서 취소가 제한되고 `readPreference=secondary`를 사용한 연결의 모니터도 주 노드에서 정보를 읽는지 확인합니다. 여러 노드 간 장애 조치와 샤드 구성은 검증하지 않았습니다.
 
 Windows의 MongoDB 8.0.38에서 제한 계정의 데이터베이스 범위, TLS 호스트 이름 검증, 운영 환경 확인, 컬렉션·뷰·인덱스 탐색, BSON 타입 보존과 문서 필터·표시 필드·정렬·페이지를 확인했습니다. 문서 편집은 네 가지 변경, 표시 필드를 제한한 조회에서 전체 문서 편집, 쓰기 권한 확인, BSON 타입만 바뀐 원본과 같은 이름으로 다시 생성한 컬렉션의 변경 거절을 검사합니다. 스키마 분석은 같은 계정에서 배열 내부 유형의 문서별 집계, 점이 포함된 필드와 중첩 경로 구분, 크기 초과 문서 제외, 권한 범위와 뷰를 검사합니다. 집계는 단계 이동과 비활성화의 결과 차이, 중간 및 전체 미리보기, 프로젝트 저장·다시 열기·JSON 교환, 중첩 쓰기 단계 차단을 검사합니다. 레플리카 세트와 Atlas의 DNS SRV 접속은 실서버 검증이 남았습니다.
 

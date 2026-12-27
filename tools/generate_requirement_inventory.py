@@ -158,9 +158,9 @@ PARTIAL = {
     "SP-DB-020": "PostgreSQL 현재 역할의 객체 단위 유효 권한과 행 수준 보안 설정 열람",
     "SP-DB-021": "SQLite 현재 파일의 테이블·뷰 이름·종류·열 이름·생성 SQL 및 그 안에 보존된 주석 검색. PostgreSQL 데이터베이스·스키마에서 이름·종류·열 이름·객체 및 열 주석·지원 SQL 정의 검색. MySQL·MariaDB 현재 DB 또는 접근 가능한 DB 전체에서 이름·종류·열 이름·주석·뷰 SQL 정의 검색. SQL Server·Oracle·Snowflake의 데이터베이스·스키마별 객체명·열명·종류 검색과 결과 이동. Snowflake 실제 계정 검증 대기",
     "SP-DB-022": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 구조·데이터 조회 및 필터·정렬된 전체 결과 CSV·JSON 내보내기, PostgreSQL 조회 SQL, MySQL·MariaDB·SQL Server 참조 객체 구조 열기, SQL Server 일반 테이블·뷰와 Oracle·Snowflake 테이블·뷰 정의 열기·저장. Snowflake 실제 계정 검증 대기",
-    "SP-DB-023": "PostgreSQL 연결의 버전·데이터베이스·사용자·인코딩·시간대와 서버 가동 시간·연결 수·누적 통계, MySQL·MariaDB 버전·문자셋·시간대·기본 스토리지와 연결·문장·트래픽·잠금 지표",
-    "SP-DB-024": "PostgreSQL 독립 읽기 전용 모니터의 세션·실행 SQL·잠금 차단 PID·느린 실행 필터·지표와 pg_stat_statements 누적 통계, MySQL·MariaDB 세션·느린 실행·InnoDB 잠금 대기와 차단 세션",
-    "SP-DB-025": "PostgreSQL 현재 DB 작업 세션과 MySQL·MariaDB 서버 세션의 권한 범위 실행 SQL·잠금 대기 조회",
+    "SP-DB-023": "PostgreSQL 연결의 버전·데이터베이스·사용자·인코딩·시간대와 서버 가동 시간·연결 수·누적 통계, MySQL·MariaDB 버전·문자셋·시간대·기본 스토리지와 연결·문장·트래픽·잠금 지표, MongoDB 버전·가동 시간과 연결 통계",
+    "SP-DB-024": "PostgreSQL 독립 읽기 전용 모니터의 세션·실행 SQL·잠금 차단 PID·느린 실행 필터·지표와 pg_stat_statements 누적 통계, MySQL·MariaDB 세션·느린 실행·InnoDB 잠금 대기와 차단 세션, MongoDB 활성 명령·잠금 대기·프로파일러 기록",
+    "SP-DB-025": "PostgreSQL 현재 DB 작업 세션과 MySQL·MariaDB 서버 세션의 권한 범위 실행 SQL·잠금 대기 조회, MongoDB 단독 서버에서 현재 계정의 일반 조회를 재확인 후 취소",
     "SP-DB-026": "두 SQLite 연결에서 객체·열·외래 키·인덱스·트리거·정의 SQL 비교, 생성·삭제·뷰 재정의 초안",
     "SP-DB-028": "SQLite·PostgreSQL의 읽기 전용 SQL 연결, PostgreSQL 그리드의 SELECT·INSERT·UPDATE·DELETE 권한 확인과 편집 제한 안내",
     "SP-DB-029": "PostgreSQL 접속마다 독립적인 세션, 읽기 전용 쿼리 후 롤백과 세션 상태 정리",
@@ -309,6 +309,7 @@ PARTIAL = {
     "SP-NS-005": "MongoDB 컬렉션·뷰의 무작위 문서 표본, 중첩 필드·배열 경로별 등장 비율과 BSON 유형별 문서 수, 혼합 유형 필터",
     "SP-NS-006": "MongoDB 인덱스 키 순서·고유·TTL·숨김 조회, 일반 컬렉션의 단일·복합·텍스트·TTL·지리·해시 인덱스 생성, 검토 후 숨김·TTL 변경 및 단일 삭제",
     "SP-NS-007": "MongoDB 필터·표시 필드·정렬 결과를 Canonical Extended JSON 또는 CSV로 내보내기, BSON 왕복 검증과 CSV 타입 손실 표시, 기존 컬렉션에 Extended JSON·JSON Lines·CSV 가져오기와 BSON 매핑, mongodump 아카이브 생성과 일반 컬렉션 또는 데이터베이스 복원",
+    "SP-NS-008": "MongoDB 연결 통계·활성 명령·선택 DB의 최근 프로파일러 기록 각 권한별 조회, 5초 자동 새로 고침 선택, 단독 서버에서 본인 find·count·distinct의 대상 확인과 승인 후 취소 및 감사 기록",
     "SP-BK-009": "MongoDB JSON·CSV 가져오기와 내보내기, mongodump로 데이터베이스나 일반 컬렉션 백업, 서버·도구 버전을 확인하고 mongorestore로 새 컬렉션 또는 새 데이터베이스에 복원",
     "SP-BK-010": "직접 TLS·ACL 연결을 통한 단독 Redis의 전체 논리 DB RDB 다운로드와 검증, 서버 RDB 스냅샷·AOF 재작성 완료 확인, RDB와 단일·다중 AOF 검사 및 로컬 RDB 격리 복원",
     "SP-AT-018": "실제 MongoDB 서버에서 제한 계정·TLS·BSON 문서 조회, 문서 편집 및 동시 변경 차단, 표본 스키마 분석, 단계별 집계 미리보기와 파이프라인 저장·교환, 실제 Redis 서버에서 ACL·TLS·논리 DB·SCAN, 여섯 타입 조회·편집, 바이너리 입력, TTL 설정·해제, 선택 삭제의 동시 변경 차단, Pub/Sub 구독·발행·재연결·결과 미확인 검증. Redis JSON 명령 감지·검토·동시 변경 응답은 RESP 테스트로 확인하며 모듈 활성 서버 검증 대기",
@@ -399,6 +400,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/mongo/pipeline.rs; crates/stackport-core/src/mongo/pipeline_store.rs; crates/stackport-core/tests/mongo_pipelines.rs; src/MongoPipeline.tsx; tests/mongo-smoke.cjs"
             elif requirement_id == "SP-NS-005":
                 evidence = "crates/stackport-core/src/mongo/schema.rs; src/MongoSchemaAnalysis.tsx; tests/mongo-smoke.cjs"
+            elif requirement_id == "SP-NS-008":
+                evidence = "crates/stackport-core/src/mongo.rs; src-tauri/src/main.rs; src/MongoWorkspace.tsx"
             elif requirement_id.startswith("SP-NS-") or requirement_id == "SP-AT-018":
                 evidence = "crates/stackport-core/src/redis.rs; crates/stackport-core/src/redis/keys.rs; src/RedisWorkspace.tsx; tests/redis-smoke.cjs"
             elif requirement_id in {"SP-BK-013", "SP-BK-014", "SP-AT-016"}:
@@ -1029,6 +1032,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/mongo/csv_import.rs; src/MongoDocumentImportDialog.tsx; tests/mongo-smoke.cjs"
             if requirement_id in {"SP-NS-007", "SP-BK-009", "SP-BK-013", "SP-BK-014", "SP-BK-017", "SP-SEC-011", "SP-AT-016"}:
                 evidence += "; crates/stackport-core/src/mongo/backup.rs; crates/stackport-core/src/mongo/restore.rs; crates/stackport-core/src/mongo/restore/database.rs; src/MongoArchiveDialog.tsx; tests/mongo-smoke.cjs"
+            if requirement_id in {"SP-NS-008", "SP-DB-023", "SP-DB-024", "SP-DB-025"}:
+                evidence += "; crates/stackport-core/src/mongo/monitor.rs; crates/stackport-core/src/mongo/monitor/metrics.rs; crates/stackport-core/src/mongo/monitor/operations.rs; src/MongoServerMonitor.tsx; tests/mongo-smoke.cjs; tests/mongo-monitor.cjs; tests/mongo-monitor-fixture.py"
             if requirement_id == "SP-NS-014":
                 evidence += "; crates/stackport-core/src/redis/monitor.rs; src/RedisServerMonitor.tsx"
             if requirement_id in {"SP-NS-015", "SP-BK-010", "SP-BK-017", "SP-SEC-011", "SP-AT-016"}:
