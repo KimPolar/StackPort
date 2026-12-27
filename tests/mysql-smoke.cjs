@@ -244,6 +244,14 @@ async function verify(page, server, scope = 'full') {
     await connect.click();
     await login.waitFor({ state: 'detached' });
   }
+  if (scope === 'monitor-actions') {
+    const [profile] = await command('list_mysql_profiles', { projectId: project.id });
+    await require('./mysql-monitor-action.cjs').verifyMysqlMonitorActions(page, workspace, command, {
+      profile, server, maria, client, secret, engine, root, connectWorkspace, admin: sql => admin(server.port, sql),
+    });
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (scope === 'capabilities') {
     const [profile] = await command('list_mysql_profiles', { projectId: project.id });
     await verifyPlanCapabilities(page, workspace, command, profile, server.port, connectWorkspace);
@@ -3339,6 +3347,11 @@ async function main() {
   let server, browser;
   try {
     server = await fixture();
+    if (process.env.STACKPORT_MYSQL_MONITOR_ACTION_ONLY === '1') {
+      await require('./database-workspace.cjs').runDatabaseWorkspace(page => verify(page, server, 'monitor-actions'));
+      console.log(engine + ' Windows monitor passed (visibility, permissions, refreshed identities, cancellation and surviving connection).');
+      return;
+    }
     if (process.env.STACKPORT_MYSQL_CAPABILITIES_ONLY === '1') {
       await require('./database-workspace.cjs').runDatabaseWorkspace(page => verify(page, server, 'capabilities'));
       console.log(engine + ' negotiated plan formats, PREPARE-only detection, unsupported actions, session isolation and reconnection passed.');
