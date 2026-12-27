@@ -1,6 +1,6 @@
 .dialog.appearance-dialog {
   --appearance-inset: 20px;
-  width: min(520px, calc(100vw - 32px));
+  width: min(568px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
   font-size: 12px;
@@ -135,7 +135,7 @@
 }
 
 .appearance-footer button { flex: none; }
-@media (max-width: 514px) {
+@media (max-width: 585px) {
   .appearance-tabs { gap: 2px; overflow-x: auto; }
   .appearance-tabs button { padding-inline: 7px; }
   .appearance-tabs button svg { display: none; }
@@ -152,7 +152,7 @@
 @media (max-width: 390px) {
   .appearance-output-directory > div { flex-wrap: wrap; }
   .appearance-output-directory input { flex-basis: 100%; }
-  .appearance-tabs button { padding-inline: 8px; }
+  .appearance-tabs button { padding-inline: 5px; font-size: 12px; }
   .appearance-pickers { grid-template-columns: minmax(0, 1fr); }
   .appearance-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .appearance-metrics > :last-child { grid-column: 1 / -1; }

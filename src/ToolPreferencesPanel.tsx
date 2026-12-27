@@ -1,10 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { workspaceTools } from "./WorkspaceNavigation";
+import type { PresentationPreset } from "./WorkspaceProfile";
 import { defaultToolPreferences, moveTool, toggleTool, type ToolPreferences } from "./toolPreferences";
 import "./toolPreferencesPanel.css";
 
-export function ToolPreferencesPanel({ value, onChange }: {
+export function ToolPreferencesPanel({ value, preset, onChange }: {
+  preset: PresentationPreset;
   value: ToolPreferences;
   onChange: (value: ToolPreferences) => boolean;
 }) {
@@ -33,12 +35,17 @@ export function ToolPreferencesPanel({ value, onChange }: {
   return <div className="tool-preferences">
     <div className="field tool-startup">
       <label htmlFor={id + "-startup"}>시작 도구</label>
-      <select id={id + "-startup"} value={value.startup} aria-describedby={id + "-hint"}
+      <select id={id + "-startup"} value={value.startup} disabled={preset.startup !== null} aria-describedby={id + "-hint"}
         onChange={event => apply({ ...value, startup: event.target.value as ToolPreferences["startup"] })}>
         <option value="restore">이전 화면 복원</option>
         {tools.map(tool => <option key={tool.id} value={tool.id}>{tool.label}</option>)}
       </select>
-      <p id={id + "-hint"}>다음에 앱을 열면 선택한 도구가 첫 번째 영역에 표시됩니다. 서버에 자동으로 접속하지 않습니다.</p>
+      <p id={id + "-hint"}>{value.startup === "restore"
+        ? "앱을 다시 열면 마지막 화면 배치를 복원합니다."
+        : "다음 실행 시 첫 칸에 선택한 도구가 열립니다."} 서버에는 자동 접속하지 않습니다.</p>
+      {(preset.startup !== null || preset.hidden !== null) && <p>
+        조직에서 {[preset.startup !== null && "시작 도구", preset.hidden !== null && "표시할 도구"].filter(Boolean).join(" 및 ")}를 지정했습니다.
+      </p>}
     </div>
     <div className="tool-order-heading">
       <h3 id={id + "-heading"}>도구 모음</h3>
@@ -50,7 +57,7 @@ export function ToolPreferencesPanel({ value, onChange }: {
         const lastVisible = shown && visible === 1;
         return <li key={key} data-shown={shown}>
           <label title={lastVisible ? "도구를 하나 이상 표시해야 합니다." : undefined}>
-            <input type="checkbox" aria-label={label + " 표시"} checked={shown} disabled={lastVisible}
+            <input type="checkbox" aria-label={label + " 표시"} checked={shown} disabled={lastVisible || preset.hidden !== null}
               onChange={() => apply(toggleTool(value, key))} />
             <Icon size={16} aria-hidden />{label}
           </label>

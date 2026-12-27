@@ -135,6 +135,7 @@ import { readTerminalAppearance, saveTerminalAppearance } from "./terminalAppear
 import { readTerminalInput, saveTerminalInput } from "./terminalInput";
 import { saveSshTerminalOverrides } from "./sshTerminalSettings";
 import { AppearanceDialog } from "./AppearanceDialog";
+import { ProfileMark, StartupMessage, noPreset, useWorkspaceProfile, type PresentationPreset } from "./WorkspaceProfile";
 import { QuickTerminalBar, useQuickTerminal } from "./QuickTerminalBar";
 import "./theme.css";
 import "./styles.css";
@@ -237,9 +238,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
-  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | "mask" | "tools" | null>(null);
-  const [tools, setTools] = useState(() => desktop ? readToolPreferences() : defaultToolPreferences);
-  const startupTool = useRef(tools.startup);
+  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | "mask" | "tools" | "profile" | null>(null);
+  const [preset, setPreset] = useState<PresentationPreset | null>(null);
+  const [personalTools, setTools] = useState(() => desktop ? readToolPreferences() : defaultToolPreferences);
+  const tools = useMemo(() => ({ ...personalTools, hidden: preset?.hidden ?? personalTools.hidden,
+    startup: preset?.startup ?? personalTools.startup }), [personalTools, preset]);
+  const startupTool = useRef(personalTools.startup);
   useEffect(() => desktop ? subscribeToolPreferences(setTools) : undefined, []);
   const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
   const [terminalInput, setTerminalInput] = useState(readTerminalInput);
@@ -285,6 +289,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [catalogObjectRequest, setCatalogObjectRequest] = useState<CatalogObjectRequest | null>(null);
   const [postgresActivities, setPostgresActivities] = useState<Record<string, Exclude<QueryActivity, null>>>({});
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
+  const workspaceProfile = useWorkspaceProfile(runtime, preset);
   const [workspaceCopyOpen, setWorkspaceCopyOpen] = useState(false);
   const [loadedPages, setLoadedPages] = useState<ReadonlySet<WorkspacePage>>(() => new Set(["workspace"]));
   const [tunnelViewRequest, setTunnelViewRequest] = useState(0);
@@ -751,11 +756,15 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   useEffect(() => {
     if (!desktop) return;
     let live = true;
-    void Promise.allSettled([call<Project[]>("list_projects"), call<ResumeRecord>("get_workspace_resume")]).then(([projectResult, resume]) => {
+    void Promise.allSettled([call<Project[]>("list_projects"), call<ResumeRecord>("get_workspace_resume"),
+      call<PresentationPreset>("get_workspace_presentation")]).then(([projectResult, resume, presentation]) => {
       if (!live) return;
+      const managed = presentation.status === "fulfilled" ? presentation.value : noPreset;
+      setPreset(managed);
+      if (presentation.status === "rejected") setError(errorText(presentation.reason));
       const saved = resume.status === "fulfilled" ? resume.value.state : null;
       const previous = saved ? restoreLayout(saved.layout, () => ++nextSplit.current) : toolPane("workspace");
-      const restored = startupLayout(previous, startupTool.current);
+      const restored = startupLayout(previous, managed.startup ?? startupTool.current);
       if (projectResult.status === "fulfilled") {
         const next = projectResult.value;
         const restoredProject = next.find(item => item.id === saved?.project_id);
@@ -2423,6 +2432,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
         { id: "open:tool-preferences", title: "작업 도구 설정", group: "작업", detail: "화면 설정", keywords: "도구 모음 순서 숨김 더보기 시작 도구 toolbar startup", Icon: PanelsTopLeft, run: () => setAppearanceSection("tools") },
+        { id: "open:workspace-profile", title: "작업 공간 프로필", group: "작업", detail: "화면 설정", keywords: "앱 표시 이름 로고 시작 메시지 profile logo", Icon: Layers3, run: () => setAppearanceSection("profile") },
         { id: "open:column-mask", title: "열 마스킹", group: "작업", detail: "화면 설정", keywords: "개인정보 가리기 보호 데이터베이스 열 이름 column mask privacy", Icon: ShieldCheck, run: () => setAppearanceSection("mask") },
         { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
           showTool("terminal");
@@ -3129,8 +3139,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       <QuickTerminalBar popup={popup} />
       <header className="topbar" hidden={!!popup.layout}>
         <div className="workspace-heading">
-          <span className="brand-mark" aria-hidden><Layers3 size={17} strokeWidth={2.2} /></span>
-          <span className="brand-name">StackPort</span>
+          <ProfileMark value={workspaceProfile.value} />
           <span className="workspace-context" title={project?.name}><FolderOpen size={14} aria-hidden /><span>{project?.name ?? "프로젝트 없음"}</span></span>
         </div>
         <div className="top-right">
@@ -3161,6 +3170,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           onDirectionChange={direction => setLayout(current => current.kind === "split" ? { ...current, direction } : current)}
           onAdd={addPane} onRemove={closePane} onGrid={openGrid} />}
       </div>
+      {!popup.layout && !focusMode && <StartupMessage profile={workspaceProfile} />}
       {(resumeReadError || resumeNotice) && <div className="workspace-resume-notice" role="status">
         <span>{resumeReadError ? "작업 공간 배치를 읽을 수 없습니다." : resumeNotice?.message}</span>
         {resumeNotice?.retry && <button type="button" className="secondary small" onClick={retryResume}>이 창의 배치 저장</button>}
@@ -3224,7 +3234,12 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         return true;
       }} />}
     {appearanceSection && <AppearanceDialog initialSection={appearanceSection} theme={theme} density={density}
-      tools={tools} onTools={value => { setTools(value); return saveToolPreferences(value); }}
+      profile={workspaceProfile} preset={preset ?? noPreset} tools={tools} onTools={value => {
+        const next = { ...value, hidden: preset?.hidden ? personalTools.hidden : value.hidden,
+          startup: preset?.startup ? personalTools.startup : value.startup };
+        setTools(next);
+        return saveToolPreferences(next);
+      }}
       onShortcuts={() => setShortcutsOpen(true)}
       colorScheme={colorScheme} terminal={terminalAppearance} onClose={() => setAppearanceSection(null)}
       inputSettings={terminalInput} onInputSettings={value => { setTerminalInput(value); return saveTerminalInput(value); }}

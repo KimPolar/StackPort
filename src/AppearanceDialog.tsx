@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, Keyboard, PanelsTopLeft, RotateCcw, ShieldCheck, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { FolderOpen, Keyboard, Layers3, PanelsTopLeft, RotateCcw, ShieldCheck, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { ProfileSettings, type PresentationPreset, type WorkspaceProfile } from "./WorkspaceProfile";
 import { ToolPreferencesPanel } from "./ToolPreferencesPanel";
 import type { ToolPreferences } from "./toolPreferences";
 import { ColumnMaskPanel } from "./ColumnMaskPanel";
@@ -17,11 +18,14 @@ const sections = [
   { key: "input", name: "입력", Icon: Keyboard },
   { key: "mask", name: "열 마스킹", Icon: ShieldCheck },
   { key: "tools", name: "작업 도구", Icon: PanelsTopLeft },
+  { key: "profile", name: "프로필", Icon: Layers3 },
 ] as const;
 type Section = typeof sections[number]["key"];
 
-export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose, onShortcuts, tools, onTools }: {
+export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose, onShortcuts, tools, onTools, profile, preset }: {
   initialSection: Section;
+  profile: WorkspaceProfile;
+  preset: PresentationPreset;
   tools: ToolPreferences;
   onTools: (value: ToolPreferences) => boolean;
   theme: ThemePreference;
@@ -261,7 +265,11 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
       onDirty={setDirtyMask} discard={discardMask} onResume={() => setDiscardMask(false)} onDiscard={onClose} />}
     {onTerminal && <div className="appearance-panel" role="tabpanel" id={id + "-tools"}
       aria-labelledby={id + "-tab-tools"} hidden={section !== "tools"}>
-      <ToolPreferencesPanel value={tools} onChange={onTools} />
+      <ToolPreferencesPanel value={tools} onChange={onTools} preset={preset} />
+    </div>}
+    {onTerminal && <div className="appearance-panel" role="tabpanel" id={id + "-profile"}
+      aria-labelledby={id + "-tab-profile"} hidden={section !== "profile"}>
+      <ProfileSettings profile={profile} />
     </div>}
     {section === "input" && <div className="appearance-footer">
       {inputError
