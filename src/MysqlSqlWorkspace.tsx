@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Download, Play, Square } from "lucide-react";
 import { CodeTextarea } from "./CodeTextarea";
@@ -6,6 +6,7 @@ import { Dialog } from "./Dialog";
 import { DatabasePreviewGrid, DatabaseStatistics, type DatabasePreviewValue as MysqlValue } from "./DatabasePreviewGrid";
 import { useGridFind } from "./GridFindBar";
 import { MysqlQueryPlan, type MysqlPlan } from "./MysqlQueryPlan";
+import type { MysqlPlanCapabilities } from "./MysqlPlanSupport";
 import { MysqlScriptResults, type MysqlScriptOutcome } from "./MysqlScriptResults";
 import type { MysqlExportTarget, MysqlSqlBinding } from "./MysqlResultExport";
 import { SqlParameterSets, type ParameterInput, type ParameterPlan, type ParameterSetScope } from "./SqlParameterSets";
@@ -26,10 +27,11 @@ type Result = { columns: { name: string; data_type: string }[]; rows: (MysqlValu
 const number = new Intl.NumberFormat("ko-KR");
 const encoder = new TextEncoder();
 
-export function MysqlSqlWorkspace({ id, projectId, database, connection, environment, tab, onExport, onRunFile }: {
+export function MysqlSqlWorkspace({ id, projectId, database, capabilities, connection, environment, tab, onExport, onRunFile }: {
   id: string;
   projectId: string;
   database: string | null;
+  capabilities: MysqlPlanCapabilities;
   connection: string;
   environment: string;
   tab: SqlTabEditor;
@@ -62,6 +64,8 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
     ? { project_id: projectId, engine: draft.statement.script ? "mysql_script" : "mysql", key: draft.statement.parameterScope }
     : undefined;
   const cannotSubmit = Boolean(setScope && readyKey !== setScope.key) || Boolean(draft?.parameters.some(parameter => parameter.needsValue));
+  const supportHint = useId();
+  const unavailable = [!capabilities.estimate && "실행 계획", !capabilities.analyze && "실행 분석"].filter(Boolean).join(" 및 ");
 
   useEffect(() => {
     mounted.current = true;
@@ -73,6 +77,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
 
   function prepare(selected: boolean, action: Action = "execute") {
     if (pending.current || draft || analysisTarget) return;
+    if ((action === "estimate" || action === "analyze") && !capabilities[action]) return;
     const field = editor.current;
     const selection = selected && field && field.selectionStart !== field.selectionEnd
       ? text.slice(field.selectionStart, field.selectionEnd) : null;
@@ -232,14 +237,19 @@ export function MysqlSqlWorkspace({ id, projectId, database, connection, environ
       <button type="button" className="primary small" disabled={busy || !!draft || !text.trim()} onClick={() => void prepare(false)}>
         <Play size={14} aria-hidden /> 문장 실행</button>
       <button type="button" className="secondary small" disabled={busy || !!draft || !hasSelection} onClick={() => void prepare(true)}>선택 실행</button>
-      <button type="button" className="secondary small" disabled={busy || !!draft || !text.trim()} onClick={() => prepare(true, "estimate")}>실행 계획</button>
-      <button type="button" className="secondary small" disabled={busy || !!draft || !text.trim()} onClick={() => prepare(true, "analyze")}>실행 분석</button>
+      <button type="button" className="secondary small" disabled={!capabilities.estimate || busy || !!draft || !text.trim()}
+        aria-describedby={!capabilities.estimate ? supportHint : undefined} onClick={() => prepare(true, "estimate")}>실행 계획</button>
+      <button type="button" className="secondary small" disabled={!capabilities.analyze || busy || !!draft || !text.trim()}
+        aria-describedby={!capabilities.analyze ? supportHint : undefined} onClick={() => prepare(true, "analyze")}>실행 분석</button>
       </>}
       <button type="button" className="secondary small" aria-haspopup="dialog" disabled={busy || !!draft} onClick={onRunFile}>SQL 파일 실행</button>
       {running && <button type="button" className="secondary small" disabled={cancelPending} onClick={() => void cancel(running)}>
         <Square size={14} aria-hidden /> 실행 중단</button>}
       {busy && <span role="status">{cancelPending ? "중단 요청 중…" : running ? "실행 중…" : "문장 확인 중…"}</span>}
     </div>
+    {!scriptMode && unavailable && <p id={supportHint} className="mysql-plan-unavailable">
+      이 연결에서는 {unavailable} 지원 여부를 확인할 수 없습니다.
+    </p>}
     <CodeTextarea id={sqlDocumentEditorId(tab.tabId)} editorRef={editor} aria-label="MySQL SQL 문장" value={text} language="mysql" maxLength={sqlTabTextLimit}
       readOnly={busy || Boolean(draft)} placeholder="SELECT ..." onChange={event => onTextChange(event.target.value)}
       onSelect={event => setHasSelection(event.currentTarget.selectionStart !== event.currentTarget.selectionEnd)}

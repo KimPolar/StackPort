@@ -1,0 +1,63 @@
+.mysql-server-line { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px; }
+.mysql-server-line .path { min-width: 0; }
+.mysql-plan-support-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 23px;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--text-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.mysql-plan-support-trigger:hover { background: var(--surface-hover); text-decoration: underline; }
+.dialog.mysql-plan-support {
+  --plan-inset: 18px;
+  width: min(414px, calc(100vw - 32px));
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.mysql-plan-support .dialog-heading {
+  position: sticky;
+  top: 0;
+  padding: 10px var(--plan-inset);
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+}
+.mysql-plan-support dl { margin: 6px var(--plan-inset); }
+.mysql-plan-support dl > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  padding: 9px 0;
+  line-height: 1.5;
+}
+.mysql-plan-support dl > div + div { border-top: 1px solid var(--divider); }
+.mysql-plan-support dt { color: var(--text-muted); font-weight: 600; }
+.mysql-plan-support dd { display: flex; gap: 6px; align-items: center; margin: 0; min-width: 0; }
+.mysql-plan-support dd svg { color: var(--text-muted); }
+.mysql-plan-support dd:has(code) svg { color: var(--success-text); }
+.mysql-plan-support code { font-size: 12px; white-space: normal; }
+.mysql-plan-support p {
+  margin: 0;
+  padding: 12px var(--plan-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.mysql-plan-unavailable {
+  margin: 0 12px 8px;
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: var(--warning-surface);
+  color: var(--warning-text);
+  font-size: 12px;
+  line-height: 1.55;
+}

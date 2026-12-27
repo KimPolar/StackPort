@@ -18,6 +18,7 @@ import { MysqlRestoreDialog } from "./MysqlRestoreDialog";
 import { MysqlGridEditDialog, type MysqlEditOutcome, type MysqlEditTarget, type MysqlRowStamp } from "./MysqlGridEditDialog";
 import { MysqlObjectStructure, mysqlStructureLabels, type MysqlObjectInfo, type MysqlStructure, type MysqlStructureSection } from "./MysqlObjectStructure";
 import type { MysqlProfile } from "./MysqlProfileDialog";
+import { MysqlPlanSupport, type MysqlPlanCapabilities } from "./MysqlPlanSupport";
 import { MysqlResultExport, type MysqlExportTarget } from "./MysqlResultExport";
 import { MysqlServerMonitor } from "./MysqlServerMonitor";
 import { MysqlSqlWorkspace } from "./MysqlSqlWorkspace";
@@ -36,7 +37,7 @@ const MysqlSchemaDiagramDialog = lazy(() => import("./MysqlSchemaDiagramDialog")
 
 type Route = { id: string; name: string; port: number };
 type Session = { id: string; version: string; engine: "MySQL" | "MariaDB"; database: string | null; tunnel: Route | null;
-  grid_edit: boolean; credential_warning: string | null };
+  grid_edit: boolean; credential_warning: string | null; capabilities: MysqlPlanCapabilities };
 type Page<T> = { items: T[]; has_next: boolean };
 type SearchHit = { schema: string; name: string; kind: "table" | "view"; table_type: string; engine: string | null };
 type ObjectView = "columns" | "rows" | MysqlStructureSection;
@@ -291,8 +292,11 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
     <div className="content-header">
       <div className="database-target">
         <h1><Database size={21} aria-hidden /><span>{settings.name}</span><span className={`environment ${settings.environment.toLowerCase()}`}>{settings.environment}</span></h1>
-        <p className="path">{session ? `${session.engine} · ${session.version}` : "MySQL · MariaDB"} · {networkAddressText(settings)}
-          {session?.tunnel && ` · SSH 터널 ${session.tunnel.name}`}</p>
+        <div className="mysql-server-line">
+          <p className="path">{session ? `${session.engine} · ${session.version}` : "MySQL · MariaDB"} · {networkAddressText(settings)}
+            {session?.tunnel && ` · SSH 터널 ${session.tunnel.name}`}</p>
+          {session && <MysqlPlanSupport key={session.id} engine={session.engine} version={session.version} capabilities={session.capabilities} />}
+        </div>
       </div>
       <div className="header-actions">
         <button type="button" className="secondary" onClick={() => setBackupPlanOpen(true)}><Archive size={15} aria-hidden /> 백업 계획</button>
@@ -418,7 +422,7 @@ export function MysqlWorkspace({ profile, editor, initialLogin = false, onOpenTu
       </section>
       <div hidden={!sqlOpen}>
         <SqlWorkspaceTabs key={session.id} editor={editor} render={tab =>
-          <MysqlSqlWorkspace id={session.id} projectId={profile.project_id} database={database}
+          <MysqlSqlWorkspace id={session.id} projectId={profile.project_id} database={database} capabilities={session.capabilities}
             connection={settings.name} environment={settings.environment} tab={tab} onExport={beginExport}
             onRunFile={() => setFileRun({ id: session.id, product: session.engine, database })} />} />
       </div>
