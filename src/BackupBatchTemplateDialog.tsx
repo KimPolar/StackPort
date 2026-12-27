@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, ArrowRight, CircleAlert, Copy, Download, Plus, RefreshCw, Upload } from "lucide-react";
+import { Archive, ArrowRight, CircleAlert, Copy, Download, Plus, RefreshCw, Search, Upload, X } from "lucide-react";
 import { formatBackupTime } from "./BackupPlanDialog";
 import { BackupTemplateComparison } from "./BackupTemplateComparison";
 import { Dialog } from "./Dialog";
@@ -38,7 +38,12 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
 }) {
   const [catalog, setCatalog] = useState<Summary[] | null>(null);
   const [versions, setVersions] = useState<Summary[]>([]);
-  const [preview, setPreview] = useState<BackupBatchTemplate | null>(null);
+  const [selected, setSelected] = useState<BackupBatchTemplate | null>(null);
+  const [query, setQuery] = useState<string | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const browser = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(true);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState("");
@@ -49,7 +54,8 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     async function load() {
       setBusy(true);
       setCatalog(null);
-      setPreview(null);
+      setQuery(null);
+      setSelected(null);
       setVersions([]);
       setError("");
       setNotice("");
@@ -61,7 +67,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         if (!selected) return;
         const [entry, history] = await readTemplate(selected.id, initialTemplate?.revision ?? null);
         if (live) {
-          setPreview(entry);
+          setSelected(entry);
           setVersions(history);
         }
       } catch (cause) {
@@ -87,7 +93,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
 
   async function read(id: string, revision: number | null) {
     const [entry, history] = await readTemplate(id, revision);
-    setPreview(entry);
+    setSelected(entry);
     setVersions(history);
   }
 
@@ -95,6 +101,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     void act(async () => {
       const imported = await invoke<BackupBatchTemplate | null>("import_backup_batch_template");
       if (!imported) return;
+      setQuery(null);
       setCatalog(await invoke<Summary[]>("list_backup_batch_templates"));
       setError("");
       await read(imported.id, imported.revision);
@@ -106,6 +113,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
     void act(async () => {
       const name = Array.from(template.definition.name).slice(0, 77).join("") + " 사본";
       const copied = await invoke<BackupBatchTemplate>("duplicate_backup_batch_template", { id: template.id, revision: template.revision, name });
+      setQuery(null);
       setCatalog(await invoke<Summary[]>("list_backup_batch_templates"));
       await read(copied.id, copied.revision);
       setNotice("템플릿 사본을 저장했습니다.");
@@ -121,7 +129,50 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
 
   const empty = catalog?.length === 0;
   const hasTemplates = !!catalog?.length;
-  return <Dialog title="백업 배치 템플릿" className="backup-template-dialog" onClose={onClose} busy={busy}>
+  const searching = query !== null;
+  const terms = query?.normalize().toLowerCase().trim().split(/\s+/).filter(Boolean) ?? [];
+  const results = (catalog ?? []).filter(entry => {
+    if (!terms.length) return true;
+    const name = entry.name.normalize().toLowerCase();
+    return terms.every(term => name.includes(term));
+  });
+  // A hidden selection must not remain available to load, copy or export.
+  const preview = results.some(entry => entry.id === selected?.id) ? selected : null;
+  useLayoutEffect(() => {
+    // In narrow windows the preview scrolls with its sticky template picker.
+    if (browser.current) browser.current.scrollTop = 0;
+  }, [preview]);
+  useEffect(() => {
+    if (searching) search.current?.focus();
+  }, [searching]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [query]);
+  useEffect(() => {
+    if (preview && !searching) list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [preview, searching]);
+
+  function closeSearch() {
+    setQuery(null);
+    searchToggle.current?.focus();
+  }
+  function handleKey(event: KeyboardEvent<HTMLDialogElement>) {
+    if (!hasTemplates || event.nativeEvent.isComposing || event.defaultPrevented ||
+      (event.target as Element).closest("dialog") !== event.currentTarget) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      if (searching) { search.current?.focus(); search.current?.select(); }
+      else setQuery("");
+    } else if (searching && event.key === "Escape") {
+      event.preventDefault();
+      closeSearch();
+    } else if (event.target === search.current && event.key === "Enter") {
+      event.preventDefault();
+      if (results.length) void act(() => read(results[0].id, null));
+    }
+  }
+
+  return <Dialog title="백업 배치 템플릿" className="backup-template-dialog" onClose={onClose} busy={busy} onKeyDown={handleKey}>
     <div className="backup-template-shell" aria-busy={busy}>
       {(error || notice) && <div className="backup-template-message">
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -135,18 +186,30 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
           <p>배치를 만든 뒤 <span>‘템플릿으로 저장’을</span> 선택하세요.</p>
         </div>
       </section>}
-      {hasTemplates && <div className="backup-template-browser">
+      {hasTemplates && <div className="backup-template-browser" ref={browser}>
         <section className="backup-template-catalog" aria-labelledby="batch-template-catalog">
-          <h3 id="batch-template-catalog">템플릿 목록</h3>
+          <div className="backup-template-catalog-heading">
+            <h3 id="batch-template-catalog">템플릿 목록</h3>
+            <button type="button" ref={searchToggle} className="icon-button" aria-expanded={searching}
+              aria-label={searching ? "검색 닫기" : "템플릿 검색"} title={searching ? "검색 닫기 (Esc)" : "템플릿 검색 (Ctrl+F)"}
+              onClick={() => searching ? closeSearch() : setQuery("")}>
+              {searching ? <X size={15} aria-hidden /> : <Search size={15} aria-hidden />}
+            </button>
+          </div>
           <select className="backup-template-picker" aria-labelledby="batch-template-catalog" value={preview?.id ?? ""}
-            disabled={busy} onChange={event => { const id = event.target.value; void act(() => read(id, null)); }}>
-            {!preview && <option value="" disabled>템플릿을 선택하세요</option>}
-            {catalog?.map(entry => <option key={entry.id} value={entry.id}>
+            disabled={busy || !results.length} onChange={event => { const id = event.target.value; void act(() => read(id, null)); }}>
+            {!preview && <option value="" disabled>{results.length ? "템플릿 선택" : "검색 결과 없음"}</option>}
+            {results.map(entry => <option key={entry.id} value={entry.id}>
               {entry.name}{entry.reviewed ? "" : " · 검토 대기"}
             </option>)}
           </select>
-          <ul>
-            {catalog?.map(entry => <li key={entry.id}>
+          {searching && <div className="backup-template-search">
+            <input type="search" ref={search} aria-label="템플릿 이름 검색" placeholder="템플릿 이름" maxLength={160}
+              value={query} onChange={event => setQuery(event.target.value)} />
+            <span role="status">{results.length}개</span>
+          </div>}
+          <ul ref={list}>
+            {results.map(entry => <li key={entry.id}>
               <button type="button" aria-pressed={entry.id === preview?.id} aria-disabled={busy} title={entry.name}
                 onClick={() => void act(() => read(entry.id, null))}>
                 <strong>{entry.name}</strong>
@@ -157,7 +220,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
         </section>
         <section className="backup-template-preview" aria-label="템플릿 미리보기">
           {preview ? <>
-            <header className="backup-template-preview-heading">
+            <header key={preview.id} className="backup-template-preview-heading">
               <div>
                 <h3>{preview.definition.name}</h3>
                 <p>
@@ -217,7 +280,8 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
                 </button>
               </div>
             </div>
-          </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…" : "목록에서 템플릿을 선택하세요."}</p>}
+          </> : <p className="form-note" role="status">{busy ? "미리보기를 불러오는 중…"
+            : results.length ? "목록에서 템플릿을 선택하세요." : "검색한 이름과 일치하는 템플릿이 없습니다."}</p>}
         </section>
       </div>}
       {(catalog || error || !busy) && <footer className="backup-template-footer">

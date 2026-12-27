@@ -1,12 +1,13 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 
 export type GridEditExitGuard = (after: () => void) => void;
 
-export function Dialog({ title, children, onClose, busy, interceptEscape = false, className = "", initialFocus, role, describedBy }: {
+export function Dialog({ title, children, onClose, busy, interceptEscape = false, className = "", initialFocus, role, describedBy, onKeyDown }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   busy: boolean;
   interceptEscape?: boolean;
   className?: string;
@@ -21,6 +22,7 @@ export function Dialog({ title, children, onClose, busy, interceptEscape = false
     initialFocus?.current?.focus();
   }, [initialFocus]);
   return <dialog ref={ref} className={`dialog ${className}`} role={role} aria-labelledby={titleId} aria-describedby={describedBy}
+    onKeyDown={onKeyDown}
     onClose={event => { if (event.target === event.currentTarget) onClose(); }}
     onCancel={event => {
       if (event.target !== event.currentTarget) return;

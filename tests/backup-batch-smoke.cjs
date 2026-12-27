@@ -658,6 +658,28 @@ async function verifyBackupFavorites(page, command, define) {
   await weekly.press('Enter');
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
+  const find = catalog.getByRole('button', { name: '템플릿 검색', exact: true });
+  const query = catalog.getByRole('searchbox', { name: '템플릿 이름 검색', exact: true });
+  await page.keyboard.press('Control+f');
+  await query.and(page.locator(':focus')).waitFor();
+  for (const text of ['PRIVATE_LABEL', 'fixture-detail-excluded-from-favorites', '즐겨찾기 계획', 'PROD']) {
+    await query.fill(text);
+    await preview.getByText('검색한 이름과 일치하는 템플릿이 없습니다.').waitFor();
+    assert.ok(await applyTemplate.isDisabled());
+    assert.equal(await catalog.getByRole('listitem').count(), 0);
+    assert.equal(await library.getByRole('button', { name: 'JSON 내보내기' }).count(), 0);
+  }
+  await query.fill('배치  개발');
+  assert.equal(await catalog.getByRole('listitem').count(), 1);
+  assert.ok(await applyTemplate.isDisabled());
+  await query.press('Enter');
+  await preview.getByRole('heading', { name: '개발 백업 배치', exact: true }).waitFor();
+  assert.ok(await applyTemplate.isEnabled());
+  await query.press('Escape');
+  await find.and(page.locator(':focus')).waitFor();
+  assert.equal(await catalog.getByRole('listitem').count(), 3);
+  await weekly.click();
+  await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
   const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
   assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision} · 최신`);
   const plans = preview.getByRole('list', { name: '백업 계획 2개', exact: true });
@@ -692,6 +714,18 @@ async function verifyBackupFavorites(page, command, define) {
     assert.deepEqual(await applyTemplate.boundingBox(), applyBefore);
 
     await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 620, height: 300, deviceScaleFactor: 1, mobile: false,
+    });
+    await longEntry.click();
+    await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
+    assert.ok(await previewContent.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      el.scrollTop = el.scrollHeight;
+      return box.height >= 48 && el.scrollTop > 0 && box.bottom <= el.parentElement.getBoundingClientRect().bottom + 1;
+    }), 'A long name must leave a scrollable plan preview on short desktop displays.');
+    await weekly.click();
+    await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
+    await client.send('Emulation.setDeviceMetricsOverride', {
       width: 540, height: 450, deviceScaleFactor: 1, mobile: false,
     });
     const [list, details, action, importing] = await Promise.all([
@@ -704,8 +738,19 @@ async function verifyBackupFavorites(page, command, define) {
       'The narrow catalog scrolls with the preview.');
     assert.equal(await weekly.isVisible(), false);
     assert.equal(await picker.inputValue(), template.id);
+    await find.click();
+    await query.fill('개발');
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await picker.locator('option:enabled').count(), 1);
+    assert.ok(await applyTemplate.isDisabled());
     await picker.selectOption(developmentTemplate.id);
     await preview.getByRole('heading', { name: '개발 백업 배치', exact: true }).waitFor();
+    assert.ok(await applyTemplate.isEnabled());
+    if (process.env.STACKPORT_TEST_SCREENSHOT) {
+      await library.screenshot({ path: path.join(root, 'backup-template-search.png') });
+    }
+    await catalog.getByRole('button', { name: '검색 닫기', exact: true }).click();
+    assert.equal(await picker.inputValue(), developmentTemplate.id);
     await picker.selectOption(longTemplate.id);
     await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
     await picker.selectOption(template.id);
@@ -721,7 +766,12 @@ async function verifyBackupFavorites(page, command, define) {
     assert.ok(narrowScroll > 0, 'The narrow template preview can scroll.');
     assert.deepEqual(await picker.boundingBox(), select, 'The template picker stays visible while scrolling.');
     assert.deepEqual(await applyTemplate.boundingBox(), action, 'The apply button stays visible while scrolling.');
-    await catalog.evaluate(pane => { pane.parentElement.scrollTop = 0; });
+    await picker.selectOption(longTemplate.id);
+    await preview.getByRole('heading', { name: longTemplateName, exact: true }).waitFor();
+    assert.equal(await catalog.evaluate(pane => pane.parentElement.scrollTop), 0,
+      'Switching templates should return to the name and version in the stacked preview.');
+    await picker.selectOption(template.id);
+    await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
     if (process.env.STACKPORT_TEST_SCREENSHOT) {
@@ -841,7 +891,7 @@ async function verifyBackupFavorites(page, command, define) {
   await openLibrary.click();
   await catalog.getByRole('button', { name: /^교차 프로젝트 배치 v3 / }).click();
   await preview.getByRole('heading', { name: changed.definition.name, exact: true }).waitFor();
-  await verifyTemplateVersions(page, library, preview, versionSelect);
+  await verifyTemplateVersions(page, library, preview, versionSelect, identical.id);
   await applyTemplate.click();
   await batchName.and(page.locator(':focus')).waitFor();
   assert.equal(await batchName.inputValue(), template.definition.name);
@@ -854,14 +904,27 @@ async function verifyBackupFavorites(page, command, define) {
   for (const { folder } of [first, second, outside]) assert.deepEqual(fs.readdirSync(folder), []);
 }
 
-async function verifyTemplateVersions(page, library, preview, select) {
+async function verifyTemplateVersions(page, library, preview, select, id) {
   const comparison = preview.getByRole('region', { name: '버전 비교', exact: true });
   const toggle = comparison.getByRole('button', { name: /버전 비교/ });
   const baseline = comparison.getByRole('combobox', { name: '비교 기준', exact: true });
   const changes = comparison.getByRole('list', { name: '버전별 변경 내용', exact: true });
   await toggle.waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-  await toggle.press('Enter');
+  // Force a read error in this isolated fixture only after the version list has loaded.
+  const metadata = new DatabaseSync(path.join(data, 'workspace.sqlite'));
+  try {
+    metadata.exec('PRAGMA busy_timeout=5000');
+    const { definition } = metadata.prepare('SELECT definition FROM backup_batch_template_versions WHERE template_id=? AND revision=2').get(id);
+    const edit = metadata.prepare('UPDATE backup_batch_template_versions SET definition=? WHERE template_id=? AND revision=2');
+    edit.run('{}', id);
+    try {
+      await toggle.press('Enter');
+      await comparison.getByRole('alert').waitFor();
+      assert.equal(await select.inputValue(), '3');
+    } finally { edit.run(definition, id); }
+  } finally { metadata.close(); }
+  await comparison.getByRole('button', { name: '다시 시도', exact: true }).click();
   await comparison.getByText('두 버전의 배치 설정과 계획이 같습니다.').waitFor();
   assert.equal(await baseline.inputValue(), '2');
   assert.equal(await baseline.locator('option').count(), 2);
