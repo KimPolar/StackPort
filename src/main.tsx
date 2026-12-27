@@ -12,7 +12,7 @@ import {
 } from "./workspaceShortcuts";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, ChartNoAxesCombined, ChevronDown, ChevronRight,
-  Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
+  Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
 import type { ApprovedLink, LinkTab, ProjectBackupPlan, WorkspaceLink } from "./workspaceLink";
@@ -26,6 +26,7 @@ import type { ConnectionName } from "./ConnectionRenameDialog";
 import type { ConnectionProfileTarget } from "./connectionTarget";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { DatabaseProfileTest } from "./DatabaseProfileTest";
+import { DatabasePicker, databaseChoices } from "./DatabasePicker";
 import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionStatus, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { DatabaseNetworkPane, type NetworkDatabase } from "./DatabaseNetworkPane";
@@ -2369,6 +2370,19 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     }
   }
 
+  function newDatabaseChoices() {
+    return databaseChoices(desktop, {
+      sqlite: () => openModal("profile"),
+      postgres: () => setPostgresAction({ kind: "create" }),
+      mysql: () => setMysqlAction({ kind: "create" }),
+      redis: () => setRedisAction({ kind: "create" }),
+      mongo: () => setMongoAction({ kind: "create" }),
+      sqlServer: () => setSqlServerAction({ kind: "create" }),
+      oracle: () => setOracleAction({ kind: "create" }),
+      snowflake: () => setSnowflakeAction({ kind: "create" }),
+    });
+  }
+
   function workspaceCommands(): WorkspaceCommand[] {
     const commands: WorkspaceCommand[] = workspaceTools.filter(tool => desktop || !("native" in tool)).map(tool => ({
       id: `tool:${tool.id}`, title: tool.label, group: "도구", detail: shortcuts[tool.id], keywords: tool.keywords, Icon: tool.Icon, run: () => openPage(tool.id),
@@ -2420,16 +2434,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     }
     if (project) {
       commands.push(
-        { id: "create:sqlite", title: "SQLite 연결 추가", group: "작업", Icon: Database, run: () => openModal("profile") },
-        { id: "create:postgres", title: "PostgreSQL 연결 추가", group: "작업", Icon: Database, run: () => setPostgresAction({ kind: "create" }) },
-        { id: "create:redis", title: "Redis 연결 추가", group: "작업", Icon: Database, run: () => setRedisAction({ kind: "create" }) },
-        { id: "create:mysql", title: "MySQL 계열 연결 추가", group: "작업", Icon: Database, run: () => setMysqlAction({ kind: "create" }) },
+        { id: "create:database", title: "데이터베이스 연결 추가", group: "작업", keywords: "db database", Icon: Database, run: () => setDatabasePicker(true) },
+        ...newDatabaseChoices().map(({ key, name, keywords, Icon, open }) => ({
+          id: `create:${key === "sqlServer" ? "sql-server" : key}`, title: `${key === "mysql" ? "MySQL 계열" : name} 연결 추가`,
+          group: "작업", keywords, Icon, run: open,
+        })),
         { id: "create:ssh", title: "SSH 연결 추가", group: "작업", Icon: TerminalSquare, run: () => setSshProfileDialog({ mode: "create" }) },
       );
-      if (desktop) commands.push({ id: "create:mongo", title: "MongoDB 연결 추가", group: "작업", Icon: Database, run: () => setMongoAction({ kind: "create" }) });
-      if (desktop) commands.push({ id: "create:sql-server", title: "SQL Server 연결 추가", group: "작업", Icon: Database, run: () => setSqlServerAction({ kind: "create" }) });
-      if (desktop) commands.push({ id: "create:oracle", title: "Oracle Database 연결 추가", group: "작업", Icon: Database, run: () => setOracleAction({ kind: "create" }) });
-      if (desktop) commands.push({ id: "create:snowflake", title: "Snowflake 연결 추가", group: "작업", Icon: Database, run: () => setSnowflakeAction({ kind: "create" }) });
       if (desktop) commands.push(
         { id: "import:database-connections", title: "데이터베이스 연결 가져오기", group: "작업", Icon: FileUp, run: () => setDatabaseExchange({ mode: "import" }) },
         { id: "export:database-connections", title: "데이터베이스 연결 내보내기", group: "작업", Icon: FileDown, run: () => setDatabaseExchange({ mode: "export" }) },
@@ -3206,23 +3217,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       onTheme={value => { setTheme(value); return saveThemePreference(value); }}
       onDensity={value => { setDensity(value); return saveDensityPreference(value); }}
       onTerminal={desktop ? value => { setTerminalAppearance(value); return saveTerminalAppearance(value); } : undefined} />}
-    {databasePicker && project && <Dialog title="데이터베이스 연결 추가" busy={false} onClose={() => setDatabasePicker(false)}>
-      <div className="explorer-database-choices">
-        {[
-          { name: "SQLite", Icon: Database, open: () => openModal("profile") },
-          { name: "PostgreSQL", Icon: Database, open: () => setPostgresAction({ kind: "create" }) },
-          ...(desktop ? [
-            { name: "MySQL · MariaDB", Icon: Database, open: () => setMysqlAction({ kind: "create" }) },
-            { name: "Redis", Icon: KeyRound, open: () => setRedisAction({ kind: "create" }) },
-            { name: "MongoDB", Icon: Database, open: () => setMongoAction({ kind: "create" }) },
-            { name: "SQL Server", Icon: Database, open: () => setSqlServerAction({ kind: "create" }) },
-            { name: "Oracle Database", Icon: Database, open: () => setOracleAction({ kind: "create" }) },
-            { name: "Snowflake", Icon: Database, open: () => setSnowflakeAction({ kind: "create" }) },
-          ] : []),
-        ].map(({ name, Icon, open }) => <button type="button" key={name} className="secondary"
-          onClick={() => { setDatabasePicker(false); open(); }}><Icon size={16} aria-hidden />{name}</button>)}
-      </div>
-    </Dialog>}
+    {databasePicker && project && <DatabasePicker choices={newDatabaseChoices()}
+      onQuickConnect={desktop ? () => setQuickConnectOpen(true) : undefined} onClose={() => setDatabasePicker(false)} />}
     {modal && <Dialog title={{ project: "새 프로젝트", profile: "SQLite 연결 추가", duplicateProfile: "SQLite 연결 복제", rename: "프로젝트 이름 변경", duplicateProject: "프로젝트 복제", archiveProject: "프로젝트 보관", deleteProject: "프로젝트 삭제", deleteProfile: "연결 삭제", backup: "SQLite 백업" }[modal]} onClose={() => setModal(null)} busy={saving}><form onSubmit={submitForm} aria-busy={saving}>
       {(modal === "project" || modal === "rename" || sqliteProfileForm || modal === "duplicateProject") && <label className="field">이름<input autoFocus required value={name} onChange={e => setName(e.target.value)} placeholder={sqliteProfileForm ? "예: 로컬 데이터베이스" : "프로젝트 이름"} /></label>}
       {modal === "duplicateProject" && <p className="form-note"><strong>{project?.name}</strong>의 연결 설정, SQL 템플릿, 매개변수 세트와 MongoDB 파이프라인을 복제합니다. 복제한 연결은 같은 데이터베이스와 SSH 대상에 접속합니다.</p>}

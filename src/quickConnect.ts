@@ -21,7 +21,7 @@ const schemes = new Map<string, NetworkKind>([
   ["redis", "redis"], ["rediss", "redis"], ["mongodb", "mongo"], ["mongodb+srv", "mongo"],
   ["oracle", "oracle"], ["oracle+tcp", "oracle"], ["oracle+tcps", "oracle"], ["snowflake", "snowflake"],
 ]);
-const defaultPorts = { ssh: 22, sftp: 22, rdp: 3389, postgres: 5432, mysql: 3306, sqlServer: 1433,
+export const defaultPorts = { ssh: 22, sftp: 22, rdp: 3389, postgres: 5432, mysql: 3306, sqlServer: 1433,
   redis: 6379, mongo: 27017, oracle: 2484, snowflake: 443 };
 const inferredPorts = new Map<number, Exclude<NetworkKind, "sftp" | "ftp">>([
   [3389, "rdp"], [5432, "postgres"], [3306, "mysql"], [1433, "sqlServer"], [6379, "redis"],
