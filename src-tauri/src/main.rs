@@ -1222,16 +1222,33 @@ async fn read_sqlite_dataset(
 }
 
 #[tauri::command]
-async fn choose_chart_export_path(format: String) -> Result<Option<String>, String> {
-    if !matches!(format.as_str(), "csv" | "png") {
-        return Err("차트 파일 형식을 확인하세요.".into());
-    }
+async fn choose_chart_export_path(format: String, dashboard: Option<bool>) -> Result<Option<String>, String> {
+    let (title, stem) = match (dashboard.unwrap_or(false), format.as_str()) {
+        (true, "png" | "pdf") => ("대시보드를 새 파일로 저장", "dashboard"),
+        (false, "png" | "svg" | "csv" | "xlsx") => ("차트를 새 파일로 저장", "chart"),
+        _ => return Err("차트 파일 형식을 확인하세요.".into()),
+    };
     worker(move || {
-        Ok(rfd::FileDialog::new().set_title("차트를 새 파일로 저장")
-            .set_file_name(format!("StackPort-chart.{format}"))
+        Ok(rfd::FileDialog::new().set_title(title)
+            .set_file_name(format!("StackPort-{stem}.{format}"))
             .add_filter(format.to_ascii_uppercase(), &[format.as_str()])
             .save_file().map(|path| path.to_string_lossy().into_owned()))
     }).await
+}
+
+#[tauri::command]
+async fn export_bi_artwork(
+    app: tauri::AppHandle, destination: String, format: DiagramExportFormat, artwork: stackport_core::DashboardArtwork,
+) -> Result<usize, String> {
+    let bytes = match format {
+        DiagramExportFormat::Svg => worker(move || artwork.chart_svg()).await?.into_bytes(),
+        DiagramExportFormat::Pdf => {
+            let html = worker(move || artwork.print_html()).await?;
+            pdf_export::render_pdf(app, html, pdf_export::PdfPaper::LandscapeA4).await?
+        }
+        DiagramExportFormat::Png => return Err("PNG는 차트 미리보기에서 이미지로 저장하세요.".into()),
+    };
+    worker(move || save_diagram(&destination, format, &bytes)).await
 }
 
 #[tauri::command]
@@ -1249,6 +1266,23 @@ async fn save_analysis_csv(
 ) -> Result<stackport_core::ExportReport, String> {
     let store = store.inner().clone();
     worker(move || store.save_analysis_csv(&destination, input)).await
+}
+
+#[tauri::command]
+async fn save_chart_xlsx(
+    store: State<'_, Store>, destination: String, dimension: Option<String>, measure: Option<String>,
+    rollup: String, rows: Vec<(String, String, u32, bool)>,
+) -> Result<stackport_core::ExportReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_chart_xlsx(&destination, dimension.as_deref(), measure.as_deref(), &rollup, &rows)).await
+}
+
+#[tauri::command]
+async fn save_analysis_xlsx(
+    store: State<'_, Store>, destination: String, input: serde_json::Value,
+) -> Result<stackport_core::ExportReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_analysis_xlsx(&destination, input)).await
 }
 
 #[tauri::command]
@@ -5077,8 +5111,11 @@ fn main() {
             run_object_query,
             read_sqlite_dataset,
             choose_chart_export_path,
+            export_bi_artwork,
             save_chart_csv,
             save_analysis_csv,
+            save_chart_xlsx,
+            save_analysis_xlsx,
             column_mask_settings,
             save_column_mask_settings,
             sqlite_column_statistics,
