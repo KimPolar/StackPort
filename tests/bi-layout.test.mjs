@@ -5,7 +5,7 @@ const hooks = registerHooks({ resolve(name, context, next) {
   return next(name === "./biKinds" || name === "./biFields" ? name + ".ts" : name, context);
 } });
 const { makeLayout, restoreLayout } = await import("../src/biLayout.ts");
-const { kinds, chartFamilies } = await import("../src/biKinds.ts");
+const { kinds, chartFamilies, changeAppearance, validAppearance } = await import("../src/biKinds.ts");
 const { changesFilter } = await import("../src/biFields.ts");
 hooks.deregister();
 
@@ -174,6 +174,32 @@ test("ungrouped row counts store one anchor, with explicit filters taking preced
   assert.deepEqual(await restoreLayout(filtered, ["수량"]), { charts: [{ ...count, id: 1 }], filterColumns: [0] });
 });
 
+test("only compatible tooltip, legend and grid options survive a change of chart kind", async () => {
+  for (const kind of Object.keys(kinds)) {
+    const movable = ["pie", "donut", "treemap"].includes(kind);
+    const legend = movable || ["pareto", "waterfall", "box", "range", "heatmap"].includes(kind);
+    const grid = !["table", "funnel", "pie", "donut", "treemap", "kpi", "heatmap", "map"].includes(kind);
+    for (const tooltip of [undefined, "rows", "off"]) {
+      for (const placement of [undefined, "left", "hidden"]) {
+        const previous = { grid: false, legend: placement, tooltip };
+        const next = { ...previous, ...changeAppearance(kind, previous), kind };
+        assert.equal(next.legend, (placement === "left" ? movable : legend) ? placement : undefined, kind);
+        assert.equal(next.grid, grid ? false : undefined, kind);
+        assert.equal(next.tooltip, tooltip, kind);
+        assert.ok(validAppearance(next));
+      }
+    }
+  }
+  const stored = await makeLayout(columns, [sales], []);
+  assert.equal(Object.hasOwn(stored.charts[0], "tooltip"), false);
+  for (const bad of [{ tooltip: "default" }, { tooltip: null }, { tooltip: { text: "private" } },
+    { legend: "right" }, { legend: false }, { grid: true }, { grid: false }, { grid: null },
+    { kind: "bar", legend: "hidden" }, { kind: "pareto", legend: "left" }]) {
+    await assert.rejects(makeLayout(columns, [{ ...sales, ...bad }], []), /설정/);
+    await assert.rejects(restoreLayout({ ...stored, charts: [{ ...stored.charts[0], ...bad }] }, columns), /설정/);
+  }
+});
+
 test("every picker kind round-trips, rebinding both axes and measures by their original names", async () => {
   const list = chartFamilies.flatMap(([, names]) => names);
   assert.equal(list.length, 21);
@@ -181,12 +207,15 @@ test("every picker kind round-trips, rebinding both axes and measures by their o
   const names = ["secret_x", "secret_y", "secret_value"];
   for (const kind of list) {
     const paired = ["heatmap", "map", "bubble", "scatter"].includes(kind);
-    const chart = { ...sales, kind, dimension: 0, measure: 2 };
+    const chart = { ...sales, kind, dimension: 0, measure: 2, tooltip: paired ? "off" : "rows" };
+    if (["pie", "donut", "treemap"].includes(kind)) chart.legend = "left";
+    if (["pareto", "waterfall", "box", "range", "heatmap"].includes(kind)) chart.legend = "hidden";
+    if (!["table", "funnel", "pie", "donut", "treemap", "kpi", "heatmap", "map"].includes(kind)) chart.grid = false;
     if (paired) chart.axis = 1;
     if (kind === "scatter") Object.assign(chart, { rollup: "count", measure: null });
     if (kind === "histogram") Object.assign(chart, { dimension: null, rollup: "count" });
     if (kind === "box" || kind === "range") chart.rollup = "mean";
-    const layout = await makeLayout(names, [chart], [0, 1]);
+    const layout = await makeLayout(names, [{ ...chart, tooltipText: "secret", hovered: ["secret"] }], [0, 1]);
     assert.doesNotMatch(JSON.stringify(layout), /secret/);
     const target = [names[1], names[2], names[0]];
     const restored = await restoreLayout(layout, target);

@@ -3,14 +3,15 @@ import { ArrowLeft, ArrowRight, ChevronRight, Trash2, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { type AggregateResult, type DataSet, type Rollup } from "./biAggregate";
 import { columnName, type BiSnapshot } from "./biData";
-import { chartFamilies, kinds, paired, statistical, type ChartKind, type ChartGrouping } from "./biKinds";
+import { changeAppearance, chartFamilies, hasGrid, hasLegend, kinds, movableLegend, paired, statistical,
+  type ChartAppearance, type ChartKind, type ChartGrouping } from "./biKinds";
 import { numericField, type CalculatedField } from "./biFields";
 
 export { kinds };
 export const rollups: Record<Rollup, string> = {
   count: "행 수", sum: "합계", mean: "평균", min: "최솟값", max: "최댓값", distinct: "고유값 수",
 };
-export type ChartSpec = ChartGrouping & {
+export type ChartSpec = ChartGrouping & ChartAppearance & {
   id: number; title: string; color: string; unit: string; labels: boolean;
 };
 export type Report = { chart: ChartSpec; summary: AggregateResult; title: string; subtitle: string };
@@ -68,6 +69,7 @@ export function BiInspector({ data, chart, update, remove, close, fields: calcul
   }
   function changeKind(kind: ChartKind) {
     if (!allowed(kind)) return;
+    const appearance = changeAppearance(kind, chart);
     const group = pair || histogram ? fields.find(i => !numeric[i]) ?? null : chart.dimension;
     const measure = chart.measure !== null && numeric[chart.measure] ? chart.measure : numbers.at(-1) ?? null;
     if (paired(kind)) {
@@ -80,12 +82,12 @@ export function BiInspector({ data, chart, update, remove, close, fields: calcul
           ? chart.dimension : fieldsForAxis.find(i => i !== lat)!);
       const y = lat ?? (chart.axis !== undefined && fieldsForAxis.includes(chart.axis) && chart.axis !== x
         ? chart.axis : fieldsForAxis.find(i => i !== x)!);
-      update({ kind, dimension: x, axis: y, sort: "source", measure: null, rollup: "count", unit: "" });
+      update({ kind, ...appearance, dimension: x, axis: y, sort: "source", measure: null, rollup: "count", unit: "" });
     } else if (statistical(kind)) {
-      update({ kind, dimension: kind === "histogram" ? null : group, axis: undefined, measure,
+      update({ kind, ...appearance, dimension: kind === "histogram" ? null : group, axis: undefined, measure,
         rollup: kind === "histogram" ? "count" : "mean", sort: "source", unit: histogram || kind === "histogram" ? "" : chart.unit });
     } else {
-      update({ kind, dimension: group, axis: undefined,
+      update({ kind, ...appearance, dimension: group, axis: undefined,
         ...(pair || fixed ? { measure, rollup: measure === null ? "count" : "sum" } : {}),
         sort: kind === "pareto" ? "desc" : ["funnel", "waterfall", "radar"].includes(kind) ? "source" : chart.sort });
     }
@@ -151,8 +153,26 @@ export function BiInspector({ data, chart, update, remove, close, fields: calcul
       <label>단위<input value={histogram ? "행" : chart.unit} disabled={histogram} maxLength={12} placeholder="예) 원" onChange={event => update({ unit: event.target.value })} /></label>
       <label>기준 색상<input type="color" value={chart.color} onChange={event => update({ color: event.target.value })} /></label>
     </div>
-    <label className="bi-check"><input type="checkbox" checked={chart.labels}
-      onChange={event => update({ labels: event.target.checked })} />값 레이블 표시</label>
+    <div className="bi-inline bi-appearance">
+      {hasLegend(chart.kind) && <label>범례<select value={chart.legend ?? "default"}
+        onChange={event => update({ legend: event.target.value === "default" ? undefined : event.target.value as ChartSpec["legend"] })}>
+        <option value="default">{movableLegend(chart.kind) ? "오른쪽" : "표시"}</option>
+        {movableLegend(chart.kind) && <option value="left">왼쪽</option>}
+        <option value="hidden">숨기기</option>
+      </select></label>}
+      <label>툴팁<select value={chart.tooltip ?? "default"}
+        onChange={event => update({ tooltip: event.target.value === "default" ? undefined : event.target.value as ChartSpec["tooltip"] })}>
+        <option value="default">기본 정보</option>
+        <option value="rows">행 수 포함</option>
+        <option value="off">표시 안 함</option>
+      </select></label>
+    </div>
+    <div className="bi-display-switches">
+      <label className="bi-check"><input type="checkbox" checked={chart.labels}
+        onChange={event => update({ labels: event.target.checked })} />값 레이블 표시</label>
+      {hasGrid(chart.kind) && <label className="bi-check"><input type="checkbox" checked={chart.grid !== false}
+        onChange={event => update({ grid: event.target.checked ? undefined : false })} />격자선 표시</label>}
+    </div>
     {children}
     <div className="bi-inline">
       <button type="button" disabled={!remove} className="secondary small" onClick={remove}><Trash2 size={13} /> 차트 삭제</button>

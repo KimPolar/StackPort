@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { Point } from "./biAggregate";
+import type { ChartAppearance } from "./biKinds";
 
-export type ChartKit = {
+export type ChartKit = ChartAppearance & {
   points: readonly Point[];
   theme: { ink: string; muted: string; line: string; axis: string; background: string };
   accent: string; dark: boolean; labels: boolean;

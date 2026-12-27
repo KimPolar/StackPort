@@ -1,5 +1,5 @@
 import type { ChartSpec } from "./BiInspector";
-import { validGrouping } from "./biKinds";
+import { validAppearance, validGrouping } from "./biKinds";
 import { checkChartTypes, checkFieldNames, mapFields, numericField, type CalculatedField } from "./biFields";
 import type { FilterControl } from "./biData";
 
@@ -66,9 +66,12 @@ function remap(charts: readonly SavedChart[], filterColumns: readonly number[], 
     const { title, kind, unit, color, labels, dimension, axis, measure, rollup, sort, limit } = chart;
     if (typeof title !== "string" || title.length > 60 || typeof unit !== "string" || unit.length > 12
       || typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color) || typeof labels !== "boolean"
-      || !validGrouping(chart) || !["count", "distinct", "sum", "mean", "min", "max"].includes(rollup)
+      || !validGrouping(chart) || !validAppearance(chart) || !["count", "distinct", "sum", "mean", "min", "max"].includes(rollup)
       || !["source", "label", "asc", "desc"].includes(sort) || ![3, 5, 8, 10, 12].includes(limit)) throw new Error(invalid);
     return { title, kind, unit, color, labels, dimension: dimension === null ? null : column(dimension),
+      ...(chart.tooltip !== undefined && { tooltip: chart.tooltip }),
+      ...(chart.legend !== undefined && { legend: chart.legend }),
+      ...(chart.grid !== undefined && { grid: chart.grid }),
       ...(axis !== undefined && { axis: column(axis) }),
       measure: measure === null ? null : column(measure), rollup, sort, limit };
   });

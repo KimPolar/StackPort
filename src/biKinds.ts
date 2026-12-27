@@ -10,6 +10,24 @@ export const kinds = {
 
 export type ChartKind = keyof typeof kinds;
 export type ChartGrouping = Grouping & { kind: ChartKind; axis?: number };
+// Omitted fields keep the appearance of dashboards saved before these controls.
+export type ChartAppearance = { tooltip?: "rows" | "off"; legend?: "left" | "hidden"; grid?: false };
+export const movableLegend = (kind: ChartKind) => kind === "pie" || kind === "donut" || kind === "treemap";
+export const hasLegend = (kind: ChartKind) => movableLegend(kind)
+  || ["pareto", "waterfall", "box", "range", "heatmap"].includes(kind);
+export const hasGrid = (kind: ChartKind) => ["bar", "horizontal", "lollipop", "line", "area", "pareto", "waterfall",
+  "scatter", "bubble", "histogram", "box", "range", "radar"].includes(kind);
+
+export function changeAppearance(kind: ChartKind, { legend, grid }: ChartAppearance): ChartAppearance {
+  return { legend: (legend === "left" ? movableLegend(kind) : hasLegend(kind)) ? legend : undefined,
+    grid: hasGrid(kind) ? grid : undefined };
+}
+
+export function validAppearance({ kind, legend, grid, tooltip }: ChartAppearance & { kind: ChartKind }) {
+  return (tooltip === undefined || tooltip === "rows" || tooltip === "off")
+    && (legend === undefined || (legend === "left" && movableLegend(kind)) || (legend === "hidden" && hasLegend(kind)))
+    && (grid === undefined || (grid === false && hasGrid(kind)));
+}
 export const chartFamilies = [
   ["비교와 요약", ["bar", "horizontal", "lollipop", "table", "kpi"]],
   ["추세와 단계", ["line", "area", "waterfall", "pareto", "funnel"]],
