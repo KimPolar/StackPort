@@ -244,6 +244,12 @@ async function verify(page, server, scope = 'full') {
     await connect.click();
     await login.waitFor({ state: 'detached' });
   }
+  if (scope === 'capabilities') {
+    const [profile] = await command('list_mysql_profiles', { projectId: project.id });
+    await verifyPlanCapabilities(page, workspace, command, profile, server.port, connectWorkspace);
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (scope === 'model-create') {
     const [profile] = await command('list_mysql_profiles', { projectId: project.id });
     await verifyModelTableCreation(page, command, project.id, profile, server, connectWorkspace);
@@ -2551,6 +2557,112 @@ async function verifySql(command, id, port) {
   assert.ok((await command('mysql_databases', { id, search: 'visible', page: 0 })).items.includes('visible_db'));
 }
 
+async function verifyPlanCapabilities(page, workspace, command, profile, port, connectWorkspace) {
+  const named = name => ({ name, exact: true });
+  const button = (parent, name) => parent.getByRole('button', named(name));
+  const open = () => command('open_mysql', { profileId: profile.id, revision: profile.revision, password: secret, confirmation: 'PROD' });
+  const format = maria ? 'mariadb_json' : 'tree';
+  const version = admin(port, 'SELECT VERSION();').trim();
+  const counter = name => {
+    const value = admin(port, "SHOW GLOBAL STATUS LIKE '" + name + "';").trim().split('\t')[1];
+    assert.match(value, /^\d+$/);
+    return Number(value);
+  };
+  const executed = () => counter('Com_stmt_execute');
+  // The disposable loopback server can still answer text queries while PREPARE is unavailable.
+  async function withoutPreparation(login) {
+    const limit = admin(port, 'SELECT @@GLOBAL.max_prepared_stmt_count;').trim();
+    assert.match(limit, /^[1-9]\d*$/);
+    admin(port, 'SET GLOBAL max_prepared_stmt_count=0;');
+    try { return await login(); }
+    finally { admin(port, 'SET GLOBAL max_prepared_stmt_count=' + limit + ';'); }
+  }
+
+  const beforeLogin = executed();
+  const openStatements = counter('Prepared_stmt_count');
+  const ready = await open();
+  try {
+    assert.equal(ready.engine, engine);
+    assert.equal(ready.version, version);
+    assert.equal(ready.capabilities.estimate, format);
+    assert.equal(ready.capabilities.analyze, format);
+    assert.equal(executed(), beforeLogin, 'A capability probe must never execute a prepared statement');
+    assert.equal(counter('Prepared_stmt_count'), openStatements, 'Negotiation must release every probe statement');
+    const limited = await withoutPreparation(open);
+    try {
+      assert.equal(limited.capabilities.estimate, null);
+      assert.equal(limited.capabilities.analyze, null);
+      // Even after server recovery this session must reject plans before dispatching user SQL.
+      const query = { id: limited.id, database: 'visible_db', parameters: [], sql: 'SELECT 17 AS recovered' };
+      const beforeRejected = executed();
+      for (const analyzed of [false, true]) {
+        await assert.rejects(command('mysql_sql_plan', { ...query, requestId: randomUUID(), analyzed }),
+          analyzed ? /실행 분석 지원을 확인하지 못했습니다/ : /실행 계획 지원을 확인하지 못했습니다/);
+      }
+      assert.equal(executed(), beforeRejected);
+      const result = await command('run_mysql_sql', { ...query, requestId: randomUUID() });
+      assert.equal(result.rows[0][0].text, '17');
+      assert.ok(executed() > beforeRejected);
+      // One failed negotiation must not change a different open session.
+      for (const analyzed of [false, true]) {
+        const plan = await command('mysql_sql_plan', { ...query, id: ready.id, requestId: randomUUID(), analyzed,
+          sql: 'SELECT number FROM sample_limit WHERE number BETWEEN 3 AND 31 LIMIT 7' });
+        assert.equal(plan.analyzed, analyzed);
+        assert.ok(plan.steps.some(step => step.relation === 'sample_limit'));
+        assert.equal(plan.steps.some(step => step.actual_rows !== null), analyzed);
+      }
+    } finally { await command('close_mysql', { id: limited.id }); }
+  } finally { await command('close_mysql', { id: ready.id }); }
+
+  const info = button(workspace, '실행 계획 지원 정보');
+  const support = page.getByRole('dialog', named('실행 계획 지원 정보'));
+  const editor = workspace.getByRole('region', named('MySQL SQL 편집기'));
+  const input = editor.getByRole('textbox', named('MySQL SQL 문장'));
+  const estimate = button(editor, '실행 계획');
+  const analyze = button(editor, '실행 분석');
+  for (const available of [false, true]) {
+    if (available) await connectWorkspace();
+    else await withoutPreparation(connectWorkspace);
+    await info.click();
+    await support.getByText(engine, { exact: true }).waitFor();
+    await support.getByText(version, { exact: true }).waitFor();
+    if (available) {
+      for (const prefix of maria ? ['EXPLAIN FORMAT=JSON', 'ANALYZE FORMAT=JSON'] : ['EXPLAIN FORMAT=TREE', 'EXPLAIN ANALYZE FORMAT=TREE']) {
+        await support.getByText(prefix, { exact: true }).waitFor();
+      }
+    } else assert.equal(await support.getByText('확인 불가', { exact: true }).count(), 2);
+    assert.ok(await support.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await support.screenshot({ path: path.join(root, engine + (available ? '-support.png' : '-unavailable.png')) });
+    await page.keyboard.press('Escape');
+    await support.waitFor({ state: 'detached' });
+    await button(workspace, 'SQL 편집기').click();
+    await input.fill('SELECT number FROM sample_limit WHERE number BETWEEN 3 AND 31 LIMIT 7;');
+    assert.equal(await estimate.isEnabled(), available);
+    assert.equal(await analyze.isEnabled(), available);
+    if (available) {
+      await estimate.click();
+      const plan = editor.getByRole('region', named('MySQL 실행 계획'));
+      await plan.getByText('예상 실행 계획', { exact: true }).waitFor();
+      await plan.getByText('sample_limit · PRIMARY', { exact: true }).waitFor();
+      const confirm = page.getByRole('dialog', named('MySQL 실행 분석'));
+      await analyze.click();
+      await button(confirm, '취소').click();
+      await confirm.waitFor({ state: 'detached' });
+      assert.equal(await plan.getByRole('columnheader', named('실제 행 / 회')).count(), 0);
+      await analyze.click();
+      await button(confirm, '분석 실행').click();
+      await plan.getByRole('columnheader', named('실제 행 / 회')).waitFor();
+    } else {
+      await editor.getByText(/지원 여부를 확인할 수 없습니다/).waitFor();
+      await input.fill('SELECT 29 AS normal_query;');
+      await button(editor, '문장 실행').click();
+      await editor.getByRole('table', named('MySQL SQL 결과 표')).getByText('29', { exact: true }).waitFor();
+    }
+    await button(workspace, 'MySQL 연결 끊기').click();
+    await info.waitFor({ state: 'detached' });
+  }
+}
+
 async function verifyPlans(command, id) {
   const plan = (sql, analyzed, parameters = [], requestId = randomUUID()) => command('mysql_sql_plan', {
     id, requestId, database: 'visible_db', sql, analyzed, parameters,
@@ -3208,6 +3320,11 @@ async function main() {
   let server, browser;
   try {
     server = await fixture();
+    if (process.env.STACKPORT_MYSQL_CAPABILITIES_ONLY === '1') {
+      await require('./database-workspace.cjs').runDatabaseWorkspace(page => verify(page, server, 'capabilities'));
+      console.log(engine + ' negotiated plan formats, PREPARE-only detection, unsupported actions, session isolation and reconnection passed.');
+      return;
+    }
     browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9369');
     const page = browser.contexts()[0].pages()[0];
     if (process.env.STACKPORT_MASK_TEST === '1') {
