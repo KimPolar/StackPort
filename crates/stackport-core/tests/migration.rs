@@ -6,7 +6,32 @@ use stackport_core::{
 };
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 79;
+const CURRENT_WORKSPACE_VERSION: i64 = 80;
+
+#[test]
+fn v79_preserves_masks_and_backs_up_before_adding_dashboard_versions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("이전 작업 공간").unwrap();
+    let revision = store.column_mask_settings().unwrap().revision;
+    store.save_column_mask_settings(revision, vec!["private".into()]).unwrap();
+    Connection::open(&path).unwrap().execute_batch(
+        "DROP TABLE dashboard_revisions; DROP TABLE dashboards; PRAGMA user_version=79;",
+    ).unwrap();
+
+    let migrated = Store::open_existing(&path).unwrap();
+    assert!(migrated.list_dashboards(&project.id).unwrap().is_empty());
+    assert_eq!(migrated.column_mask_settings().unwrap().columns, ["private"]);
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_WORKSPACE_VERSION);
+    let backup = std::fs::read_dir(directory.path()).unwrap().flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("workspace.sqlite.v79-"))
+        .unwrap();
+    let previous = Connection::open(backup.path()).unwrap();
+    assert_eq!(previous.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 79);
+    assert_eq!(previous.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('dashboards','dashboard_revisions')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+}
 
 #[test]
 fn v78_workspaces_get_an_empty_mask_and_reject_stale_settings() {

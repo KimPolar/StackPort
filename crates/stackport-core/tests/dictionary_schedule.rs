@@ -288,7 +288,7 @@ fn version_73_migration_preserves_profiles_and_the_worker_recovers_interrupted_r
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        79
+        80
     );
 }
 

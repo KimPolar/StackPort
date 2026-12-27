@@ -261,7 +261,7 @@ fn v77_migration_preserves_snippets_and_backs_up_before_adding_macros() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        79
+        80
     );
     let backup = std::fs::read_dir(dir.path())
         .unwrap()
