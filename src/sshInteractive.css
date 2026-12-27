@@ -1,0 +1,55 @@
+.dialog.ssh-interactive {
+  --inset: clamp(14px, 4vw, 20px);
+  width: min(456px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.dialog.ssh-interactive[open],
+.dialog.ssh-interactive form {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  min-height: 0;
+}
+.ssh-interactive .dialog-heading,
+.ssh-interactive .dialog-actions {
+  flex: none;
+  padding: 10px var(--inset);
+  margin: 0;
+}
+.ssh-interactive .dialog-heading h2 { font-size: 15px; }
+.ssh-interactive .dialog-actions { border-top: 1px solid var(--divider); background: var(--surface-inset); }
+.ssh-interactive .dialog-actions button { min-width: 72px; min-height: 32px; }
+.ssh-challenge-host {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px var(--inset);
+  border-block: 1px solid var(--divider);
+  background: var(--surface-inset);
+  color: var(--text-strong);
+  max-height: 22dvh;
+  flex: none;
+  overflow: auto;
+}
+.ssh-challenge-host svg { flex: none; color: var(--text-accent); }
+.ssh-challenge-host code { display: block; user-select: text; }
+.ssh-challenge-body { padding: 15px var(--inset); overflow: auto; }
+.ssh-challenge-body section { white-space: pre-wrap; user-select: text; }
+.ssh-challenge-body section strong { display: block; font-size: 14px; color: var(--text-strong); }
+.ssh-challenge-body :is(.field, p) { margin: 0; }
+.ssh-challenge-body section strong + p { margin-top: 4px; }
+.ssh-challenge-body > * + :is(.field, p) { margin-top: 12px; }
+.ssh-challenge-body .field { gap: 5px; grid-template-columns: minmax(0, 1fr); }
+.ssh-challenge-body .field input { height: 34px; min-width: 0; }
+.ssh-native-auth .ssh-interactive-hint, .sftp-route-credentials .ssh-interactive-hint { margin: 0; grid-column: 1 / -1; }
+.files-auth .ssh-interactive-hint { margin: 0; align-self: center; max-width: 270px; }
+@media (max-height: 420px) {
+  .ssh-interactive .dialog-heading, .ssh-interactive .dialog-actions { padding-block: 6px; }
+  .ssh-challenge-body { padding-block: 10px; }
+}

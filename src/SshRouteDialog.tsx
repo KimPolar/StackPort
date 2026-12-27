@@ -2,10 +2,11 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { SshProfile } from "./ssh-profile-types";
+import { useSshInteractive, type NativeSshMethod } from "./SshInteractive";
 import { SshPasswordOptions, type SshPasswordChoice, type SshPasswordStatus } from "./SshPasswordOptions";
 import { tunnelPath, type SavedSshTunnel } from "./sshTunnel";
 
-type Credentials = { method: "password" | "private_key"; path: string; secret: string; passwordChoice?: SshPasswordChoice };
+type Credentials = { method: NativeSshMethod; path: string; secret: string; passwordChoice?: SshPasswordChoice };
 type CredentialReview = SshPasswordStatus & { fingerprint: string };
 type Hop = { profile: SshProfile; credentials: Credentials };
 type TrustRequest = { status: "trust_required"; stage: string; host: {
@@ -16,13 +17,8 @@ type RouteResponse<Session> = { status: "open"; session: Session } | TrustReques
 const maxHops = 3;
 const emptyCredentials: Credentials = { method: "password", path: "", secret: "" };
 const address = ({ host, port }: Pick<SshProfile, "host" | "port">) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
-function authenticationArguments({ method, path, secret, passwordChoice }: Credentials) {
-  if (method === "private_key") return { authentication: { kind: "private_key", path, passphrase: secret } };
-  if (passwordChoice?.mode === "saved") return { passwordChoice };
-  return { authentication: { kind: "password", password: secret }, passwordChoice };
-}
 
-export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, queueRecovery = false, onBusy, onClose, onOpened }: ({
+export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, initialInteractive = false, queueRecovery = false, onBusy, onClose, onOpened }: ({
   tool: "sftp" | "terminal";
   tunnel?: never;
 } | {
@@ -34,6 +30,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   initialHops?: string[];
   fixedHops?: boolean;
   initialFiles?: boolean;
+  initialInteractive?: boolean;
   queueRecovery?: boolean;
   onBusy: (value: boolean) => void;
   onClose: () => void;
@@ -43,12 +40,14 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   const title = useId();
   const trustHeading = useRef<HTMLLegendElement>(null);
   const pending = useRef(false);
+  const interactive = useSshInteractive();
   const options = profiles.filter(profile => address(profile) !== address(target));
   const [hops, setHops] = useState<Hop[]>(() => initialHops.flatMap(id => {
     const profile = options.find(item => item.id === id);
     return profile ? [{ profile, credentials: emptyCredentials }] : [];
   }));
-  const [credentials, setCredentials] = useState(emptyCredentials);
+  const [credentials, setCredentials] = useState<Credentials>(initialInteractive
+    ? { ...emptyCredentials, method: "keyboard_interactive" } : emptyCredentials);
   const [confirmation, setConfirmation] = useState("");
   const [withFiles, setWithFiles] = useState(initialFiles);
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
@@ -72,7 +71,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
     setBusy(true); onBusy(true); setError("");
     try { await action(); }
     catch (reason) { setError(String(reason)); }
-    finally { pending.current = false; setBusy(false); onBusy(false); }
+    finally { interactive.finish(); pending.current = false; setBusy(false); onBusy(false); }
   }
 
   function available(index: number) {
@@ -96,13 +95,20 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
     });
   }
 
+  function authenticationArguments(profile: SshProfile, { method, path, secret, passwordChoice }: Credentials, stage: string) {
+    if (method === "keyboard_interactive") return interactive.begin(profile, stage);
+    if (method === "private_key") return { authentication: { kind: "private_key", path, passphrase: secret } };
+    if (passwordChoice?.mode === "saved") return { passwordChoice };
+    return { authentication: { kind: "password", password: secret }, passwordChoice };
+  }
+
   function open(event: FormEvent) {
     event.preventDefault();
     if ((!tunnel && !hops.length) || (confirmScope && !scopeConfirmed)) return;
     void perform(async () => {
       const result = await invoke<RouteResponse<Session>>(command, {
-        profile: target, confirmation, ...authenticationArguments(credentials),
-        hops: hops.map(hop => ({ profile: hop.profile, ...authenticationArguments(hop.credentials) })),
+        profile: target, confirmation, ...authenticationArguments(target, credentials, "대상 서버"),
+        hops: hops.map((hop, index) => ({ profile: hop.profile, ...authenticationArguments(hop.profile, hop.credentials, `경유 ${index + 1}`) })),
         ...(tool === "terminal" ? { rows: 24, cols: 80, withFiles } : {}),
         ...(tunnel ? { tunnel, scopeConfirmed } : {}),
       });
@@ -113,7 +119,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   }
 
   const next = available(-1)[0];
-  return <dialog ref={dialog} className="dialog sftp-route-dialog" aria-labelledby={title}
+  return <><dialog ref={dialog} className="dialog sftp-route-dialog" aria-labelledby={title}
     onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id={title}>{heading}</h2>
       <button type="button" className="icon-button" disabled={busy} aria-label="경유 연결 닫기" onClick={() => dialog.current?.close()}><X size={17} aria-hidden /></button>
@@ -174,7 +180,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
       {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </form>
-  </dialog>;
+  </dialog>{interactive.dialog}</>;
 }
 
 function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
@@ -221,12 +227,14 @@ function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
   return <div className="sftp-route-credentials">
     <label className="field">인증 방식<select value={value.method} onChange={event => onChange({ ...emptyCredentials, method: event.target.value as Credentials["method"] })}>
       <option value="password">SSH 암호</option><option value="private_key">개인 키 파일</option>
+      <option value="keyboard_interactive">서버 대화형 인증</option>
     </select></label>
-    {!pass && <label className="field">개인 키 파일 경로<span className="file-input">
+    {value.method === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
       <input required value={value.path} onChange={event => onChange({ ...value, path: event.target.value })} />
       <button type="button" className="secondary" onClick={() => void onChoose(path => onChange({ ...value, path }))}>키 선택</button>
     </span></label>}
-    {!useSaved && <label className="field">{pass ? "SSH 암호" : "개인 키 암호 (선택)"}
+    {value.method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 이 서버의 질문에 직접 답합니다.</p>
+    : !useSaved && <label className="field">{pass ? "SSH 암호" : "개인 키 암호 (선택)"}
       <input required={pass} type="password" autoComplete="off" maxLength={4096} value={value.secret}
         onChange={event => onChange({ ...value, secret: event.target.value, passwordChoice: currentChoice })} />
     </label>}

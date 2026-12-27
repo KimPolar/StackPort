@@ -138,12 +138,14 @@ pub struct SftpOpened {
 #[derive(Debug, Serialize)]
 pub struct SftpOpenError {
     retry_separately: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggested_authentication: Option<&'static str>,
     message: String,
 }
 
 impl SftpOpenError {
     fn rejected(message: impl Into<String>) -> Self {
-        Self { retry_separately: true, message: message.into() }
+        Self { retry_separately: true, suggested_authentication: None, message: message.into() }
     }
 
     pub(crate) fn retry_separately(&self) -> bool {
@@ -151,6 +153,7 @@ impl SftpOpenError {
     }
 
     pub(crate) fn with_manual_reconnect(mut self) -> Self {
+        self.suggested_authentication = Some("keyboard_interactive");
         self.message.push_str(" 별도 SFTP 연결을 선택해 서버 대화형 인증을 다시 진행하세요.");
         self
     }
@@ -168,7 +171,7 @@ impl SftpOpenError {
 
 impl From<String> for SftpOpenError {
     fn from(message: String) -> Self {
-        Self { retry_separately: false, message }
+        Self { retry_separately: false, suggested_authentication: None, message }
     }
 }
 

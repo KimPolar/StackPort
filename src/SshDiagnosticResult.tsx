@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type Channel } from "@tauri-apps/api/core";
+import type { SshChallenge } from "./SshInteractive";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import type { SshPasswordChoice } from "./SshPasswordOptions";
 import type { SshProfile } from "./ssh-profile-types";
@@ -9,6 +10,7 @@ type Phase = "handshake" | "authentication" | "channel" | "subsystem" | "directo
 type Step = { phase: Phase } & ({ status: "passed" } | { status: "failed"; code: string; detail: string });
 export type SshDiagnostic = { access: Access; network: NetworkDiagnostics; steps: Step[] };
 type NativeCredentials = {
+  interactive?: Channel<SshChallenge>;
   authentication?: { kind: "password"; password: string } | { kind: "private_key"; path: string; passphrase: string };
   passwordChoice?: SshPasswordChoice;
 };
@@ -18,7 +20,7 @@ export function testSshConnection(target: SshProfile | SshEndpoint, confirmation
   return invoke<SshDiagnostic>("test_ssh_connection", {
     target: "id" in target ? { kind: "saved", profile: target, confirmation } :
       { kind: "direct", host: target.host, port: target.port, username: target.username },
-    access, authentication, passwordChoice: passwordChoice?.mode === "saved" ? passwordChoice : undefined,
+    access, authentication, interactive: credentials.interactive, passwordChoice: passwordChoice?.mode === "saved" ? passwordChoice : undefined,
   });
 }
 

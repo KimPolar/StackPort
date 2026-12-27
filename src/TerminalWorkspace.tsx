@@ -33,6 +33,7 @@ import type { LinkTab } from "./workspaceLink";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
+import { useSshInteractive, type NativeSshMethod } from "./SshInteractive";
 import { sshDirectoryCommand, terminalDirectoryFromOsc, type SshEndpoint, type TerminalDirectory, type TerminalFiles, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
 import type { ResumeTerminalLaunch, ResumeTerminalSelection, ResumeTerminalTab } from "./WorkspaceResume";
 import type { ColorScheme } from "./appearance";
@@ -1676,7 +1677,9 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [username, setUsername] = useState(profile?.username ?? target?.username ?? "");
   const [authentication, setAuthentication] = useState(initialAuthentication);
   const [withFiles, setWithFiles] = useState(initialFiles);
-  const [fileMethod, setFileMethod] = useState<"password" | "private_key">("password");
+  const [fileMethod, setFileMethod] = useState<NativeSshMethod>(
+    initialAuthentication === "keyboard_interactive" ? "keyboard_interactive" : "password");
+  const interactive = useSshInteractive();
   const [attempts, setAttempts] = useState(0);
   const [fileSecret, setFileSecret] = useState("");
   const [identityPaths, setIdentityPaths] = useState([""]);
@@ -1690,12 +1693,13 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
   const [error, setError] = useState("");
   const profilePassword = !withFiles && authentication === "profile_password";
   const native = withFiles || profilePassword;
+  const askServer = withFiles && fileMethod === "keyboard_interactive";
   const passwordMode = profilePassword || fileMethod === "password";
   const allowRetry = native && passwordMode && info?.status === "trusted" && profile?.environment !== "PROD";
   const reconnectAttempts = allowRetry && attempts ? attempts : null;
   useEffect(() => { setAttempts(0); }, [info, withFiles, authentication, fileMethod]);
   const password = useSshPassword(profile && native && passwordMode ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
-  const credentialsReady = !native || (passwordMode ? password.useSaved || Boolean(fileSecret) : Boolean(identityPaths[0].trim()));
+  const credentialsReady = !native || askServer || (passwordMode ? password.useSaved || Boolean(fileSecret) : Boolean(identityPaths[0].trim()));
   const prodReady = profile?.environment !== "PROD" || prodConfirmation === "PROD";
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -1750,7 +1754,8 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
     finally { setBusy(""); }
   }
 
-  function nativeCredentials() {
+  function nativeCredentials(verified: SshHost) {
+    if (askServer) return interactive.begin(profile ?? { host: verified.host, port: verified.port, username });
     return passwordMode ? password.argumentsFor(fileSecret) :
       { authentication: { kind: "private_key" as const, path: identityPaths[0], passphrase: fileSecret } };
   }
@@ -1760,18 +1765,18 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
     setBusy("test"); setDiagnostic(null); setConnectionTest(null); setError("");
     try {
       const endpoint = profile ?? { host: info.host, port: info.port, username };
-      setConnectionTest(await testSshConnection(endpoint, prodConfirmation, withFiles ? "sftp" : "ssh", nativeCredentials()));
+      setConnectionTest(await testSshConnection(endpoint, prodConfirmation, withFiles ? "sftp" : "ssh", nativeCredentials(info)));
     } catch (e) { setError(errorText(e)); }
-    finally { setBusy(""); }
+    finally { interactive.finish(); setBusy(""); }
   }
 
   async function connect() {
-    if (!info || info.status !== "trusted" || busy || password.clearing || !credentialsReady) return;
+    if (!info || info.status !== "trusted" || busy || password.clearing || !credentialsReady || !prodReady) return;
     if (!withFiles && authentication === "key_files" && identityPaths.some(path => !path.trim())) { setError("모든 SSH 키 파일 경로를 입력하거나 빈 줄을 삭제하세요."); return; }
     setBusy("open"); onOpeningChange(true); setError("");
     try {
       const selectedAuthentication = authentication === "key_files" ? { kind: authentication, paths: identityPaths } : { kind: authentication };
-      const credentials = native ? nativeCredentials() : { authentication: selectedAuthentication };
+      const credentials = native ? nativeCredentials(info) : { authentication: selectedAuthentication };
       setFileSecret("");
       let terminal: TerminalInfo;
       if (profile) {
@@ -1783,15 +1788,16 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
           host: info.host, port: info.port, username, ...credentials, rows: 24, cols: 80, ...(withFiles ? { withFiles, reconnectAttempts } : {}),
         });
       }
+      const method = askServer ? "keyboard_interactive" : withFiles ? "automatic" : authentication;
       const launch: TerminalLaunch = profile
-        ? { kind: "saved_ssh", projectId: profile.project_id, profileId: profile.id, name: profile.name, revision: profile.revision, authentication, withFiles }
-        : { kind: "direct_ssh", target: { host: info.host, port: info.port, username }, authentication, withFiles };
+        ? { kind: "saved_ssh", projectId: profile.project_id, profileId: profile.id, name: profile.name, revision: profile.revision, authentication: method, withFiles }
+        : { kind: "direct_ssh", target: { host: info.host, port: info.port, username }, authentication: method, withFiles };
       onOpened(terminal, launch);
     } catch (e) { setError(errorText(e)); }
-    finally { onOpeningChange(false); setBusy(""); }
+    finally { interactive.finish(); onOpeningChange(false); setBusy(""); }
   }
 
-  return <dialog ref={dialog} className="dialog ssh-dialog" aria-labelledby="ssh-session-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
+  return <><dialog ref={dialog} className="dialog ssh-dialog" aria-labelledby="ssh-session-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
     <div className="dialog-heading"><h2 id="ssh-session-title">SSH 연결</h2><button className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></button></div>
     <form onSubmit={inspect} aria-busy={Boolean(busy)}>
       <div className="ssh-connection-body">
@@ -1845,7 +1851,7 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {!withFiles && authentication === "keyboard_interactive" && <p className="form-note">연결한 뒤 터미널에서 서버의 질문에 답하세요. 각 답변의 화면 표시 여부는 서버가 지정합니다.</p>}
       <div className="ssh-diagnostic-actions"><button type="button" className="secondary small" disabled={Boolean(busy) || !host.trim() || !port} onClick={() => void diagnose()}>DNS·TCP 진단</button><span>네트워크 연결을 시도하며 로그인하지 않습니다.</span></div>
       {diagnostic && <NetworkDiagnosticResult result={diagnostic} ssh />}
-      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "암호 또는 개인 키로 터미널과 파일 탐색을 함께 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
+      {!info && <p className="form-note">먼저 서버의 호스트 키 지문을 확인합니다. {withFiles ? "암호, 개인 키 또는 서버 대화형 인증으로 터미널과 파일 탐색을 함께 엽니다." : profilePassword ? "프로필 암호는 지문을 확인한 뒤 입력하거나 저장한 암호를 선택합니다." : "연결 후 터미널에서 필요한 인증 정보를 입력합니다."}{!profile && " 직접 입력한 연결에는 환경이 지정되지 않습니다."}</p>}
       {info && <div className="ssh-verification">
         <strong>{info.host.includes(":") ? `[${info.host}]` : info.host}:{info.port} · {info.status === "trusted" ? "저장된 호스트 키" : info.status === "replacement" ? "호스트 키 재확인" : "확인이 필요한 호스트 키"}</strong>
         {info.status !== "trusted" ? <>{info.previous && <div className="ssh-previous"><span>기존에 신뢰한 지문</span><code>{info.previous.fingerprint}</code></div>}<p>이 지문은 서버가 제공한 값입니다. 서버 관리자에게 받은 지문과 별도의 경로로 비교한 후 신뢰할 키를 선택하세요.{info.previous && " 교체 후 새 연결에서는 기존 키가 차단되며, 이미 열린 세션은 유지됩니다."}</p><fieldset><legend>서버 지문 선택</legend>{info.keys.map(key => <label className="ssh-key" key={key.fingerprint}><input type="radio" name="ssh-key" value={key.fingerprint} disabled={Boolean(busy) || key.fingerprint === info.previous?.fingerprint} checked={fingerprint === key.fingerprint} onChange={() => setFingerprint(key.fingerprint)} /><span><strong>{key.algorithm}{key.fingerprint === info.previous?.fingerprint ? " · 현재 신뢰 키" : ""}</strong><code>{key.fingerprint}</code></span></label>)}</fieldset>{info.status === "replacement" && <label className="field ssh-confirm">키를 바꾸려면 교체 입력<input disabled={Boolean(busy)} value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="교체" /></label>}</> : <><p>실제 접속에서는 저장된 키만 허용합니다. 서버 키가 달라지면 연결이 차단됩니다.</p>{info.keys.map(key => <div className="ssh-key-value" key={key.fingerprint}><strong>{key.algorithm}</strong><code>{key.fingerprint}</code></div>)}<button type="button" className="secondary small ssh-reinspect" disabled={Boolean(busy)} onClick={() => void reinspect()}>다른 호스트 키 확인</button></>}
@@ -1853,13 +1859,14 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
       {native && info?.status === "trusted" && <fieldset className="ssh-identity-fields ssh-native-auth" disabled={Boolean(busy) || password.clearing}>
         <legend>{withFiles ? "터미널 및 SFTP 인증" : "프로필 암호 인증"}</legend>
         {withFiles && <label className="field">SSH 인증 방식<select value={fileMethod} onChange={event => {
-          setFileMethod(event.target.value as typeof fileMethod); setFileSecret(""); password.resetChoice(); setError("");
-        }}><option value="password">암호</option><option value="private_key">개인 키 파일</option></select></label>}
-        {!passwordMode && <div className="ssh-identity-row">
+          setFileMethod(event.target.value as typeof fileMethod); setFileSecret(""); password.resetChoice(); setConnectionTest(null); setError("");
+        }}><option value="password">암호</option><option value="private_key">개인 키 파일</option><option value="keyboard_interactive">서버 대화형 인증</option></select></label>}
+        {askServer && <p className="form-note ssh-interactive-hint">서버가 요청하는 암호와 인증 코드를 직접 입력합니다. 자동 재연결은 사용하지 않습니다.</p>}
+        {!passwordMode && !askServer && <div className="ssh-identity-row">
           <label className="field">개인 키 파일 경로<input value={identityPaths[0]} onChange={event => updateIdentity(0, event.target.value)} autoComplete="off" /></label>
           <button type="button" className="secondary" onClick={() => void chooseIdentity(0)}>키 선택</button>
         </div>}
-        {!password.useSaved && <label className="field">{passwordMode ? "SSH 암호" : "개인 키 암호 (선택)"}
+        {!askServer && !password.useSaved && <label className="field">{passwordMode ? "SSH 암호" : "개인 키 암호 (선택)"}
           <input type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={fileSecret} onChange={event => setFileSecret(event.target.value)} />
         </label>}
         {profile && passwordMode && <SshPasswordOptions credentials={password} clearPassword={() => setFileSecret("")} />}
@@ -1881,5 +1888,5 @@ function SshDialog({ profile, target, initialAuthentication = "automatic", initi
           <button type="button" className="primary" disabled={Boolean(busy) || password.clearing || !credentialsReady || !prodReady} onClick={() => void connect()}>연결</button>}
       </div>
     </form>
-  </dialog>;
+  </dialog>{interactive.dialog}</>;
 }
