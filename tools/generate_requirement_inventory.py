@@ -20,7 +20,7 @@ PARTIAL = {
     "SP-AU-009": "Windows 상태 표시줄의 예약 백업 결과 알림, 작업 공간별 배치 Webhook·SMTP 이메일, 전송 이력과 선택 가능한 결과 요약 JSON 첨부",
     "SP-AU-017": "배치 Webhook 토큰과 SMTP 암호의 Windows 보관, 설정 조회·이력에서 비밀값 제외, 본문과 첨부에 허용된 결과 필드만 전송, 리디렉션·평문 SMTP 차단",
     "SP-AU-010": "데스크톱과 Windows CLI에서 서로 다른 프로젝트의 저장된 백업 계획을 순차 실행, 항목별 검토 버전·실행 ID·결과 및 부분 성공 기록, 중단과 실행 프로세스 종료 시 남은 항목 건너뛰기",
-    "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 버전 이력과 복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
+    "SP-AU-011": "백업 배치 템플릿의 데스크톱·CLI 저장, 이름 검색, 버전 이력·비교·복제, JSON 가져오기·내보내기, 가져온 구성과 변경된 계획의 검토",
     "SP-AU-013": "백업 배치의 항목별 체크포인트와 미실행 항목 재개, 안전한 재시도와 마지막 결과에 따른 분기, 시도 이력과 계획 버전 보존",
     "SP-AU-012": "백업 계획 초안의 예약·저장 권한·원본 연결·용량 검증, DB 엔진별 도구와 백업 권한 확인, 다음 달력 일정 미리보기와 즉시 백업, 데스크톱·CLI에서 배치 순서·실행 조건·예상 저장 경로를 읽기 전용으로 검증",
     "SP-AU-015": "백업 계획·배치의 Windows 로컬 CLI와 승인된 루프백 HTTP 시작·조회·중단, 프로젝트별 배치 접수 및 단계 실행 직전 재승인, 작업 공간·프로젝트에 묶인 토큰의 발급·만료·회수와 감사 기록",
@@ -709,7 +709,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             if requirement_id in {"SP-AU-009", "SP-AU-017"}:
                 evidence += "; crates/stackport-core/src/backup_schedule/batch_email.rs; crates/stackport-core/src/backup_schedule/batch_email/smtp/tests.rs; src/BackupEmailDialog.tsx"
             if requirement_id == "SP-AU-011":
-                evidence = "crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
+                evidence = "crates/stackport-core/src/backup_schedule/batch_template.rs; src/BackupBatchTemplateDialog.tsx; src/BackupTemplateComparison.tsx; src/backupTemplateChanges.ts; tests/backup-template-changes.test.mjs; src/BackupBatchView.tsx; src-tauri/src/bin/stackport-cli.rs; src-tauri/tests/backup_batch.rs; tests/backup-batch-smoke.cjs"
             if requirement_id == "SP-BK-012":
                 evidence += "; crates/stackport-core/src/backup_schedule/file_name.rs"
             if requirement_id in {"SP-BK-011", "SP-BK-012", "SP-BK-016", "SP-AU-016", "SP-SEC-013"}:
