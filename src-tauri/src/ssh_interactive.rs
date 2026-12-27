@@ -1,4 +1,6 @@
-use stackport_core::{SshChallenge, SshCredentials};
+use stackport_core::{
+    SshChallenge, SshCredentials, SshManager, SshPasswordChoice, SshPasswordSave, SshProfile, Store,
+};
 use std::{
     collections::{hash_map::Entry, HashMap},
     sync::{Arc, Mutex},
@@ -57,23 +59,56 @@ impl Waiting<'_> {
     }
 }
 
+// Keep the prompt separate until a saved password has been resolved and
+// bound to the trusted host key. Only the primary password may be saved.
+pub(crate) struct Login {
+    primary: Option<SshCredentials>,
+    prompts: Option<SshCredentials>,
+}
+
+impl Login {
+    pub fn direct(self) -> Result<SshCredentials, String> {
+        match (self.primary, self.prompts) {
+            (Some(primary), Some(prompts)) => primary.with_interactive(prompts),
+            (Some(single), None) | (None, Some(single)) => Ok(single),
+            (None, None) => Err("SSH 인증 방법을 선택하세요.".into()),
+        }
+    }
+
+    pub fn saved(
+        mut self,
+        store: &Store,
+        ssh: &SshManager,
+        profile: &SshProfile,
+        choice: Option<SshPasswordChoice>,
+    ) -> Result<(SshCredentials, Option<SshPasswordSave>), String> {
+        let save = if choice.is_some() {
+            let (primary, save) = store.prepare_ssh_credentials(ssh, profile, self.primary, choice)?;
+            self.primary = Some(primary);
+            save
+        } else {
+            None
+        };
+        Ok((self.direct()?, save))
+    }
+}
+
 impl InteractiveRequests {
     pub fn prepare(
         &self,
         window: &WebviewWindow,
         interactive: Option<JavaScriptChannelId>,
-        authentication: Option<SshCredentials>,
-    ) -> Result<Option<SshCredentials>, String> {
-        let Some(channel_id) = interactive else {
-            return Ok(authentication);
-        };
-        if authentication.is_some() {
-            return Err("SSH 인증 방식을 하나만 선택하세요.".into());
-        }
+        primary: Option<SshCredentials>,
+    ) -> Login {
+        let prompts = interactive.map(|id| self.bind(window, id));
+        Login { primary, prompts }
+    }
+
+    fn bind(&self, window: &WebviewWindow, channel_id: JavaScriptChannelId) -> SshCredentials {
         let channel = channel_id.channel_on(window.as_ref().clone());
         let owner = window.label().to_owned();
         let requests = self.clone();
-        Ok(Some(SshCredentials::interactive(move |challenge| {
+        SshCredentials::interactive(move |challenge| {
             let requests = requests.clone();
             let owner = owner.clone();
             let channel = channel.clone();
@@ -87,7 +122,7 @@ impl InteractiveRequests {
                     .map_err(|_| "SSH 인증 질문을 창에 표시할 수 없습니다.")?;
                 waiting.wait().await
             }
-        })))
+        })
     }
 
     fn register(&self, window: String, count: usize) -> Result<Waiting<'_>, String> {

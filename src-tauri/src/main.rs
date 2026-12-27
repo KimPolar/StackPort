@@ -1882,12 +1882,12 @@ async fn prepare_saved_ssh(
     ssh: Arc<SshManager>,
     profile: SshProfile,
     confirmation: String,
-    authentication: Option<SshCredentials>,
+    login: ssh_interactive::Login,
     password_choice: Option<SshPasswordChoice>,
 ) -> Result<(SshRouteHop, Option<SshPasswordSave>), String> {
     worker(move || {
         let profile = confirmed_ssh_profile(&store, &profile, &confirmation)?;
-        let (authentication, save) = store.prepare_ssh_credentials(&ssh, &profile, authentication, password_choice)?;
+        let (authentication, save) = login.saved(&store, &ssh, &profile, password_choice)?;
         Ok((SshRouteHop { profile, authentication }, save))
     }).await
 }
@@ -1926,15 +1926,15 @@ async fn test_ssh_connection(
     password_choice: Option<SshPasswordChoice>,
     access: stackport_core::SshDiagnosticAccess,
 ) -> Result<stackport_core::SshDiagnostic, String> {
-    let authentication = prompts.prepare(&window, interactive, authentication)?;
+    let login = prompts.prepare(&window, interactive, authentication);
     let manager = Arc::clone(ssh.inner());
     let (host, port, username, credentials) = match target {
         SshDiagnosticTarget::Direct { host, port, username } => {
-            (host, port, username, authentication.ok_or("SSH 인증 정보를 입력하세요.")?)
+            (host, port, username, login.direct()?)
         }
         SshDiagnosticTarget::Saved { profile, confirmation } => {
             let (destination, _) = prepare_saved_ssh(
-                store.inner().clone(), Arc::clone(&manager), profile, confirmation, authentication, password_choice,
+                store.inner().clone(), Arc::clone(&manager), profile, confirmation, login, password_choice,
             ).await?;
             let profile = destination.profile;
             (profile.host, profile.port, profile.username, destination.authentication)
@@ -1960,10 +1960,10 @@ async fn open_saved_native_ssh_terminal(
     with_files: Option<bool>,
     reconnect_attempts: Option<u8>,
 ) -> Result<SshConnectionResult<TerminalInfo>, String> {
-    let authentication = prompts.prepare(&window, interactive, authentication)?;
+    let login = prompts.prepare(&window, interactive, authentication);
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
-    let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
+    let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, login, password_choice).await?;
     let session = terminals.open_native_ssh_with_recovery(
         Arc::clone(&ssh), destination, rows, cols, with_files.unwrap_or_default(), reconnect_attempts,
     ).await?;
@@ -1986,7 +1986,7 @@ async fn open_direct_native_ssh_terminal(
     with_files: Option<bool>,
     reconnect_attempts: Option<u8>,
 ) -> Result<TerminalInfo, String> {
-    let authentication = prompts.prepare(&window, interactive, authentication)?.ok_or("SSH 인증 방법을 선택하세요.")?;
+    let authentication = prompts.prepare(&window, interactive, authentication).direct()?;
     terminals.open_direct_native_ssh_with_recovery(
         Arc::clone(ssh.inner()), &host, port, &username, authentication, rows, cols, with_files.unwrap_or_default(),
         reconnect_attempts,
@@ -2032,7 +2032,7 @@ async fn open_direct_sftp(
     username: String,
     authentication: Option<SftpAuthentication>,
 ) -> Result<SftpOpened, String> {
-    let authentication = prompts.prepare(&window, interactive, authentication)?.ok_or("SSH 인증 방법을 선택하세요.")?;
+    let authentication = prompts.prepare(&window, interactive, authentication).direct()?;
     sftp.open_direct(Arc::clone(ssh.inner()), &host, port, &username, authentication).await
 }
 
@@ -2064,10 +2064,10 @@ async fn open_sftp(
     authentication: Option<SftpAuthentication>,
     password_choice: Option<SshPasswordChoice>,
 ) -> Result<SshConnectionResult<SftpOpened>, String> {
-    let authentication = prompts.prepare(&window, interactive, authentication)?;
+    let login = prompts.prepare(&window, interactive, authentication);
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
-    let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
+    let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, login, password_choice).await?;
     let session = sftp.open(Arc::clone(&ssh), destination.profile, destination.authentication).await?;
     Ok(finish_saved_ssh(store, ssh, session, save).await)
 }
@@ -2130,6 +2130,12 @@ struct SshRouteInput {
     interactive: Option<tauri::ipc::JavaScriptChannelId>,
 }
 
+struct SshRouteLogin {
+    profile: SshProfile,
+    login: ssh_interactive::Login,
+    password_choice: Option<SshPasswordChoice>,
+}
+
 struct PreparedSshRoute {
     destination: SshRouteHop,
     hops: Vec<SshRouteHop>,
@@ -2141,14 +2147,18 @@ async fn prepare_ssh_route(
     ssh: &Arc<SshManager>,
     window: &tauri::WebviewWindow,
     prompts: &ssh_interactive::InteractiveRequests,
-    mut target: SshRouteInput,
-    mut hops: Vec<SshRouteInput>,
+    target: SshRouteInput,
+    hops: Vec<SshRouteInput>,
     confirmation: String,
     allow_direct: bool,
 ) -> Result<PreparedSshRoute, String> {
-    for stage in hops.iter_mut().chain(std::iter::once(&mut target)) {
-        stage.authentication = prompts.prepare(window, stage.interactive.take(), stage.authentication.take())?;
-    }
+    let bind = |stage: SshRouteInput| SshRouteLogin {
+        profile: stage.profile,
+        login: prompts.prepare(window, stage.interactive, stage.authentication),
+        password_choice: stage.password_choice,
+    };
+    let mut target = bind(target);
+    let mut hops: Vec<_> = hops.into_iter().map(bind).collect();
     let store = store.clone();
     let ssh = Arc::clone(ssh);
     worker(move || {
@@ -2176,9 +2186,9 @@ async fn prepare_ssh_route(
         }
 
         let mut saves = Vec::new();
-        let mut prepare = |input: SshRouteInput, stage: String| {
-            let SshRouteInput { profile, authentication, password_choice, .. } = input;
-            let (authentication, save) = store.prepare_ssh_credentials(&ssh, &profile, authentication, password_choice)
+        let mut prepare = |input: SshRouteLogin, stage: String| {
+            let SshRouteLogin { profile, login, password_choice } = input;
+            let (authentication, save) = login.saved(&store, &ssh, &profile, password_choice)
                 .map_err(|error| format!("{stage} — {error}"))?;
             if let Some(save) = save {
                 saves.push((stage, save));
