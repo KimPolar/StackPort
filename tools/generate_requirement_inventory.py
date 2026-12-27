@@ -44,12 +44,12 @@ PARTIAL = {
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
-    "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, SSH 연결과 열린 터미널·원격 파일 세션 이동, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 항목에서 모델·대시보드·SQL 템플릿·백업 계획 열기",
+    "SP-UI-002": "통합 데이터베이스 목록의 폴더·경로 검색·엔진과 환경 필터, 9종 DBMS의 연결 양식 8개와 주소로 빠른 연결, SSH 연결과 열린 터미널·원격 파일 세션 이동, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 항목에서 모델·대시보드·SQL 템플릿·백업 계획 열기",
     "SP-UI-003": "개별·그룹으로 연 DB 연결별 탭과 세션 유지·종료, DB 탭 고정·순서 변경·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "도구 간 좌우·상하 및 최대 네 영역 분할·크기 조절, 터미널 탭 간 2·3·4분할, 영역별 교체·확대·복귀와 비율 복원",
     "SP-UI-005": "Windows 터미널 탭의 독립 창 분리·포커스 이동·재결합, 원래 탭과 분리 창의 세션·출력 유지, 창별 F11 전체 화면. 다른 도구 탭의 독립 창 분리는 미구현",
     "SP-AT-004": "Windows에서 실행 중인 터미널의 분할·크기 조절·확대·교체·창 분리와 복귀·동시 입력·종료, 분리 창의 SSH 재연결과 이전 입력 차단, SFTP 경로 분리, 프로세스 재시작 후 영역 복원",
-    "SP-UI-006": "탐색기와 명령 팔레트에서 연결·열린 세션·즐겨찾기·SQL 템플릿·모델·대시보드·백업 계획의 표시 정보 검색, 탐색기의 SQLite·PostgreSQL 객체 검색, 명령 팔레트에서 폴더 경로·조회 조건·감사 기록과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
+    "SP-UI-006": "탐색기와 명령 팔레트에서 연결·열린 세션·즐겨찾기·SQL 템플릿·모델·대시보드·백업 계획의 표시 정보 검색, 탐색기의 SQLite·PostgreSQL 객체 검색, DB 등록 시 한글 별칭·기본 포트 검색, 명령 팔레트에서 폴더 경로·조회 조건·감사 기록과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
     "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·열린 터미널과 파일 세션·즐겨찾기·SQL 템플릿·데이터 모델·개별 대시보드·백업 계획·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·SFTP·FTP·FTPS·RDP 및 9종 DBMS 주소·SQLite 경로 판별, 프로젝트의 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록, 파일 연결의 원격 시작 폴더 열기",
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
@@ -61,7 +61,7 @@ PARTIAL = {
     "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
-    "SP-UI-016": "작업 공간·도구 전환·터미널 단축키의 충돌 확인·변경·해제·복원, Ctrl+Shift+E와 방향키로 탐색기 검색·폴더 이동, 터미널·DB·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
+    "SP-UI-016": "작업 공간·도구 전환·터미널 단축키의 충돌 확인·변경·해제·복원, Ctrl+Shift+E와 방향키로 탐색기 검색·폴더 이동, DB 연결 양식 검색·키보드 선택, 터미널·DB·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
     "SP-UI-017": "F1 단축키 도움말과 키 조합·기능·사용 위치별 검색, DB 엔진과 문서 모드에 따른 SQL 실행 범위 표시. SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
     "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내, CLI 작업 공간 누락·폴더 지정 오류와 복구 방법 구분",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
@@ -962,6 +962,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/postgres/restore.rs; src/PostgresRestoreDialog.tsx"
                 if requirement_id == "SP-BK-013":
                     evidence += "; tests/postgres-smoke.cjs"
+            if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-016"}:
+                evidence += "; src/DatabasePicker.tsx; src/DatabaseProfileFields.tsx; tests/database-picker-smoke.cjs"
+            if requirement_id in {"SP-UI-002", "SP-UI-006"}:
+                evidence += "; src/databaseExplorerFilter.ts; tests/database-explorer-filter.test.mjs; tests/database-explorer-filter-smoke.cjs"
             if requirement_id in {"SP-UI-002", "SP-CN-001", "SP-CN-003", "SP-DB-001"}:
                 evidence += "; src/RedisProfileDialog.tsx; crates/stackport-core/tests/redis_profiles.rs; tests/redis-smoke.cjs"
             if requirement_id in {"SP-UI-002", "SP-DB-001", "SP-DB-005", "SP-AT-018"}:

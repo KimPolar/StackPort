@@ -637,6 +637,12 @@ DB 주소는 `postgresql://user@host/database`, `mysql://` 또는 `mariadb://`, 
 
 탐색기에서는 프로젝트 선택과 검색창을 상단에 고정하고 **데이터베이스**와 **SSH** 그룹을 각각 접을 수 있습니다. 데이터베이스 목록은 저장된 연결을 엔진에 관계없이 이름순으로 표시합니다. 각 연결에서 엔진과 주소를 확인하고, 탐색기나 빈 데이터베이스 화면의 **데이터베이스 연결 추가**에서 엔진을 고릅니다. 연결 이름·엔진·파일 경로·호스트와 포트·환경, 그리고 열린 SQLite 연결의 테이블과 뷰를 공백으로 구분한 검색어로 찾습니다. 일치한 객체는 연결 아래에 표시하며, 필터를 지우면 접기 상태가 복원됩니다. 프로젝트를 바꾸면 검색을 초기화합니다. 프로젝트 이름 변경·복제·보관·삭제와 작업 공간 복사는 **프로젝트 관리**에서 실행합니다. [Navicat의 탐색기 필터](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/main_window.html)
 
+프로젝트에 두 종류 이상의 엔진이나 환경이 있으면 **데이터베이스** 목록 위에 해당 필터가 나타납니다. 예를 들어 폴더를 옮기지 않고도 PostgreSQL과 PROD를 함께 선택해 운영 연결만 남길 수 있습니다. **데이터베이스 필터 지우기**로 원래 폴더 상태로 돌아가며 탐색기 검색어는 유지됩니다. 프로젝트를 바꾸거나 즐겨찾기에서 연결 폴더를 열면 두 필터가 모두 해제됩니다.
+
+여러 연결을 선택할 때 **DB 결과 선택**은 DB 조건에 맞는 연결을 기존 선택에 더합니다. 앞서 선택한 SSH 연결과 검색이나 필터로 가려진 연결도 계속 작업 대상입니다. 선택 요약에 숨긴 연결 수가 표시되면 **제외**로 가려진 항목만 선택 해제할 수 있습니다.
+
+**데이터베이스 연결 추가**에서 이름과 기본 포트로 등록 양식을 찾습니다. `마리아 3306`, `pg`, `MSSQL`, `레디스`처럼 검색할 수 있습니다. MySQL과 MariaDB는 하나의 양식을 공유합니다. Oracle Database는 1521로도 검색할 수 있고 새 양식의 기본값은 TCPS 2484입니다. 검색창에서 Enter를 누르면 첫 검색 결과가 열립니다. 방향키로 다른 항목을 선택하거나 Esc로 검색어를 지울 수 있습니다. 주소를 알고 있다면 **주소로 빠른 연결**에서 기존 프로필과 일치하는지 확인하세요. 검색이나 양식 열기만으로 서버에 접속하지 않습니다.
+
 현재 프로젝트에 데이터 모델, 대시보드, SQL 템플릿 또는 백업 계획이 있으면 **프로젝트 항목**이 나타납니다. 이름순으로 처음 10개를 표시하고, 검색은 접힌 항목까지 포함합니다. 탐색기나 `Ctrl+Shift+P`에서 `모델 초안`, `SQL 정산`, `백업 MariaDB DEV`처럼 종류와 이름, 폴더, DB 종류, 환경을 함께 입력할 수 있습니다. 이 목록의 검색 대상에는 SQL 본문, 모델 내용, 대시보드 원본 테이블, 백업 경로가 들어가지 않습니다.
 
 모델은 편집기에서, 대시보드와 SQL 템플릿은 미리보기에서 열립니다. 백업 계획은 프로젝트와 연결, 계획 버전을 다시 확인하고 설정 창을 엽니다. 검색과 미리보기만으로 원본 데이터를 조회하거나 백업을 시작하지 않습니다. 다른 창에서 저장한 항목은 앱으로 돌아오거나 **프로젝트 항목 새로고침**을 누르면 반영됩니다.
@@ -1620,6 +1626,8 @@ v76부터 SQL Server·Oracle·Snowflake의 데이터 사전도 예약할 수 있
 - `tests/appearance-smoke.cjs`: 격리된 Windows 앱에서 테마와 창 모양 전환, SQLite 목록 밀도 및 집중 모드, 분할 위치·탐색기 상태·SQL 초안·터미널 세션 유지, 재시작 후 설정 복원을 검사합니다. 첫 프로세스에서 `STACKPORT_THEME_PHASE=write`로 실행하고, 같은 WebView2 프로필을 사용해 앱을 다시 띄운 뒤 `STACKPORT_THEME_PHASE=read`로 실행합니다.
 - `tests/desktop-smoke.cjs`와 `tests/terminal-smoke.cjs`에서 도구의 키보드 전환, 다른 도구에서 탐색기 접기·펼치기와 SQLite 객체 열기, 전환 뒤 열린 터미널 유지 및 개수 표시를 확인합니다.
 - `tests/database-folders-smoke.cjs`와 `crates/stackport-core/tests/database_folders.rs`에서 8가지 연결 유형의 혼합 배치, 하위 폴더와 검색, 재시작, 프로젝트 복제, 삭제 후 연결 보존 및 v33 이관을 확인합니다.
+- `tests/database-picker-smoke.cjs`는 한글·포트 검색, 방향키 이동과 입력기 조합 중 Enter 처리, 8개 등록 양식의 첫 포커스와 좁은 창 배치, MySQL 인증서 입력과 저장을 확인합니다. `tests/database-explorer-filter-smoke.cjs`는 중첩 폴더에서 엔진·환경·검색어 조합, 조건 밖 선택 해제, 프로젝트 전환을 검증합니다.
+- 각 검사는 별도 데이터 폴더를 쓰는 새 Windows 앱에서 실행합니다. `tests/desktop-smoke.cjs`에서 등록·복제·내보내기·가져오기만 검사하려면 `STACKPORT_DATABASE_EXPLORER_ONLY=1`로 실행하고 `STACKPORT_TEST_DATABASE`를 테스트 루트 바로 아래의 새 `explorer.sqlite` 경로로 지정합니다. 검증용 SQLite 파일은 테스트가 생성합니다.
 - `crates/stackport-core/tests/workspace_resume.rs` 및 `tests/workspace-resume-smoke.cjs`에서 배치 저장 충돌, 손상 시 이전 설정 복원, 보관된 프로젝트와 삭제된 연결 제외, 새 Windows 프로세스에서 선택된 DB 탭·고정·순서·4분할 복원과 수동 접속을 검사합니다. Windows 테스트는 `STACKPORT_RESUME_PHASE=write`로 먼저 실행한 뒤, 같은 `STACKPORT_DATA_DIR`과 새 WebView2 프로필로 앱을 시작해 `STACKPORT_RESUME_PHASE=read`로 실행합니다. 쓰기 단계는 격리된 앱의 `STACKPORT_TEST_WINDOW_PID`가 필요합니다.
 - `tests/terminal-smoke.cjs`에서 격리된 Windows 앱의 PowerShell·CMD와 한글 입력·24비트 색상 출력, 탭별 스크롤백 검색, 비활성 탭의 새 출력 표시와 확인, 탭 전환·키보드 이동과 창 종료 확인을 검사합니다. 실제 IME 조합 입력과 스크린 리더 사용성은 별도 검증이 필요합니다.
 - `tests/terminal-highlights-smoke.cjs`는 격리된 Windows 앱에서 정규식 검증, 강조 색상, 탭 이동, 검색과 강조의 동시 사용, 창 크기를 복원한 뒤 스크롤백 검색, 실제 웹 주소 클릭과 취소를 검사합니다. 시스템 클립보드나 외부 브라우저는 사용하지 않습니다.
