@@ -20,7 +20,7 @@ const actions: Record<LinkKind, string> = {
 };
 type Props = {
   projectId: string;
-  allowShortcut: boolean;
+  mode?: "standard" | "portable" | "custom";
   startup?: WorkspaceLink;
   invalid?: boolean;
   open: (item: LinkTarget) => void;
@@ -39,7 +39,10 @@ function Target({ item }: { item: LinkTarget }) {
   </div>;
 }
 
-export default function WorkspaceLinkDialog({ projectId, allowShortcut, startup, invalid, open, close }: Props) {
+type ProtocolStatus = "enabled" | "available" | "conflict" | "unsupported";
+
+export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid, open, close }: Props) {
+  const allowShortcut = mode === "standard" || mode === "portable";
   const [opening, setOpening] = useState(!!startup || !!invalid || !projectId);
   const [kind, setKind] = useState<LinkKind>("project");
   const [items, setItems] = useState<LinkTarget[]>([]);
@@ -50,6 +53,8 @@ export default function WorkspaceLinkDialog({ projectId, allowShortcut, startup,
   const [error, setError] = useState(invalid ? "시작 링크를 읽을 수 없습니다. 링크 하나만 지정하고 형식을 확인하세요." : "");
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [protocol, setProtocol] = useState<ProtocolStatus>();
+  const [protocolError, setProtocolError] = useState(false);
   const [loading, setLoading] = useState(false);
   const initial = useRef(startup);
   const item = items[index];
@@ -104,6 +109,21 @@ export default function WorkspaceLinkDialog({ projectId, allowShortcut, startup,
       setSaved(await invoke<boolean>("save_workspace_shortcut", { input: selected }));
     } catch (reason) {
       setError(typeof reason === "string" ? reason : message(reason));
+    } finally { setBusy(false); }
+  }
+  async function inspectProtocol(change = false) {
+    if (busy || mode !== "standard") return;
+    setBusy(true);
+    setProtocolError(false);
+    try {
+      if (change && (protocol === "enabled" || protocol === "available")) {
+        setProtocol(await invoke<ProtocolStatus>("set_workspace_protocol", { enabled: protocol === "available" }));
+      } else {
+        setProtocol(await invoke<ProtocolStatus>("workspace_protocol_status"));
+      }
+    } catch {
+      setProtocol(undefined);
+      setProtocolError(true);
     } finally { setBusy(false); }
   }
   async function check() {
@@ -175,6 +195,24 @@ export default function WorkspaceLinkDialog({ projectId, allowShortcut, startup,
         </>}
         {!loading && !error && !item && <p>이 프로젝트에 저장된 {labels[kind]} 항목이 없습니다.</p>}
       </>}
+      {mode === "standard" && (!opening || !projectId) && <details className="workspace-link-protocol"
+        onToggle={event => { if (event.currentTarget.open) void inspectProtocol(); }}>
+        <summary>Windows에서 링크 열기</summary>
+        <p className="form-note">현재 사용자에게만 적용됩니다. 외부에서 stackport:// 링크를 클릭하면 이 앱에서 대상을 먼저 확인합니다.</p>
+        <div>
+          <span role="status">{protocol === "enabled" ? "이 앱에 연결됨"
+            : protocol === "available" ? "연결 안 됨"
+            : protocol === "conflict" ? "기존 연결이 있어 변경할 수 없습니다."
+            : protocol === "unsupported" ? "이 환경에서는 지원하지 않습니다."
+            : busy ? "확인 중…" : "상태 확인 필요"}</span>
+          {protocol !== "unsupported" && <button type="button" className="secondary small" disabled={busy}
+            onClick={() => void inspectProtocol(true)}>
+            {protocol === "enabled" ? "연결 해제" : protocol === "available" ? "이 앱에 연결" : "다시 확인"}
+          </button>}
+        </div>
+        {protocolError && <p role="alert" className="form-error">Windows 링크 설정을 확인할 수 없습니다. 권한을 확인한 뒤 다시 시도하세요.</p>}
+        {protocol === "enabled" && <p className="form-note">앱을 옮기거나 삭제하기 전에 연결을 해제하세요.</p>}
+      </details>}
       {loading && <p role="status">대상을 확인하고 있습니다…</p>}
       {saved && <p role="status">Windows 바로가기를 저장했습니다. 앱을 옮기면 바로가기를 다시 만드세요.</p>}
       {error && <p role="alert" className="form-error">{error}</p>}

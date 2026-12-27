@@ -41,6 +41,11 @@
 .workspace-link-target h3 { margin: 6px 0 0; font-size: 15px; color: var(--text-strong); }
 .workspace-link-target p { color: var(--text-muted); font-size: 12px; margin-top: 3px; user-select: text; }
 .workspace-link-target strong[data-env="PROD"] { padding: 1px 5px; background: var(--danger-surface); color: var(--danger-text); border-radius: 3px; }
+.workspace-link-protocol { border-top: 1px solid var(--divider); padding-top: 12px; }
+.workspace-link-protocol summary { cursor: pointer; color: var(--text-accent); font-weight: 600; }
+.workspace-link-protocol p { margin-top: 7px; }
+.workspace-link-protocol > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.workspace-link-protocol [role="status"] { font-size: 12px; }
 .workspace-link .dialog-actions { flex-wrap: wrap; margin: 0; padding: 11px var(--link-pad); background: var(--surface-raised); border-top: 1px solid var(--divider); }
 .workspace-link .dialog-actions button:first-child:nth-last-child(3) { margin-right: auto; }
 @media (max-width: 510px) {

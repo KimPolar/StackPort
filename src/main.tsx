@@ -3189,7 +3189,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     </React.Suspense>}
     {links && <React.Suspense fallback={null}>
       <WorkspaceLinkDialog projectId={projectId} {...links}
-        allowShortcut={runtime?.data_mode === "standard" || runtime?.data_mode === "portable"}
+        mode={runtime?.data_mode}
         close={() => setLinks(null)} open={approveLink} />
     </React.Suspense>}
     {project && dashboardProject?.id === project.id && <React.Suspense fallback={null}>

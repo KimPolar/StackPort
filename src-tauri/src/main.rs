@@ -13,6 +13,7 @@ mod terminal_link;
 mod terminal_window;
 mod tool_packages;
 mod workspace_link;
+mod workspace_protocol;
 mod workspace_shortcut;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
@@ -4973,6 +4974,8 @@ fn main() {
             get_runtime_info,
             take_startup_link,
             parse_workspace_link,
+            workspace_protocol::workspace_protocol_status,
+            workspace_protocol::set_workspace_protocol,
             workspace_shortcut::save_workspace_shortcut,
             get_workspace_resume,
             list_workspace_favorites,
