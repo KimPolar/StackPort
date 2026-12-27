@@ -231,7 +231,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
       book: !item && named ? { sheets, page, data, indices } : undefined,
       pageLabel: named ? sheets[page].name + " (" + (page + 1) + "/" + sheets.length + ")" : "",
-      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개", origin].filter(Boolean).join(" · "),
+      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
       captured: time.format(data.captured) + " · " + zone });
   }
   function newChart() {
@@ -453,7 +453,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     {report && <BiDiagnostics report={report} data={data} count={indices.length} initial={selection?.id === report.chart.id ? selected[0]?.key : undefined}
       origin={origin} filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
     {panel === "refresh" && <BiRefreshDialog state={state} cacheable={!!source.sqlite} close={() => show(null)} />}
-    {exporting && <BiExport request={exporting} close={() => { setExporting(null); pause(false); }} />}
+    {exporting && <BiExport request={origin ? { ...exporting, scope: exporting.scope + " · " + origin } : exporting}
+      close={() => { setExporting(null); pause(false); }} />}
     {(panel === "add" || panel === "manage") && <BiPageDialog sheets={sheets} index={page} adding={panel === "add"}
       edit={editPage} close={() => show(null)} />}
     {panel === "fields" && <BiFieldEditor data={data} sourceCount={raw.columns.length} fields={fields} masks={state.masks} charts={allCharts}
