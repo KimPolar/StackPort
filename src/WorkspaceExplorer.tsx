@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
-  Archive, ChartNoAxesCombined, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
+  Archive, Boxes, ChartNoAxesCombined, ChevronDown, ChevronRight, Copy, Database, Ellipsis, FileCode2, FileDown, FileUp, Folder, FolderInput, FolderOpen, FolderPlus,
   KeyRound, ListChecks, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Star, Table2, Tags, TerminalSquare, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import type { DatabaseObject } from "./SqlSchemaDetails";
@@ -18,7 +18,8 @@ import { duplicateProfileAction, type ProfileExchangeRequest } from "./profileAc
 import { PostgresPager } from "./PostgresPager";
 import { useNativeRead, usePostgresRead } from "./usePostgresRead";
 import type { SshProfile } from "./ssh-profile-types";
-import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetadata";
+import { matchesProjectItem, projectItemLabels, type ProjectItem } from "./projectItems";
+import type { ProjectCatalog } from "./useProjectItems";
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
 import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
@@ -52,7 +53,8 @@ type ExplorerProps = {
   onOpenQueryPreset: (id: string) => void;
   onOpenSqlScript: (id: string, scope: FavoriteScope) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
-  sqlTemplates: { items: SqlTemplateSummary[]; open: (id: string) => void };
+  projectCatalog: ProjectCatalog;
+  onOpenProjectItem: (item: ProjectItem) => void;
   onRevealExplorer: () => void;
   sqlite: {
     profiles: SqliteProfile[]; loadedId: string; active: boolean; objects: DatabaseObject[];
@@ -105,17 +107,21 @@ function ExplorerButton({ label, Icon, onClick, disabled, pressed, busy }: {
   </button>;
 }
 
-function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false, disclosure, defaultExpanded = true }: {
+function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions, children, unit = "연결", showEmpty = false, emptyHint, disclosure, defaultExpanded = true }: {
   id: string; name: string; label?: string; Icon: LucideIcon; count: number; filtering: boolean; actions: ReactNode; children: ReactNode; unit?: string;
   showEmpty?: boolean;
+  emptyHint?: string;
   disclosure?: { expanded: boolean; change: (expanded: boolean) => void };
   defaultExpanded?: boolean;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const open = filtering || (disclosure?.expanded ?? expanded);
+  const empty = !count && !!emptyHint && !showEmpty;
   return <section className="explorer-group" hidden={filtering && !count && !showEmpty}>
     <div className="explorer-group-heading">
-      {filtering ? <div className="explorer-group-title"><Icon size={14} aria-hidden /><strong>{name}</strong><span>{count}</span></div> :
+      {filtering || empty ? <div className="explorer-group-title" title={empty ? emptyHint : undefined}>
+        <Icon size={14} aria-hidden /><strong>{name}</strong>{!empty && <span>{count}</span>}
+      </div> :
         <button type="button" className="explorer-group-title" aria-label={label}
           aria-description={`${unit} ${count}개`} aria-expanded={open} aria-controls={id} onClick={() => (disclosure?.change ?? setExpanded)(!open)}>
           {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
@@ -123,8 +129,37 @@ function ExplorerGroup({ id, name, label = name, Icon, count, filtering, actions
         </button>}
       <div className="explorer-group-actions">{actions}</div>
     </div>
-    <div className="explorer-group-content" hidden={!open} id={id}>{children}</div>
+    {!empty && <div className="explorer-group-content" hidden={!open} id={id}>{children}</div>}
   </section>;
+}
+
+const projectIcons = { model: Boxes, dashboard: ChartNoAxesCombined, query: FileCode2, backup: Archive };
+const projectItemLimit = 10;
+
+function projectCommandId(item: ProjectItem) {
+  if (item.kind === "query") return workspaceTargetCommandId({ kind: "sql_template", template_id: item.id });
+  if (item.kind === "backup") return workspaceTargetCommandId({ kind: "backup_plan", profile_id: item.id });
+  return item.kind + ":" + item.id;
+}
+
+function ProjectRows({ items, open }: { items: ProjectItem[]; open: (item: ProjectItem) => void }) {
+  const [showAll, setShowAll] = useState(false);
+  return <>
+    {(showAll ? items : items.slice(0, projectItemLimit)).map(item => {
+      const Icon = projectIcons[item.kind];
+      const label = projectItemLabels[item.kind];
+      return <button type="button" key={projectCommandId(item)} className="explorer-project-item"
+        aria-label={label + " " + item.name + " 열기"} aria-description={item.detail}
+        title={item.name + " · " + label + " · " + item.detail} onClick={() => open(item)}>
+        <Icon size={15} aria-hidden />
+        <span>{item.name}</span><small>{label}</small>
+        <span className="explorer-item-detail">{item.detail}</span>
+      </button>;
+    })}
+    {items.length > projectItemLimit && <button type="button" className="explorer-items-more" onClick={() => setShowAll(!showAll)}>
+      {showAll ? "간략히 보기" : (items.length - projectItemLimit) + "개 더 보기"}
+    </button>}
+  </>;
 }
 
 type ProfileCheck = { label: string; checked: boolean; change: (checked: boolean) => void };
@@ -177,7 +212,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
   </div>;
 }
 
-export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, sqlTemplates, onRevealExplorer, onOpenDashboards,
+export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, projectCatalog, onOpenProjectItem, onRevealExplorer, onOpenDashboards,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
   onSshGroupOpen, onDatabaseGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections, checkRenameBusy, onRenamedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
@@ -197,6 +232,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const project = projects.find(item => item.id === projectId);
   const terms = useMemo(() => workspaceSearchTerms(query), [query]);
   const filtering = terms.length > 0;
+  const matchingItems = useMemo(() => filtering ? projectCatalog.items.filter(item => matchesProjectItem(terms, item))
+    : projectCatalog.items, [filtering, terms, projectCatalog.items]);
 
   useEffect(() => {
     setQuery(""); setMenuOpen(false); setRemoteSearch(null); setFolderAction(null); setClosedFolders(new Set()); setSelection(null); setDeleteReview(null); setRenameReview(null);
@@ -349,9 +386,9 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         environment: undefined, Icon: Archive, open: () => onOpenTaskFavorite(target, scope) };
     }
     if (target.kind === "sql_template") {
-      const template = sqlTemplates.items.find(item => item.id === target.template_id);
-      return template && { name: template.name, detail: ["SQL 템플릿", template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
-        environment: undefined, Icon: FileCode2, open: () => sqlTemplates.open(template.id) };
+      const template = projectCatalog.items.find(item => item.kind === "query" && item.id === target.template_id);
+      return template && { name: template.name, detail: "SQL 템플릿 · " + template.detail,
+        environment: undefined, Icon: FileCode2, open: () => onOpenProjectItem(template) };
     }
     if (target.kind === "database_folder") {
       const folder = byFolderId.get(target.folder_id);
@@ -404,6 +441,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   function commandsWithFavorites(commands: WorkspaceCommand[]) {
     const originals = new Map(commands.map(command => [command.id, command]));
+    for (const item of projectCatalog.items) {
+      const id = projectCommandId(item);
+      originals.set(id, { id, title: item.name, group: projectItemLabels[item.kind], detail: item.detail,
+        keywords: item.keywords, Icon: projectIcons[item.kind], run: () => onOpenProjectItem(item) });
+    }
     const targets = new Map<string, { item: WorkspaceFavorites["items"][number]; scopes: Set<FavoriteScope> }>();
     for (const item of favorites.items) {
       const id = workspaceTargetCommandId(item.target);
@@ -719,7 +761,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       {project && <div className="object-search explorer-search" role="search" aria-label="프로젝트 탐색기 필터">
         <Search size={15} aria-hidden />
         <input ref={input} type="search" aria-label="탐색기 검색" value={query} onChange={event => { setQuery(event.target.value); setRemoteSearch(null); }}
-          placeholder="폴더, 그룹, 연결, 객체 찾기" autoComplete="off" spellCheck={false}
+          placeholder="연결, 객체, 프로젝트 항목 찾기" autoComplete="off" spellCheck={false}
           onKeyDown={event => {
             if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
             event.preventDefault(); event.stopPropagation(); clearSearch();
@@ -761,11 +803,15 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     <div className="explorer-scroll">
       {!project ? <p className="sidebar-empty">프로젝트를 선택하거나 새 프로젝트를 만드세요.</p> : <>
         {filtering && <p className="explorer-search-status" role="status">
-          {connections || objects.length || visibleFavorites.length || matchingFolders || visibleGroupCount ? [
-            `연결 ${connections}개`, `객체 ${objects.length}개`, matchingFolders ? `폴더 ${matchingFolders}개` : "",
+          {connections || objects.length || visibleFavorites.length || matchingFolders || visibleGroupCount || matchingItems.length ? [
+            ...(!matchingItems.length || connections || objects.length ? [`연결 ${connections}개`, `객체 ${objects.length}개`] : []),
+            matchingFolders ? `폴더 ${matchingFolders}개` : "",
             visibleGroupCount ? `가상 그룹 ${visibleGroupCount}개` : "", visibleFavorites.length ? `즐겨찾기 ${visibleFavorites.length}개` : "",
+            matchingItems.length ? `프로젝트 항목 ${matchingItems.length}개` : "",
           ].filter(Boolean).join(" · ") :
-            sqlite.loading && loaded ? "SQLite 객체를 불러오는 중…" : submitted ? "로컬 탐색기 결과 0개" : "일치하는 연결이나 객체가 없습니다."}
+            sqlite.loading && loaded ? "SQLite 객체를 불러오는 중…" : submitted ? "로컬 탐색기 결과 0개" :
+              projectCatalog.loading ? "프로젝트 항목을 불러오는 중…" :
+              projectCatalog.items.length ? "일치하는 항목이 없습니다." : "일치하는 연결이나 객체가 없습니다."}
         </p>}
         {filtering && activePostgres && pg && <button type="button" className="secondary small explorer-postgres-search"
           aria-label={`PostgreSQL ${activePostgres.settings.name}에서 객체 검색`} title={activePostgres.settings.database}
@@ -777,13 +823,12 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           <button type="button" className="secondary small" onClick={() => void favorites.refresh()}>즐겨찾기 다시 읽기</button>
         </div>}
         {desktop && <ExplorerGroup id="explorer-favorites" name="즐겨찾기" unit="즐겨찾기" Icon={Star}
+          emptyHint={favorites.ready ? "별표를 눌러 즐겨찾기에 추가하세요." : undefined}
           count={visibleFavorites.length} filtering={filtering} actions={<div ref={scopeButtons} className="explorer-favorite-scopes" role="group" aria-label="즐겨찾기 범위">
             {(Object.entries(scopeNames) as [FavoriteScope, string][]).map(([scope, label]) =>
               <button type="button" key={scope} aria-pressed={scope === favoriteScope} onClick={() => onFavoriteScope(scope)}>{label}</button>)}
           </div>}>
-          {!visibleFavorites.length && <p className="sidebar-empty">
-            {favorites.ready ? "연결, 폴더 또는 객체의 별을 눌러 추가하세요." : "즐겨찾기를 불러오는 중…"}
-          </p>}
+          {!favorites.ready && !visibleFavorites.length && <p className="sidebar-empty">즐겨찾기를 불러오는 중…</p>}
           {visibleFavorites.map(entry => <ExplorerProfile key={entry.id} name={entry.name} environment={entry.environment}
             detail={filtering ? `${scopeNames[entry.scope]} · ${entry.detail}` : entry.detail}
             label={`${scopeNames[entry.scope]} 즐겨찾기 ${entry.name}${entry.target.kind === "database_folder" ? " 폴더" : ""} 열기`} Icon={entry.Icon} onOpen={entry.open}>
@@ -796,6 +841,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           </ExplorerProfile>)}
         </ExplorerGroup>}
         {groups && desktop && <ExplorerGroup id="explorer-virtual-groups" name="가상 그룹" unit="그룹" Icon={Tags}
+          emptyHint={groups.loading ? undefined : "그룹을 만들어 연결과 객체를 모아 보세요."}
           count={visibleGroupCount} filtering={filtering} showEmpty={Boolean(groups.error)}
           actions={<ExplorerButton label="가상 그룹 만들기" Icon={Plus} onClick={() => groups.open({ kind: "create" })} />}>
           {groups.error && <div className="explorer-favorite-error">
@@ -843,14 +889,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
           {folders}
           {entriesByFolder.get(null)?.map(databaseEntry)}
         </ExplorerGroup>
-        <ExplorerGroup id="explorer-ssh" name="SSH" Icon={TerminalSquare} count={sshMatches.length} filtering={filtering} actions={<>
+        <ExplorerGroup id="explorer-ssh" name="SSH" Icon={TerminalSquare} count={sshMatches.length}
+          emptyHint="SSH 연결을 추가하거나 가져오세요." filtering={filtering} actions={<>
           <ExplorerButton label="SSH 연결 가져오기" Icon={FileUp} onClick={() => ssh.action("import")} />
           <ExplorerButton label="SSH 연결 내보내기" Icon={FileDown} onClick={() => ssh.action("export")}
             disabled={!sshProfiles.length} />
           <ExplorerButton label="SSH 연결 새로고침" Icon={RefreshCw} onClick={() => ssh.action("refresh")} />
           <ExplorerButton label="SSH 연결 추가" Icon={Plus} onClick={() => ssh.action("create")} />
         </>}>
-          {!sshMatches.length && <p className="sidebar-empty">저장된 SSH 연결이 없습니다.</p>}
           {sshMatches.map(item => <ExplorerProfile key={item.id} name={item.name} environment={item.environment} check={selectionFor("ssh", item.id, item.name)}
             detail={`${item.username}@${networkAddressText(item)}`} label={`SSH ${item.name} 연결`} Icon={TerminalSquare} onOpen={() => ssh.open(item)}>
             {favoriteButton({ kind: "ssh", profile_id: item.id }, item.name)}
@@ -859,6 +905,13 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             <ExplorerButton label={`${item.name} SSH 연결 삭제`} Icon={Trash2} onClick={() => ssh.action("delete", item)} />
           </ExplorerProfile>)}
         </ExplorerGroup>
+        {desktop && (projectCatalog.items.length > 0 || projectCatalog.error) && <ExplorerGroup key={projectId}
+          id="explorer-project-items" name="프로젝트 항목" unit="항목" Icon={FolderOpen} count={matchingItems.length}
+          filtering={filtering} showEmpty={!!projectCatalog.error} actions={<ExplorerButton label="프로젝트 항목 새로고침"
+            Icon={RefreshCw} busy={projectCatalog.loading} onClick={projectCatalog.refresh} />}>
+          {projectCatalog.error && <p className="sidebar-empty" role="alert">{projectCatalog.error}</p>}
+          <ProjectRows key={query} items={matchingItems} open={onOpenProjectItem} />
+        </ExplorerGroup>}
       </>}
     </div>
     {project && folderAction && <DatabaseFolderDialog key={`${projectId}:${folderAction.kind}`} projectId={projectId} action={folderAction}

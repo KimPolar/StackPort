@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { notifyProjectItemChange } from "./useProjectItems";
 import { ArrowRight, ChartNoAxesCombined, RefreshCw, Search, Trash2 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { kinds, rollups } from "./BiInspector";
@@ -80,6 +81,7 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
     try {
       if (!remove) return await choose(entry);
       await invoke("delete_dashboard", { projectId, id: entry.id, revision: entry.latest_revision });
+      notifyProjectItemChange("dashboard");
       deleted?.(entry.id);
       refresh();
     } catch (cause) {

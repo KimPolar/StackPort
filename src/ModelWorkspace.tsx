@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { notifyProjectItemChange } from "./useProjectItems";
 import { FileUp, Plus } from "lucide-react";
 import { Dialog, type GridEditExitGuard } from "./Dialog";
 import { ModelArchiveImportDialog } from "./ModelArchiveDialogs";
@@ -55,7 +56,10 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
     return () => { live = false; };
   }, [projectId, reload]);
 
-  const updated = useCallback(() => setReload(number => number + 1), []);
+  const updated = useCallback(() => {
+    setReload(number => number + 1);
+    notifyProjectItemChange("model");
+  }, []);
   const closeDocument = useCallback(() => {
     setActive(null);
     updated();

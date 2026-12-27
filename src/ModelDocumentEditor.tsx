@@ -88,8 +88,9 @@ export function ModelDocumentEditor({ target, initial, postgresConnections, mysq
     const stamp = await invoke<string | null>("save_schema_model_draft", {
       projectId, id, expected: revision.current, stamp: checkpoint.current.stamp, document: draft,
     });
+    if (Boolean(checkpoint.current.stamp) !== Boolean(stamp)) onUpdated();
     checkpoint.current = { stamp, key: nextKey };
-  }, [projectId, id]);
+  }, [projectId, id, onUpdated]);
 
   useEffect(() => {
     let live = true;

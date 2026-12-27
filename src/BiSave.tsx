@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { notifyProjectItemChange } from "./useProjectItems";
 import { Dialog } from "./Dialog";
 import { makeLayout, type BiPage } from "./biLayout";
 import type { ChartSpec } from "./BiInspector";
@@ -71,6 +72,7 @@ export function BiSave({ source, columns, charts, pages, fields, filterColumns, 
       const input = { name: name.trim(), id: copy ? null : current!.id, revision: copy ? null : current!.latest_revision,
         source: selected, layout };
       complete(await invoke<SavedDashboard>("save_dashboard", { projectId: project.id, input }));
+      notifyProjectItemChange("dashboard");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally { pending.current = false; setBusy(false); }

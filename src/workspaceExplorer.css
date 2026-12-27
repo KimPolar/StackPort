@@ -85,7 +85,7 @@
 .explorer-search input::-webkit-search-cancel-button { display: none; }
 .explorer-scroll { flex: 1; min-height: 0; padding: 7px 8px 17px; overflow: auto; scrollbar-gutter: stable; container: explorer / inline-size; }
 .explorer-search-status { margin: 4px 4px 10px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
-.explorer-group:not([hidden]) + .explorer-group { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--divider); }
+.explorer-group:not([hidden]) ~ .explorer-group { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--divider); }
 .explorer-group-heading { flex-wrap: wrap; }
 .explorer-group-title {
   display: flex;
@@ -102,7 +102,7 @@
   font-size: 11px;
 }
 button.explorer-group-title:hover { background: var(--surface-hover); color: var(--text-accent); }
-.explorer-group-title strong { white-space: nowrap; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.explorer-group-title strong { white-space: nowrap; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .explorer-group-title > svg { flex-shrink: 0; }
 .explorer-group-title span { font-size: 10px; font-variant-numeric: tabular-nums; }
 .explorer-group-actions { flex-shrink: 0; gap: 1px; margin-inline-start: auto; }
@@ -112,6 +112,34 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
   .explorer-group-actions:has(> :nth-child(5)) .icon-button { flex: 1; }
 }
 .explorer-group-content { display: grid; gap: 3px; margin-top: 4px; }
+#explorer-project-items { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.explorer-project-item, .explorer-items-more {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  min-height: 31px;
+  padding: 5px 7px;
+}
+.explorer-project-item {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 7px;
+  text-align: left;
+  line-height: 1.35;
+}
+.explorer-project-item > svg { grid-row: span 2; }
+.explorer-project-item > span:first-of-type { font-weight: 600; }
+.explorer-project-item > svg, .explorer-items-more { color: var(--text-accent); }
+.explorer-project-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.explorer-project-item small, .explorer-item-detail { color: var(--text-muted); font-size: 10.5px; }
+.explorer-item-detail { grid-column: 2 / -1; }
+.explorer-project-item:is(:hover, :focus-visible), .explorer-items-more:is(:hover, :focus-visible) {
+  color: var(--text-accent);
+  background: var(--surface-hover);
+}
 .database-folder-row { display: flex; align-items: center; min-width: 0; gap: 2px; }
 .database-folder-toggle {
   display: flex;

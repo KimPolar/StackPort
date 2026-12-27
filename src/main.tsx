@@ -11,11 +11,13 @@ import {
   readShortcuts, saveShortcuts, shortcutActions, shortcutAria, shortcutFor, shortcutTitle, type ShortcutAction, type ShortcutMap,
 } from "./workspaceShortcuts";
 import {
-  ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChartNoAxesCombined, ChevronDown, ChevronRight,
+  ArrowLeft, ArrowLeftRight, ArrowRight, Archive, ChartNoAxesCombined, ChevronDown, ChevronRight,
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
-import type { ApprovedLink, LinkTab, WorkspaceLink } from "./workspaceLink";
+import type { ApprovedLink, LinkTab, ProjectBackupPlan, WorkspaceLink } from "./workspaceLink";
+import { checkProjectPlan, type ProjectItem } from "./projectItems";
+import { notifyProjectItemChange, useProjectItems } from "./useProjectItems";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
@@ -53,7 +55,7 @@ import { SqliteQueryPlan, type QueryPlan } from "./SqliteQueryPlan";
 import { SqlFileDialog } from "./SqlFileDialog";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
 import { SqlFileExecutionDialog } from "./SqlFileExecutionDialog";
-import { sqlTemplateDialects, type SqlTemplateDialect, type SqlTemplateSummary } from "./sqlTemplateMetadata";
+import type { SqlTemplateDialect } from "./sqlTemplateMetadata";
 import { useNativeRead } from "./usePostgresRead";
 import {
   addSqlTab, CloseSqlTabDialog, emptySqlDocument, emptySqlTabs, isSqlDraftDirty,
@@ -110,7 +112,6 @@ import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction }
 import { WorkspaceGroups } from "./WorkspaceGroups";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
 import type { ModelRequest } from "./ModelWorkspace";
-import type { ModelListEntry } from "./schemaModel";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
@@ -282,13 +283,11 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [links, setLinks] = useState<{ startup?: WorkspaceLink; invalid?: boolean; fromTab?: LinkTab } | null>(null);
   const [approvedLink, setApprovedLink] = useState<ApprovedLink | null>(null);
   const startupLink = useRef<Promise<WorkspaceLink | null> | null>(null);
-  const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
-  const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
-  const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
-  const templateCatalog = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs, templateCatalogRevision, true);
+  const projectCatalog = useProjectItems(desktop ? projectId : "");
+  const refreshProjectCatalog = projectCatalog.refresh;
+  const refreshTemplateCatalog = useCallback(() => notifyProjectItemChange("query"), []);
   const paletteProject = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
   const queryPresetCatalog = useNativeRead<QueryPresetShortcut[]>("list_query_preset_shortcuts", paletteProject);
-  const modelCatalog = useNativeRead<ModelListEntry[]>("list_schema_models", paletteProject);
   const [queryPresetRequest, setQueryPresetRequest] = useState<{ shortcut: QueryPresetShortcut; ready: boolean } | null>(null);
   const [queryPresetError, setQueryPresetError] = useState("");
   const queryPresetGeneration = useRef(0);
@@ -300,18 +299,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       return opened ? { ...current, ready: true } : null;
     });
   }, []);
-  useEffect(() => {
-    if (!templateCatalogArgs) return;
-    window.addEventListener("focus", refreshTemplateCatalog);
-    return () => window.removeEventListener("focus", refreshTemplateCatalog);
-  }, [templateCatalogArgs, refreshTemplateCatalog]);
   const favorites = useWorkspaceFavorites(projectId, desktop, refreshTemplateCatalog);
   const refreshFavorites = favorites.refresh;
   useEffect(() => {
     if (!paletteOpen) return;
-    refreshTemplateCatalog();
+    refreshProjectCatalog();
     void refreshFavorites();
-  }, [paletteOpen, refreshTemplateCatalog, refreshFavorites]);
+  }, [paletteOpen, refreshProjectCatalog, refreshFavorites]);
   const [favoriteScope, setFavoriteScope] = useState<FavoriteScope>("personal");
   const [postgresObjectRequest, setPostgresObjectRequest] = useState<PostgresFavorite | null>(null);
   const finishPostgresObject = useCallback((request: PostgresFavorite, opened = false) => {
@@ -520,7 +514,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [backupPlanOpen, setBackupPlanOpen] = useState(false);
   const [favoritePlan, setFavoritePlan] = useState<BackupPlanTarget | null>(null);
   const favoriteTaskRequest = useRef(0);
-  const [favoriteTaskError, setFavoriteTaskError] = useState<{ projectId: string; message: string } | null>(null);
+  const [favoriteTaskError, setFavoriteTaskError] = useState<{ projectId: string; title?: string; message: string } | null>(null);
   const [sqlServerBackupPlan, setSqlServerBackupPlan] = useState<SqlServerProfile | null>(null);
   const [oracleBackupPlan, setOracleBackupPlan] = useState<OracleProfile | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
@@ -1184,6 +1178,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     if (dbIds.size) removeSqlConnections(dbIds);
     if (selectedProject.current !== project) return;
     if (dbIds.size) {
+      notifyProjectItemChange("backup");
       setProfileId(current => dbIds.has(current) ? "" : current);
       setNetworkProfile(current => current && dbIds.has(current.id) ? null : current);
       void reloadDatabaseProfiles(project, () => selectedProject.current === project);
@@ -1210,7 +1205,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     if (selectedProject.current !== project) return;
     const networkIds = names.flatMap(({ target }) => target.kind === "database" && target.engine !== "sqlite" ? [target.id] : []);
     if (networkIds.length) clearDatabaseLoginRequests(new Set(networkIds));
-    if (databaseNames.size) void reloadDatabaseProfiles(project, () => selectedProject.current === project);
+    if (databaseNames.size) {
+      notifyProjectItemChange("backup");
+      void reloadDatabaseProfiles(project, () => selectedProject.current === project);
+    }
     if (names.some(({ target }) => target.kind === "ssh")) {
       void reloadSshProfiles(project).catch(e => { if (selectedProject.current === project) setError(errorText(e)); });
     }
@@ -2240,6 +2238,41 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     else showHistory(undefined, { kind: "template", location });
   }
 
+  async function openProjectItem(item: ProjectItem) {
+    if (!project || selectedProject.current !== projectId) return;
+    const request = ++favoriteTaskRequest.current;
+    switch (item.kind) {
+      case "model":
+        setModelRequest({ projectId, projectName: project.name, id: item.id });
+        showTool("models");
+        return;
+      case "dashboard":
+        setDashboardProject({ id: projectId, initialId: item.id });
+        return;
+      case "query":
+        openSqlTemplates(item.id);
+        return;
+      case "backup": {
+        const current = () => selectedProject.current === projectId && favoriteTaskRequest.current === request;
+        setFavoriteTaskError(null);
+        try {
+          const plans = await call<ProjectBackupPlan[]>("list_project_backup_plans", { projectId });
+          if (!current()) return;
+          checkProjectPlan(projectId, item, plans);
+          const plan = await loadBackupPlanTarget(projectId, item.id, item.engine);
+          if (plan.profile.name !== item.name || plan.profile.environment !== item.environment) {
+            throw new Error("연결이 변경되었습니다. 목록에서 다시 선택하세요.");
+          }
+          if (current()) setFavoritePlan(plan);
+        } catch (cause) {
+          if (!current()) return;
+          setFavoriteTaskError({ projectId, title: "백업 계획", message: errorText(cause) });
+          notifyProjectItemChange("backup");
+        }
+      }
+    }
+  }
+
   async function openTaskFavorite(target: TaskFavoriteTarget, scope: FavoriteScope) {
     const request = ++favoriteTaskRequest.current;
     const current = () => selectedProject.current === projectId && favoriteTaskRequest.current === request;
@@ -2351,19 +2384,6 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         keywords: "BI dashboard 차트 데이터 분석", Icon: ChartNoAxesCombined, run: () => setDashboardProject({ id: projectId }) });
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
-      for (const model of modelCatalog.data ?? []) commands.push({
-        id: "model:" + model.id, title: model.name, group: "데이터 모델", Icon: Boxes,
-        detail: "v" + model.revision + (model.has_draft ? " · 초안" : ""), keywords: "schema model ERD 관계도",
-        run: () => {
-          setModelRequest({ projectId, projectName: project.name, id: model.id });
-          showTool("models");
-        },
-      });
-      for (const template of templateCatalog.data ?? []) commands.push({
-        id: workspaceTargetCommandId({ kind: "sql_template", template_id: template.id }), title: template.name, group: "SQL 템플릿",
-        detail: [template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
-        keywords: "저장 쿼리 saved query template", Icon: FileCode2, run: () => openSqlTemplates(template.id),
-      });
       for (const preset of queryPresetCatalog.data ?? []) commands.push({
         id: workspaceTargetCommandId({ kind: "query_preset", preset_id: preset.id }), title: preset.name, group: "저장된 조회 조건",
         detail: queryPresetDescription(preset), keywords: "저장 쿼리 saved query preset filter sort", Icon: FileCode2,
@@ -3074,9 +3094,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         <WorkspaceExplorer desktop={desktop} hidden={focusMode || !!popup.layout || !explorerOpen} projectId={projectId} projects={projects} favorites={favorites}
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
-          sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
+          projectCatalog={projectCatalog} onOpenProjectItem={openProjectItem}
           onOpenDashboards={() => setDashboardProject({ id: projectId })}
-          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog, modelCatalog,
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, projectCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}
@@ -3246,7 +3266,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {queryPresetError && <Dialog title="저장된 조회 조건" busy={false} onClose={() => setQueryPresetError("")}>
       <p className="dialog-error form-error" role="alert">{queryPresetError}</p>
     </Dialog>}
-    {favoriteTaskError?.projectId === projectId && <Dialog title="백업 즐겨찾기" busy={false} onClose={() => setFavoriteTaskError(null)}>
+    {favoriteTaskError?.projectId === projectId && <Dialog title={favoriteTaskError.title ?? "백업 즐겨찾기"} busy={false} onClose={() => setFavoriteTaskError(null)}>
       <p className="dialog-error form-error" role="alert">{favoriteTaskError.message}</p>
     </Dialog>}
     {sqlServerBackupPlan && <BackupPlanDialog key={sqlServerBackupPlan.id} sqlServer={sqlServerBackupPlan} displayPath={displayPath}

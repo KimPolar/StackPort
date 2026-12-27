@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { notifyProjectItemChange } from "./useProjectItems";
 import { ScopedFavoriteButton } from "./ScopedFavoriteButton";
 import { Dialog } from "./Dialog";
 import type { MongoProfile } from "./MongoProfileDialog";
@@ -247,6 +248,7 @@ export function BackupPlanDialog({ profile, postgres, mysql, redis, mongo, sqlSe
   }
 
   function apply(state: Snapshot) {
+    notifyProjectItemChange("backup");
     setSnapshot(state);
     setDraft(form(state.plan, displayPath, engine, tunnels.find(tunnel => tunnel.id === preferredTunnel?.id) ?? preferredTunnel, initialMongoDatabase));
     setPreview([]);
