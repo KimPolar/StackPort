@@ -4,10 +4,23 @@ import { FolderOpen } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { ExportReport } from "./ResultExportDialog";
 import type { Rollup, Point } from "./biAggregate";
+import { paired, statistical, type ChartKind } from "./biKinds";
 
-type Summary = { dimension: string | null; measure: string | null; rollup: Rollup; groups: Point[] };
+type Summary = { kind: ChartKind; dimension: string | null; axis: string | null; measure: string | null; rollup: Rollup; groups: Point[] };
 export type ExportChart = { title: string; subtitle: string; svg: SVGSVGElement; summary: Summary };
 export type BiExportRequest = { charts: ExportChart[]; caption: string; dark: boolean; dashboard: boolean };
+
+function saveSummary(destination: string, { kind, dimension, axis, measure, rollup, groups }: Summary) {
+  if (paired(kind) || statistical(kind)) {
+    const rows = groups.map(({ label, value, rows, approximate, x, y, box }) => {
+      const { outlierValues: _points, ...stats } = box ?? {};
+      return { label, value, count: rows.length, approximate, x, y, box: box && stats };
+    });
+    return invoke<ExportReport>("save_analysis_csv", { destination, input: { kind, dimension, axis, measure, rollup, rows } });
+  }
+  const rows = groups.map(point => [point.label, point.value, point.rows.length, point.approximate]);
+  return invoke<ExportReport>("save_chart_csv", { destination, dimension, measure, rollup, rows });
+}
 
 async function drawChart(canvas: CanvasRenderingContext2D, chart: ExportChart, x: number, y: number, dark: boolean) {
   const svg = chart.svg.cloneNode(true) as SVGSVGElement;
@@ -72,9 +85,7 @@ export function BiExport({ request, close }: { request: BiExportRequest; close: 
         await invoke("export_diagram_png", { destination, png });
         setResult("PNG 저장 완료");
       } else {
-        const { dimension, measure, rollup, groups } = summary;
-        const rows = groups.map(point => [point.label, point.value, point.rows.length, point.approximate]);
-        const report = await invoke<ExportReport>("save_chart_csv", { destination, dimension, measure, rollup, rows });
+        const report = await saveSummary(destination, summary);
         setResult("CSV 저장 완료 · " + report.rows + "행 · 수식 보호 " + report.protected_fields + "개");
       }
     } catch (cause) { setError(String(cause)); }

@@ -139,6 +139,9 @@
 }
 .bi-inspector label:not(.bi-check) { display: grid; gap: 4px; color: var(--text-muted); min-width: 0; flex: 1; }
 .bi-inspector .bi-inline { justify-content: space-between; }
+.bi-inspector .bi-explanation { margin: -3px 0 0; color: var(--text-muted); word-break: keep-all; line-height: 1.6; }
+.bi-inspector > * { flex-shrink: 0; }
+.bi-inspector > label:not(.bi-check) { flex: none; }
 .bi-inspector :is(select,input:not([type="checkbox"])) { width: 100%; }
 .bi-check { display: flex; align-items: center; gap: 6px; }
 .bi-check input { accent-color: var(--primary); }

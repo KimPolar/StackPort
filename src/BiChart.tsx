@@ -1,10 +1,16 @@
 import type { ReactNode } from "react";
 import { linearScale, pieFractions, shortNumber, validValue } from "./biChartGeometry";
+import { categoryChart } from "./BiCategoryCharts";
+import { coordinateChart } from "./BiCoordinateCharts";
+import { distributionChart } from "./BiDistributionCharts";
+import type { Point } from "./biAggregate";
+import type { ChartKit } from "./biChartKit";
+import { paired, statistical, type ChartKind } from "./biKinds";
+import { worldPath } from "./biWorld";
 
-export type ChartKind = "bar" | "horizontal" | "line" | "area" | "pie" | "donut" | "lollipop" | "kpi";
-type Point = { key: string; label: string; value: string; approximate: boolean };
 type Props = {
   kind: ChartKind;
+  axisNames?: ChartKit["axisNames"];
   points: readonly Point[];
   unit: string;
   color: string;
@@ -78,7 +84,7 @@ function sector(start: number, end: number, donut: boolean) {
   return outer + (donut ? " L" + pair(end, 60) + " A60 60 0 " + large + " 0 " + pair(start, 60) : " L132 140") + " Z";
 }
 
-export function BiChart({ kind, points, unit, color, labels, onSelect, selected, title, dark, total, totalApproximate }: Props) {
+export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect, selected, title, dark, total, totalApproximate }: Props) {
   const theme = dark ? night : light;
   const tone = palette(color, dark);
   const accent = tone(0);
@@ -120,8 +126,16 @@ export function BiChart({ kind, points, unit, color, labels, onSelect, selected,
   }
 
   if (!points.length) return message("표시할 데이터가 없습니다.");
-  if (points.length > 12) return message("표시할 그룹을 12개 이하로 줄이세요.");
+  if (points.length > (paired(kind) ? kind === "heatmap" ? 144 : 500 : 12)) return message("표시할 그룹 수를 줄이세요.");
   if (!raw.every(validValue)) return message("차트에 표시할 수 없는 숫자가 있습니다.");
+
+  const kit: ChartKit = { points, theme, accent, dark, labels, tone, frame, message, mark, active, opacity,
+    clean, fit, numberText, axisNames, worldPath };
+  if (paired(kind)) return coordinateChart(kind, kit);
+  if (statistical(kind)) return distributionChart(kind, kit);
+  if (kind === "table" || kind === "treemap" || kind === "funnel" || kind === "radar" || kind === "pareto" || kind === "waterfall") {
+    return categoryChart(kind, kit);
+  }
 
   if (kind === "pie" || kind === "donut") {
     const donut = kind === "donut";

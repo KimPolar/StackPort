@@ -1,6 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { makeLayout, restoreLayout } from "../src/biLayout.ts";
+import { registerHooks } from "node:module";
+const hooks = registerHooks({ resolve(name, context, next) {
+  return next(name === "./biKinds" ? name + ".ts" : name, context);
+} });
+const { makeLayout, restoreLayout } = await import("../src/biLayout.ts");
+const { kinds, chartFamilies } = await import("../src/biKinds.ts");
+hooks.deregister();
 
 const sales = {
   id: 82, title: "지역별 매출", kind: "donut", unit: "원", labels: false, color: "#157b69",
@@ -68,6 +74,38 @@ test("ungrouped row counts store one anchor, with explicit filters taking preced
   await assert.rejects(restoreLayout(layout, ["수량"]), /필요한 열/);
   const filtered = await makeLayout(["지역", "수량"], [count], [1]);
   assert.deepEqual(await restoreLayout(filtered, ["수량"]), { charts: [{ ...count, id: 1 }], filterColumns: [0] });
+});
+
+test("every picker kind round-trips, rebinding both axes and measures by their original names", async () => {
+  const list = chartFamilies.flatMap(([, names]) => names);
+  assert.equal(list.length, 21);
+  assert.deepEqual([...list].sort(), Object.keys(kinds).sort());
+  const names = ["secret_x", "secret_y", "secret_value"];
+  for (const kind of list) {
+    const paired = ["heatmap", "map", "bubble", "scatter"].includes(kind);
+    const chart = { ...sales, kind, dimension: 0, measure: 2 };
+    if (paired) chart.axis = 1;
+    if (kind === "scatter") Object.assign(chart, { rollup: "count", measure: null });
+    if (kind === "histogram") Object.assign(chart, { dimension: null, rollup: "count" });
+    if (kind === "box" || kind === "range") chart.rollup = "mean";
+    const layout = await makeLayout(names, [chart], [0, 1]);
+    assert.doesNotMatch(JSON.stringify(layout), /secret/);
+    const target = [names[1], names[2], names[0]];
+    const restored = await restoreLayout(layout, target);
+    assert.deepEqual(restored, { charts: [{ ...chart, id: 1, dimension: kind === "histogram" ? null : 2,
+      measure: kind === "scatter" ? null : 1, ...(paired && { axis: 0 }) }], filterColumns: [2, 0] }, kind);
+    assert.deepEqual(await makeLayout(target, restored.charts, restored.filterColumns), layout);
+  }
+});
+
+test("malformed axes and incompatible chart aggregations are rejected", async () => {
+  for (const patch of [
+    { kind: "map" }, { kind: "map", axis: 3 }, { kind: "bubble", axis: 5 },
+    { kind: "heatmap", axis: null }, { kind: "box", axis: 2, rollup: "mean" },
+    { kind: "scatter", axis: 2 }, { kind: "bubble", axis: 2, rollup: "mean" },
+    { kind: "histogram", dimension: null }, { kind: "histogram", rollup: "count" },
+    { kind: "box" }, { kind: "range" }, { kind: "pareto", sort: "asc" },
+  ]) await assert.rejects(makeLayout(columns, [{ ...sales, ...patch }], []), /설정/);
 });
 
 test("bounds and malformed settings are checked before a saved layout can be applied", async () => {

@@ -11,11 +11,12 @@ import { linearScale, pieFractions, shortNumber } from "../src/biChartGeometry.t
 const moduleUrl = new URL("../src/BiChart.tsx", import.meta.url);
 const hooks = registerHooks({
   resolve(name, context, next) {
-    return next(context.parentURL === moduleUrl.href && name === "./biChartGeometry" ? name + ".ts" : name, context);
+    if (/^\.\/Bi\w+Charts$/.test(name)) return next(name + ".tsx", context);
+    return next(/^\.\/(bi\w+|gridStatistics)$/.test(name) ? name + ".ts" : name, context);
   },
   load(url, context, next) {
-    if (url !== moduleUrl.href) return next(url, context);
-    const { outputText } = ts.transpileModule(readFileSync(moduleUrl, "utf8"), {
+    if (!url.endsWith(".tsx")) return next(url, context);
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
       fileName: "BiChart.tsx",
     });
@@ -76,19 +77,20 @@ function chart(kind, numbers, options = {}) {
   return renderToStaticMarkup(createElement(BiChart, {
     kind, title: "매출", labels: true, unit: "원", color: "#168161", dark: false, total: "160",
     selected: new Set(["0"]), onSelect() {},
-    points: numbers.map((value, i) => ({ key: String(i), value, approximate: false, label: "서울 " + i })),
+    points: numbers.map((value, i) => ({ key: String(i), value, rows: [i], approximate: false, label: "서울 " + i })),
     ...options,
   }));
 }
 
 test("every renderer is standalone SVG with accessible mark selection, including a single full slice", () => {
-  for (const kind of ["bar", "horizontal", "area", "line", "lollipop", "pie", "donut", "kpi"]) {
-    const html = chart(kind, ["127", "33"]);
+  for (const kind of ["bar", "horizontal", "area", "line", "lollipop", "pie", "donut", "kpi",
+    "treemap", "radar", "table", "waterfall", "funnel", "pareto"]) {
+    const html = chart(kind, ["127", "33", "12"]);
     assert.match(html, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
     assert.match(html, /viewBox="0 0 560 280"/);
     assert.match(html, /aria-pressed="true" aria-label="서울 0 · 127 원/);
     assert.match(html, /aria-pressed="false" aria-label="서울 1 · 33 원/);
-    assert.equal(html.match(/role="button"/g).length, 2);
+    assert.equal(html.match(/role="button"/g).length, 3);
     assert.doesNotMatch(html, /NaN|Infinity|foreignObject|data-chart-error/);
   }
   for (const kind of ["pie", "donut"]) {
@@ -97,6 +99,14 @@ test("every renderer is standalone SVG with accessible mark selection, including
   }
   assert.match(chart("bar", []), /data-chart-error="true"/);
   assert.match(chart("kpi", ["1"], { total: null }), /data-chart-error="true"/);
+});
+
+test("range does not scale invisible quartiles that would overlap an endpoint", () => {
+  const points = [{ key: "0", label: "long tail", rows: [0, 1, 2], value: "333333333333333.666667", approximate: true,
+    box: { min: "0", max: "1000000000000000", low: "0", q1: "0.5", median: "1",
+      q3: "500000000000000.5", high: "1000000000000000", outliers: 0 } }];
+  assert.doesNotMatch(chart("range", [], { points }), /NaN|data-chart-error/);
+  assert.match(chart("box", [], { points }), /data-chart-error/);
 });
 
 test("database text stays inert, labels retain precision, and unsafe color syntax is not rendered", () => {

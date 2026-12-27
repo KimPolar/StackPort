@@ -1,4 +1,5 @@
 import type { ChartSpec } from "./BiInspector";
+import { validGrouping } from "./biKinds";
 
 type SavedChart = Omit<ChartSpec, "id">;
 export type BiLayout = { columns: string[]; charts: SavedChart[]; filter_columns: number[] };
@@ -30,13 +31,13 @@ function remap(charts: readonly SavedChart[], filterColumns: readonly number[], 
   // belong to the open dashboard, never to the saved chart definition.
   const settings = charts.map(chart => {
     if (!chart) throw new Error(invalid);
-    const { title, kind, unit, color, labels, dimension, measure, rollup, sort, limit } = chart;
+    const { title, kind, unit, color, labels, dimension, axis, measure, rollup, sort, limit } = chart;
     if (typeof title !== "string" || title.length > 60 || typeof unit !== "string" || unit.length > 12
       || typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color) || typeof labels !== "boolean"
-      || !["bar", "horizontal", "line", "area", "pie", "donut", "lollipop", "kpi"].includes(kind)
-      || !["count", "distinct", "sum", "mean", "min", "max"].includes(rollup) || (rollup === "count") !== (measure === null)
+      || !validGrouping(chart) || !["count", "distinct", "sum", "mean", "min", "max"].includes(rollup)
       || !["source", "label", "asc", "desc"].includes(sort) || ![3, 5, 8, 10, 12].includes(limit)) throw new Error(invalid);
     return { title, kind, unit, color, labels, dimension: dimension === null ? null : column(dimension),
+      ...(axis !== undefined && { axis: column(axis) }),
       measure: measure === null ? null : column(measure), rollup, sort, limit };
   });
   return { charts: settings, filter_columns: filterColumns.map(column) };

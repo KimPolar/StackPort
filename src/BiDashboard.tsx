@@ -9,8 +9,8 @@ import { BiProjectContext, type SavedDashboard } from "./biStorage";
 import { restoreLayout } from "./biLayout";
 import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type Report } from "./BiInspector";
 import { BiExport, type BiExportRequest, type ExportChart } from "./BiExport";
-import { columnName, filterIndices, inferGrouping, optionsFor, type BiSnapshot, type BiSource, type Parameter } from "./biData";
-import { aggregate } from "./biAggregate";
+import { columnName, filterIndices, filterKey, inferGrouping, optionsFor, type BiSnapshot, type BiSource, type Parameter } from "./biData";
+import { analyze, chartFilter } from "./biAnalysis";
 import { useBiDataset } from "./useBiDataset";
 import "./biDashboard.css";
 
@@ -101,7 +101,8 @@ function Dashboard({ source, state, data, pause, close }: {
   const [pendingColumns, setPendingColumns] = useState(initial?.filterColumns ?? []);
   const [panel, setPanel] = useState<"save" | "library" | "discard" | null>(null);
   const [filters, setFilters] = useState<Parameter[]>([]);
-  const filterColumns = [...pendingColumns, ...filters.map(filter => filter.column)];
+  const filterColumns = Array.from(new Set([...pendingColumns,
+    ...filters.flatMap(filter => filter.axis === undefined ? [filter.column] : [filter.column, filter.axis])]));
   const layout = layoutKey(charts, filterColumns);
   const [baseline, setBaseline] = useState(layout);
   const dirty = !!project && baseline !== layout;
@@ -117,7 +118,7 @@ function Dashboard({ source, state, data, pause, close }: {
   const dark = document.documentElement.dataset.colorScheme === "dark";
   const indices = useMemo(() => filterIndices(data, filters), [data, filters]);
   const reports = useMemo(() => charts.map(chart => {
-    const summary = aggregate(data, chart, indices);
+    const summary = analyze(data, chart, indices);
     const description = chartSettings(data, chart);
     const subtitle = (chart.title.trim() ? description + " · " : "") + "집계 " + number(summary.used) + "행"
       + (summary.skipped ? " · 제외 " + number(summary.skipped) + "행" : "")
@@ -127,16 +128,17 @@ function Dashboard({ source, state, data, pause, close }: {
   }), [data, charts, indices]);
   const active = charts.find(chart => chart.id === editing);
   const report = reports.find(item => item.chart.id === diagnosing);
-  const filterNames = filters.map(filter =>
-    columnName(data, filter.column) + " = " + filter.values.map(value => value.label).join(", "));
+  const filterNames = filters.map(filter => columnName(data, filter.column)
+    + (filter.axis !== undefined ? " × " + columnName(data, filter.axis) : "")
+    + " = " + filter.values.map(value => value.label).join(", "));
   const chosen = reports.find(item => item.chart.id === selection?.id);
   const selected = chosen?.summary.groups.filter(point => selection?.keys.has(point.key)) ?? [];
   const notice = state.error || (state.busy ? "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : "");
 
   function addFilter(next: Parameter) {
-    setFilters([...filters.filter(filter => filter.column !== next.column), next]);
+    setFilters([...filters.filter(filter => filterKey(filter) !== filterKey(next)), next]);
     setSelection(null);
-    setPendingColumns(pendingColumns.filter(column => column !== next.column));
+    setPendingColumns(pendingColumns.filter(column => column !== next.column && column !== next.axis));
     setBuilding(null);
   }
   function move(id: number, position: number) {
@@ -158,6 +160,7 @@ function Dashboard({ source, state, data, pause, close }: {
       const svg = board.current?.querySelector<SVGSVGElement>('[data-chart="' + chart.id + '"] .bi-plot > svg');
       if (!svg) return;
       items.push({ title, subtitle, svg: svg.cloneNode(true) as SVGSVGElement, summary: {
+        kind: chart.kind, axis: chart.axis === undefined ? null : data.columns[chart.axis],
         dimension: chart.dimension === null ? null : data.columns[chart.dimension],
         measure: chart.measure === null ? null : data.columns[chart.measure],
         rollup: chart.rollup, groups: summary.groups,
@@ -214,7 +217,7 @@ function Dashboard({ source, state, data, pause, close }: {
           <Filter size={14} aria-hidden /> 공통 필터</button>
         {pendingColumns.map(column => <button type="button" key={column} className="bi-chip bi-unset" onClick={() => setBuilding(column)}>
           <span>{columnName(data, column)} · 값 선택</span></button>)}
-        {filters.map((filter, i) => <button type="button" key={filter.column} className="bi-chip" title={filterNames[i]}
+        {filters.map((filter, i) => <button type="button" key={filterKey(filter)} className="bi-chip" title={filterNames[i]}
           onClick={() => { setFilters(filters.filter(other => other !== filter)); setSelection(null); }}>
           <span>{filterNames[i]}</span><X size={12} aria-label="해제" /></button>)}
         {(!!filters.length || !!pendingColumns.length) && <button type="button" className="bi-link"
@@ -235,8 +238,9 @@ function Dashboard({ source, state, data, pause, close }: {
     {!!selected.length && chosen && <div className="bi-selected">
       <strong>{selected.length}개 그룹 선택</strong>
       <span>{selected.map(point => point.label).join(", ")}</span>
-      {chosen.chart.dimension !== null && <button type="button" className="secondary small" onClick={() => {
-        if (chosen.chart.dimension !== null) addFilter({ column: chosen.chart.dimension, values: selected.map(({ key, label }) => ({ key, label })) });
+      {(chosen.chart.dimension !== null || chosen.chart.kind === "histogram") && <button type="button" className="secondary small" onClick={() => {
+        const filter = chartFilter(chosen.chart, selected);
+        if (filter) addFilter(filter);
       }}>공통 필터로 적용</button>}
       <button type="button" className="bi-link" onClick={() => setSelection(null)}>선택 해제</button>
     </div>}
@@ -274,9 +278,13 @@ function Dashboard({ source, state, data, pause, close }: {
             </header>
             <div className="bi-plot">
               <BiChart {...chart} points={summary.groups} title={title} dark={dark} total={summary.total} totalApproximate={summary.approximate}
+                unit={chart.kind === "histogram" ? "행" : chart.unit}
+                axisNames={chart.dimension !== null && chart.axis !== undefined
+                  ? { x: columnName(data, chart.dimension), y: columnName(data, chart.axis) } : undefined}
                 onSelect={(key, additive) => choose(id, key, additive)} selected={selection?.id === id ? selection.keys : new Set()} />
             </div>
-            <footer><span>전체 집계값 <strong title={summary.total ?? undefined}>{summary.approximate && "≈ "}{summary.total ?? "없음"} {chart.unit}</strong></span>
+            <footer><span>{chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값"} <strong
+              title={summary.total ?? undefined}>{summary.approximate && "≈ "}{summary.total ?? "없음"} {chart.kind === "histogram" ? "행" : chart.unit}</strong></span>
               <button type="button" className="bi-link" disabled={state.busy} onClick={() => { pause(true); setDiagnosing(id); }}>
                 <TableProperties size={14} aria-hidden />데이터 검증</button></footer>
           </section>;

@@ -14,7 +14,10 @@ export type BiScope = "page" | "selected" | "dataset";
 export type BiSnapshot = DataSet & {
   rowNumbers: number[]; scope: BiScope; captured: number; omitted: number; missing: number;
 };
-export type Parameter = { column: number; values: { key: string; label: string }[] };
+export type Parameter = {
+  column: number; axis?: number; values: { key: string; label: string }[];
+  accepts?: (row: StatCell[]) => boolean;
+};
 
 export function projectedSource(source: BiSource, page: QueryPage): BiSource {
   const live = source.sqlite ?? (source.linked && { schema: source.columns, projection: source.columns.map((_, i) => i) });
@@ -77,11 +80,19 @@ export function inferGrouping(data: DataSet, alternative: boolean): Grouping {
   return { dimension, measure, rollup: measure === null ? "count" : "sum", sort: "desc", limit: 8 };
 }
 
+export function filterKey({ column, axis }: Parameter) {
+  return JSON.stringify([column, axis]);
+}
+
 export function filterIndices(data: DataSet, filters: readonly Parameter[]) {
-  const tests = filters.map(filter => ({ column: filter.column, keys: new Set(filter.values.map(value => value.key)) }));
+  const tests = filters.map(filter => {
+    if (filter.accepts) return filter.accepts;
+    const keys = new Set(filter.values.map(value => value.key));
+    return (row: StatCell[]) => keys.has(category(row[filter.column])?.key ?? "");
+  });
   const indices: number[] = [];
   data.rows.forEach((row, index) => {
-    if (tests.every(({ column, keys }) => keys.has(category(row[column])?.key ?? ""))) indices.push(index);
+    if (tests.every(accepts => accepts(row))) indices.push(index);
   });
   return indices;
 }
