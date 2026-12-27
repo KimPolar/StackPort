@@ -1,4 +1,7 @@
 import type { BiProject, DashboardSummary } from "./biStorage";
+import { databaseEngineLabels, readNetworkDatabase, type DatabaseCandidate } from "./databaseCatalog";
+import type { FolderEngine } from "./DatabaseFolderDialog";
+import type { NetworkDatabase } from "./DatabaseNetworkPane";
 import { networkAddressText } from "./quickConnect";
 import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetadata";
 import type { SshProfile } from "./ssh-profile-types";
@@ -8,7 +11,7 @@ export type WorkspaceLink = { projectId: string; kind: LinkKind; targetId: strin
 type Profile = Pick<SshProfile, "id" | "project_id" | "name" | "environment"> & { path: string };
 type Plan = {
   project_id: string; project_name: string; profile_id: string; profile_name: string;
-  environment: string; engine: string; revision: number; requires_review: boolean;
+  environment: string; engine: string; revision: number; requires_review: boolean; requires_desktop_tunnel: boolean;
 };
 export type LinkTarget = {
   link: WorkspaceLink;
@@ -17,9 +20,14 @@ export type LinkTarget = {
   detail: string;
   environment?: string;
   revision?: number;
+  engine?: FolderEngine;
+  connectionRevision?: number;
+  requiresReview?: boolean;
+  requiresDesktopTunnel?: boolean;
   ssh?: SshProfile;
   profile?: Profile;
 };
+export type ApprovedLink = LinkTarget & { network?: NetworkDatabase };
 type Invoker = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 const invalid = "올바른 StackPort 작업 공간 링크가 아닙니다.";
@@ -72,21 +80,43 @@ export async function listLinkTargets(projectId: string, kind: LinkKind, invoke:
         .map(({ id, name, chart_count, revision }) => ({ ...target(id, name, "차트 " + chart_count + "개"), revision }));
     case "database":
     case "backup": {
-      const profiles = (await read<Profile>("list_profiles", args))
-        .filter(item => item.project_id === projectId && validId(item.id))
-        .map(({ id, project_id, name, environment, path }) => ({
-          ...target(id, name, path), environment, profile: { id, project_id, name, environment, path },
-        }));
+      const [candidates, files] = await Promise.all([
+        read<DatabaseCandidate>("list_database_exchange_candidates", args),
+        read<Profile>("list_profiles", args),
+      ]);
+      // A database link stores only the ID. Never guess an engine when
+      // multiple catalog rows claim the same identifier.
+      const unique = new Map<string, DatabaseCandidate | null>();
+      for (const entry of candidates) {
+        const id = entry.source.id;
+        if (validId(id)) unique.set(id, unique.has(id) ? null : entry);
+      }
+      const sqlite = new Map(files.filter(file => file.project_id === projectId).map(file => [file.id, file]));
+      const profiles: LinkTarget[] = [];
+      for (const entry of unique.values()) {
+        if (!entry) continue;
+        const { source: { engine, id, revision }, name, environment } = entry;
+        if (engine === "sqlite") {
+          const profile = sqlite.get(id);
+          if (revision !== null || !profile || profile.name !== name || profile.environment !== environment) continue;
+          profiles.push({ ...target(id, name, profile.path), environment, engine, profile });
+        } else if (Object.hasOwn(databaseEngineLabels, engine) && revision !== null && Number.isSafeInteger(revision) && revision > 0) {
+          // MongoDB's catalog description is a URI. Display only the server
+          // authority, omitting user info, database paths and driver options.
+          const detail = engine === "mongodb" ? entry.target.replace(/^mongodb(?:\+srv)?:\/\//i, "")
+            .split(/[/?#]/, 1)[0].split("@").at(-1)! : entry.target;
+          profiles.push({ ...target(id, name, detail), environment, engine, connectionRevision: revision, revision });
+        }
+      }
       if (kind === "database") return profiles;
-      // The plan catalog spans every project and engine. Match the current
-      // SQLite profile too, in case either list changed between reads.
-      const byId = new Map(profiles.map(item => [item.profile.id, item]));
+      const byId = new Map(profiles.map(item => [item.link.targetId, item]));
       const plans: LinkTarget[] = [];
       for (const plan of await read<Plan>("list_batch_backup_plans")) {
-        if (plan.engine !== "SQLite" || plan.project_id !== projectId || plan.project_name !== projectName) continue;
+        if (plan.project_id !== projectId || plan.project_name !== projectName) continue;
         const item = byId.get(plan.profile_id);
-        if (!item || plan.profile_name !== item.name || plan.environment !== item.environment) continue;
-        plans.push({ ...item, revision: plan.revision, detail: item.detail + (plan.requires_review ? " · 재확인 필요" : "") });
+        if (!item?.engine || item.engine === "snowflake" || databaseEngineLabels[item.engine] !== plan.engine
+          || plan.profile_name !== item.name || plan.environment !== item.environment) continue;
+        plans.push({ ...item, revision: plan.revision, requiresReview: plan.requires_review, requiresDesktopTunnel: plan.requires_desktop_tunnel });
       }
       return plans;
     }
@@ -104,6 +134,23 @@ export async function resolveLink(link: WorkspaceLink, invoke: Invoker): Promise
 export function sameLinkTarget(a: LinkTarget, b: LinkTarget): boolean {
   return a.link.projectId === b.link.projectId && a.link.kind === b.link.kind && a.link.targetId === b.link.targetId
     && a.projectName === b.projectName && a.name === b.name && a.detail === b.detail
+    && a.engine === b.engine && a.connectionRevision === b.connectionRevision
+    && a.requiresReview === b.requiresReview && a.requiresDesktopTunnel === b.requiresDesktopTunnel
     && a.revision === b.revision && a.environment === b.environment && a.profile?.path === b.profile?.path
     && a.ssh?.username === b.ssh?.username && a.ssh?.host === b.ssh?.host && a.ssh?.port === b.ssh?.port;
+}
+
+export async function approveLinkTarget(review: LinkTarget, invoke: Invoker): Promise<ApprovedLink> {
+  const current = await resolveLink(review.link, invoke);
+  const changed = "확인 중에 대상이 변경되었습니다. 대상을 다시 확인하세요.";
+  if (!sameLinkTarget(review, current)) throw new Error(changed);
+  if (!current.engine || current.engine === "sqlite") return current;
+  const { projectId, targetId } = current.link;
+  const network = await readNetworkDatabase(projectId, targetId!, current.engine, invoke)
+    .catch(() => { throw new Error("연결 정보를 다시 불러올 수 없습니다. 대상을 다시 확인하세요."); });
+  const { settings, revision } = network.profile;
+  if (revision !== current.connectionRevision || settings.name !== current.name || settings.environment !== current.environment) {
+    throw new Error(changed);
+  }
+  return { ...current, network };
 }

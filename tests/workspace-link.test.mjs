@@ -3,9 +3,9 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({ resolve(name, context, next) {
-  return next(["./sqlTemplateMetadata", "./quickConnect"].includes(name) ? name + ".ts" : name, context);
+  return next(["./sqlTemplateMetadata", "./quickConnect", "./databaseCatalog"].includes(name) ? name + ".ts" : name, context);
 } });
-const { linkUri, listLinkTargets, resolveLink, sameLinkTarget } = await import("../src/workspaceLink.ts");
+const { approveLinkTarget, linkUri, listLinkTargets, resolveLink, sameLinkTarget } = await import("../src/workspaceLink.ts");
 hooks.deregister();
 
 const projectId = "492ad915-c653-4314-b1ae-cc8e0e790d85";
@@ -24,6 +24,8 @@ function workspace() {
     environment: "DEV", engine: "SQLite", revision: 4, requires_review: false };
   const lists = {
     list_projects: [project], list_ssh_profiles: [ssh], list_profiles: [profile],
+    list_database_exchange_candidates: [{ source: { engine: "sqlite", id: targetId, revision: null },
+      name: profile.name, target: "data.sqlite", environment: profile.environment }],
     list_sql_templates: [query], list_dashboards: [dashboard], list_batch_backup_plans: [plan],
   };
   const calls = [];
@@ -57,10 +59,77 @@ test("workspace links carry only canonical local IDs and open no source during r
       kind === "project" ? base : base + "/" + kind + "/" + targetId);
   }
   assert.deepEqual(calls.map(([command]) => command), [
-    "list_projects", "list_projects", "list_ssh_profiles", "list_projects", "list_profiles",
+    "list_projects", "list_projects", "list_ssh_profiles", "list_projects", "list_database_exchange_candidates", "list_profiles",
     "list_projects", "list_sql_templates", "list_projects", "list_dashboards",
-    "list_projects", "list_profiles", "list_batch_backup_plans",
+    "list_projects", "list_database_exchange_candidates", "list_profiles", "list_batch_backup_plans",
   ]);
+});
+
+function remote(engine = "postgres", label = "PostgreSQL", command = "list_postgres_profiles") {
+  const state = workspace();
+  const { lists, plan, profile } = state;
+  plan.engine = label;
+  const candidate = lists.list_database_exchange_candidates[0];
+  candidate.source = { engine, id: targetId, revision: 2 };
+  candidate.target = engine === "mongodb" ? "mongodb+srv://private@db.test/private?option=private" : "db.test:5432 / sales";
+  lists.list_profiles = [];
+  const row = { project_id: projectId, id: targetId, revision: 2,
+    settings: { name: profile.name, environment: profile.environment, ca_path: "private.pem" } };
+  lists[command] = [row];
+  return { ...state, row, candidate };
+}
+
+test("network review only reads summaries, then fetches the selected profile after approval", async () => {
+  for (const [engine, label, command, pane] of [
+    ["postgres", "PostgreSQL", "list_postgres_profiles", "postgres"],
+    ["mysql", "MySQL · MariaDB", "list_mysql_profiles", "mysql"],
+    ["redis", "Redis", "list_redis_profiles", "redis"],
+    ["mongodb", "MongoDB", "list_mongo_profiles", "mongo"],
+    ["sql_server", "SQL Server", "list_sql_server_profiles", "sqlServer"],
+    ["oracle", "Oracle", "list_oracle_profiles", "oracle"],
+    ["snowflake", "Snowflake", "list_snowflake_profiles", "snowflake"],
+  ]) {
+    for (const kind of ["database", "backup"]) {
+      const { invoke, calls, row } = remote(engine, label, command);
+      if (engine === "snowflake" && kind === "backup") {
+        await assert.rejects(resolveLink(route(kind), invoke), /링크 대상/);
+        continue;
+      }
+      const review = await resolveLink(route(kind), invoke);
+      assert.equal(review.engine, engine);
+      assert.equal(review.revision, kind === "backup" ? 4 : 2);
+      assert.equal(review.connectionRevision, 2);
+      assert.doesNotMatch(JSON.stringify(review), /private/);
+      assert.equal(review.detail, engine === "mongodb" ? "db.test" : "db.test:5432 / sales");
+      assert.ok(calls.every(([key]) => key !== command));
+      const approved = await approveLinkTarget(review, invoke);
+      assert.deepEqual(approved.network, { engine: pane, profile: row });
+      assert.equal(calls.at(-1)[0], command);
+      assert.equal(linkUri(approved.link), "stackport://open/" + projectId + "/" + kind + "/" + targetId);
+    }
+  }
+});
+
+test("a plan approval cannot outlive its profile revision or a conflicting catalog row", async () => {
+  for (const mutate of [
+    ({ candidate }) => { candidate.source.revision++; },
+    ({ candidate }) => { candidate.target = "other.test:5432 / sales"; },
+    ({ plan }) => { plan.revision++; },
+    ({ plan }) => { plan.engine = "Redis"; },
+    ({ row }) => { row.revision++; },
+    ({ row }) => { row.settings.environment = "PROD"; },
+    ({ row }) => { row.settings.name = "다른 연결"; },
+    ({ row }) => { row.project_id = other; },
+    ({ lists, row }) => lists.list_postgres_profiles.push(row),
+    ({ lists, candidate }) => lists.list_database_exchange_candidates.push({
+      ...candidate, source: { ...candidate.source, engine: "redis" },
+    }),
+  ]) {
+    const state = remote();
+    const review = await resolveLink(route("backup"), state.invoke);
+    mutate(state);
+    await assert.rejects(approveLinkTarget(review, state.invoke), /다시 확인|링크 대상/);
+  }
 });
 
 test("invalid route shapes and noncanonical IDs fail before any metadata read", async () => {
@@ -95,7 +164,7 @@ test("archived projects and inaccessible targets never fall back to another proj
     error => !error.message.includes("private") && error.message.includes("목록"));
 });
 
-test("a backup link requires an unambiguous SQLite plan matching the reviewed profile and project", async () => {
+test("a backup link requires an unambiguous plan matching the reviewed engine, profile and project", async () => {
   const { lists, invoke, plan } = workspace();
   for (const change of [
     { engine: "PostgreSQL" }, { project_id: other }, { profile_id: other }, { project_name: "이전 프로젝트" },
@@ -115,6 +184,7 @@ test("review snapshots distinguish changes to identity, destination, revision an
     ["query", "query", { revision: 8 }], ["query", "query", { dialect: "tsql" }],
     ["dashboard", "dashboard", { chart_count: 7 }], ["dashboard", "dashboard", { name: "새 이름" }],
     ["backup", "plan", { revision: 9 }], ["backup", "plan", { requires_review: true }],
+    ["backup", "plan", { requires_desktop_tunnel: true }],
   ]) {
     const state = workspace();
     const link = route(kind);
