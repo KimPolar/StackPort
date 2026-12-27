@@ -4,11 +4,18 @@ import type { ExportSource } from "./ResultExportDialog";
 import type { QueryPage } from "./sqlResults";
 import type { DashboardRun, DashboardSelection } from "./biStorage";
 
-export type BiSource = {
-  title: string; columns: string[]; count: number; read: (row: number, column: number) => StatCell;
+type SourceInfo = {
+  title: string; columns: string[]; count: number;
   offset?: number; selected?: ReadonlySet<number>; masked?: readonly number[];
+};
+type GridSource = SourceInfo & {
+  read: (row: number, column: number) => StatCell;
   sqlite?: { profileId: string; query: ExportSource; schema: string[]; projection: number[] };
-  linked?: { request: DashboardRun; initial: DashboardSelection; data: BiSnapshot; masks: string[]; duration: number };
+  linked?: undefined;
+};
+export type BiSource = GridSource | SourceInfo & {
+  sqlite?: undefined;
+  linked: { request: DashboardRun; initial: DashboardSelection; masks: string[] };
 };
 export type BiScope = "page" | "selected" | "dataset";
 export type BiSnapshot = DataSet & {
@@ -21,7 +28,7 @@ export type Parameter = {
   accepts?: (row: StatCell[], filter: Parameter) => boolean;
 };
 
-export function projectedSource(source: BiSource, page: QueryPage): BiSource {
+export function projectedSource(source: BiSource, page: QueryPage): GridSource {
   const live = source.sqlite ?? (source.linked && { schema: source.columns, projection: source.columns.map((_, i) => i) });
   if (!live || page.has_more || page.page !== 0) throw new Error("전체 결과를 받지 못했습니다.");
   if (page.columns.length !== live.schema.length || live.schema.some((name, i) => name !== page.columns[i])
@@ -31,13 +38,13 @@ export function projectedSource(source: BiSource, page: QueryPage): BiSource {
   }
   const masked = new Set(page.masked_columns);
   return {
-    ...source, count: page.rows.length, offset: 0, selected: undefined,
+    ...source, linked: undefined, count: page.rows.length, offset: 0, selected: undefined,
     masked: live.projection.flatMap((original, i) => masked.has(original) || source.masked?.includes(i) ? [i] : []),
     read: (row, col) => sqliteStatCell(page.rows[row][live.projection[col]]),
   };
 }
 
-export function snapshot(source: BiSource, scope: BiScope, protectedNames: readonly string[]): BiSnapshot {
+export function snapshot(source: GridSource, scope: BiScope, protectedNames: readonly string[]): BiSnapshot {
   if (source.count > datasetRowLimit || source.columns.length > 128) {
     throw new Error("조회 범위를 10,000행, 128열 이내로 줄이세요.");
   }

@@ -6,6 +6,7 @@ import { sqliteStatCell } from "./gridStatistics";
 import { BiLibrary } from "./BiLibrary";
 import BiDashboard from "./BiDashboard";
 import { snapshot, type BiSource } from "./biData";
+import type { Reading } from "./biRefresh";
 import { restoreLayout } from "./biLayout";
 import { readMasks, runDashboard, type BiProject, type DashboardProfile, type SavedDashboard } from "./biStorage";
 
@@ -21,6 +22,10 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
   const [review, setReview] = useState<Review>();
   const [parameters, setParameters] = useState<SqlParameter[]>();
   const [source, setSource] = useState<BiSource>();
+  const [opening, setOpening] = useState<Reading>();
+  // After mount, the dashboard owns the snapshot. Keep no extra reference
+  // to the original query result after later refreshes replace it.
+  useEffect(() => { if (source) setOpening(undefined); }, [source]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const active = useRef<Job | null>(null);
@@ -58,11 +63,10 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
       const request = { projectId, profile, id: saved.id, revision: saved.revision, parameters: values };
       const masks = await readMasks();
       if (job.cancelled) throw new Error("조회를 중단했습니다.");
+      const start = performance.now();
       job.token = await invoke<string>("prepare_query");
       if (job.cancelled) await invoke("cancel_query", { token: job.token });
-      const start = performance.now();
       const reply = await runDashboard(job.token, request);
-      const duration = Math.round(performance.now() - start);
       if (job.cancelled || reply.status === "cancelled") throw new Error("조회를 중단했습니다.");
       if (reply.status === "parameters_required") {
         setParameters(reply.parameters);
@@ -71,15 +75,15 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
       if (reply.status !== "completed") throw new Error("조회 제한 시간 10초를 초과했습니다.");
       const page = reply.result;
       if (page.has_more || page.page !== 0) throw new Error("전체 조회 결과가 필요합니다.");
-      const loaded: BiSource = {
-        title: [profile.name, profile.environment, label].join(" · "), columns: page.columns,
-        count: page.rows.length, masked: page.masked_columns,
-        read: (row, col) => sqliteStatCell(page.rows[row][col]),
-      };
-      const data = snapshot(loaded, "dataset", masks);
+      const loaded = { title: [profile.name, profile.environment, label].join(" · "), columns: page.columns,
+        count: page.rows.length, masked: page.masked_columns };
+      const data = snapshot({ ...loaded, read: (row, col) => sqliteStatCell(page.rows[row][col]) }, "dataset", masks);
+      const measured = performance.now();
       const initial = { saved, ...await restoreLayout(saved.layout, data.columns, masks) };
       if (active.current === job && !job.cancelled) {
-        setSource({ ...loaded, linked: { request, initial, data, masks, duration } });
+        setOpening({ data, measured, attempt: { at: data.captured, trigger: "open", status: "completed",
+          duration: Math.round(measured - start), metrics: page.metrics } });
+        setSource({ ...loaded, linked: { request, initial, masks } });
         setReview(undefined);
         setParameters(undefined);
       }
@@ -101,7 +105,7 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
   function cancel() {
     if (active.current) stop(active.current);
   }
-  if (source) return <BiDashboard source={source} close={close} />;
+  if (source) return <BiDashboard source={source} opening={opening} close={close} />;
   return <>
     <BiLibrary projectId={projectId} projectName={project.name} mode="open" close={close} choose={choose} />
     {review && !parameters && <Dialog title="대시보드 원본 확인" className="bi-reopen" onClose={back} busy={busy}>

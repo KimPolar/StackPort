@@ -19,6 +19,7 @@ import { columnName, filterIndices, filterKey, inferGrouping, type BiSnapshot, t
 import { chartFilter } from "./biAnalysis";
 import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
+import type { Reading } from "./biRefresh";
 import "./biDashboard.css";
 
 const colors = ["#157b69", "#486cc6", "#a56125", "#8057b3", "#358197", "#a4516c"];
@@ -451,9 +452,9 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   </Dialog>;
 }
 
-export default function BiDashboard({ source, close }: { source: BiSource; close: () => void }) {
+export default function BiDashboard({ source, close, opening }: { source: BiSource; close: () => void; opening?: Reading }) {
   const [paused, pause] = useState(false);
-  const state = useBiDataset(source, paused);
+  const state = useBiDataset(source, paused, opening);
   if (state.data) return <Dashboard source={source} data={state.data} state={state} pause={pause} close={close} />;
   return <Dialog title="결과 대시보드" className="bi-dashboard" busy={false} onClose={close}>
     <div className="bi-loading"><p role="status">{state.error || "분석할 데이터를 준비하고 있습니다."}</p>

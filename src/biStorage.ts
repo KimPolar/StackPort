@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { BiLayout, restoreLayout } from "./biLayout";
 import type { SqlParameter, SqlParameterValue } from "./SqlParameterFields";
 import type { QueryPage } from "./sqlResults";
+import type { DatasetMetrics } from "./biRefresh";
 
 export type BiProject = { id: string; name: string };
 export const BiProjectContext = createContext<BiProject | null>(null);
@@ -26,7 +27,7 @@ export type DashboardProfile = { id: string; project_id: string; name: string; p
 export type DashboardRun = {
   projectId: string; id: string; revision: number; profile: DashboardProfile; parameters?: SqlParameterValue[];
 };
-export type DatasetReply = { status: "completed"; result: QueryPage }
+export type DatasetReply = { status: "completed"; result: QueryPage & { metrics?: DatasetMetrics } }
   | { status: "parameters_required"; parameters: SqlParameter[] }
   | { status: "cancelled" | "timed_out" };
 
