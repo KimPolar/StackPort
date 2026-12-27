@@ -127,7 +127,7 @@ PARTIAL = {
     "SP-FL-012": "최대 512 KiB SFTP UTF-8 편집기, SQL·JSON·XML 구문 강조, 줄 번호·커서 위치와 찾기·바꾸기, BOM·LF/CRLF 유지, 로컬 초안과 선택형 암호화 복구",
     "SP-FL-013": "SFTP 텍스트 열기·편집, 검증한 원격 임시 파일에서 저장, 원본 해시 충돌 확인과 새 이름 저장",
     "SP-FL-014": "Windows .exe 외부 편집기에서 임시 UTF-8 초안 열기, 저장된 내용 감시와 가져오기, 원격 저장 확인 및 임시 파일 정리",
-    "SP-FL-015": "현재 로컬·SFTP 폴더에서 각 파일 직접 선택, SHA-256(16 MiB), UTF-8 줄·HEX 차이(64 KiB), 변경 구간 선택 및 UTF-8 병합 결과 별도 저장",
+    "SP-FL-015": "로컬과 SFTP 또는 두 SFTP 연결에서 파일 직접 선택, SHA-256(16 MiB), UTF-8 줄·HEX 차이(64 KiB), 변경 구간 선택 및 UTF-8 병합 결과 별도 저장",
     "SP-FL-016": "로컬·SFTP 하위 구조·크기·수정 시각과 미확인 상태, 선택한 쌍의 SHA-256 비교, 동기화 작업 미리보기",
     "SP-FL-017": "단방향·양방향 dry-run·실행, 검증 후 갱신과 단방향 삭제 반영, 제외·충돌 표시, 남은 작업 중단과 작업 기록",
     "SP-FL-018": "Windows PowerShell 드라이브와 SSH의 OSC 7 경로를 파일 창별 선택으로 반영. 직접 입력·저장·경유 SSH와 함께 열린 SFTP는 활성 탭 ID로 구분",
@@ -576,7 +576,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 if requirement_id == "SP-FL-003":
                     evidence += "; src/SftpPairDialog.tsx; src/sftpPair.ts; crates/stackport-core/src/sftp/transfer.rs; crates/stackport-core/src/sftp/audit.rs; tests/sftp-pair.test.mjs"
             elif requirement_id == "SP-FL-015":
-                evidence = "src/FilePairCompareDialog.tsx; src/FileDifferenceDialog.tsx; src/FileMergeDialog.tsx; src/fileDifference.ts; src/FolderCompareDialog.tsx; crates/stackport-core/src/sftp/compare.rs; tests/sftp-smoke.cjs"
+                evidence = "src/FilePairCompareDialog.tsx; src/FileDifferenceDialog.tsx; src/FileMergeDialog.tsx; src/fileCompare.ts; src/fileDifference.ts; src/FolderCompareDialog.tsx; crates/stackport-core/src/sftp/compare.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-016":
                 evidence = "src/FolderCompareDialog.tsx; src/folderComparison.ts; src/FolderSyncPlanDialog.tsx; crates/stackport-core/src/sftp/folder_tree.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-017":
