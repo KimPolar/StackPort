@@ -1244,6 +1244,14 @@ async fn save_chart_csv(
 }
 
 #[tauri::command]
+async fn save_analysis_csv(
+    store: State<'_, Store>, destination: String, input: serde_json::Value,
+) -> Result<stackport_core::ExportReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_analysis_csv(&destination, input)).await
+}
+
+#[tauri::command]
 async fn sqlite_record_count(
     store: State<'_, Store>, token: String, profile_id: String, request: TableQuery,
 ) -> Result<String, String> {
@@ -5070,6 +5078,7 @@ fn main() {
             read_sqlite_dataset,
             choose_chart_export_path,
             save_chart_csv,
+            save_analysis_csv,
             column_mask_settings,
             save_column_mask_settings,
             sqlite_column_statistics,
