@@ -988,12 +988,16 @@ async function verify(browser, fixture, gateway, jump) {
   assert.equal(await copyGridRows.isDisabled(), true);
   await selectGridRows.click();
   await releaseGridClipboard();
-  assert.equal(await data.getByRole('columnheader').count(), 2);
-  assert.match(await data.getByRole('columnheader').first().textContent(), /^extra_23/);
+  async function checkLastColumnPage() {
+    const headers = await data.getByRole('columnheader').evaluateAll(cells =>
+      cells.map(cell => cell.firstChild.textContent.trim()));
+    assert.deepEqual(headers, ['extra_23', 'extra_22', '작업']);
+  }
+  await checkLastColumnPage();
   await data.getByText('마지막 열', { exact: true }).first().waitFor();
   await page.getByRole('button', { name: '다시 조회', exact: true }).click();
   await data.getByRole('columnheader', { name: /extra_22/ }).waitFor();
-  assert.equal(await data.getByRole('columnheader').count(), 2);
+  await checkLastColumnPage();
   await columnButton.click();
   await columnDialog.getByLabel('보기 프로필').selectOption('PG 요약');
   assert.equal(await columnDialog.getByLabel('extra_23 폭', { exact: true }).inputValue(), '170');
