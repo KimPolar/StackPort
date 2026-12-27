@@ -1,7 +1,8 @@
 use crate::{
     sftp, ssh,
     ssh_transport::{self, SshAddress, CONNECT_TIMEOUT},
-    NetworkDiagnostics, NetworkManager, Result, SshCredentials, SshManager,
+    DiagnosticFailure, DiagnosticSample, DiagnosticStage, NetworkDiagnostics, NetworkManager,
+    Result, SshCredentials, SshManager,
 };
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
@@ -34,6 +35,8 @@ enum Outcome {
 #[derive(Serialize)]
 struct Step {
     phase: Phase,
+    #[serde(skip)]
+    elapsed_ms: u64,
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -43,25 +46,80 @@ pub struct SshDiagnostic {
     network: NetworkDiagnostics,
     access: SshDiagnosticAccess,
     steps: Vec<Step>,
+    #[serde(skip)]
+    stage_start: Instant,
 }
 
 impl SshDiagnostic {
-    fn passed(&mut self, phase: Phase) {
+    pub fn diagnostic_sample(&self) -> DiagnosticSample {
+        let component = match self.access {
+            SshDiagnosticAccess::Ssh => "SSH",
+            SshDiagnosticAccess::Sftp => "SFTP",
+        };
+        let mut steps = self.network.diagnostic_steps(false);
+        steps.extend(self.steps.iter().map(|step| DiagnosticStage {
+            phase: match step.phase {
+                Phase::Handshake => "SSH 키 교환 및 지문 검증",
+                Phase::Authentication => "사용자 인증",
+                Phase::Channel => "SSH 세션 채널",
+                Phase::Subsystem => "SFTP 서브시스템",
+                Phase::Directory => "시작 폴더 읽기",
+            },
+            elapsed_ms: Some(step.elapsed_ms),
+            failure: match &step.outcome {
+                Outcome::Passed => None,
+                Outcome::Failed { code, .. } => Some(ssh_failure(code)),
+            },
+        }));
+        DiagnosticSample { component, steps }
+    }
+
+    fn record(&mut self, phase: Phase, outcome: Outcome) {
+        let now = Instant::now();
         self.steps.push(Step {
             phase,
-            outcome: Outcome::Passed,
+            elapsed_ms: (now - self.stage_start).as_millis() as u64,
+            outcome,
         });
+        self.stage_start = now;
+    }
+
+    fn passed(&mut self, phase: Phase) {
+        self.record(phase, Outcome::Passed);
     }
 
     fn failed(&mut self, phase: Phase, code: &'static str, detail: impl Into<String>) {
-        self.steps.push(Step {
+        self.record(
             phase,
-            outcome: Outcome::Failed {
+            Outcome::Failed {
                 code,
                 detail: detail.into(),
             },
-        });
+        );
     }
+}
+
+fn ssh_failure(code: &str) -> DiagnosticFailure {
+    let (code, retry, action) = match code {
+        "SSH_HANDSHAKE_FAILED" => ("SSH_HANDSHAKE_FAILED", "서버 설정·지문 확인 필요",
+            "SSH 포트와 키 교환 설정을 확인하세요. 지문이 바뀌었다면 서버 관리자에게 받은 값과 대조하세요."),
+        "SSH_HANDSHAKE_TIMEOUT" => ("SSH_HANDSHAKE_TIMEOUT", "서버 응답 확인 후 재시도",
+            "SSH 서비스가 해당 포트에서 응답하는지 확인하세요."),
+        "SSH_AUTH_FAILED" => ("SSH_AUTH_FAILED", "인증 설정 확인 필요",
+            "사용자 이름과 인증 방식을 확인하세요. 서버에 로그인 제한이 있다면 해제될 때까지 기다리세요."),
+        "SSH_AUTH_TIMEOUT" => ("SSH_AUTH_TIMEOUT", "인증 응답 확인 후 재시도",
+            "인증 요청에 제때 응답했는지, 서버에서 추가 인증을 요구하는지 확인하세요."),
+        "SSH_CHANNEL_FAILED" => ("SSH_CHANNEL_FAILED", "세션 정책 확인 필요",
+            "SSH 세션 채널이 허용되는지, 동시 세션 한도에 도달했는지 확인하세요."),
+        "SSH_CHANNEL_TIMEOUT" => ("SSH_CHANNEL_TIMEOUT", "서버 응답 확인 후 재시도",
+            "서버의 SSH 세션 채널 응답이 늦어지고 있습니다. 네트워크와 서버 부하를 확인하세요."),
+        "SFTP_START_FAILED" => ("SFTP_START_FAILED", "SFTP 설정 확인 필요",
+            "SSH 인증에는 성공했습니다. 계정의 SFTP 사용 권한, 동시 세션 한도와 SFTP 버전 3 지원 여부를 확인하세요."),
+        "SFTP_DIRECTORY_FAILED" => ("SFTP_DIRECTORY_FAILED", "시작 폴더 확인 필요",
+            "SFTP 인증에는 성공했습니다. 시작 폴더의 읽기 권한을 확인하고 연결 후 접근 가능한 다른 경로를 입력해 보세요."),
+        _ => ("SSH_TEST_FAILED", "연결 설정 확인 필요", "연결 테스트 화면에서 실패한 단계와 설정을 확인하세요."),
+    };
+    DiagnosticFailure::new(code, retry, action)
 }
 
 pub async fn test_ssh_connection(
@@ -82,6 +140,7 @@ pub async fn test_ssh_connection(
         network,
         access,
         steps: Vec::new(),
+        stage_start: Instant::now(),
     };
     let Some(socket) = socket else {
         return Ok(report);
@@ -172,4 +231,42 @@ pub async fn test_ssh_connection(
     }
     route.close().await;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostic_sample::tests::{check_privacy, connected, PRIVATE};
+
+    #[test]
+    fn distinguishes_sftp_startup_and_directory_failures_without_server_or_path_text() {
+        let mut report = SshDiagnostic {
+            network: connected(),
+            access: SshDiagnosticAccess::Sftp,
+            steps: Vec::new(),
+            stage_start: Instant::now(),
+        };
+        report.passed(Phase::Handshake);
+        report.passed(Phase::Authentication);
+        report.failed(Phase::Subsystem, "SFTP_START_FAILED", PRIVATE);
+        let sample = report.diagnostic_sample();
+        check_privacy(&sample);
+        assert_eq!(sample.component, "SFTP");
+        assert_eq!(sample.steps.len(), 5);
+        assert_eq!(
+            sample.steps[4].failure.as_ref().unwrap().code,
+            "SFTP_START_FAILED"
+        );
+        report.steps.pop();
+        report.passed(Phase::Subsystem);
+        report.failed(Phase::Directory, "SFTP_DIRECTORY_FAILED", PRIVATE);
+        let sample = report.diagnostic_sample();
+        check_privacy(&sample);
+        assert!(sample.steps[..5].iter().all(|step| step.failure.is_none()));
+        assert_eq!(
+            sample.steps[5].failure.as_ref().unwrap().code,
+            "SFTP_DIRECTORY_FAILED"
+        );
+        assert_eq!(ssh_failure(PRIVATE).code, "SSH_TEST_FAILED");
+    }
 }

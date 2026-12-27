@@ -162,8 +162,8 @@ impl NetworkManager {
                     .take(MAX_ADDRESSES)
                     .collect())
             }) {
-                Resolution::Success(addresses) => ("resolved", addresses),
-                Resolution::Failed => ("failed", vec![]),
+                Resolution::Success(addresses) if !addresses.is_empty() => ("resolved", addresses),
+                Resolution::Success(_) | Resolution::Failed => ("failed", vec![]),
                 Resolution::TimedOut => ("timed_out", vec![]),
                 Resolution::Busy => ("busy", vec![]),
             }

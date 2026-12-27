@@ -1,6 +1,7 @@
 use crate::{
     db_profiles::Settings, mongo, mysql, oracle, postgres, redis, snowflake, sql_server,
-    NetworkDiagnostics, NetworkManager, Result,
+    DiagnosticFailure, DiagnosticSample, DiagnosticStage, NetworkDiagnostics, NetworkManager,
+    Result,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -45,6 +46,28 @@ pub enum DatabaseTestTarget {
 }
 
 impl DatabaseTestTarget {
+    fn probe(&self) -> Probe {
+        let (component, connection, read) = match self {
+            Self::Sqlite { .. } => ("SQLite", "파일 열기", "스키마 읽기"),
+            Self::Postgres { .. } => ("PostgreSQL", "TLS 및 로그인", "기본 읽기 쿼리"),
+            Self::Mysql { .. } => ("MySQL 계열", "프로토콜 및 로그인", "기본 읽기 쿼리"),
+            Self::Redis { .. } => ("Redis", "전송 방식 및 인증", "서버 정보 및 DB 선택"),
+            Self::Mongo { .. } => ("MongoDB", "서버 검색 및 인증", "DB 또는 컬렉션 목록 조회"),
+            Self::SqlServer { .. } => ("SQL Server", "TLS 및 로그인", "기본 읽기 쿼리"),
+            Self::Oracle { .. } => ("Oracle Database", "전송 방식 및 로그인", "기본 읽기 쿼리"),
+            Self::Snowflake { .. } => (
+                "Snowflake",
+                "SQL API 및 토큰 인증",
+                "DB·역할·웨어하우스 확인",
+            ),
+        };
+        Probe {
+            component,
+            connection,
+            read,
+        }
+    }
+
     fn environment(&self) -> &str {
         match self {
             Self::Sqlite { environment, .. } => environment,
@@ -208,10 +231,65 @@ enum Outcome {
     },
 }
 
+struct Probe {
+    component: &'static str,
+    connection: &'static str,
+    read: &'static str,
+}
+
 #[derive(Serialize)]
 pub struct DatabaseDiagnostic {
+    #[serde(skip)]
+    probe: Probe,
     network: Option<NetworkDiagnostics>,
     outcome: Outcome,
+}
+
+impl DatabaseDiagnostic {
+    pub fn diagnostic_sample(&self) -> DiagnosticSample {
+        let component = self.probe.component;
+        let mut steps = self
+            .network
+            .as_ref()
+            .map(|n| n.diagnostic_steps(true))
+            .unwrap_or_default();
+        let failed = match &self.outcome {
+            Outcome::NotRun => return DiagnosticSample { component, steps },
+            Outcome::Passed => None,
+            Outcome::Failed { error } => Some(&error.phase),
+        };
+        // A failed connection may include transport, authentication or initial
+        // session setup. Never guess the reason from the driver's message.
+        let connection_failed = matches!(failed, Some(Phase::Connection));
+        steps.push(DiagnosticStage {
+            phase: self.probe.connection,
+            elapsed_ms: None,
+            failure: connection_failed.then(|| {
+                let action = match component {
+                    "SQLite" => "파일 경로와 읽기 권한을 확인하세요.",
+                    "Snowflake" => "계정 주소와 토큰 유효 기간, 역할 및 웨어하우스 설정을 확인하세요.",
+                    _ => "서버 주소와 암호화 설정, 계정 정보를 확인하세요. 로그인 제한이 있다면 해제될 때까지 기다리세요.",
+                };
+                DiagnosticFailure::new("DB_CONNECTION_FAILED", "연결 설정 확인 필요", action)
+            }),
+        });
+        if !connection_failed {
+            steps.push(DiagnosticStage {
+                phase: self.probe.read,
+                elapsed_ms: None,
+                failure: failed.map(|_| {
+                    let action = match component {
+                        "SQLite" => "SQLite 파일 형식과 스키마를 읽을 수 있는지 확인하세요.",
+                        "Redis" => "시작 DB 번호와 서버 정보 조회 및 DB 선택 권한을 확인하세요.",
+                        "MongoDB" => "DB와 컬렉션 목록 조회 권한 및 서버 상태를 확인하세요.",
+                        _ => "연결에는 성공했습니다. 읽기 요청에 필요한 권한과 서버 응답 상태를 확인하세요.",
+                    };
+                    DiagnosticFailure::new("DB_READ_FAILED", "읽기 조건 확인 후 재시도", action)
+                }),
+            });
+        }
+        DiagnosticSample { component, steps }
+    }
 }
 
 pub async fn test_database_connection(
@@ -227,6 +305,7 @@ pub async fn test_database_connection(
         _ => return Err("유효한 환경을 선택하세요.".into()),
     }
     let target = target.normalize()?;
+    let probe = target.probe();
     let (network, _permit) = if let Some((host, port)) = target.endpoint() {
         let host = host.to_owned();
         let (report, socket, permit) =
@@ -235,6 +314,7 @@ pub async fn test_database_connection(
                 .map_err(|_| "네트워크 진단을 완료하지 못했습니다.")??;
         if socket.is_none() {
             return Ok(DatabaseDiagnostic {
+                probe,
                 network: Some(report),
                 outcome: Outcome::NotRun,
             });
@@ -248,7 +328,11 @@ pub async fn test_database_connection(
         Ok(()) => Outcome::Passed,
         Err(error) => Outcome::Failed { error },
     };
-    Ok(DatabaseDiagnostic { network, outcome })
+    Ok(DatabaseDiagnostic {
+        probe,
+        network,
+        outcome,
+    })
 }
 
 async fn test_sqlite(path: String) -> CheckResult {
@@ -268,4 +352,59 @@ async fn test_sqlite(path: String) -> CheckResult {
     })
     .await
     .map_err(|_| CheckFailure::connection("SQLite 파일 진단을 완료하지 못했습니다."))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostic_sample::tests::{check_privacy, connected, PRIVATE};
+
+    #[test]
+    fn database_records_only_executed_stages_and_never_a_driver_message() {
+        let mut report = DatabaseDiagnostic {
+            network: None,
+            probe: DatabaseTestTarget::Sqlite {
+                path: PRIVATE.into(),
+                environment: "DEV".into(),
+            }
+            .probe(),
+            outcome: Outcome::Failed {
+                error: CheckFailure::connection(PRIVATE),
+            },
+        };
+        let sample = report.diagnostic_sample();
+        check_privacy(&sample);
+        assert_eq!(sample.component, "SQLite");
+        assert_eq!(sample.steps.len(), 1);
+        assert_eq!(
+            sample.steps[0].failure.as_ref().unwrap().code,
+            "DB_CONNECTION_FAILED"
+        );
+        report.outcome = Outcome::Failed {
+            error: CheckFailure::read(PRIVATE),
+        };
+        let sample = report.diagnostic_sample();
+        check_privacy(&sample);
+        assert!(sample.steps[0].failure.is_none());
+        assert_eq!(
+            sample.steps[1].failure.as_ref().unwrap().code,
+            "DB_READ_FAILED"
+        );
+        let mut network = connected();
+        network.dns.status = "timed_out";
+        network.tcp.status = "not_tested";
+        report.network = Some(network);
+        report.probe = Probe {
+            component: "PostgreSQL",
+            connection: "TLS 및 로그인",
+            read: "기본 읽기 쿼리",
+        };
+        report.outcome = Outcome::NotRun;
+        let sample = report.diagnostic_sample();
+        assert_eq!(sample.steps.len(), 1);
+        assert_eq!(
+            sample.steps[0].failure.as_ref().unwrap().code,
+            "DB_DNS_TIMED_OUT"
+        );
+    }
 }

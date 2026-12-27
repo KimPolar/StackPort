@@ -22,6 +22,10 @@ pub use postgres::{SqlitePostgresCreateInput, SqlitePostgresCreatePreview, Sqlit
 pub use postgres::{SqlitePostgresSavedTransfer, SqlitePostgresTransferScope, SqlitePostgresTransferWrite};
 mod network;
 pub use network::{NetworkDiagnostics, NetworkManager};
+mod diagnostic_sample;
+pub use diagnostic_sample::{DiagnosticFailure, DiagnosticSample, DiagnosticStage};
+mod diagnostic_journal;
+pub use diagnostic_journal::{DiagnosticJournal, DiagnosticLevel, DiagnosticPreview, DiagnosticResponse, DiagnosticSnapshot};
 mod database_diagnostics;
 pub use database_diagnostics::{test_database_connection, DatabaseDiagnostic, DatabaseTestTarget};
 mod network_tools;
