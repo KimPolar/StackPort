@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { readMasks, runDashboard, sameSource, type DatasetReply, type SavedDashboard } from "./biStorage";
+import { queryDataset, readMasks, runDashboard, sameSource, type DatasetReply, type SavedDashboard } from "./biStorage";
 import { projectedSource, snapshot, type BiSource } from "./biData";
-import { age, cacheLifetime, classifyReply, clock, DatasetFlight, deadlines, expire, preparedRead,
+import { age, cacheLifetime, classifyReply, clock, DatasetFlight, deadlines, expire, interruption,
   remember, reuse, showReading, type Attempt, type Outcome, type Reading, type Results, type Trigger } from "./biRefresh";
 
 export function useBiDataset(source: BiSource, paused: boolean, opening?: Reading) {
@@ -100,16 +100,13 @@ export function useBiDataset(source: BiSource, paused: boolean, opening?: Readin
       const start = performance.now();
       let status: Outcome = "failed";
       try {
-        const reply = await preparedRead(signal, () => invoke<string>("prepare_query"),
-          token => invoke("cancel_query", { token }),
+        const reply = await queryDataset(signal,
           token => linked ? runDashboard(token, linked) : invoke<DatasetReply>("read_sqlite_dataset", {
             token, profileId: source.sqlite!.profileId, query: source.sqlite!.query,
           }));
         if (!flight.owns(signal)) return;
         status = classifyReply(reply.status, signal.aborted);
-        if (status === "cancelled") throw new Error("SQLite에서 조회 중단을 확인했습니다.");
-        if (status === "timed_out") throw new Error("전체 조회 제한 시간 10초를 초과했습니다.");
-        if (status === "discarded") throw new Error("중단을 요청해 새 결과를 적용하지 않았습니다.");
+        if (status !== "completed" && status !== "failed") throw new Error(interruption[status]);
         if (reply.status !== "completed") throw new Error("매개변수를 다시 입력하려면 대시보드를 다시 여세요.");
         const next = snapshot(projectedSource(source, reply.result), "dataset", names);
         if (next.columns.length !== data.columns.length || next.columns.some((column, i) => column !== data.columns[i])) {
@@ -126,7 +123,7 @@ export function useBiDataset(source: BiSource, paused: boolean, opening?: Readin
           duration: Math.round(performance.now() - start) };
         setHistory(old => remember(old, attempt));
         setResults(old => old && { ...old, cached: undefined, stale: old.stale || old.current.data.scope === "dataset" });
-        setError(signal.aborted && status === "failed" ? "중단을 요청했지만 완료 여부를 확인할 수 없습니다."
+        setError(signal.aborted && status === "failed" ? interruption.unknown
           : String(reason instanceof Error ? reason.message : reason));
         setInterval(0);
       } finally {

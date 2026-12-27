@@ -20,6 +20,13 @@ export function classifyReply(status: "completed" | "parameters_required" | "can
   return status === "completed" ? "completed" : "failed";
 }
 
+export const interruption = {
+  cancelled: "SQLite에서 조회 중단을 확인했습니다.",
+  timed_out: "전체 조회 제한 시간 10초를 초과했습니다.",
+  discarded: "중단을 요청해 새 결과를 적용하지 않았습니다.",
+  unknown: "중단을 요청했지만 완료 여부를 확인할 수 없습니다.",
+};
+
 // Copies and query results belong to this open dashboard only. Never key a
 // shared cache by SQL, parameter values, profile names or saved layouts.
 export type Results = {

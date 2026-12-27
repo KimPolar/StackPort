@@ -8,7 +8,9 @@ const root = process.env.STACKPORT_TEST_ROOT;
 const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
 const button = (scope, name) => role(scope, 'button', name);
 const dialog = (scope, name) => role(scope, 'dialog', name);
-const sql = 'SELECT period AS private_period, amount AS private_amount, protected FROM sales WHERE units >= :min';
+const sql = 'SELECT period AS private_period, amount AS private_amount, protected FROM sales WHERE units >= :min ' +
+  'AND (WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq ' +
+  'WHERE i<(SELECT n FROM workload)) SELECT MAX(i) FROM seq)>0';
 const dashboardName = '월별 매출 현황';
 const chartTitle = '판매액 합계';
 const firstMin = '641002349810';
@@ -24,7 +26,8 @@ async function bind(prompt, value) {
 }
 
 async function verify(page, invoke, file, db) {
-  db.exec("CREATE TABLE sales(period TEXT, units INTEGER, amount INTEGER, protected TEXT);" +
+  db.exec("CREATE TABLE workload(n INTEGER); INSERT INTO workload VALUES (1);" +
+    "CREATE TABLE sales(period TEXT, units INTEGER, amount INTEGER, protected TEXT);" +
     "INSERT INTO sales VALUES ('1월',641002349810,35,'fixture-secret-a')," +
     "('2월',641002349820,15,'fixture-secret-b'), ('2월',641002349815,5,'fixture-secret-c')");
   const { id: projectId } = await invoke('create_project', { name: '템플릿 대시보드 검증' });
@@ -87,7 +90,29 @@ async function verify(page, invoke, file, db) {
   await source.getByText('지역 매출 · DEV', { exact: true }).waitFor();
   await source.getByText('SQL 템플릿 · 월별 요약 · v1', { exact: true }).waitFor();
   await button(source, '조회 후 열기').click();
-  await bind(dialog(page, '대시보드 매개변수'), nextMin);
+  const parameters = dialog(page, '대시보드 매개변수');
+  const input = parameters.getByLabel(':min 값', { exact: true });
+  assert.equal(await input.inputValue(), '');
+  await parameters.getByLabel(':min 형식').selectOption('integer');
+  await input.fill(nextMin);
+  db.exec('UPDATE workload SET n=1000000000');
+  await button(parameters, '매개변수로 실행').click();
+  await button(parameters, '조회 중단').waitFor();
+  // Confirm that SQLite holds the read transaction before requesting a stop.
+  const deadline = Date.now() + 5000;
+  while (true) {
+    try { db.exec('BEGIN EXCLUSIVE; ROLLBACK'); }
+    catch (error) { assert.match(error.message, /locked/); break; }
+    assert.ok(Date.now() < deadline, 'the saved query never acquired a read lock');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await button(parameters, '조회 중단').click();
+  await parameters.getByRole('alert').filter({ hasText: '조회 중단을 확인' }).waitFor();
+  assert.equal(await dashboard.count(), 0);
+  assert.equal(await input.inputValue(), nextMin);
+  db.exec('UPDATE workload SET n=1');
+  await button(parameters, '매개변수로 실행').click();
+  await parameters.waitFor({ state: 'detached' });
   await dashboard.getByText('필터 결과 1행', { exact: true }).waitFor();
   await chart.getByText(chartTitle, { exact: true }).first().waitFor();
   await button(chart, '2월 · 22').waitFor();

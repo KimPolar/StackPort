@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { BiLayout, restoreLayout } from "./biLayout";
 import type { SqlParameter, SqlParameterValue } from "./SqlParameterFields";
 import type { QueryPage } from "./sqlResults";
-import type { DatasetMetrics } from "./biRefresh";
+import { preparedRead, type DatasetMetrics } from "./biRefresh";
 
 export type BiProject = { id: string; name: string };
 export const BiProjectContext = createContext<BiProject | null>(null);
@@ -33,6 +33,10 @@ export type DatasetReply = { status: "completed"; result: QueryPage & { metrics?
 
 export function runDashboard(token: string, request: DashboardRun) {
   return invoke<DatasetReply>("read_dashboard_dataset", { ...request, token });
+}
+
+export function queryDataset(signal: AbortSignal, read: (token: string) => Promise<DatasetReply>) {
+  return preparedRead(signal, () => invoke<string>("prepare_query"), token => invoke("cancel_query", { token }), read);
 }
 
 export async function readMasks() {

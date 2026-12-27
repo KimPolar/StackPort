@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import { SqlParameterFields, type SqlParameter, type SqlParameterValue } from "./SqlParameterFields";
@@ -6,17 +6,11 @@ import { sqliteStatCell } from "./gridStatistics";
 import { BiLibrary } from "./BiLibrary";
 import BiDashboard from "./BiDashboard";
 import { snapshot, type BiSource } from "./biData";
-import type { Reading } from "./biRefresh";
+import { classifyReply, DatasetFlight, interruption, type Reading } from "./biRefresh";
 import { restoreLayout } from "./biLayout";
-import { readMasks, runDashboard, type BiProject, type DashboardProfile, type SavedDashboard } from "./biStorage";
+import { queryDataset, readMasks, runDashboard, type BiProject, type DashboardProfile, type SavedDashboard } from "./biStorage";
 
 type Review = { saved: SavedDashboard; profile: DashboardProfile; label: string };
-type Job = { token?: string; cancelled: boolean };
-
-function stop(job: Job) {
-  job.cancelled = true;
-  if (job.token) void invoke("cancel_query", { token: job.token }).catch(() => {});
-}
 
 export default function BiProjectLibrary({ project, close }: { project: BiProject; close: () => void }) {
   const [review, setReview] = useState<Review>();
@@ -28,13 +22,11 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
   useEffect(() => { if (source) setOpening(undefined); }, [source]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const active = useRef<Job | null>(null);
+  const [flight] = useState(() => new DatasetFlight());
+  const [cancelling, setCancelling] = useState(false);
   const projectId = project.id;
 
-  useEffect(() => () => {
-    if (active.current) stop(active.current);
-    active.current = null;
-  }, []);
+  useEffect(() => () => flight.dispose(), [flight]);
 
   async function choose(saved: SavedDashboard) {
     const ref = saved.source;
@@ -53,26 +45,37 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
     setReview({ saved, profile, label });
   }
 
-  async function run({ saved, profile, label }: Review, values?: SqlParameterValue[]) {
-    if (active.current) return;
-    const job: Job = { cancelled: false };
-    active.current = job;
+  function run(review: Review, values?: SqlParameterValue[]) {
+    if (flight.busy) return;
     setBusy(true);
     setError("");
+    return flight.run(signal => openSource(signal, review, values));
+  }
+
+  async function openSource(signal: AbortSignal, { saved, profile, label }: Review, values?: SqlParameterValue[]) {
+    let received = false;
     try {
       const request = { projectId, profile, id: saved.id, revision: saved.revision, parameters: values };
       const masks = await readMasks();
-      if (job.cancelled) throw new Error("조회를 중단했습니다.");
+      if (!flight.owns(signal)) return;
+      if (signal.aborted) {
+        setError("조회 시작 전에 취소했습니다.");
+        return;
+      }
       const start = performance.now();
-      job.token = await invoke<string>("prepare_query");
-      if (job.cancelled) await invoke("cancel_query", { token: job.token });
-      const reply = await runDashboard(job.token, request);
-      if (job.cancelled || reply.status === "cancelled") throw new Error("조회를 중단했습니다.");
+      const reply = await queryDataset(signal, token => runDashboard(token, request));
+      if (!flight.owns(signal)) return;
+      received = true;
+      const status = classifyReply(reply.status, signal.aborted);
+      if (status !== "completed" && status !== "failed") {
+        setError(interruption[status]);
+        return;
+      }
       if (reply.status === "parameters_required") {
         setParameters(reply.parameters);
         return;
       }
-      if (reply.status !== "completed") throw new Error("조회 제한 시간 10초를 초과했습니다.");
+      if (reply.status !== "completed") return;
       const page = reply.result;
       if (page.has_more || page.page !== 0) throw new Error("전체 조회 결과가 필요합니다.");
       const loaded = { title: [profile.name, profile.environment, label].join(" · "), columns: page.columns,
@@ -80,18 +83,22 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
       const data = snapshot({ ...loaded, read: (row, col) => sqliteStatCell(page.rows[row][col]) }, "dataset", masks);
       const measured = performance.now();
       const initial = { saved, ...await restoreLayout(saved.layout, data.columns, masks) };
-      if (active.current === job && !job.cancelled) {
-        setOpening({ data, measured, attempt: { at: data.captured, trigger: "open", status: "completed",
-          duration: Math.round(measured - start), metrics: page.metrics } });
-        setSource({ ...loaded, linked: { request, initial, masks } });
-        setReview(undefined);
-        setParameters(undefined);
+      if (!flight.owns(signal)) return;
+      if (signal.aborted) {
+        setError(interruption.discarded);
+        return;
       }
+      setOpening({ data, measured, attempt: { at: data.captured, trigger: "open", status: "completed",
+        duration: Math.round(measured - start), metrics: page.metrics } });
+      setSource({ ...loaded, linked: { request, initial, masks } });
+      setReview(undefined);
+      setParameters(undefined);
     } catch (reason) {
-      if (active.current === job) setError(reason instanceof Error ? reason.message : String(reason));
+      if (flight.owns(signal)) setError(signal.aborted ? received ? interruption.discarded : interruption.unknown
+        : reason instanceof Error ? reason.message : String(reason));
     } finally {
-      if (active.current === job) {
-        active.current = null;
+      if (flight.owns(signal)) {
+        setCancelling(false);
         setBusy(false);
       }
     }
@@ -103,7 +110,10 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
     setReview(undefined);
   }
   function cancel() {
-    if (active.current) stop(active.current);
+    if (flight.busy) {
+      setCancelling(true);
+      flight.cancel();
+    }
   }
   if (source) return <BiDashboard source={source} opening={opening} close={close} />;
   return <>
@@ -117,7 +127,8 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
         <p className="form-note">읽기 전용으로 전체 결과를 조회합니다. 공통 필터 값은 다시 선택하세요. 자동 갱신은 꺼진 상태로 시작합니다.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">
-          <button type="button" className="secondary small" onClick={busy ? cancel : back}>{busy ? "조회 중단" : "취소"}</button>
+          <button type="button" className="secondary small" disabled={cancelling} onClick={busy ? cancel : back}>
+            {busy ? cancelling ? "중단 요청 중" : "조회 중단" : "취소"}</button>
           <button type="button" className="primary small" disabled={busy} onClick={() => void run(review)}>조회 후 열기</button>
         </div>
       </div>
@@ -128,8 +139,8 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
         <SqlParameterFields parameters={parameters} dismiss={back} submit={values => void run(review, values)} />
       </fieldset>
       {busy && <div className="bi-confirm bi-inline">
-        <span role="status">입력한 조건으로 조회 중입니다.</span>
-        <button type="button" className="secondary small" onClick={cancel}>조회 중단</button>
+        <span role="status">{cancelling ? "조회 중단 여부를 확인하고 있습니다." : "입력한 조건으로 조회 중입니다."}</span>
+        <button type="button" className="secondary small" disabled={cancelling} onClick={cancel}>{cancelling ? "중단 요청 중" : "조회 중단"}</button>
       </div>}
     </Dialog>}
   </>;
