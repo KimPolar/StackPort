@@ -9,6 +9,20 @@ OUTPUT = ROOT / "docs" / "requirements.csv"
 
 # Evidence covers only the stated subset, never the full requirement.
 PARTIAL = {
+    "SP-BI-001": "관계형 결과 표의 현재 페이지·선택 행으로 임시 데이터 세트 구성, SQLite 테이블·뷰·실행한 SQL 전체 조회",
+    "SP-BI-002": "화면 복사본과 SQLite 전체 재조회를 구분하고 복사·조회 시각 및 로컬 시간대 표시",
+    "SP-BI-003": "세로·가로 막대, 선, 영역, 원형, 도넛, 롤리팝, KPI 8종과 집계표",
+    "SP-BI-004": "제목·그룹·측정값·집계·단위·색상·정렬·표시 개수·값 레이블 설정",
+    "SP-BI-006": "차트 6개까지 추가·삭제, 드래그 또는 키보드로 순서 변경, 가용 너비에 맞춘 자동 배치",
+    "SP-BI-007": "그룹 다중 선택·공통 필터 적용·집계표와 원본 행 탐색",
+    "SP-BI-008": "열별 값 검색·선택 및 모든 차트에 공통 적용",
+    "SP-BI-009": "SQLite 전체 조회 시 수동·주기 갱신, 실패 시 이전 결과 안내와 자동 갱신 중지",
+    "SP-BI-010": "창을 채우는 보기 모드에서 원본 선택과 차트 편집 도구 숨김",
+    "SP-BI-012": "SQLite 조회 시간·크기·행·열 제한과 중복 실행 방지, 조회 소요 시간 표시",
+    "SP-BI-013": "차트와 대시보드 PNG, 차트에 표시된 그룹의 CSV 집계표",
+    "SP-BI-015": "마스킹 열 제외, SQLite 원래 매개변수 바인딩 재사용, CSV 수식 보호",
+    "SP-BI-016": "공통 필터·시간대·집계 및 제외 행 수 확인, 표시 그룹별 원본 행 검토",
+    "SP-AT-020": "Windows SQLite 원본 SQL과 차트 2개·필터·갱신·CSV 대조, 마스킹과 PNG 생성 검증",
     "SP-BK-012": "Windows SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 저장 폴더·파일 이름 규칙과 미리보기·보존 만료일·용량 확인, 단발·반복 예약, 최대 실행 시간·실행 취소·예약 중지·즉시 실행·이력·만료 파일 삭제, PostgreSQL 직접 TLS 또는 검토한 로컬 SSH 경로, Redis 단독 서버 전체 논리 DB의 RDB 백업과 MongoDB 데이터베이스 압축 아카이브, SQL Server 서버 디스크의 검증된 COPY_ONLY 백업 계획·세트 이력, Oracle 스키마 Data Pump 예약 덤프와 SHA-256 검증",
     "SP-AU-001": "앱에 저장된 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 연결의 검증된 백업 및 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 데이터 사전 생성을 수동 또는 예약 실행",
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업 및 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 데이터 사전의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 제외 날짜 처리, 제외·밀린 예약 이력",
@@ -325,7 +339,15 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
         subset = PARTIAL.get(requirement_id, "")
         evidence = ""
         if subset:
-            if requirement_id in {"SP-NS-001", "SP-NS-003", "SP-NS-006"}:
+            if requirement_id.startswith("SP-BI-") or requirement_id == "SP-AT-020":
+                evidence = "src/BiDashboard.tsx; src/biData.ts; src/biAggregate.ts; tests/bi-dashboard.cjs"
+                if requirement_id in {"SP-BI-001", "SP-BI-002", "SP-BI-009", "SP-BI-012", "SP-BI-015", "SP-AT-020"}:
+                    evidence += "; src/BiLaunch.tsx; src/useBiDataset.ts; crates/stackport-core/src/query.rs; crates/stackport-core/tests/sqlite_dataset.rs; tests/bi-data.test.mjs"
+                if requirement_id in {"SP-BI-003", "SP-BI-004", "SP-BI-006", "SP-BI-007", "SP-BI-010", "SP-BI-016", "SP-AT-020"}:
+                    evidence += "; src/BiInspector.tsx; src/BiChart.tsx; src/biChartGeometry.ts; src/biDashboard.css; tests/bi-chart-geometry.test.mjs; tests/bi-aggregate.test.mjs"
+                if requirement_id in {"SP-BI-013", "SP-BI-015", "SP-AT-020"}:
+                    evidence += "; src/BiExport.tsx; crates/stackport-core/src/result_export/chart.rs; crates/stackport-core/tests/bi_chart_csv.rs; tests/column-mask-native.cjs"
+            elif requirement_id in {"SP-NS-001", "SP-NS-003", "SP-NS-006"}:
                 evidence = "crates/stackport-core/src/mongo.rs; crates/stackport-core/src/mongo/query.rs; src/MongoWorkspace.tsx; tests/mongo-smoke.cjs"
                 if requirement_id == "SP-NS-003":
                     evidence += "; crates/stackport-core/src/mongo/find_builder.rs; src/MongoFindBuilder.tsx"

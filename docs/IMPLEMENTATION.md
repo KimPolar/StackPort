@@ -383,6 +383,17 @@ DB에 선언된 관계와 조회 권한이 필요합니다. SQL 실행 결과와
 
 엔진별 구현은 [SQL Server의 테이블 속성](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql), [Oracle의 테이블 유형](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_TABLES.html), [Oracle 12.2의 COLLATE 연산자](https://docs.oracle.com/en/database/oracle/oracle-database/12.2/nlspg/linguistic-sorting-and-matching.html), [Snowflake의 테이블 속성](https://docs.snowflake.com/en/sql-reference/info-schema/tables)과 [기본 키 적용 범위](https://docs.snowflake.com/en/sql-reference/constraints-overview)를 참고했습니다.
 
+**결과 대시보드**(SP-BI-001–004, 006–010, 012–013, 015–016)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표에서 **대시보드**를 누르면 열립니다. 선택한 행이 있으면 해당 행으로 시작합니다. 상단에서 분석 범위, 행 수, 데이터를 복사하거나 조회한 시각과 로컬 시간대를 확인할 수 있습니다.
+
+- **현재 페이지**와 **선택한 행**은 화면에 불러온 값을 사용합니다. 고정하지 않은 SQLite 결과에 한해 **전체 조회**로 원본을 다시 읽을 수 있습니다. 마지막으로 실행한 테이블·뷰 조건이나 SQL과 바인딩 값을 그대로 사용합니다. SQL에 쓴 `LIMIT`도 그대로 적용합니다.
+- 전체 조회의 한도는 10초, 10,000행, 128열, 메모리 예산 8 MiB입니다. 한도를 넘기거나 열 구성이 달라지면 직전 결과와 오류를 함께 표시합니다. **자동 갱신**은 기본으로 꺼져 있고 15초·1분·5분 중에서 고릅니다. 화면이 숨겨진 동안은 조회를 건너뜁니다. 조회가 실패하면 자동 갱신을 중지합니다.
+- **차트 설정**에서 제목, 종류, 그룹, 집계 방식과 측정값, 정렬, 표시할 그룹 수, 단위, 색상과 레이블 표시를 바꿉니다. 차트는 최대 6개입니다. 왼쪽 손잡이를 끌거나 손잡이에 초점을 맞추고 좌우 방향키로 옮깁니다. **보기 모드**에서는 편집 도구가 숨겨집니다.
+- 특정 그룹을 클릭한 뒤 **공통 필터로 적용**을 누릅니다. Ctrl 또는 Shift를 누른 채로 여러 그룹을 고를 수 있습니다. 같은 열의 값은 하나라도 일치하면 포함하고, 서로 다른 열은 조건을 모두 만족해야 합니다. **데이터 검증**에서 표시한 그룹을 골라 집계에 사용된 원본 행을 50개씩 확인합니다.
+- 숫자 집계에는 원래의 십진수 자릿수를 사용하고 평균을 반올림하면 ≈로 표시합니다. 전체 집계값에는 표시 개수로 생략한 그룹도 포함합니다. 원형·도넛 차트의 비율은 표시한 값의 합계를 기준으로 계산합니다. 마스킹한 열은 제외하고 잘린 값과 바이너리는 해당 값이 필요한 집계에서 제외합니다.
+- **차트 내보내기**는 PNG 또는 표시한 그룹의 CSV 집계표, **대시보드 내보내기**는 전체 차트의 PNG를 새 파일로 저장합니다. CSV에서 수식으로 해석될 수 있는 텍스트는 작은따옴표로 보호합니다. 저장 전에 그룹 이름과 제목에 민감한 정보가 없는지 확인하세요. 대시보드 구성과 필터는 창을 닫으면 사라집니다. 예약 스냅샷·프로젝트 공유는 지원하지 않습니다.
+
+`tests/bi-dashboard.cjs`는 격리한 Windows 앱에서 `STACKPORT_MASK_COLUMNS=["protected"]`로 SQLite 160행을 조회하고, 두 차트의 합계와 그룹별 원본 행·CSV를 SQL 결과에 대조합니다. 매개변수 재사용, 자동 갱신과 실패 시 이전 결과 유지, PNG 출력, 좁은 창과 다크 모드도 확인합니다. `tests/column-mask-native.cjs`는 PostgreSQL·MySQL·MariaDB에서 마스킹한 열이 대시보드에 나타나지 않는지 검사합니다.
+
 **열 통계**(SP-DT-014, SP-DT-015)는 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 결과 표에서 사용할 수 있습니다. 기본 범위는 **현재 페이지**입니다. SQLite와 PostgreSQL에서 행을 선택했다면 **선택한 행**으로 열리고, 페이지 전체와 전환할 수 있습니다. SQL을 다시 실행하지 않고 불러온 값으로 계산합니다.
 
 - **분석할 열**에서 표시 중인 열을 고릅니다. 같은 이름의 열은 위치로 구분합니다. 합계·평균·최솟값·최댓값과 구간별 분포에는 숫자 타입만 사용합니다. 페이지 안에서는 숫자의 원래 십진수 표기를 기준으로 계산하고, 나누어떨어지지 않는 평균은 입력 자릿수보다 소수점 아래 8자리 더 계산한 뒤 반올림합니다. 표시용 자릿수 설정은 계산에 영향을 주지 않습니다.
