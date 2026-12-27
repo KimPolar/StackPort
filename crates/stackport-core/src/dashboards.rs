@@ -69,6 +69,16 @@ pub enum DashboardSource {
     },
 }
 
+// An omitted display setting keeps the legacy chart behavior. An explicit
+// null is malformed, just like any other value of the wrong type.
+fn display_setting<'de, D, T>(de: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(de).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DashboardChart {
@@ -77,6 +87,24 @@ pub struct DashboardChart {
     pub unit: String,
     pub color: String,
     pub labels: bool,
+    #[serde(
+        default,
+        deserialize_with = "display_setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tooltip: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "display_setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legend: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "display_setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub grid: Option<bool>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub dimension: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +182,40 @@ fn plain_text(value: &str, limit: usize) -> bool {
 }
 
 impl DashboardChart {
+    fn valid_display(&self) -> bool {
+        let kind = self.kind.as_str();
+        let side_legend = matches!(kind, "pie" | "donut" | "treemap");
+        let legend = match self.legend.as_deref() {
+            None => true,
+            Some("left") => side_legend,
+            Some("hidden") => {
+                side_legend || matches!(kind, "pareto" | "waterfall" | "box" | "range" | "heatmap")
+            }
+            _ => false,
+        };
+        let grid = match self.grid {
+            None => true,
+            Some(false) => matches!(
+                kind,
+                "bar"
+                    | "horizontal"
+                    | "lollipop"
+                    | "line"
+                    | "area"
+                    | "pareto"
+                    | "waterfall"
+                    | "scatter"
+                    | "bubble"
+                    | "histogram"
+                    | "box"
+                    | "range"
+                    | "radar"
+            ),
+            Some(true) => false,
+        };
+        legend && grid && matches!(self.tooltip.as_deref(), None | Some("rows" | "off"))
+    }
+
     fn valid_grouping(&self, len: usize, text_fields: &HashSet<usize>) -> bool {
         let pair = matches!(self.kind.as_str(), "scatter" | "bubble" | "map" | "heatmap");
         let text = |i| text_fields.contains(&i);
@@ -304,6 +366,7 @@ impl DashboardLayout {
                 || !chart.color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
                 || chart.dimension.is_some_and(|i| i >= len)
                 || chart.measure.is_some_and(|i| i >= len)
+                || !chart.valid_display()
                 || !chart.valid_grouping(len, &text_fields)
             {
                 return Err(BAD_CHART.into());

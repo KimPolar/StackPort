@@ -146,6 +146,13 @@ fn v80_migration_preserves_revisions_and_allows_eight_ordered_pages() {
     let mut item = paged_layout(&[6; 8]);
     item["id"] = json!(id);
     item["revision"] = json!(2);
+    for chart in item["layout"]["charts"].as_array_mut().unwrap() {
+        chart.as_object_mut().unwrap().remove("axis");
+        chart["kind"] = json!("pareto");
+        chart["tooltip"] = json!("rows");
+        chart["legend"] = json!("hidden");
+        chart["grid"] = json!(false);
+    }
     migrated.save_dashboard(&project, input(&item)).unwrap();
     let reopened = Store::open_existing(&path).unwrap();
     assert_eq!(
@@ -539,28 +546,43 @@ fn calculations_and_chart_bindings_respect_known_output_types() {
 }
 
 #[test]
-fn chart_specific_sources_are_validated_and_mapped_on_reopen() {
+fn chart_specific_sources_and_display_settings_round_trip_on_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(&temp.path().join("workspace.sqlite")).unwrap();
     let project = store.create_project("Analysis").unwrap().id;
-    for kind in [
-        "treemap",
-        "table",
-        "radar",
-        "funnel",
-        "pareto",
-        "waterfall",
-        "box",
-        "range",
-        "histogram",
-        "scatter",
-        "bubble",
-        "map",
-        "heatmap",
+    for (kind, legend, grid) in [
+        ("bar", None, true),
+        ("horizontal", None, true),
+        ("lollipop", None, true),
+        ("line", None, true),
+        ("area", None, true),
+        ("pie", Some("left"), false),
+        ("donut", Some("hidden"), false),
+        ("treemap", Some("left"), false),
+        ("kpi", None, false),
+        ("table", None, false),
+        ("radar", None, true),
+        ("funnel", None, false),
+        ("pareto", Some("hidden"), true),
+        ("waterfall", Some("hidden"), true),
+        ("box", Some("hidden"), true),
+        ("range", Some("hidden"), true),
+        ("histogram", None, true),
+        ("scatter", None, true),
+        ("bubble", None, true),
+        ("map", None, false),
+        ("heatmap", Some("hidden"), false),
     ] {
         let mut value = definition(kind);
         let chart = &mut value["layout"]["charts"][0];
         chart["kind"] = json!(kind);
+        chart["tooltip"] = json!(if grid { "rows" } else { "off" });
+        if let Some(position) = legend {
+            chart["legend"] = json!(position);
+        }
+        if grid {
+            chart["grid"] = json!(false);
+        }
         match kind {
             "box" | "range" => chart["rollup"] = json!("mean"),
             "histogram" => {
@@ -591,6 +613,70 @@ fn chart_specific_sources_are_validated_and_mapped_on_reopen() {
             );
         }
     }
+}
+
+#[test]
+fn invalid_display_settings_cannot_publish_or_load_a_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    let legacy = definition("열기");
+    let id = store
+        .save_dashboard(&project, input(&legacy))
+        .unwrap()
+        .summary
+        .id;
+    let mut item = legacy.clone();
+    item["id"] = json!(id);
+    item["revision"] = json!(1);
+    for (kind, key, value) in [
+        ("bar", "tooltip", json!("custom SQL")),
+        ("bar", "tooltip", json!("")),
+        ("bar", "legend", json!("hidden")),
+        ("pareto", "legend", json!("left")),
+        ("pie", "legend", json!("right")),
+        ("pie", "grid", json!(false)),
+        ("bar", "grid", json!(true)),
+    ] {
+        let mut bad = item.clone();
+        let chart = &mut bad["layout"]["charts"][0];
+        chart["kind"] = json!(kind);
+        chart[key] = value;
+        assert!(
+            store.save_dashboard(&project, input(&bad)).is_err(),
+            "{kind} {key}"
+        );
+    }
+    for (key, value) in [
+        ("legend", Value::Null),
+        ("grid", Value::Null),
+        ("tooltip", Value::Null),
+        ("legend", json!(true)),
+        ("grid", json!("false")),
+        ("tooltip", json!({"rows": ["private"]})),
+    ] {
+        let mut bad = item.clone();
+        bad["layout"]["charts"][0][key] = value;
+        assert!(
+            serde_json::from_value::<DashboardInput>(bad).is_err(),
+            "{key}"
+        );
+    }
+
+    item["layout"]["charts"][0]["grid"] = json!(false);
+    store.save_dashboard(&project, input(&item)).unwrap();
+    item["layout"]["charts"][0]["kind"] = json!("pie");
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE dashboard_revisions SET layout=?1 WHERE dashboard_id=?2 AND revision=2",
+            rusqlite::params![item["layout"].to_string(), id],
+        )
+        .unwrap();
+    assert!(store.read_dashboard(&project, &id, None).is_err());
+    let old = store.read_dashboard(&project, &id, Some(1)).unwrap();
+    assert_eq!(serde_json::to_value(old.layout).unwrap(), legacy["layout"]);
 }
 
 #[test]
