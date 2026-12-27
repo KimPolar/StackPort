@@ -1,6 +1,7 @@
 export type HexRow = { offset: number; local: number[]; remote: number[] };
 export type ComparisonLabels = { left: string; right: string };
 export const defaultComparisonLabels = { left: "로컬", right: "원격" };
+export const remoteComparisonLabels = { left: "왼쪽", right: "오른쪽" };
 export type FileDifference =
   | { kind: "text"; local: string; remote: string }
   | { kind: "binary"; differing_bytes: number; changed_rows: number; rows: HexRow[] }

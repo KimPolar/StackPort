@@ -1,7 +1,7 @@
 //! Read-only folder expansion and bounded traversal for folder comparisons.
 
 use super::{
-    canonical_remote_path, list_local_directory, local_link, mutation::ensure_current_directory,
+    list_local_directory, local_link, mutation::ensure_current_directory,
     read_local_directory, read_resolved_directory, BrowseDirectory, BrowseEntry, RemotePath,
     SftpManager, MAX_ITEMS,
 };
@@ -194,11 +194,8 @@ impl SftpManager {
         let requested = RemotePath::Token(location).into_path()?;
         let files = &session.files;
         let root = timeout_at(deadline, async {
-            let path = canonical_remote_path(files, requested.clone()).await?;
-            if path != requested {
-                return Err("원격 폴더 경로가 바뀌었습니다. 목록을 새로고침하세요.".into());
-            }
-            read_resolved_directory(files, path, MAX_ITEMS)
+            ensure_current_directory(files, &requested).await?;
+            read_resolved_directory(files, requested, MAX_ITEMS)
                 .await
                 .map_err(String::from)
         })

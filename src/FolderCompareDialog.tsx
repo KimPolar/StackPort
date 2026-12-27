@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { Dialog } from "./Dialog";
 import { displayFilePath, type Entry } from "./fileBrowse";
 import { asFolderTree, compareFileContents, fileComparisonSnapshot, loadFolderComparison, loadFolderTreeComparison,
-  type ContentResult, type FileSnapshot, type FolderPair, type FolderTreeComparison } from "./fileCompare";
+  type ContentResult, type FileSnapshot, type FolderPair, type FolderTreeComparison, type RemoteFilePair } from "./fileCompare";
 import type { SavedSyncProfile } from "./FolderSyncProfilesDialog";
 import { FileComparisonResult, FileDifferenceDialog, type ViewableDifference } from "./FileDifferenceDialog";
-import { compareFolderTrees, relationLabels } from "./folderComparison";
+import { compareFolderTrees, relationNames } from "./folderComparison";
+import { defaultComparisonLabels, remoteComparisonLabels } from "./fileDifference";
 import { FolderSyncPlanDialog } from "./FolderSyncPlanDialog";
 
 const numbers = new Intl.NumberFormat("ko-KR");
@@ -25,7 +27,7 @@ function Metadata({ entries }: { entries: Entry[] }) {
 }
 
 export function FolderCompareDialog({ pair, initial, profile, production, canSaveProfile, onExitGuard, onSynced, onClose }: {
-  pair: FolderPair;
+  pair: FolderPair | RemoteFilePair;
   initial: Promise<FolderTreeComparison>;
   profile?: SavedSyncProfile;
   production: boolean;
@@ -34,7 +36,9 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
   onSynced: () => void;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const paired = "left" in pair;
+  const labels = paired ? remoteComparisonLabels : defaultComparisonLabels;
+  const relationLabels = relationNames(labels);
   const resultList = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState(initial);
   const [result, setResult] = useState<FolderTreeComparison | null>(null);
@@ -44,10 +48,9 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
   const [content, setContent] = useState(new Map<string, ContentResult>());
   const [hashing, setHashing] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ name: string; difference: ViewableDifference } | null>(null);
-  const [showPlan, setShowPlan] = useState(profile !== undefined);
+  const [showPlan, setShowPlan] = useState(!paired && profile !== undefined);
   const hashPending = useRef(false);
   const syncChanged = useRef(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let live = true;
     void pending.then(value => { if (live) setResult(value); });
@@ -55,8 +58,8 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
   }, [pending]);
 
   const folders = result && "local" in result ? result : null;
-  const { rows, localIncomplete, remoteIncomplete } = useMemo(() => folders ? compareFolderTrees(folders.local, folders.remote)
-    : { rows: [], localIncomplete: 0, remoteIncomplete: 0 }, [folders]);
+  const { rows, localIncomplete, remoteIncomplete } = useMemo(() => folders ? compareFolderTrees(folders.local, folders.remote, labels)
+    : { rows: [], localIncomplete: 0, remoteIncomplete: 0 }, [folders, labels]);
   const shown = rows.filter(row => {
     if (visible === "all") return true;
     if (visible !== "issues") return row.relation === visible;
@@ -91,7 +94,7 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
       return next;
     });
     try {
-      const result = await compareFileContents(pair.id, local, remote);
+      const result = await compareFileContents(paired ? pair : pair.id, local, remote);
       setContent(current => new Map(current).set(name, result));
     } finally {
       hashPending.current = false;
@@ -99,19 +102,17 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
     }
   }
 
-  return <><dialog ref={dialog} className="dialog files-compare" aria-labelledby="files-compare-title" onClose={() => {
+  return <><Dialog title="폴더 비교" className="files-compare folder-pair" busy={!!hashing || (paired && !result)} onClose={() => {
     onClose();
     if (syncChanged.current) void pending.then(onSynced);
   }}>
-    <div className="dialog-heading">
-      <h2 id="files-compare-title">폴더 비교</h2>
-      <button type="button" className="icon-button" aria-label="닫기" onClick={() => dialog.current?.close()}><X size={18} aria-hidden /></button>
-    </div>
     <div className="files-compare-body" aria-busy={!result}>
       {profile && <p className="form-note">동기화 프로필 · {profile.name}</p>}
       <dl className="files-compare-paths">
-        <div><dt>로컬 폴더</dt><dd>{displayFilePath(folders?.local.path ?? pair.local.path)}</dd></div>
-        <div><dt>원격 폴더 · {pair.target}</dt><dd>{folders?.remote.path ?? pair.remote.path}</dd></div>
+        <div><dt>{paired ? "왼쪽 폴더 · " + pair.left.target : "로컬 폴더"}</dt>
+          <dd>{paired ? folders?.local.path ?? pair.left.directory.path : displayFilePath(folders?.local.path ?? pair.local.path)}</dd></div>
+        <div><dt>{paired ? "오른쪽 폴더 · " + pair.right.target : "원격 폴더 · " + pair.target}</dt>
+          <dd>{folders?.remote.path ?? (paired ? pair.right.directory.path : pair.remote.path)}</dd></div>
       </dl>
       <p className="form-note">{recursive
         ? "하위 항목을 루트 기준 상대 경로로 맞춰 유형·크기·수정 시각을 비교합니다."
@@ -119,7 +120,7 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
       {!result && <p className="form-note" role="status">양쪽 폴더를 읽는 중…</p>}
       {result && "errors" in result && result.errors.map(error => <p className="form-error" role="alert" key={error}>{error}</p>)}
       {folders && (localIncomplete > 0 || remoteIncomplete > 0) && <p className="form-note" role="status">
-        일부 또는 전체 목록을 확인할 수 없는 폴더 · 로컬 {numbers.format(localIncomplete)}개 / 원격 {numbers.format(remoteIncomplete)}개
+        일부 또는 전체 목록을 확인할 수 없는 폴더 · {labels.left} {numbers.format(localIncomplete)}개 / {labels.right} {numbers.format(remoteIncomplete)}개
       </p>}
       <div className="files-compare-tools">
         <label className="files-compare-scope"><input type="checkbox" checked={recursive} disabled={!result || hashing !== null}
@@ -127,21 +128,21 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
         {folders && <>
           <label>표시 <select aria-label="비교 결과 필터" value={visible} onChange={event => { setVisible(event.target.value as Visible); goToPage(0); }}>
             <option value="issues">차이 및 확인 필요</option><option value="all">전체 항목</option>
-            <option value="local">로컬에만 있음</option><option value="remote">원격에만 있음</option>
+            <option value="local">{relationLabels.local}</option><option value="remote">{relationLabels.remote}</option>
           </select></label>
           <span role="status">{numbers.format(shown.length)} / {numbers.format(rows.length)}개 항목</span>
         </>}
         <div className="files-compare-actions">
           <button type="button" className="secondary small" disabled={!result || hashing !== null}
             onClick={() => refresh(recursive)}><RefreshCw size={14} aria-hidden /> 다시 비교</button>
-          {folders && <button type="button" className="secondary small" disabled={hashing !== null} onClick={() => setShowPlan(true)}>
+          {folders && !paired && <button type="button" className="secondary small" disabled={hashing !== null} onClick={() => setShowPlan(true)}>
             동기화 계획
           </button>}
         </div>
       </div>
       {folders && shown.length > 0 && <div ref={resultList} className="files-compare-results" role="region" aria-label="폴더 비교 결과 스크롤 영역" tabIndex={0}>
         <table className="files-table" aria-label="폴더 비교 결과">
-        <thead><tr><th scope="col">{recursive ? "상대 경로" : "이름"}</th><th scope="col">비교 결과</th><th scope="col">로컬</th><th scope="col">원격</th></tr></thead>
+        <thead><tr><th scope="col">{recursive ? "상대 경로" : "이름"}</th><th scope="col">비교 결과</th><th scope="col">{labels.left}</th><th scope="col">{labels.right}</th></tr></thead>
         <tbody>{pageRows.map(row => {
           const local = row.local.length === 1 ? fileComparisonSnapshot(row.local[0]) : null;
           const remote = row.remote.length === 1 ? fileComparisonSnapshot(row.remote[0]) : null;
@@ -155,7 +156,7 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
                   aria-label={`${row.name} 내용 비교`} title="SHA-256 · 파일당 16 MiB"
                   onClick={() => void compareFile(row.name, local, remote)}>내용 비교</button>
                 {hashing === row.name && <span role="status">내용을 읽는 중…</span>}
-                {checked && <FileComparisonResult result={checked} differenceLabel={`${row.name} 차이 보기`}
+                {checked && <FileComparisonResult result={checked} labels={labels} differenceLabel={`${row.name} 차이 보기`}
                   onDifference={difference => setSelection({ name: row.name, difference })} />}
               </div>}
             </td>
@@ -170,9 +171,10 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
       </nav>}
       {folders && shown.length === 0 && <p className="form-note">이 조건에 해당하는 항목이 없습니다.</p>}
     </div>
-  </dialog>
-    {selection && <FileDifferenceDialog {...selection} onClose={() => setSelection(null)} />}
-    {showPlan && folders && <FolderSyncPlanDialog rows={rows} content={content} localPath={folders.local.path} remotePath={folders.remote.path}
+  </Dialog>
+    {selection && <FileDifferenceDialog {...selection} outputName={selection.name.split("/").at(-1)}
+      labels={labels} onClose={() => setSelection(null)} />}
+    {!paired && showPlan && folders && <FolderSyncPlanDialog rows={rows} content={content} localPath={folders.local.path} remotePath={folders.remote.path}
       target={pair.target} recursive={recursive} incomplete={localIncomplete + remoteIncomplete} profile={profile}
       sessionId={pair.id} localRoot={pair.local.location} remoteRoot={pair.remote.location} production={production} canSaveProfile={canSaveProfile} onExitGuard={onExitGuard}
       onVerified={verified => setContent(current => new Map([...current, ...verified]))}

@@ -22,14 +22,14 @@ async function loadBoth<T>(localRequest: Promise<T>, remoteRequest: Promise<T>, 
   return { errors };
 }
 
-export function loadFilePair(pair: FolderPair | RemoteFilePair): Promise<FolderComparison> {
-  if (!("left" in pair)) return loadFolderComparison(pair);
-  const list = ({ id, directory }: SftpSide) =>
-    invoke<Directory>("list_sftp_branch", { id, location: directory.location });
+async function loadSftpPair<T>(pair: RemoteFilePair, command: "list_sftp_branch" | "browse_sftp_folder_tree"): Promise<ComparedSides<T>> {
+  if (pair.left.id === pair.right.id) return { errors: ["서로 다른 SFTP 연결을 선택하세요."] };
+  const list = ({ id, directory }: SftpSide) => invoke<T>(command, { id, location: directory.location });
   return loadBoth(list(pair.left), list(pair.right), ["왼쪽", "오른쪽"]);
 }
 
-export async function loadFolderComparison(pair: FolderPair): Promise<FolderComparison> {
+export async function loadFolderComparison(pair: FolderPair | RemoteFilePair): Promise<FolderComparison> {
+  if ("left" in pair) return loadSftpPair<Directory>(pair, "list_sftp_branch");
   const result = await loadBoth(
     invoke<Directory>("browse_local_directory", { path: pair.local.location }),
     invoke<Directory>("list_sftp_directory", { id: pair.id, path: { kind: "token", value: pair.remote.location } }),
@@ -51,7 +51,8 @@ export function asFolderTree(comparison: FolderComparison): FolderTreeComparison
   return { local: asTree(comparison.local), remote: asTree(comparison.remote) };
 }
 
-export async function loadFolderTreeComparison(pair: FolderPair): Promise<FolderTreeComparison> {
+export async function loadFolderTreeComparison(pair: FolderPair | RemoteFilePair): Promise<FolderTreeComparison> {
+  if ("left" in pair) return loadSftpPair<FolderTree>(pair, "browse_sftp_folder_tree");
   const result = await loadBoth(
     invoke<FolderTree>("browse_local_folder_tree", { path: pair.local.location }),
     invoke<FolderTree>("browse_sftp_folder_tree", { id: pair.id, location: pair.remote.location }),

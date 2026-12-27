@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Dialog } from "./Dialog";
-import { compareFileContents, fileComparisonSnapshot, loadFilePair, type ContentResult, type FileSnapshot, type FolderComparison, type FolderPair, type RemoteFilePair } from "./fileCompare";
+import { compareFileContents, fileComparisonSnapshot, loadFolderComparison, type ContentResult, type FileSnapshot, type FolderComparison, type FolderPair, type RemoteFilePair } from "./fileCompare";
+import { remoteComparisonLabels } from "./fileDifference";
 import { displayFilePath, type Directory } from "./fileBrowse";
 import { FileComparisonResult, FileDifferenceDialog, type ViewableDifference } from "./FileDifferenceDialog";
 
@@ -55,7 +56,7 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
   const left = local.get(localValue);
   const right = remote.get(remoteValue);
   const paired = "left" in pair;
-  const labels = paired ? { left: "왼쪽", right: "오른쪽" } : undefined;
+  const labels = paired ? remoteComparisonLabels : undefined;
 
   useEffect(() => {
     let active = true;
@@ -68,7 +69,7 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
     setLocalValue("");
     setRemoteValue("");
     setResult(null);
-    setListingRequest(loadFilePair(pair));
+    setListingRequest(loadFolderComparison(pair));
   }
 
   async function compare() {

@@ -13,7 +13,7 @@ import { FilePreviewDialog, type FilePreview, type PreviewSelection } from "./Fi
 import { FolderCompareDialog } from "./FolderCompareDialog";
 import { FolderSyncProfilesDialog, type SavedSyncProfile } from "./FolderSyncProfilesDialog";
 import { FilePairCompareDialog } from "./FilePairCompareDialog";
-import { asFolderTree, loadFilePair, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison, type RemoteFilePair } from "./fileCompare";
+import { asFolderTree, loadFolderComparison, loadFolderTreeComparison, type FolderComparison, type FolderPair, type FolderTreeComparison, type RemoteFilePair } from "./fileCompare";
 import { NetworkDiagnosticResult, type NetworkDiagnostics } from "./NetworkDiagnosticsPanel";
 import { networkAddressText, type QuickFtpTarget, type QuickSftpTarget } from "./quickConnect";
 import { resolveSshRoute, type SshProfile } from "./ssh-profile-types";
@@ -50,7 +50,7 @@ type SeparateConnection = { terminal: TerminalFiles; projectName: string };
 type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
 type QueueReconnect = { connection: FileConnection; queue: TransferQueueSelection; target: SshProfile | SshEndpoint; sharedError?: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair | RemoteFilePair; result: Promise<FolderComparison> }
-  | { kind: "folder"; pair: FolderPair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
+  | { kind: "folder"; pair: FolderPair | RemoteFilePair; result: Promise<FolderTreeComparison>; profile?: SavedSyncProfile };
 type FileSort = { key: "name" | "size" | "modified"; direction: "ascending" | "descending" };
 type FilePaneSide = "local" | "remote";
 type FileDropTarget = { side: FilePaneSide; scope: string; folder?: string };
@@ -883,21 +883,21 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   }
 
   function openComparison(kind: "folder" | "files") {
+    let folders: FolderPair | RemoteFilePair;
     if (pair) {
       const { left, right } = pair;
-      if (kind !== "files" || !left.directory || !right.directory) return;
-      const files = {
+      if (!left.directory || !right.directory) return;
+      folders = {
         left: { id: left.id, target: pairLabel(left), directory: directoryLocation(left.directory) },
         right: { id: right.id, target: pairLabel(right), directory: directoryLocation(right.directory) },
       };
-      setComparison({ kind, pair: files, result: loadFilePair(files) });
-      return;
+    } else {
+      if (!localFolder || !remote?.directory) return;
+      folders = {
+        id: remote.id, target: remoteTarget, exactRoots: kind === "folder",
+        local: directoryLocation(localFolder), remote: directoryLocation(remote.directory),
+      };
     }
-    if (!localFolder || !remote?.directory) return;
-    const folders = {
-      id: remote.id, target: remoteTarget, exactRoots: kind === "folder",
-      local: directoryLocation(localFolder), remote: directoryLocation(remote.directory),
-    };
     const result = loadFolderComparison(folders);
     setComparison(kind === "folder" ? { kind, pair: folders, result: result.then(asFolderTree) } : { kind, pair: folders, result });
   }
@@ -970,6 +970,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           }} />
           <FileAction icon={FileDiff} label="파일 비교" dialog disabled={!pair.left.directory || !pair.right.directory}
             onClick={() => openComparison("files")} />
+          <FileAction icon={GitCompareArrows} label="폴더 비교" dialog disabled={!pair.left.directory || !pair.right.directory}
+            onClick={() => openComparison("folder")} />
         </> : <>
         {!ftp ? <FileAction icon={Cable} label="FTP / FTPS 연결" dialog disabled={closing || connecting || Boolean(quickTarget)}
           onClick={() => setFtpDialog(true)} /> : <FileAction icon={Server} label={activeFtp ? "SFTP 보기" : "FTP / FTPS 보기"}

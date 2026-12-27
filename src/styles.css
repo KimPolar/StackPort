@@ -653,9 +653,10 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .folder-sync-run { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .folder-sync-confirm { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
 .dialog.file-pair { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 28px); }
-.file-pair .dialog-heading { position: sticky; top: 0; z-index: 1; padding: 10px 18px; border-bottom: 1px solid var(--divider); background: var(--surface); }
-.file-pair .dialog-heading h2 { font-size: 15px; }
-.file-pair .files-compare-body { padding: 16px 18px; }
+:is(.file-pair, .folder-pair) .dialog-heading { position: sticky; top: 0; z-index: 2; padding: 10px 18px; border-bottom: 1px solid var(--divider); background: var(--surface); }
+:is(.file-pair, .folder-pair) .dialog-heading h2 { font-size: 15px; }
+:is(.file-pair, .folder-pair) .files-compare-body { padding: 16px 18px; }
+.folder-pair .files-compare-paths dt { overflow-wrap: anywhere; line-height: 1.55; }
 .file-pair-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px 16px; margin-bottom: 14px; }
 .file-pair-inputs .field { grid-template-rows: auto 1fr auto; color: var(--text); min-width: 0; margin: 0; }
 .file-pair-inputs select { height: 34px; text-overflow: ellipsis; }
