@@ -9,7 +9,7 @@ import { BackupWebhookDialog } from "./BackupWebhookDialog";
 import { BackupEmailDialog } from "./BackupEmailDialog";
 import { BackupBatchPreviewPanel, type BackupBatchPreview } from "./BackupBatchPreview";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
-import { backupPlanEngineLabels } from "./backupPlanTarget";
+import { databaseEngineLabels as engineLabels } from "./databaseCatalog";
 import { Dialog } from "./Dialog";
 
 type Plan = {
@@ -48,7 +48,6 @@ const batchStatus = { running: "실행 중", succeeded: "성공", partial_succes
 const itemStatus = { ...backupRunStatus, pending: "대기", rejected: "시작 실패" };
 const deliveryStatus = { pending: "전송 대기", sending: "전송 중", delivered: "전송 완료", failed: "전송 실패", unknown: "수신 확인 필요", skipped: "전송 건너뜀" };
 const limit = 32;
-const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 
 type BatchDraft = {
   name?: string; max_parallelism?: number; retry_failed_steps?: boolean; variables?: BackupVariables;

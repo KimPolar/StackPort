@@ -1,6 +1,6 @@
 import { Ellipsis, Pin, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { backupPlanEngineLabels } from "./backupPlanTarget";
+import { databaseEngineLabels as engineLabels } from "./databaseCatalog";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
 import { useTabCycle } from "./ShortcutContext";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
@@ -9,7 +9,6 @@ export type DatabaseTabRef = DatabaseConnectionRef & { pinned: boolean };
 export type DatabaseConnectionStatus = "connecting" | "connected" | "error";
 export type ReportDatabaseConnection = (status: DatabaseConnectionStatus | null) => void;
 export type DatabaseConnectionTab = DatabaseTabRef & { name: string; status?: DatabaseConnectionStatus };
-const engineLabels = { ...backupPlanEngineLabels, snowflake: "Snowflake" };
 const statusLabels: Record<DatabaseConnectionStatus, string> = {
   connecting: "연결 중", connected: "연결됨", error: "연결 오류",
 };

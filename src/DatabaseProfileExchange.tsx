@@ -2,13 +2,12 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
 import type { DatabaseConnectionRef } from "./DatabaseFolderDialog";
+import type { DatabaseCandidate as Candidate } from "./databaseCatalog";
 
 export type DatabaseExchangeMode = "import" | "export";
 
 type Engine = DatabaseConnectionRef["engine"];
-type Source = DatabaseConnectionRef & { revision: number | null };
 type Summary = { name: string; target: string; environment: string };
-type Candidate = Summary & { source: Source };
 type ImportProfile = Summary & { engine: Engine; requires_ca: boolean; requires_client_identity: boolean };
 type Preview = { digest: string; profiles: ImportProfile[] };
 type ExportReport = { path: string; count: number; audit_warning: string | null };
