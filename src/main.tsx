@@ -797,6 +797,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     return () => { live = false; };
   }, []);
 
+  // Clear the previous project's SSH forms before the new explorer can
+  // accept a click. A deferred reset could close a newly opened form.
+  useLayoutEffect(() => {
+    setSshProfileDialog(null);
+    setSshExchange(null);
+  }, [projectId]);
+
   useEffect(() => {
     let live = true;
     const saved = startupDatabase.current?.projectId === projectId ? startupDatabase.current : null;
@@ -822,7 +829,6 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setSqlServerProfiles([]); setSqlServerAction(null);
     setOracleProfiles([]); setOracleAction(null);
     setSnowflakeProfiles([]); setSnowflakeAction(null);
-    setSshProfileDialog(null); setSshExchange(null);
     setModal(current => current === "duplicateProfile" ? null : current);
     setProfileId(saved?.profileId ?? ""); setCatalog(null); setTableQueryResult(null);
     setDatabaseProject(projectId);

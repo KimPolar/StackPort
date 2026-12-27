@@ -318,4 +318,24 @@ module.exports = async function verifyAgent({ page, command, server, profile, ro
     await agent.close();
   }
   await assert.rejects(command('list_ssh_agent_keys'), /SSH 에이전트에 연결할 수 없습니다/);
+
+  // The new project's explorer must not lose the first click to a deferred
+  // reset of the previous project's SSH form.
+  const project = page.getByLabel('프로젝트', { exact: true });
+  const form = page.getByRole('dialog');
+  await button(page, '새 프로젝트').click();
+  await form.getByLabel('이름', { exact: true }).fill('SSH 전환 검증');
+  await button(form, '저장').click();
+  await form.waitFor({ state: 'detached' });
+  const otherProject = await project.inputValue();
+  assert.notEqual(otherProject, profile.project_id);
+  for (const id of [otherProject, profile.project_id, otherProject, profile.project_id]) {
+    await project.selectOption(id);
+    await button(page, 'SSH 연결 추가').click();
+    const name = form.getByLabel('연결 이름');
+    await name.fill('SSH 입력 확인');
+    assert.equal(await name.inputValue(), 'SSH 입력 확인');
+    await button(form, '취소').click();
+    await form.waitFor({ state: 'detached' });
+  }
 };
