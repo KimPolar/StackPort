@@ -1,4 +1,5 @@
 //! Workspace scheduler for verified database backups.
+mod activity;
 mod automation;
 mod automation_auth;
 mod batch;
@@ -13,6 +14,7 @@ pub(crate) use history::PROFILE_JOINS;
 mod validation;
 mod variables;
 
+pub use activity::{BackupActivity, BackupActivityRun};
 pub use automation::{AutomationBackupPlan, BackupApiRun};
 pub use automation_auth::{BackupGrant, BackupScope, BackupToken, IssuedBackupToken};
 pub use batch::{preview_backup_batch_in_workspace, BackupApiBatch, BackupBatch, BackupBatchInput, BackupBatchPage, BackupBatchPreview};
@@ -1426,14 +1428,29 @@ fn record_skipped(
         .map_err(db_error)
 }
 
-const RUN_COLUMNS: &str =
+// Share the engine label without selecting paths, messages or artifacts for the activity summary.
+macro_rules! run_engine_column {
+    () => {
+        "CASE WHEN p.oracle_profile_id IS NOT NULL THEN 'Oracle'
+              WHEN p.sql_server_profile_id IS NOT NULL THEN 'SQL Server'
+              WHEN p.mongo_profile_id IS NOT NULL THEN 'MongoDB'
+              WHEN p.redis_profile_id IS NOT NULL THEN 'Redis'
+              WHEN p.mysql_profile_id IS NOT NULL THEN 'MySQL · MariaDB'
+              WHEN p.postgres_profile_id IS NOT NULL THEN 'PostgreSQL'
+              ELSE 'SQLite' END"
+    };
+}
+const RUN_ENGINE: &str = run_engine_column!();
+
+const RUN_COLUMNS: &str = concat!(
     "r.id, r.profile_id, r.status, r.trigger_kind, r.started_at, r.finished_at,
     r.expires_at, r.path, r.size_bytes, r.message, a.sha256, a.engine_version, a.verified_at,
-    a.removal_started_at, a.removed_at, r.workspace_path = ?2, a.file_id IS NOT NULL, r.rowid,
-    CASE WHEN p.oracle_profile_id IS NOT NULL THEN 'Oracle' WHEN p.sql_server_profile_id IS NOT NULL THEN 'SQL Server' WHEN p.mongo_profile_id IS NOT NULL THEN 'MongoDB' WHEN p.redis_profile_id IS NOT NULL THEN 'Redis' WHEN p.mysql_profile_id IS NOT NULL THEN 'MySQL · MariaDB' WHEN p.postgres_profile_id IS NOT NULL THEN 'PostgreSQL' ELSE 'SQLite' END,
-    CASE WHEN r.trigger_kind='retry' THEN r.retry_attempt END, r.scheduled_at, r.server_artifact,
+    a.removal_started_at, a.removed_at, r.workspace_path = ?2, a.file_id IS NOT NULL, r.rowid, ",
+    run_engine_column!(),
+    ", CASE WHEN r.trigger_kind='retry' THEN r.retry_attempt END, r.scheduled_at, r.server_artifact,
     r.status='running' AND r.workspace_path=?2 AND r.worker_slot IS NOT NULL AND r.control_phase IS 'open',
-    r.status='running' AND r.workspace_path=?2 AND r.control_phase IS 'requested'";
+    r.status='running' AND r.workspace_path=?2 AND r.control_phase IS 'requested'"
+);
 
 const RUN_TABLES: &str =
     "FROM backup_runs r JOIN backup_plans p ON p.profile_id=r.profile_id LEFT JOIN backup_artifacts a ON a.run_id = r.id";
@@ -1844,6 +1861,83 @@ mod tests {
             assert_eq!(run.id, self.id);
             run
         }
+    }
+
+    #[test]
+    fn backup_activity_tracks_pauses_retries_and_archived_projects() {
+        let f = Fixture::new();
+        let empty = f.store.backup_activity().unwrap();
+        assert_eq!((empty.total, empty.enabled, empty.paused, empty.running), (0, 0, 0, 0));
+        assert!(empty.next_at.is_none() && empty.recent.is_empty());
+
+        let first = unix_now().unwrap() + 120;
+        f.plan(first, Some(60));
+        let db = f.store.connect().unwrap();
+        db.execute(
+            "UPDATE backup_plans SET retry_at=?1, next_excluded_at=?2",
+            params![first - 30, first - 60],
+        ).unwrap();
+        let active = f.store.backup_activity().unwrap();
+        let retry = DateTime::<Utc>::from_timestamp(first - 30, 0).unwrap();
+        assert_eq!(active.next_at, Some(retry.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+        assert_eq!((active.total, active.enabled, active.paused), (1, 1, 0));
+        f.store.archive_project(&f.project_id).unwrap();
+        let archived = f.store.backup_activity().unwrap();
+        assert_eq!((archived.enabled, archived.paused, archived.next_at), (0, 1, None));
+        f.store.unarchive_project(&f.project_id).unwrap();
+        db.execute("UPDATE backup_plans SET next_at=NULL", []).unwrap();
+        assert_eq!(f.store.backup_activity().unwrap().next_at, active.next_at);
+        f.store.pause_sqlite_backup_plan(&f.profile_id, 1).unwrap();
+        let paused = f.store.backup_activity().unwrap();
+        assert_eq!((paused.total, paused.enabled, paused.paused, paused.next_at), (1, 0, 1, None));
+        db.execute("UPDATE backup_plans SET workspace_path='copied workspace'", []).unwrap();
+        assert_eq!(f.store.backup_activity().unwrap().total, 0);
+    }
+
+    #[test]
+    fn backup_activity_pins_running_jobs_and_only_exposes_product_fields() {
+        let f = Fixture::new();
+        f.plan(unix_now().unwrap() + 120, None);
+        let project = f.store.create_project("private-project").unwrap();
+        let postgres = f.store.create_postgres_profile(&project.id, crate::PostgresProfileInput {
+            name: "private-profile".into(), host: "localhost".into(), port: 5432,
+            database: "postgres".into(), username: "private-user".into(), environment: "DEV".into(),
+            ca_path: None,
+        }).unwrap();
+        let db = f.store.connect().unwrap();
+        db.execute(
+            "INSERT INTO backup_plans (profile_id, postgres_profile_id, postgres_revision, revision,
+                workspace_path, directory, prefix, retention_days, retry_limit)
+             SELECT ?1, ?1, ?2, 1, workspace_path, 'private-directory', 'private-prefix', 7, 0
+             FROM backup_plans WHERE profile_id=?3",
+            params![postgres.id, postgres.revision, f.profile_id],
+        ).unwrap();
+        db.execute_batch(
+            "INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, started_at, path)
+             SELECT 'private-id', profile_id, workspace_path, 'manual', 'running', 0, 'private-path'
+             FROM backup_plans WHERE postgres_profile_id IS NOT NULL;
+             INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status, started_at, path)
+             SELECT 'copy', profile_id, 'copied workspace', 'manual', 'running', 60, ''
+             FROM backup_plans WHERE sqlite_profile_id IS NOT NULL;
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<12)
+             INSERT INTO backup_runs (id, profile_id, workspace_path, trigger_kind, status,
+                started_at, finished_at, path, message, server_artifact)
+             SELECT 'private-' || i, profile_id, workspace_path, 'scheduled', 'failed',
+                i, i+1, 'private-file', 'private-error', 'private-artifact'
+             FROM backup_plans, seq WHERE sqlite_profile_id IS NOT NULL;"
+        ).unwrap();
+        let activity = f.store.backup_activity().unwrap();
+        assert_eq!((activity.total, activity.enabled, activity.paused, activity.running), (2, 1, 1, 1));
+        assert_eq!(activity.recent.len(), 8);
+        let json = serde_json::to_value(&activity).unwrap();
+        assert_eq!(json["recent"][0], serde_json::json!({
+            "engine": "PostgreSQL", "status": "running", "started_at": "1970-01-01T00:00:00Z", "finished_at": null
+        }));
+        assert_eq!(json["recent"][1], serde_json::json!({
+            "engine": "SQLite", "status": "failed", "started_at": "1970-01-01T00:00:12Z", "finished_at": "1970-01-01T00:00:13Z"
+        }));
+        assert!(!json.to_string().contains("private-"));
+        assert_eq!(serde_json::to_value(f.store.backup_activity().unwrap()).unwrap(), json);
     }
 
     #[test]

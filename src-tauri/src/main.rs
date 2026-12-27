@@ -88,6 +88,14 @@ fn get_runtime_info(location: State<'_, DataLocation>) -> RuntimeInfo {
     location.info()
 }
 
+#[tauri::command]
+async fn backup_activity(
+    store: State<'_, Store>,
+) -> Result<stackport_core::backup_schedule::BackupActivity, String> {
+    let store = store.inner().clone();
+    worker(move || store.backup_activity()).await
+}
+
 struct StartupLink(std::sync::Mutex<Result<Option<workspace_link::WorkspaceLink>, String>>);
 
 #[tauri::command]
@@ -5161,6 +5169,7 @@ fn main() {
         .invoke_handler(terminal_window::restrict_commands(tauri::generate_handler![
             list_projects,
             get_runtime_info,
+            backup_activity,
             workspace_presentation::get_workspace_presentation,
             take_startup_link,
             parse_workspace_link,
