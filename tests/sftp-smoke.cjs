@@ -2963,6 +2963,14 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   await workspace.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
   const warning = remote.getByRole('alert').getByText(/시작 폴더.*접근을 거부/);
   await warning.waitFor();
+  const recordButton = workspace.getByRole('button', { name: '진단 기록 보기', exact: true });
+  await recordButton.click();
+  const journal = page.getByRole('dialog', { name: '진단 기록', exact: true });
+  const detail = journal.getByRole('region', { name: '진단 상세' });
+  await detail.getByText('시작 폴더 열기 (OPENDIR)', { exact: true }).waitFor();
+  await detail.getByText('SFTP_DIRECTORY_FAILED', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await journal.waitFor({ state: 'detached' });
   assert.equal(await remote.getByRole('table').count(), 0);
   const address = remote.getByLabel('원격 파일 경로');
   await remote.getByText('SFTP 인증 완료', { exact: true }).waitFor();
@@ -2973,6 +2981,7 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   await address.press('Enter');
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   await warning.waitFor({ state: 'detached' });
+  await recordButton.waitFor({ state: 'detached' });
   assert.equal(await remote.getByRole('button', { name: '다른 경로 입력' }).count(), 0);
   assert.equal(server.stats.passwords - before.passwords, 1);
   assert.equal(server.stats.subsystem - before.subsystem, 1);
@@ -3013,9 +3022,25 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
     await workspace.getByRole('button', { name: 'SFTP 연결 끊기' }).waitFor({ state: 'detached' });
   };
   const retry = workspace.getByRole('button', { name: 'SSH 세션의 SFTP 다시 열기' });
+  async function linkedFailure(...codes) {
+    const { entries: [entry] } = await command('diagnostic_journal');
+    assert.equal(entry.component, 'SSH 연동 SFTP');
+    assert.deepEqual(entry.steps.map(step => step.failure?.code), codes);
+    assert.doesNotMatch(JSON.stringify(entry), /home\/stackport|fixture-sftp-password|127\.0\.0\.1/);
+    return entry;
+  }
   server.stats.rejectSftp = true;
   await open('password');
   await workspace.getByRole('alert').getByText(/서브시스템 요청을 거부.*별도 SFTP 연결에 실패/).waitFor();
+  const failure = await linkedFailure('SFTP_SUBSYSTEM_FAILED', 'SFTP_RECONNECT_FAILED');
+  await workspace.getByRole('button', { name: '진단 기록 보기', exact: true }).click();
+  const journal = page.getByRole('dialog', { name: '진단 기록', exact: true });
+  const detail = journal.getByRole('region', { name: '진단 상세' });
+  await detail.getByText(failure.id, { exact: true }).waitFor();
+  await detail.getByText('별도 SFTP 연결', { exact: true }).waitFor();
+  await journal.screenshot({ path: path.join(root, 'sftp-linked-diagnostic.png') });
+  await page.keyboard.press('Escape');
+  await journal.waitFor({ state: 'detached' });
   assert.equal(await workspace.getByRole('button', { name: '별도 SFTP 연결' }).count(), 1);
   assert.equal(server.stats.passwords, 2, 'An automatic fallback must attempt a second transport only once.');
   await input.focus();
@@ -3025,10 +3050,13 @@ async function verifyLinkedSftp(page, command, profile, server, keyFile) {
   server.stats.dropSftp = true;
   await retry.click();
   await workspace.getByRole('alert').getByText(/서브시스템은 승인되었지만 프로토콜을 시작하지 못했습니다/).waitFor();
+  await linkedFailure('SFTP_PROTOCOL_FAILED');
   server.stats.dropSftp = false;
   server.stats.stallSftp = true;
   await retry.click();
   await workspace.getByRole('alert').getByText(/서브시스템 승인 응답 시간이 초과되었습니다/).waitFor({ timeout: 26000 });
+  const timeout = await linkedFailure('SFTP_TIMEOUT');
+  assert.equal(timeout.steps[0].phase, 'SFTP 서브시스템');
   for (let attempts = 0; attempts < 40 && !server.stats.stalledSftpClosed; attempts++) {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
@@ -3539,6 +3567,32 @@ async function verifySftpConnectionTest(page, command, profile, server) {
     await result.getByText(/SFTP 인증에는 성공했습니다/).waitFor();
     assert.doesNotMatch(await result.innerText(), /home\/stackport|fixture-sftp-password/);
     assert.equal(await result.locator('dd[data-status="passed"]').count(), 3);
+    const { entries } = await command('diagnostic_journal');
+    const latest = entries[0];
+    assert.equal(latest.component, 'SFTP');
+    assert.equal(latest.steps.at(-1).failure.code, 'SFTP_DIRECTORY_FAILED');
+    assert.equal(latest.steps.at(-1).phase, '시작 폴더 열기 (OPENDIR)');
+    assert.doesNotMatch(JSON.stringify(entries), /home\/stackport|fixture-sftp-password|incorrect-connection-test-password/);
+    await result.getByText(latest.id, { exact: true }).waitFor();
+    await result.screenshot({ path: path.join(root, 'sftp-directory-diagnostic.png') });
+    const openRecord = result.getByRole('button', { name: '진단 기록 보기', exact: true });
+    await openRecord.click();
+    const journal = page.getByRole('dialog', { name: '진단 기록', exact: true });
+    const detail = journal.getByRole('region', { name: '진단 상세', exact: true });
+    await detail.getByText(latest.id, { exact: true }).waitFor();
+    await detail.getByText('SFTP_DIRECTORY_FAILED', { exact: true }).waitFor();
+    const attempts = server.stats.passwords;
+    const savedPath = path.join(root, 'sftp-probe-report.json');
+    await journal.getByRole('button', { name: 'JSON 미리보기', exact: true }).click();
+    await journal.getByLabel('새 JSON 파일 경로').fill(savedPath);
+    await journal.getByLabel('저장할 내용을 확인했습니다').check();
+    await journal.getByRole('button', { name: 'JSON 저장', exact: true }).click();
+    await journal.getByText('진단 기록을 JSON 파일로 저장했습니다.', { exact: true }).waitFor();
+    assert.deepEqual(JSON.parse(fs.readFileSync(savedPath, 'utf8')).entries, [latest]);
+    assert.equal(server.stats.passwords, attempts, 'Saving a report must not submit the SFTP login form.');
+    await page.keyboard.press('Escape');
+    await journal.waitFor({ state: 'detached' });
+    await openRecord.and(page.locator(':focus')).waitFor();
   } finally { server.uploads.denyHomeListing = false; }
 
   await testConnection.click();
