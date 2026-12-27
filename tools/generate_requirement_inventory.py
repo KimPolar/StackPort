@@ -346,7 +346,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
         evidence = ""
         if subset:
             if requirement_id in {"SP-UI-018", "SP-CN-006"}:
-                evidence = "src-tauri/src/workspace_link.rs; src-tauri/src/workspace_shortcut.rs; src-tauri/src/workspace_protocol.rs; src-tauri/src/data_location.rs; src-tauri/src/main.rs; src/WorkspaceLinkDialog.tsx; src/workspaceLink.ts; src/workspaceLink.css; src/main.tsx; tests/workspace-link.test.mjs; tests/workspace-link.cjs; tests/workspace-link-launch.cjs"
+                evidence = "src-tauri/src/workspace_link.rs; src-tauri/src/workspace_shortcut.rs; src-tauri/src/workspace_protocol.rs; src-tauri/src/data_location.rs; src-tauri/src/main.rs; src/WorkspaceLinkDialog.tsx; src/QuickConnectDialog.tsx; src/workspaceLink.ts; src/workspaceLink.css; src/main.tsx; tests/workspace-link.test.mjs; tests/workspace-link.cjs; tests/workspace-link-launch.cjs"
             elif requirement_id.startswith("SP-BI-") or requirement_id == "SP-AT-020":
                 evidence = "src/BiDashboard.tsx; src/biData.ts; src/biAggregate.ts; tests/bi-dashboard.cjs"
                 if requirement_id in {"SP-BI-005", "SP-BI-014", "SP-BI-015", "SP-BI-016", "SP-AT-020"}:

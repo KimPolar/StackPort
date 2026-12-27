@@ -3050,6 +3050,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         openTerminal={() => showTool("terminal")} openRdp={() => showTool("rdp")} openTunnels={openTunnels} openPostgres={() => showTool("workspace")} />
     </div>
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
+      onWorkspaceLink={startup => { setQuickConnectOpen(false); setLinks({ startup }); }}
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
     {shortcutsOpen && <KeyboardShortcutsDialog desktop={desktop} bindings={shortcuts} onClose={() => setShortcutsOpen(false)}
       onSave={value => {

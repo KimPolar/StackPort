@@ -118,6 +118,24 @@ async function verify(page, invoke) {
     assert.ok(!(await approve.isVisible()) || !(await approve.isEnabled()));
     await dismiss();
   }
+  // Quick connect uses the same native parser and review step as startup.
+  await page.keyboard.press('Control+Shift+q');
+  const quick = dialog(page, '빠른 연결');
+  const address = quick.getByLabel('연결 주소', { exact: true });
+  await address.fill(dashboardLink + '?sql=fixture-private');
+  await address.press('Enter');
+  await quick.getByRole('alert').waitFor();
+  assert.doesNotMatch(await quick.getByRole('alert').innerText(), privateText);
+  assert.equal(await links.count(), 0);
+  await address.fill('ssh://dev@server.example.com');
+  await button(quick, 'SSH 연결 준비').waitFor();
+  await address.fill(dashboardLink);
+  await button(quick, '대상 확인').click();
+  await review.waitFor();
+  assert.ok((await review.innerText()).includes(board.name));
+  assert.equal(await quick.count(), 0);
+  await dismiss();
+
   await checkTarget(dashboardLink, board.name);
   await capture('desktop');
   await page.setViewportSize({ width: 440, height: 650 });
