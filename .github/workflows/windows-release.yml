@@ -72,6 +72,9 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Test frontend and dashboard calculations
+        run: npm test
+
       - name: Test Rust core
         run: cargo test --locked --manifest-path crates/stackport-core/Cargo.toml
 
