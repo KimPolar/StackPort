@@ -24,6 +24,61 @@ fn input(value: &Value) -> DashboardInput {
 }
 
 #[test]
+fn chart_specific_sources_are_validated_and_mapped_on_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    for kind in [
+        "treemap",
+        "table",
+        "radar",
+        "funnel",
+        "pareto",
+        "waterfall",
+        "box",
+        "range",
+        "histogram",
+        "scatter",
+        "bubble",
+        "map",
+        "heatmap",
+    ] {
+        let mut value = definition(kind);
+        let chart = &mut value["layout"]["charts"][0];
+        chart["kind"] = json!(kind);
+        match kind {
+            "box" | "range" => chart["rollup"] = json!("mean"),
+            "histogram" => {
+                chart["dimension"] = Value::Null;
+                chart["rollup"] = json!("count");
+            }
+            "scatter" | "bubble" | "map" | "heatmap" => {
+                chart["axis"] = json!(1);
+                chart["measure"] = Value::Null;
+                chart["rollup"] = json!("count");
+            }
+            _ => {}
+        }
+        let saved = store.save_dashboard(&project, input(&value)).unwrap();
+        let loaded = store
+            .read_dashboard(&project, &saved.summary.id, None)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded.layout).unwrap(),
+            value["layout"]
+        );
+        for bad in [0, 2] {
+            value["name"] = json!("invalid");
+            value["layout"]["charts"][0]["axis"] = json!(bad);
+            assert!(
+                store.save_dashboard(&project, input(&value)).is_err(),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[test]
 fn old_layouts_are_immutable_and_optimistic_writes_and_deletes_are_project_scoped() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("workspace.sqlite");

@@ -60,6 +60,8 @@ pub struct DashboardChart {
     pub labels: bool,
     #[serde(deserialize_with = "Option::deserialize")]
     pub dimension: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<usize>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub measure: Option<usize>,
     pub rollup: String,
@@ -111,6 +113,30 @@ fn plain_text(value: &str, limit: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+impl DashboardChart {
+    fn valid_grouping(&self, len: usize) -> bool {
+        let pair = matches!(self.kind.as_str(), "scatter" | "bubble" | "map" | "heatmap");
+        if pair != self.axis.is_some()
+            || self
+                .axis
+                .is_some_and(|y| y >= len || self.dimension.is_none() || self.dimension == Some(y))
+        {
+            return false;
+        }
+        match self.kind.as_str() {
+            "histogram" => {
+                return self.rollup == "count" && self.dimension.is_none() && self.measure.is_some()
+            }
+            "box" | "range" if self.rollup != "mean" => return false,
+            "scatter" if self.rollup != "count" => return false,
+            "bubble" | "map" if !matches!(self.rollup.as_str(), "sum" | "count") => return false,
+            "pareto" if self.sort != "desc" => return false,
+            _ => {}
+        }
+        (self.rollup == "count") == self.measure.is_none()
+    }
+}
+
 impl DashboardLayout {
     fn validate(&self) -> Result<()> {
         let len = self.columns.len();
@@ -137,7 +163,27 @@ impl DashboardLayout {
                 || !plain_text(&chart.unit, 12)
                 || !matches!(
                     chart.kind.as_str(),
-                    "bar" | "horizontal" | "line" | "area" | "pie" | "donut" | "lollipop" | "kpi"
+                    "bar"
+                        | "horizontal"
+                        | "line"
+                        | "area"
+                        | "pie"
+                        | "donut"
+                        | "lollipop"
+                        | "kpi"
+                        | "treemap"
+                        | "table"
+                        | "funnel"
+                        | "pareto"
+                        | "waterfall"
+                        | "radar"
+                        | "box"
+                        | "range"
+                        | "histogram"
+                        | "scatter"
+                        | "bubble"
+                        | "map"
+                        | "heatmap"
                 )
                 || !matches!(
                     chart.rollup.as_str(),
@@ -150,11 +196,12 @@ impl DashboardLayout {
                 || !chart.color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
                 || chart.dimension.is_some_and(|i| i >= len)
                 || chart.measure.is_some_and(|i| i >= len)
-                || (chart.rollup == "count") != chart.measure.is_none()
+                || !chart.valid_grouping(len)
             {
                 return Err(BAD_CHART.into());
             }
             used.extend(chart.dimension);
+            used.extend(chart.axis);
             used.extend(chart.measure);
         }
         // An ungrouped count is anchored to one column even without a measure.
