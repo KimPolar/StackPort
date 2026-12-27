@@ -1110,7 +1110,7 @@ async function main() {
     if (process.env.STACKPORT_SFTP_LINK_ONLY === '1') {
       await verifyLinkedSftp(page, command, profile, server, keyFile);
       await verifyDirectLinkedSftp(page, server);
-      await verifyStandaloneAndLinkedSftp(page, server);
+      await verifyStandaloneAndLinkedSftp(page, server, profile.name);
       await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifySeparateSftp(page, command, server);
       await verifyQuickSftp(page, server, original, identity);
@@ -3205,7 +3205,7 @@ async function verifySftpConnectionTest(page, command, profile, server) {
   assert.equal(server.clients.size, 0, 'The connection tests must close their temporary SSH transport.');
 }
 
-async function verifyStandaloneAndLinkedSftp(page, server) {
+async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   const passwordsBefore = server.stats.passwords;
   const subsystemsBefore = server.stats.subsystem;
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
@@ -3230,9 +3230,56 @@ async function verifyStandaloneAndLinkedSftp(page, server) {
   assert.equal(server.stats.passwords - passwordsBefore, 2, 'Only one login for each of the standalone and terminal connections.');
   assert.equal(server.stats.subsystem - subsystemsBefore, 2);
 
+  // These two file panes share a profile but have different live sessions and directories.
+  // Hide each tool in turn so a no-op on the currently selected tab cannot pass.
+  const explorer = page.getByRole('complementary', { name: '작업 공간 탐색기', exact: true });
+  const group = explorer.locator('#explorer-sessions');
+  const row = name => group.getByRole('button', { name, exact: true });
+  const tools = page.getByRole('navigation', { name: '작업 도구', exact: true });
+  const tool = name => tools.getByRole('button', { name, exact: true });
+  const tab = page.getByRole('tab', { name: /^SSH \d+ · /, selected: true });
+  const tabId = await tab.getAttribute('id');
+  const number = (await tab.getAttribute('aria-label')).match(/^SSH (\d+) · /)[1];
+  const terminal = row(`SSH ${number} · ${profileName} 탭으로 이동`);
+  const standalone = row(`SFTP · ${profileName} 파일 탐색으로 이동`);
+  const linked = row(`SFTP ${number} · ${profileName} 파일 탐색으로 이동`);
+  for (const item of [terminal, standalone, linked]) await item.waitFor();
+  assert.equal(await explorer.getByRole('button', { name: '열린 세션', exact: true }).getAttribute('aria-expanded'), 'true');
+  assert.doesNotMatch(await group.evaluate(node => node.outerHTML),
+    /stackport@|127\.0\.0\.1|fixture-sftp-password|\/home\/stackport|보고서\.txt|대시보드\.txt/i);
+  await group.scrollIntoViewIfNeeded();
+  await explorer.screenshot({ path: path.join(root, 'explorer-sessions-live.png') });
+  const shells = server.stats.ptys.length;
+  await tool('터미널').click();
+  await tool('데이터베이스').click();
+  await tab.waitFor({ state: 'hidden' });
+  await terminal.click();
+  await tab.waitFor();
+  assert.equal(await tab.getAttribute('id'), tabId);
+  assert.equal(await ssh.count(), 0);
+
+  await tool('파일 탐색').click();
+  await tool('데이터베이스').click();
+  await workspace.waitFor({ state: 'hidden' });
+  await standalone.click();
+  await remote.getByText('보고서.txt', { exact: true }).waitFor();
+  assert.equal(await shared.count(), 0);
+  assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
+  await linked.click();
+  await shared.waitFor();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport');
+  assert.equal(await tab.getAttribute('id'), tabId);
+  assert.equal(server.stats.ptys.length, shells, 'Returning to an open tab must not launch another shell.');
+  assert.equal(server.stats.passwords - passwordsBefore, 2, 'Navigating sessions must reuse both logins.');
+  assert.equal(server.stats.subsystem - subsystemsBefore, 2, 'Navigating sessions must reuse both SFTP channels.');
+
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
   await shared.waitFor({ state: 'detached' });
+  await terminal.waitFor({ state: 'detached' });
+  await linked.waitFor({ state: 'detached' });
+  await standalone.waitFor();
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   assert.equal(await remote.getByRole('button', { name: '터미널에 경로 입력', exact: true }).count(), 0,
     'A restored standalone SFTP connection must not target the closed SSH tab.');
@@ -3240,8 +3287,10 @@ async function verifyStandaloneAndLinkedSftp(page, server) {
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   assert.equal(await remote.getByLabel('원격 파일 경로').inputValue(), '/home/stackport/문서');
   assert.equal(server.stats.passwords - passwordsBefore, 2);
+  assert.equal(server.stats.subsystem - subsystemsBefore, 2);
   await disconnect.click();
   await disconnect.waitFor({ state: 'detached' });
+  await standalone.waitFor({ state: 'detached' });
 }
 
 async function verifyInteractivePasswordAndFullLayout(page, command, profile, server) {
