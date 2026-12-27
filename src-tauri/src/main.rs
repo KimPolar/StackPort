@@ -1213,6 +1213,36 @@ async fn run_object_query(
 }
 
 #[tauri::command]
+async fn read_sqlite_dataset(
+    store: State<'_, Store>, token: String, profile_id: String, query: ExportQuery,
+) -> Result<QueryOutcome, String> {
+    let store = store.inner().clone();
+    worker(move || store.sqlite_dataset_prepared(&token, &profile_id, &query)).await
+}
+
+#[tauri::command]
+async fn choose_chart_export_path(format: String) -> Result<Option<String>, String> {
+    if !matches!(format.as_str(), "csv" | "png") {
+        return Err("차트 파일 형식을 확인하세요.".into());
+    }
+    worker(move || {
+        Ok(rfd::FileDialog::new().set_title("차트를 새 파일로 저장")
+            .set_file_name(format!("StackPort-chart.{format}"))
+            .add_filter(format.to_ascii_uppercase(), &[format.as_str()])
+            .save_file().map(|path| path.to_string_lossy().into_owned()))
+    }).await
+}
+
+#[tauri::command]
+async fn save_chart_csv(
+    store: State<'_, Store>, destination: String, dimension: Option<String>, measure: Option<String>,
+    rollup: String, rows: Vec<(String, String, u32, bool)>,
+) -> Result<stackport_core::ExportReport, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_chart_csv(&destination, dimension.as_deref(), measure.as_deref(), &rollup, &rows)).await
+}
+
+#[tauri::command]
 async fn sqlite_record_count(
     store: State<'_, Store>, token: String, profile_id: String, request: TableQuery,
 ) -> Result<String, String> {
@@ -4997,6 +5027,9 @@ fn main() {
             cancel_query,
             run_query,
             run_object_query,
+            read_sqlite_dataset,
+            choose_chart_export_path,
+            save_chart_csv,
             column_mask_settings,
             save_column_mask_settings,
             sqlite_column_statistics,

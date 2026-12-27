@@ -40,6 +40,11 @@ const MAX_PLAN_STEPS: usize = 200;
 const MAX_BATCH_SQL_BYTES: usize = 256 * 1024;
 const MAX_BATCH_STATEMENTS: usize = 16;
 const MAX_BATCH_RESULT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DATASET_ROWS: usize = 10_000;
+const MAX_DATASET_COLUMNS: usize = 128;
+const MAX_DATASET_BYTES: usize = 8 * 1024 * 1024;
+const DATASET_LIMIT: &str =
+    "데이터 세트는 최대 10,000행, 128열, 8 MiB까지 지원합니다. 조회할 열이나 행을 줄이세요.";
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const TIMED_OUT: u8 = 2;
@@ -371,9 +376,23 @@ enum QuerySource<'a> {
     Object(&'a TableQuery),
 }
 
+impl<'a> From<&'a ExportQuery> for QuerySource<'a> {
+    fn from(query: &'a ExportQuery) -> Self {
+        match query {
+            ExportQuery::Sql { sql, parameters } => Self::Sql {
+                sql,
+                parameters: parameters.as_deref(),
+                explain: false,
+            },
+            ExportQuery::Table { request } => Self::Object(request),
+        }
+    }
+}
+
 enum QueryDelivery<'a> {
     Page(u32),
     BatchPage(&'a mut usize),
+    Dataset,
     Export {
         destination: &'a str,
         format: ExportFormat,
@@ -469,17 +488,9 @@ impl Store {
             affected_count,
         };
         insert_audit(&self.connect()?, audit("started", None))?;
-        let source = match query {
-            ExportQuery::Sql { sql, parameters } => QuerySource::Sql {
-                sql,
-                parameters: parameters.as_deref(),
-                explain: false,
-            },
-            ExportQuery::Table { request } => QuerySource::Object(request),
-        };
         let mut result = self.query_inner(
             profile_id,
-            source,
+            query.into(),
             QueryDelivery::Export {
                 destination,
                 format,
@@ -683,6 +694,35 @@ impl Store {
         self.execute_prepared(token, profile_id, QuerySource::Object(request), page)
     }
 
+    /// Refresh from a single read snapshot. The caller gets all rows or none,
+    /// never an aggregate over a silently truncated page.
+    pub fn sqlite_dataset_prepared(
+        &self,
+        token: &str,
+        profile_id: &str,
+        query: &ExportQuery,
+    ) -> Result<QueryOutcome> {
+        let guard = self.queries.claim(token)?;
+        let result = self.query_inner(
+            profile_id,
+            query.into(),
+            QueryDelivery::Dataset,
+            &guard.control,
+            QUERY_TIMEOUT,
+        );
+        // SQLite diagnostics can include source text, values and file paths.
+        match result {
+            Err(QueryFailure::Error(message)) if message == DATASET_LIMIT => Err(message),
+            Err(QueryFailure::Error(_)) => Err(
+                "데이터 세트를 조회할 수 없습니다. 연결과 읽기 전용 조회 조건을 확인하세요.".into(),
+            ),
+            Err(QueryFailure::ParametersRequired(..)) => {
+                Err("매개변수 값을 입력한 뒤 쿼리를 다시 실행하세요.".into())
+            }
+            other => query_outcome(other),
+        }
+    }
+
     fn execute_prepared(
         &self,
         token: &str,
@@ -737,12 +777,26 @@ impl Store {
         let profile = self.profile(profile_id).map_err(QueryFailure::Error)?;
         control.check()?;
         let path = Path::new(&profile.path);
+        let dataset = matches!(delivery, QueryDelivery::Dataset);
         let db = match source {
-            QuerySource::Sql { .. } => open_user_db(path),
-            QuerySource::Object(_) => open_schema_db(path),
+            QuerySource::Sql { .. } if !dataset => open_user_db(path),
+            _ => open_schema_db(path),
         }
         .map_err(QueryFailure::Error)?;
         configure_query(&db, control, deadline)?;
+        if dataset {
+            db.set_limit(
+                rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+                MAX_DATASET_BYTES as i32,
+            );
+            // Force the deferred snapshot before resolving column names for
+            // masking. Table queries also use it for schema validation.
+            db.query_row("PRAGMA main.schema_version", [], |_| Ok(()))
+                .map_err(|e| control.sqlite_error(e))?;
+            if matches!(source, QuerySource::Sql { .. }) {
+                set_read_authorizer(&db, false);
+            }
+        }
         Self::query_on_connection(&db, source, delivery, control, deadline)
     }
 
@@ -758,8 +812,9 @@ impl Store {
         let page = match &delivery {
             QueryDelivery::Page(page) => Some(*page),
             QueryDelivery::BatchPage(_) => Some(0),
-            QueryDelivery::Export { .. } => None,
+            QueryDelivery::Dataset | QueryDelivery::Export { .. } => None,
         };
+        let dataset = matches!(delivery, QueryDelivery::Dataset);
         let page_clause = page
             .map(|index| {
                 let offset = i64::from(index) * PAGE_SIZE as i64;
@@ -859,6 +914,9 @@ impl Store {
                 "페이지를 구성하는 동안 쿼리 매개변수가 변경되었습니다.".into(),
             ));
         }
+        if dataset && stmt.column_count() > MAX_DATASET_COLUMNS {
+            return Err(QueryFailure::Error(DATASET_LIMIT.into()));
+        }
         let columns: Vec<String> = stmt
             .column_names()
             .iter()
@@ -893,11 +951,16 @@ impl Store {
                 .map(QueryOutput::Export)
                 .map_err(QueryFailure::Error);
         }
+        let mut dataset_bytes = MAX_DATASET_BYTES;
         let mut budget = match delivery {
-            QueryDelivery::BatchPage(bytes) => Some(bytes),
+            QueryDelivery::BatchPage(bytes) => Some((
+                bytes,
+                "일괄 결과의 메모리 한도에 도달했습니다. 문장을 나누어 실행하세요.",
+            )),
+            QueryDelivery::Dataset => Some((&mut dataset_bytes, DATASET_LIMIT)),
             _ => None,
         };
-        charge_batch_result(
+        charge_result(
             &mut budget,
             columns
                 .iter()
@@ -907,8 +970,20 @@ impl Store {
         let policy = crate::column_mask::ColumnMask::current();
         let masked: Vec<_> = columns.iter().map(|name| policy.matches(name)).collect();
         let mut rows = Vec::with_capacity(PAGE_SIZE + 1);
-        while let Some(row) = cursor.next().map_err(|e| control.sqlite_error(e))? {
+        while let Some(row) = cursor.next().map_err(|e| {
+            if dataset && e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) {
+                QueryFailure::Error(DATASET_LIMIT.into())
+            } else {
+                control.sqlite_error(e)
+            }
+        })? {
             control.check_deadline(deadline)?;
+            if dataset {
+                if rows.len() == MAX_DATASET_ROWS {
+                    return Err(QueryFailure::Error(DATASET_LIMIT.into()));
+                }
+                charge_result(&mut budget, size_of::<Vec<crate::Cell>>())?;
+            }
             let mut cells = Vec::with_capacity(row.as_ref().column_count());
             if row.as_ref().column_count() != columns.len() {
                 return Err(QueryFailure::Error("결과 열이 변경되었습니다. 다시 조회하세요.".into()));
@@ -924,7 +999,7 @@ impl Store {
                 } else {
                     display_value(row.get_ref(index).map_err(|e| control.sqlite_error(e))?)
                 };
-                charge_batch_result(&mut budget, cell.display.len() + size_of::<crate::Cell>())?;
+                charge_result(&mut budget, cell.display.len() + size_of::<crate::Cell>())?;
                 cells.push(cell);
             }
             rows.push(cells);
@@ -932,7 +1007,7 @@ impl Store {
         control.check_deadline(deadline)?;
         drop(cursor);
         let rows_read = rows.len();
-        let has_more = rows_read > PAGE_SIZE;
+        let has_more = !dataset && rows_read > PAGE_SIZE;
         if has_more {
             rows.pop();
         }
@@ -951,7 +1026,7 @@ impl Store {
                 autoindex_rows: count(StatementStatus::AutoIndex),
                 vm_steps: count(StatementStatus::VmStep),
             },
-            generated_sql: show_sql.then_some(bounded_sql),
+            generated_sql: (show_sql && !dataset).then_some(bounded_sql),
         }))
     }
 }
@@ -970,16 +1045,14 @@ fn configure_query(
     control.check_deadline(deadline)
 }
 
-fn charge_batch_result(
-    budget: &mut Option<&mut usize>,
+fn charge_result(
+    budget: &mut Option<(&mut usize, &str)>,
     cost: usize,
 ) -> std::result::Result<(), QueryFailure> {
-    if let Some(remaining) = budget {
-        **remaining = remaining.checked_sub(cost).ok_or_else(|| {
-            QueryFailure::Error(
-                "일괄 결과의 메모리 한도에 도달했습니다. 문장을 나누어 실행하세요.".into(),
-            )
-        })?;
+    if let Some((remaining, message)) = budget {
+        **remaining = remaining
+            .checked_sub(cost)
+            .ok_or_else(|| QueryFailure::Error((*message).into()))?;
     }
     Ok(())
 }
