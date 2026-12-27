@@ -5,7 +5,7 @@ import { test } from "node:test";
 const hooks = registerHooks({ resolve(name, context, next) {
   return next(["./sqlTemplateMetadata", "./quickConnect", "./databaseCatalog"].includes(name) ? name + ".ts" : name, context);
 } });
-const { approveLinkTarget, linkUri, listLinkTargets, resolveLink, sameLinkTarget } = await import("../src/workspaceLink.ts");
+const { approveLinkTarget, linkTabIndex, linkUri, listLinkTargets, resolveLink, sameLinkTarget } = await import("../src/workspaceLink.ts");
 hooks.deregister();
 
 const projectId = "492ad915-c653-4314-b1ae-cc8e0e790d85";
@@ -129,6 +129,21 @@ test("a plan approval cannot outlive its profile revision or a conflicting catal
     const review = await resolveLink(route("backup"), state.invoke);
     mutate(state);
     await assert.rejects(approveLinkTarget(review, state.invoke), /다시 확인|링크 대상/);
+  }
+});
+
+test("tab link creation honors the exact owner, ID, engine, name and known revision", async () => {
+  for (const [kind, state] of [["database", remote()], ["database", workspace()], ["ssh", workspace()]]) {
+    const item = await resolveLink(route(kind), state.invoke);
+    const source = { kind, projectId, id: targetId, name: item.name, revision: item.revision, engine: item.engine };
+    const entries = [{ ...item, link: { ...item.link, targetId: other } }, item];
+    assert.equal(linkTabIndex(entries, source), 1);
+    assert.throws(() => linkTabIndex(entries.slice(0, 1), source), /탭/);
+    for (const change of [{ projectId: other }, { name: "바뀐 이름" }, { revision: 12 }]) {
+      assert.throws(() => linkTabIndex(entries, { ...source, ...change }), /탭/);
+    }
+    if (kind === "database") assert.throws(() => linkTabIndex(entries, { ...source, engine: "mysql" }), /탭/);
+    if (kind === "ssh") assert.equal(linkTabIndex(entries, { ...source, revision: undefined }), 1);
   }
 });
 

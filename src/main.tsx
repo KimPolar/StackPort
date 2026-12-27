@@ -15,7 +15,7 @@ import {
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
-import type { ApprovedLink, WorkspaceLink } from "./workspaceLink";
+import type { ApprovedLink, LinkTab, WorkspaceLink } from "./workspaceLink";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
@@ -278,7 +278,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [projectId, setProjectId] = useState("");
   const [dashboardProject, setDashboardProject] = useState<{ id: string; initialId?: string } | null>(null);
-  const [links, setLinks] = useState<{ startup?: WorkspaceLink; invalid?: boolean } | null>(null);
+  const [links, setLinks] = useState<{ startup?: WorkspaceLink; invalid?: boolean; fromTab?: LinkTab } | null>(null);
   const [approvedLink, setApprovedLink] = useState<ApprovedLink | null>(null);
   const startupLink = useRef<Promise<WorkspaceLink | null> | null>(null);
   const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
@@ -1842,6 +1842,15 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     return name === undefined ? undefined : { ...target, name, pinned, status: databaseConnectionStatuses[target.id] };
   }
 
+  function createDatabaseLink({ id, engine, name }: DatabaseConnectionTab) {
+    if (engine === "sqlite") {
+      setLinks({ fromTab: { kind: "database", projectId, id, engine, name } });
+    } else {
+      const current = lookupNetworkDatabase({ id, engine });
+      if (current) setLinks({ fromTab: { kind: "database", projectId, id, engine, name, revision: current.profile.revision } });
+    }
+  }
+
   function clearDatabaseLoginRequests(ids: Set<string>) {
     setDatabaseLoginRequests(current => new Set([...current].filter(id => !ids.has(id))));
   }
@@ -2587,6 +2596,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {!historyOpen && (connectionTabs.length > 0 || recentConnectionTabs.length > 0) && <DatabaseConnectionTabs tabs={connectionTabs}
       activeId={activeDatabase?.id ?? ""} recent={recentConnectionTabs} notice={databaseTabNotice}
       onOpen={openDatabaseTab} onClose={closeDatabaseTabs} onReopen={openDatabaseTab}
+      onLink={desktop ? createDatabaseLink : undefined}
       onPin={id => setDatabaseTabs(current => togglePinnedTab(current, id))}
       onMove={(id, destination) => setDatabaseTabs(current => movePinnedTab(current, id, destination))} />}
     {networkTabs.map(target => {
@@ -2960,6 +2970,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={terminalRequest} sshProfiles={sshProfiles} projectId={projectId}
+          onLink={fromTab => setLinks({ fromTab })}
           popupFocus={popup.layout ? popup.focusRequest : 0} onQuickOpen={() => void popup.request("open")}
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
           projectName={project?.name ?? ""} snippetsOpen={snippetsOpen} onSnippetsOpen={setSnippetsOpen}
@@ -3237,7 +3248,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       <SqlResultComparison sources={resultComparison.sources} initial={resultComparison.initial} onClose={() => setResultComparison(null)} />
     </React.Suspense>}
     {links && <React.Suspense fallback={null}>
-      <WorkspaceLinkDialog projectId={projectId} {...links}
+      <WorkspaceLinkDialog projectId={links.fromTab?.projectId ?? projectId} {...links}
         mode={runtime?.data_mode}
         close={() => setLinks(null)} open={approveLink} />
     </React.Suspense>}

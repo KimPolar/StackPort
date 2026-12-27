@@ -16,7 +16,7 @@ const tabId = (id: string) => `database-connection-tab-${id}`;
 const tabLabel = (item: DatabaseConnectionTab) => `${engineLabels[item.engine]} ${item.name}`;
 export const databasePanelId = (id: string) => `database-connection-panel-${id}`;
 
-export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen, onClose, onReopen, onPin, onMove }: {
+export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen, onClose, onReopen, onPin, onMove, onLink }: {
   tabs: DatabaseConnectionTab[];
   activeId: string;
   recent: DatabaseConnectionTab[];
@@ -24,6 +24,7 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
   onOpen: (item: DatabaseConnectionRef) => void;
   onClose: (items: DatabaseConnectionRef[]) => void;
   onReopen: (item: DatabaseConnectionRef) => void;
+  onLink?: (item: DatabaseConnectionTab) => void;
   onPin: (id: string) => void;
   onMove: (id: string, destination: string) => void;
 }) {
@@ -137,6 +138,7 @@ export function DatabaseConnectionTabs({ tabs, activeId, recent, notice, onOpen,
       canMoveRight={!!managed && tabs[managedIndex + 1]?.pinned === managed.pinned}
       recent={recent.map(item => ({ id: item.id, name: tabLabel(item) }))} unpinnedCount={unpinned.length}
       onPin={() => managed && onPin(managed.id)}
+      onLink={managed && onLink ? () => onLink(managed) : undefined}
       onMove={offset => { const neighbor = tabs[managedIndex + offset]; if (managed && neighbor) onMove(managed.id, neighbor.id); }}
       onReopen={id => {
         const item = recent.find(tab => tab.id === id);

@@ -4,7 +4,8 @@ import { ArrowRight, Check, Copy, FileSymlink, Link2 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { displayFilePath } from "./fileBrowse";
 import { databaseEngineLabels } from "./databaseCatalog";
-import { approveLinkTarget, linkUri, listLinkTargets, resolveLink, sameLinkTarget, type ApprovedLink, type LinkKind, type LinkTarget, type WorkspaceLink } from "./workspaceLink";
+import { approveLinkTarget, linkTabIndex, linkUri, listLinkTargets, resolveLink, sameLinkTarget,
+  type ApprovedLink, type LinkKind, type LinkTab, type LinkTarget, type WorkspaceLink } from "./workspaceLink";
 import "./workspaceLink.css";
 
 const labels: Record<LinkKind, string> = {
@@ -23,6 +24,7 @@ type Props = {
   projectId: string;
   mode?: "standard" | "portable" | "custom";
   startup?: WorkspaceLink;
+  fromTab?: LinkTab;
   invalid?: boolean;
   open: (item: ApprovedLink) => void;
   close: () => void;
@@ -47,10 +49,10 @@ function Target({ item }: { item: LinkTarget }) {
 
 type ProtocolStatus = "enabled" | "available" | "conflict" | "unsupported";
 
-export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid, open, close }: Props) {
+export default function WorkspaceLinkDialog({ projectId, mode, startup, fromTab, invalid, open, close }: Props) {
   const allowShortcut = mode === "standard" || mode === "portable";
   const [opening, setOpening] = useState(!!startup || !!invalid || !projectId);
-  const [kind, setKind] = useState<LinkKind>("project");
+  const [kind, setKind] = useState<LinkKind>(fromTab?.kind ?? "project");
   const [items, setItems] = useState<LinkTarget[]>([]);
   const [index, setIndex] = useState(0);
   const [url, setUrl] = useState(startup ? linkUri(startup) : "");
@@ -73,11 +75,15 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
     setLoading(true);
     setError("");
     const load = request ? resolveLink(request, invoke).then(value => { if (live) setReview(value); })
-      : listLinkTargets(projectId, kind, invoke).then(list => { if (live) setItems(list); });
+      : listLinkTargets(projectId, kind, invoke).then(list => {
+        if (!live) return;
+        setIndex(fromTab?.kind === kind ? linkTabIndex(list, fromTab) : 0);
+        setItems(list);
+      });
     void load.catch(reason => { if (live) setError(message(reason)); })
       .finally(() => { if (live) { initial.current = undefined; setLoading(false); } });
     return () => { live = false; };
-  }, [opening, kind, projectId]);
+  }, [opening, kind, projectId, fromTab]);
 
   function message(reason: unknown) {
     return reason instanceof Error ? reason.message : "올바른 StackPort 작업 공간 링크를 입력하세요.";
@@ -95,26 +101,30 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
     setItems([]);
     setIndex(0);
   }
-  async function copy() {
-    setError("");
-    setBusy(true);
-    try {
-      await navigator.clipboard.writeText(selected);
-      setCopied(true);
-    } catch { setError("복사하지 못했습니다. 링크를 선택하고 Ctrl+C로 복사하세요."); }
-    finally { setBusy(false); }
-  }
-  async function saveShortcut() {
-    if (!item || !allowShortcut || busy) return;
+  async function share(action: "copy" | "shortcut") {
+    if (!item || busy || (action === "shortcut" && !allowShortcut)) return;
+    setCopied(false);
     setSaved(false);
     setBusy(true);
     setError("");
     try {
-      const current = await resolveLink(item.link, invoke);
-      if (!sameLinkTarget(item, current)) throw new Error("대상이 바뀌었습니다. 종류와 대상을 다시 선택하세요.");
-      setSaved(await invoke<boolean>("save_workspace_shortcut", { input: selected }));
+      try {
+        const current = await resolveLink(item.link, invoke);
+        if (!sameLinkTarget(item, current)) throw new Error("대상이 바뀌었습니다. 종류와 대상을 다시 선택하세요.");
+      } catch (reason) {
+        resetList();
+        setError(message(reason));
+        return;
+      }
+      if (action === "copy") {
+        await navigator.clipboard.writeText(selected);
+        setCopied(true);
+      } else {
+        setSaved(await invoke<boolean>("save_workspace_shortcut", { input: selected }));
+      }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : message(reason));
+      setError(action === "copy" ? "복사하지 못했습니다. 링크를 선택하고 Ctrl+C로 복사하세요."
+        : typeof reason === "string" ? reason : "바로가기를 저장할 수 없습니다.");
     } finally { setBusy(false); }
   }
   async function inspectProtocol(change = false) {
@@ -190,11 +200,15 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
             </select>
           </label>
         </div>
-        {item && <><Target item={item} />
+        {item && <>
+          {fromTab && <p className="workspace-link-project">프로젝트 <strong>{item.projectName}</strong></p>}
+          <Target item={item} />
           <label className="field">StackPort 링크
             <input readOnly value={selected} onFocus={event => event.target.select()} />
           </label>
-          <p className="form-note">링크에는 프로젝트와 대상의 ID만 들어갑니다. 같은 작업 공간에서 사용할 수 있으며 접근 권한을 부여하지 않습니다.</p>
+          <p className="form-note">{kind === "ssh"
+            ? "저장한 SSH 연결만 가리킵니다. 인증 정보, 경유 서버와 실행 중인 세션은 공유되지 않습니다."
+            : "링크에는 프로젝트와 대상의 ID만 들어갑니다. 같은 작업 공간에서 사용할 수 있으며 접근 권한을 부여하지 않습니다."}</p>
         </>}
         {!loading && !error && !item && <p>이 프로젝트에 저장된 {labels[kind]} 항목이 없습니다.</p>}
       </>}
@@ -222,13 +236,13 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
     </div>
     <div className="dialog-actions">
       {!opening && allowShortcut && <button type="button" className="secondary small" disabled={busy || !item}
-        onClick={() => void saveShortcut()}><FileSymlink size={14} aria-hidden /> 바로가기 저장</button>}
+        onClick={() => void share("shortcut")}><FileSymlink size={14} aria-hidden /> 바로가기 저장</button>}
       {opening && review && <button type="button" disabled={busy} className="secondary small"
         onClick={() => setReview(undefined)}>다른 링크</button>}
       <button className="secondary small" type="button" disabled={busy} onClick={close}>취소</button>
       {opening ? <button type="button" className="primary small" disabled={loading || busy || !url.trim()}
         onClick={() => void check()}>{review ? "열기" : "대상 확인"} <ArrowRight size={15} aria-hidden /></button>
-        : <button type="button" className="primary small" disabled={!item || busy} onClick={() => void copy()}>
+        : <button type="button" className="primary small" disabled={!item || busy} onClick={() => void share("copy")}>
           {copied ? <Check size={15} aria-hidden /> : <Copy size={15} aria-hidden />}
           <span aria-live="polite">{copied ? "복사 완료" : "링크 복사"}</span>
         </button>}

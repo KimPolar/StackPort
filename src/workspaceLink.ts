@@ -8,6 +8,11 @@ import type { SshProfile } from "./ssh-profile-types";
 
 export type LinkKind = "project" | "ssh" | "database" | "query" | "dashboard" | "backup";
 export type WorkspaceLink = { projectId: string; kind: LinkKind; targetId: string | null };
+export type LinkTab = { projectId: string; id: string; name: string } & (
+  | { kind: "database"; engine: "sqlite" }
+  | { kind: "database"; engine: Exclude<FolderEngine, "sqlite">; revision: number }
+  | { kind: "ssh"; revision?: number }
+);
 type Profile = Pick<SshProfile, "id" | "project_id" | "name" | "environment"> & { path: string };
 type Plan = {
   project_id: string; project_name: string; profile_id: string; profile_name: string;
@@ -129,6 +134,17 @@ export async function resolveLink(link: WorkspaceLink, invoke: Invoker): Promise
   const items = (await listLinkTargets(projectId, kind, invoke)).filter(item => item.link.targetId === targetId);
   if (items.length !== 1) throw new Error("이 프로젝트에서 링크 대상을 찾을 수 없습니다. 새 링크를 요청하세요.");
   return items[0];
+}
+
+export function linkTabIndex(items: LinkTarget[], source: LinkTab): number {
+  const index = items.findIndex(item => item.link.projectId === source.projectId && item.link.kind === source.kind
+    && item.link.targetId === source.id);
+  const item = items[index];
+  if (!item || item.name !== source.name || (source.kind === "database" && source.engine !== item.engine)
+    || ("revision" in source && source.revision !== undefined && item.revision !== source.revision)) {
+    throw new Error("탭을 연 뒤 저장된 연결이 바뀌었거나 삭제되었습니다. 연결을 다시 확인하세요.");
+  }
+  return index;
 }
 
 export function sameLinkTarget(a: LinkTarget, b: LinkTarget): boolean {

@@ -28,6 +28,7 @@ import { attachTerminalHighlights } from "./terminalHighlights";
 import { noHighlights, readTerminalHighlights, type TerminalHighlightSettings } from "./terminalHighlightSettings";
 import { maxFilterTextLength } from "./terminalFilter";
 import { ConnectionTabDialog } from "./ConnectionTabDialog";
+import type { LinkTab } from "./workspaceLink";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
@@ -195,7 +196,7 @@ const searchDecorations = {
   matchOverviewRuler: "#d59836", activeMatchColorOverviewRuler: "#248569",
 };
 
-export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles }: {
+export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, onLink, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles }: {
   visible: boolean;
   popupFocus: number;
   onQuickOpen: () => void;
@@ -209,6 +210,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   request: TerminalOpenRequest | null;
   onReturnToFiles: () => void;
   sshProfiles: SshProfile[];
+  onLink: (source: LinkTab) => void;
   projectId: string;
   projectName: string;
   snippetsOpen: boolean;
@@ -329,6 +331,12 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
   const colors = useMemo(() => terminalPalette(palette, colorScheme), [palette, colorScheme]);
   const activeDirectory = activeTab?.exit ? null : activeTab?.directory;
   const activeLaunch = activeTab?.restored ? undefined : activeTab?.launch;
+  const launch = activeTab?.launch;
+  const linkSource: LinkTab | undefined = launch?.kind === "ssh"
+    ? { kind: "ssh", projectId: launch.project_id, id: launch.profile_id, name: launch.name }
+    : launch?.kind === "saved_ssh" || launch?.kind === "routed_ssh"
+      ? { kind: "ssh", projectId: launch.projectId, id: launch.profileId, name: launch.name, revision: launch.revision }
+      : undefined;
   const snippetTarget = activeTab && !activeTab.restored && !activeTab.detached && activeTab.shell !== "custom" && !activeTab.startup && !activeTab.exit ? {
     id: activeTab.id, label: tabName(activeTab), environment: activeTab.environment,
     shell: commandShell(activeTab.shell),
@@ -934,6 +942,7 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
       onPin={() => { if (activeTab) togglePinned(activeTab.id); }}
       onMove={offset => { if (activeTab) reorderTab(activeTab.id, tabs[activeIndex + offset].id); }}
       onDuplicate={() => { if (activeTab) void openTerminal(activeTab.launch); }}
+      onLink={linkSource ? () => onLink(linkSource) : undefined}
       onReopen={number => {
         const item = recentTabs.find(tab => tab.number === number);
         if (item) void openTerminal(item.launch, { kind: "recent", number });

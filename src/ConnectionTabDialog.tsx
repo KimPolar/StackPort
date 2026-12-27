@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef } from "react";
-import { ArrowLeft, ArrowRight, Copy, Pin, PinOff, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, Link2, Pin, PinOff, RotateCcw, X } from "lucide-react";
 
 export function ConnectionTabDialog<Id extends string | number>({
-  title, name, pinned, canMoveLeft, canMoveRight, recent, unpinnedCount, opening = false, onPin, onMove, onDuplicate, onReopen, onCloseUnpinned, onClose,
+  title, name, pinned, canMoveLeft, canMoveRight, recent, unpinnedCount, opening = false, onPin, onMove, onDuplicate, onLink, onReopen, onCloseUnpinned, onClose,
 }: {
   title: string;
   name: string | undefined;
@@ -15,6 +15,7 @@ export function ConnectionTabDialog<Id extends string | number>({
   onPin: () => void;
   onMove: (offset: -1 | 1) => void;
   onDuplicate?: () => void;
+  onLink?: () => void;
   onReopen: (id: Id) => void;
   onCloseUnpinned: () => void;
   onClose: () => void;
@@ -43,6 +44,8 @@ export function ConnectionTabDialog<Id extends string | number>({
         {onDuplicate && <button type="button" className="secondary small" disabled={opening} onClick={onDuplicate}>
           <Copy size={14} aria-hidden /> 탭 복제
         </button>}
+        {onLink && <button type="button" className="secondary small" disabled={opening}
+          onClick={() => { onClose(); onLink(); }}><Link2 size={14} aria-hidden /> 연결 링크 만들기</button>}
       </div></>}
       {unpinnedCount > 0 && <button type="button" className="secondary small terminal-close-group" onClick={onCloseUnpinned}>
         고정하지 않은 탭 닫기 ({unpinnedCount})

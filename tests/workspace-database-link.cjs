@@ -153,6 +153,59 @@ async function verify(page, invoke) {
   }
   await button(links, '닫기').click();
   await links.waitFor({ state: 'detached' });
+
+  const activePanelId = 'database-connection-panel-' + profiles.at(-1).id;
+  const manager = role(page, 'dialog', 'DB 탭 관리');
+  async function createFromTab(profile, keyboard = false) {
+    const tab = tabs.locator('[role="tab"][aria-controls="database-connection-panel-' + profile.id + '"]');
+    assert.equal(await tab.getAttribute('aria-selected'), 'false');
+    if (keyboard) await tab.press('Shift+F10');
+    else await tab.click({ button: 'right' });
+    await button(manager, '연결 링크 만들기').click();
+    await manager.waitFor({ state: 'detached' });
+    await links.waitFor();
+  }
+  async function cancelWithoutSwitching() {
+    await button(links, '취소').click();
+    await links.waitFor({ state: 'detached' });
+    assert.equal(await tabs.getByRole('tab', { selected: true }).getAttribute('aria-controls'), activePanelId);
+    assert.equal(await tabs.getByRole('tab').count(), profiles.length);
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    assert.deepEqual(connections, []);
+  }
+
+  // The inactive MongoDB tab shares a name with MySQL. Keep Snowflake active.
+  const mongo = profiles.find(profile => profile.engine === 'MongoDB');
+  await createFromTab(mongo);
+  await button(links, '링크 복사').and(links.locator(':enabled')).waitFor();
+  assert.equal(await role(links, 'combobox', '종류').locator('option:checked').innerText(), '데이터베이스 연결');
+  const selectedLabel = await choices.locator('option:checked').innerText();
+  assert.ok(selectedLabel.includes(mongo.settings.name) && selectedLabel.includes(mongo.engine), selectedLabel);
+  assert.equal(await field.inputValue(), link(target, mongo));
+  assert.equal(await field.isEditable(), false);
+  await cancelWithoutSwitching();
+
+  // An external edit now predates review, but the inactive PostgreSQL tab is still on the old revision.
+  const updated = await invoke('update_postgres_profile', {
+    id: edited.id, revision: edited.revision, input: { ...edited.settings, database: 'logistics_next' },
+  });
+  assert.equal(updated.revision, edited.revision + 1);
+  await inspect({ ...updated, engine: pg.engine });
+  assert.ok((await review.innerText()).includes(updated.settings.database));
+  await approve.click();
+  await links.getByRole('alert').waitFor();
+  assert.match(await links.getByRole('alert').innerText(), /기존 탭/);
+  assert.equal(await review.count(), 0);
+  await cancelWithoutSwitching();
+
+  await createFromTab(pg, true);
+  await links.getByRole('alert').waitFor();
+  assert.doesNotMatch(await links.innerText(), privatePath);
+  assert.equal(await button(links, '링크 복사').and(links.locator(':enabled')).count(), 0);
+  assert.ok(!(await field.count()) || !(await field.inputValue()), 'A stale tab must not offer any other link');
+  const fallback = (await choices.locator('option:checked').allTextContents()).join(' ');
+  assert.ok(!profiles.some(profile => fallback.includes(profile.settings.name)), 'No fallback to a saved profile');
+  await cancelWithoutSwitching();
   assert.deepEqual(connections, []);
   assert.deepEqual(errors, []);
 }
