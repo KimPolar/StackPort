@@ -55,6 +55,11 @@ function homeWithoutTypeBits(entries) {
 }
 
 function sftpChannel(channel, uploads) {
+  if (uploads.treeRequests) {
+    for (const operation of ['REALPATH', 'LSTAT', 'OPENDIR']) {
+      channel.on(operation, (_, remotePath) => uploads.treeRequests.push([operation, remotePath]));
+    }
+  }
   const propertyRequests = uploads.homeResolution?.propertyRequests;
   if (propertyRequests) {
     for (const operation of ['REALPATH', 'LSTAT', 'STAT', 'READLINK', 'OPEN', 'OPENDIR']) {
@@ -129,6 +134,7 @@ function sftpChannel(channel, uploads) {
     else channel.status(id, code.NO_SUCH_FILE);
   });
   channel.on('OPENDIR', (id, requested) => {
+    if (uploads.denyTreeListing === requested) return channel.status(id, code.PERMISSION_DENIED, '/private/branch-denied');
     if (uploads.denyHomeListing && requested === '/home/stackport') return channel.status(id, code.PERMISSION_DENIED);
     const entries = directories.get(requested) ?? uploads.comparisonDirectories.get(requested);
     if (!entries) return channel.status(id, code.NO_SUCH_FILE);
@@ -1169,10 +1175,21 @@ async function main() {
     await assert.rejects(command('open_sftp', { profile, confirmation: '', authentication }), /운영 환경/);
     await assert.rejects(command('open_sftp', { profile: { ...profile, revision: profile.revision + 1 }, confirmation: 'PROD', authentication }), /변경/);
     assert.equal(server.stats.passwords, 0);
+    if (process.env.STACKPORT_SFTP_TREE_ONLY === '1') {
+      server.uploads.treeRequests = [];
+      server.uploads.comparisonDirectories.set('/home/stackport/.숨긴 폴더', []);
+      fs.mkdirSync(path.join(local, '하위 폴더', '로컬 자료'));
+    }
     await page.getByLabel('SSH 암호', { exact: true }).fill(password);
     await confirm.fill('PROD');
     await connect.click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+    if (process.env.STACKPORT_SFTP_TREE_ONLY === '1') {
+      await verifyFolderTrees(page, remote, local, server);
+      assert.deepEqual(errors, []);
+      console.log('Local and SFTP folder trees passed lazy expansion, permission retry, filtering, transfer targets, navigation history, and single-session checks.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_ARCHIVE_ONLY === '1') {
       for (const format of ['zip', 'tar', 'tar.gz']) await verifyArchiveOperations(page, remote, server.uploads, format);
       assert.deepEqual(errors, []);
@@ -3345,6 +3362,132 @@ async function verifySftpConnectionTest(page, command, profile, server) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(server.clients.size, 0, 'The connection tests must close their temporary SSH transport.');
+}
+
+async function verifyFolderTrees(page, remote, local, server) {
+  const home = '/home/stackport';
+  const branch = home + '/정리';
+  const leaf = branch + '/비어 있는 폴더';
+  const localPane = page.getByRole('region', { name: '로컬 파일', exact: true });
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const treeItem = (tree, name) => tree.getByRole('treeitem', { name, exact: true });
+  const localTree = localPane.getByRole('tree', { name: '로컬 파일 폴더 트리', exact: true });
+  const remoteTree = remote.getByRole('tree', { name: '원격 파일 폴더 트리', exact: true });
+  const localAddress = localPane.getByLabel('로컬 파일 경로', { exact: true });
+  const remoteAddress = remote.getByLabel('원격 파일 경로', { exact: true });
+  const localFilter = localPane.getByRole('searchbox', { name: '로컬 파일 이름으로 찾기' });
+  const remoteFilter = remote.getByRole('searchbox', { name: '원격 파일 이름으로 찾기' });
+  const requests = server.uploads.treeRequests;
+  const opens = () => requests.filter(([method]) => method === 'OPENDIR').map(([, folder]) => folder);
+  await localAddress.fill(local);
+  await localAddress.press('Enter');
+  await localPane.getByText('로컬 파일.txt', { exact: true }).waitFor();
+  const localRoot = await localAddress.inputValue();
+  const localToggle = button(localPane, '로컬 파일 폴더 트리');
+  const remoteToggle = button(remote, '원격 파일 폴더 트리');
+  for (const toggle of [localToggle, remoteToggle]) assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  const initial = requests.length;
+  await localFilter.fill('로컬 파일');
+  await remoteFilter.fill('대시보드');
+  await localToggle.click();
+  await treeItem(localTree, localRoot).waitFor();
+  assert.equal(await remoteTree.count(), 0);
+  await treeItem(localTree, '하위 폴더').press('ArrowRight');
+  await treeItem(localTree, '로컬 자료').waitFor();
+  await remoteToggle.click();
+  await treeItem(remoteTree, home).waitFor();
+  for (const toggle of [localToggle, remoteToggle]) assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(await remoteTree.getByText('대시보드.txt', { exact: true }).count(), 0);
+  assert.equal(await treeItem(remoteTree, '.숨긴 폴더').count(), 0);
+  const hidden = remote.getByLabel('숨김 파일 표시');
+  await hidden.check();
+  await treeItem(remoteTree, '.숨긴 폴더').waitFor();
+  await hidden.uncheck();
+  await treeItem(remoteTree, '.숨긴 폴더').waitFor({ state: 'hidden' });
+  assert.equal(requests.length, initial, 'Opening and filtering a tree must reuse the visible listing.');
+
+  const node = treeItem(remoteTree, '정리');
+  const empty = treeItem(remoteTree, '비어 있는 폴더');
+  server.uploads.denyTreeListing = branch;
+  await node.locator('[data-disclosure]').first().click();
+  const denied = remoteTree.getByRole('alert');
+  await denied.waitFor();
+  assert.doesNotMatch(await denied.innerText(), /private|branch-denied|fixture-sftp-password/);
+  assert.equal(await remoteAddress.inputValue(), home);
+  assert.equal(await empty.count(), 0);
+  delete server.uploads.denyTreeListing;
+  await node.press('ArrowRight');
+  await empty.waitFor();
+  await denied.waitFor({ state: 'hidden' });
+  assert.deepEqual(opens(), [home, branch, branch], 'Expanding a branch must not read any grandchildren.');
+  assert.ok(requests.slice(initial).some(([method, name]) => method === 'LSTAT' && name === branch));
+  await empty.press('ArrowRight');
+  await remoteTree.getByText('하위 폴더 없음', { exact: true }).first().waitFor();
+  assert.deepEqual(opens(), [home, branch, branch, leaf]);
+  await node.press('ArrowLeft');
+  await empty.waitFor({ state: 'hidden' });
+  await node.press('ArrowRight');
+  await empty.waitFor();
+  assert.equal(await localAddress.inputValue(), localRoot);
+  assert.equal(await remoteAddress.inputValue(), home);
+  assert.equal(await localFilter.inputValue(), '로컬 파일');
+  assert.equal(await remoteFilter.inputValue(), '대시보드');
+  assert.ok(await button(localPane, '로컬 파일 뒤로').isDisabled());
+  assert.ok(await button(remote, '원격 파일 뒤로').isDisabled());
+  await page.screenshot({ path: path.join(root, 'file-folder-trees.png') });
+
+  // Expansion is only a preview. Both transfer dialogs must still use the file list's folder.
+  await button(localPane, '로컬 파일.txt 업로드').click();
+  const upload = page.getByRole('dialog', { name: '로컬 파일 업로드', exact: true });
+  assert.equal((await upload.locator('.files-download-source').innerText()).split('\n').at(-1), home);
+  await page.keyboard.press('Escape');
+  await upload.waitFor({ state: 'hidden' });
+  await button(remote, '대시보드.txt 다운로드').click();
+  const download = page.getByRole('dialog', { name: '원격 파일 다운로드', exact: true });
+  const destination = await download.getByLabel('로컬 저장 경로').inputValue();
+  assert.equal(path.normalize(destination).toLowerCase(), path.join(local, '대시보드.txt').toLowerCase());
+  await page.keyboard.press('Escape');
+  await download.waitFor({ state: 'hidden' });
+
+  await empty.press('Enter');
+  await remote.getByText('표시할 파일이 없습니다.', { exact: true }).waitFor();
+  assert.equal(await remoteAddress.inputValue(), leaf);
+  assert.equal(await remoteFilter.inputValue(), '');
+  assert.equal(await localFilter.inputValue(), '로컬 파일');
+  await treeItem(remoteTree, home).waitFor();
+  await button(remote, '원격 파일 뒤로').click();
+  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  assert.equal(await remoteAddress.inputValue(), home);
+  await button(remote, '원격 파일 앞으로').click();
+  await remote.getByText('표시할 파일이 없습니다.', { exact: true }).waitFor();
+  assert.equal(await remoteAddress.inputValue(), leaf);
+  await treeItem(localTree, '로컬 자료').getByText('로컬 자료', { exact: true }).click();
+  await localPane.getByText('표시할 파일이 없습니다.', { exact: true }).waitFor();
+  assert.equal(path.normalize(await localAddress.inputValue()), path.join(localRoot, '하위 폴더', '로컬 자료'));
+  await button(localPane, '로컬 파일 뒤로').click();
+  await localPane.getByText('로컬 파일.txt', { exact: true }).waitFor();
+  assert.equal(await localAddress.inputValue(), localRoot);
+  assert.equal(await remoteAddress.inputValue(), leaf);
+  try {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'dark');
+    await page.setViewportSize({ width: 900, height: 650 });
+    await button(page, '원격 파일 보기').click();
+    await remoteTree.waitFor();
+    assert.ok(await remoteTree.evaluate(tree => tree.getBoundingClientRect().height > 0 && tree.getBoundingClientRect().right <= innerWidth));
+    await page.screenshot({ path: path.join(root, 'file-folder-tree-compact.png') });
+    await button(page, '로컬 파일 보기').click();
+    await localTree.waitFor();
+    await localToggle.click();
+    await localTree.waitFor({ state: 'hidden' });
+    await button(page, '원격 파일 보기').click();
+    await remoteTree.waitFor();
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: null });
+  }
+  assert.equal(server.stats.passwords, 1);
+  assert.equal(server.stats.subsystem, 1);
 }
 
 async function verifyEntryProperties(page, remote, requests, home) {

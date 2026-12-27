@@ -390,6 +390,7 @@ async function main() {
     };
 
     if (process.env.STACKPORT_FTP_SESSION_ONLY === '1') {
+      await page.setViewportSize({ width: 1440, height: 900 });
       const sessions = page.locator('#explorer-sessions');
       const opened = [];
       page.on('request', request => {
@@ -399,6 +400,10 @@ async function main() {
       for (const mode of ['ftp', 'explicit_tls', 'implicit_tls']) {
         await withFixture(mode, async (port, fixture) => {
           const label = mode === 'ftp' ? 'FTP' : 'FTPS';
+          const parent = path.join(fixture, 'remote', '자료');
+          const nested = path.join(parent, '분기', '하위');
+          fs.mkdirSync(nested, { recursive: true });
+          fs.writeFileSync(path.join(nested, '하위 파일.txt'), 'nested');
           await fill(mode, port);
           if (mode === 'ftp') await connect.getByLabel('평문 전송을 허용합니다').check();
           else {
@@ -408,12 +413,41 @@ async function main() {
           await start.click();
           await enterFolder();
           const count = opened.length;
+          const treeName = '원격 파일 폴더 트리';
+          const tree = remote.getByRole('tree', { name: treeName, exact: true });
+          const item = name => tree.getByRole('treeitem', { name, exact: true });
+          const toggle = remote.getByRole('button', { name: treeName, exact: true });
+          const address = remote.getByLabel('원격 파일 경로', { exact: true });
+          assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+          await toggle.click();
+          await item('/자료').waitFor();
+          await item('분기').press('ArrowRight');
+          await item('하위').waitFor();
+          assert.equal(await address.inputValue(), '/자료');
+          await remote.getByText('다운로드.bin', { exact: true }).waitFor();
+          const uploadDialog = page.getByRole('dialog', { name: 'FTP 파일 업로드', exact: true });
+          await local.getByRole('button', { name: 'upload.bin 업로드', exact: true }).click();
+          assert.equal((await uploadDialog.locator('.files-download-source').innerText()).split('\n').at(-1), '/자료');
+          await page.keyboard.press('Escape');
+          await uploadDialog.waitFor({ state: 'hidden' });
+          await item('하위').press('Enter');
+          await remote.getByText('하위 파일.txt', { exact: true }).waitFor();
+          assert.equal(await address.inputValue(), '/자료/분기/하위');
+          await item('/자료').waitFor();
+          await remote.getByRole('button', { name: '원격 파일 뒤로', exact: true }).click();
+          await remote.getByText('다운로드.bin', { exact: true }).waitFor();
+          assert.equal(await address.inputValue(), '/자료');
+          await remote.getByRole('button', { name: '원격 파일 앞으로', exact: true }).click();
+          await remote.getByText('하위 파일.txt', { exact: true }).waitFor();
+          await remote.getByRole('button', { name: '원격 파일 뒤로', exact: true }).click();
+          await remote.getByText('다운로드.bin', { exact: true }).waitFor();
           const row = sessions.getByRole('button', { name: label + ' 파일 탐색으로 이동', exact: true });
           await row.waitFor();
           assert.doesNotMatch(await sessions.evaluate(node => node.outerHTML), /fixture|127\.0\.0\.1|자료|다운로드/);
           await page.getByRole('button', { name: 'SFTP 보기', exact: true }).click();
           await row.click();
           await remote.getByText('다운로드.bin', { exact: true }).waitFor();
+          await tree.waitFor();
           assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
           assert.equal(await row.getAttribute('aria-current'), 'true');
           assert.equal(opened.length, count, 'Switching must not open another FTP session');
@@ -423,7 +457,7 @@ async function main() {
       }
       assert.equal(opened.length, 3);
       assert.deepEqual(pageErrors, []);
-      console.log('FTP, explicit and implicit FTPS workspace sessions switched without reconnecting and retained the selected directory.');
+      console.log('FTP, explicit and implicit FTPS folder expansion, transfer destinations, navigation history and workspace switching passed without reconnecting.');
       return;
     }
 
