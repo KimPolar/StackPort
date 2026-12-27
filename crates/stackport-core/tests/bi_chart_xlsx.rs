@@ -144,10 +144,14 @@ fn coordinates_and_heatmaps_use_different_axis_types_and_respect_limits() {
         assert!(!xml.contains("unused"));
         assert!(xml.contains(&format!(r#"<autoFilter ref="A1:E{}"/>"#, limit + 1)));
         if kind == "heatmap" {
-            assert_eq!(report.protected_fields, 2);
+            // Both labels in row 2 and the remaining "-1.25" category labels
+            // start with a formula prefix. Coordinate charts keep those numeric.
+            assert_eq!(report.protected_fields as usize, 2 + (limit - 1));
             text(&xml, "A2", "=HYPERLINK()");
             text(&xml, "B2", " @name");
+            text(&xml, "A3", "-1.25");
         } else {
+            assert_eq!(report.protected_fields, 0);
             number(&xml, "A2", "-1.25");
             text(&xml, "B2", "9007199254740993.125");
         }
