@@ -405,7 +405,7 @@ function promptForInteractiveSession(context, stats) {
   });
 }
 
-async function startHost(host, identity, port = 0, terminal = false, banner) {
+async function startHost(host, identity, port = 0, terminal = false, banner, next) {
   const clients = new Set();
   const stats = { passwords: 0, signatures: 0, subsystem: 0, ptys: [], windowChanges: [], rejectPty: false, rejectSftp: false, dropSftp: false,
     sharedSftpFailure: '', sharedSftpFailures: 0,
@@ -475,6 +475,7 @@ async function startHost(host, identity, port = 0, terminal = false, banner) {
       // Advertise the same next method on rejection, but without the partial-success bit.
       context.reject(stats.requireSecondAfter ? ['keyboard-interactive'] : ['password', 'publickey']);
     });
+    if (next) forwardJump(client, next, stats);
     let openedSession = false;
     let openedShell = false;
     client.on('ready', () => client.on('session', (accept, reject) => {
@@ -577,6 +578,24 @@ async function startHost(host, identity, port = 0, terminal = false, banner) {
   };
 }
 
+function forwardJump(client, next, stats) {
+  client.on('ready', () => client.on('tcpip', (accept, reject, info) => {
+    if (stats.denied || info.destIP !== next.host || info.destPort !== next.port) return reject();
+    const socket = net.connect(stats.forwardPort ?? next.port, '127.0.0.1');
+    socket.once('error', reject);
+    socket.once('connect', () => {
+      socket.off('error', reject);
+      const channel = accept();
+      stats.forwards = (stats.forwards ?? 0) + 1;
+      channel.on('error', () => socket.destroy());
+      socket.on('error', () => channel.destroy());
+      channel.once('close', () => socket.destroy());
+      socket.once('close', () => channel.destroy());
+      socket.pipe(channel).pipe(socket);
+    });
+  }));
+}
+
 async function startJump(host, jumpPassword, next) {
   const clients = new Set();
   const stats = { attempts: 0, forwards: 0, denied: false };
@@ -604,21 +623,7 @@ async function startJump(host, jumpPassword, next) {
       partial = true;
       context.reject(['keyboard-interactive'], true);
     });
-    client.on('ready', () => client.on('tcpip', (accept, reject, info) => {
-      if (stats.denied || info.destIP !== next.host || info.destPort !== next.port) return reject();
-      const socket = net.connect(stats.forwardPort ?? next.port, '127.0.0.1');
-      socket.once('error', reject);
-      socket.once('connect', () => {
-        socket.off('error', reject);
-        const channel = accept();
-        stats.forwards++;
-        channel.on('error', () => socket.destroy());
-        socket.on('error', () => channel.destroy());
-        channel.once('close', () => socket.destroy());
-        socket.once('close', () => channel.destroy());
-        socket.pipe(channel).pipe(socket);
-      });
-    }));
+    forwardJump(client, next, stats);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -1175,8 +1180,9 @@ async function main() {
   fs.utimesSync(ten, 1600000000, 1600000000);
   const keyFile = path.join(root, 'encrypted-identity');
   const sshKeygen = path.join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh-keygen.exe');
-  execFileSync(sshKeygen, ['-q', '-t', 'ed25519', '-N', passphrase, '-f', keyFile], { stdio: 'pipe' });
-  const identity = utils.parseKey(fs.readFileSync(keyFile + '.pub'));
+  const agentKey = process.env.STACKPORT_SFTP_AGENT_ONLY === '1' ? utils.generateKeyPairSync('ed25519') : null;
+  if (!agentKey) execFileSync(sshKeygen, ['-q', '-t', 'ed25519', '-N', passphrase, '-f', keyFile], { stdio: 'pipe' });
+  const identity = utils.parseKey(agentKey?.public ?? fs.readFileSync(keyFile + '.pub'));
   if (identity instanceof Error) throw identity;
   const original = makeHost();
   const showBanner = process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1' || process.env.STACKPORT_SFTP_SECOND_ONLY === '1';
@@ -1195,7 +1201,7 @@ async function main() {
   try {
     if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1'
       || process.env.STACKPORT_SFTP_PAIR_ONLY === '1' || process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1'
-      || process.env.STACKPORT_SFTP_SECOND_ONLY === '1') {
+      || process.env.STACKPORT_SFTP_SECOND_ONLY === '1' || agentKey) {
       await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
       const { data_directory } = await command('get_runtime_info');
       const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
@@ -1245,6 +1251,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (agentKey) {
+      await require('./ssh-agent.cjs')({ page, command, server, profile, root, agentKey, challengeCode, waitForSshDisconnect, startHost, makeHost });
+      assert.deepEqual(errors, []);
+      console.log('Windows SSH agent selection, stale keys, signing refusal, diagnostics, shared SFTP and additional authentication passed.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_SECOND_ONLY === '1') {
       await verifySecondFactorSftp(page, command, server, keyFile, true);
       assert.deepEqual(errors, []);
