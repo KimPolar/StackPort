@@ -649,6 +649,29 @@ async function verifyBackupFavorites(page, command, define) {
   const weekly = catalog.getByRole('button', { name: /^주간 백업 배치 / });
   await weekly.waitFor();
   await preview.getByRole('heading', { level: 3 }).waitFor();
+  const entries = catalog.getByRole('listitem').getByRole('button');
+  const pressed = entries.and(page.locator('[aria-pressed="true"]'));
+  const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
+  await pressed.and(page.locator(':focus')).waitFor();
+  const initialName = await pressed.getAttribute('title');
+  async function moveFocus(key, index) {
+    await page.keyboard.press(key);
+    await entries.nth(index).and(page.locator(':focus')).waitFor();
+    assert.equal(await entries.and(page.locator('[tabindex="0"]')).count(), 1);
+    assert.equal(await entries.nth(index).getAttribute('tabindex'), '0');
+    assert.equal(await pressed.getAttribute('title'), initialName);
+    assert.ok(await preview.getByRole('heading', { name: initialName, exact: true }).isVisible());
+  }
+  await moveFocus('End', 2);
+  await moveFocus('ArrowDown', 2);
+  await moveFocus('ArrowUp', 1);
+  await moveFocus('Home', 0);
+  await moveFocus('ArrowUp', 0);
+  await moveFocus('ArrowDown', 1);
+  await page.keyboard.press('Tab');
+  await versionSelect.and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Shift+Tab');
+  await pressed.and(page.locator(':focus')).waitFor();
   const longEntry = catalog.getByRole('button', { name: new RegExp(`^${longTemplateName} `) });
   assert.equal(await longEntry.getAttribute('title'), longTemplateName);
   assert.ok(await longEntry.locator('strong').evaluate(label =>
@@ -672,6 +695,11 @@ async function verifyBackupFavorites(page, command, define) {
   await query.fill('배치  개발');
   assert.equal(await catalog.getByRole('listitem').count(), 1);
   assert.ok(await applyTemplate.isDisabled());
+  await query.press('Tab');
+  await entries.and(page.locator(':focus')).waitFor();
+  assert.ok(await applyTemplate.isDisabled());
+  await page.keyboard.press('Shift+Tab');
+  await query.and(page.locator(':focus')).waitFor();
   await query.press('Enter');
   await preview.getByRole('heading', { name: '개발 백업 배치', exact: true }).waitFor();
   assert.ok(await applyTemplate.isEnabled());
@@ -680,7 +708,7 @@ async function verifyBackupFavorites(page, command, define) {
   assert.equal(await catalog.getByRole('listitem').count(), 3);
   await weekly.click();
   await preview.getByRole('heading', { name: '주간 백업 배치', exact: true }).waitFor();
-  const versionSelect = preview.getByRole('combobox', { name: '버전 이력' });
+  assert.equal(await weekly.getAttribute('tabindex'), '0');
   assert.equal(await versionSelect.locator('option:checked').textContent(), `v${template.revision} · 최신`);
   const plans = preview.getByRole('list', { name: '백업 계획 2개', exact: true });
   const tools = preview.getByRole('group', { name: '선택한 템플릿 작업', exact: true });

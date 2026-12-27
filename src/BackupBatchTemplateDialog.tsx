@@ -41,6 +41,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   const [selected, setSelected] = useState<BackupBatchTemplate | null>(null);
   const [failedRead, setFailedRead] = useState<{ id: string; revision: number | null } | null>(null);
   const [query, setQuery] = useState<string | null>(null);
+  const [focusedEntry, setFocusedEntry] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -151,6 +152,7 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   // A hidden selection must not remain available to load, copy or export.
   const preview = results.some(entry => entry.id === selected?.id) ? selected : null;
   const failed = failedRead && results.find(entry => entry.id === failedRead.id);
+  const tabStop = results.find(entry => entry.id === focusedEntry)?.id ?? preview?.id ?? failed?.id ?? results[0]?.id;
   useLayoutEffect(() => {
     // In narrow windows the preview scrolls with its sticky template picker.
     if (browser.current) browser.current.scrollTop = 0;
@@ -164,6 +166,26 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
   useEffect(() => {
     if (preview && !searching) list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
   }, [preview, searching]);
+  useEffect(() => {
+    // The modal opens before its catalog arrives. Respect focus already moved by the user.
+    if (!busy && list.current?.closest("dialog") === document.activeElement) {
+      list.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
+    }
+  }, [busy]);
+
+  function moveEntryFocus(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    let target: number;
+    switch (event.key) {
+      case "Home": target = 0; break;
+      case "End": target = results.length - 1; break;
+      case "ArrowUp": target = Math.max(0, index - 1); break;
+      case "ArrowDown": target = Math.min(results.length - 1, index + 1); break;
+      default: return;
+    }
+    event.preventDefault();
+    list.current?.querySelectorAll("button")[target]?.focus();
+  }
 
   function closeSearch() {
     setQuery(null);
@@ -222,8 +244,11 @@ export function BackupBatchTemplateDialog({ onApply, onClose, onEditBatch, editi
             <span role="status">{results.length}개</span>
           </div>}
           <ul ref={list}>
-            {results.map(entry => <li key={entry.id}>
+            {results.map((entry, index) => <li key={entry.id}>
               <button type="button" aria-pressed={entry.id === preview?.id} aria-disabled={busy} title={entry.name}
+                tabIndex={entry.id === tabStop ? 0 : -1} aria-keyshortcuts="ArrowUp ArrowDown Home End"
+                onFocus={() => setFocusedEntry(entry.id)} onBlur={() => setFocusedEntry(null)}
+                onKeyDown={event => moveEntryFocus(event, index)}
                 onClick={() => void act(() => read(entry.id, null))}>
                 <strong>{entry.name}</strong>
                 <small>v{entry.revision} · 계획 {entry.item_count}개{entry.reviewed ? "" : " · 검토 대기"}</small>
