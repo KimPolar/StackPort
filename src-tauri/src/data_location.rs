@@ -23,7 +23,8 @@ pub struct RuntimeInfo {
 
 impl DataLocation {
     pub fn resolve(standard: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<Self> {
-        let portable = env::args_os().skip(1).any(|arg| arg == "--portable");
+        // A malformed external link must not switch workspace by appending an option.
+        let portable = env::args_os().nth(1).is_some_and(|arg| arg == "--portable");
         Self::resolve_with(portable, env::var_os("STACKPORT_DATA_DIR"), standard)
     }
 

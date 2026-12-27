@@ -12,6 +12,7 @@ mod quick_terminal;
 mod terminal_link;
 mod terminal_window;
 mod tool_packages;
+mod workspace_link;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
@@ -80,6 +81,19 @@ async fn list_projects(store: State<'_, Store>) -> Result<Vec<Project>, String> 
 #[tauri::command]
 fn get_runtime_info(location: State<'_, DataLocation>) -> RuntimeInfo {
     location.info()
+}
+
+struct StartupLink(std::sync::Mutex<Result<Option<workspace_link::WorkspaceLink>, String>>);
+
+#[tauri::command]
+fn take_startup_link(request: State<'_, StartupLink>) -> Result<Option<workspace_link::WorkspaceLink>, String> {
+    let mut link = request.0.lock().map_err(|_| "시작 링크를 읽을 수 없습니다.")?;
+    std::mem::replace(&mut *link, Ok(None))
+}
+
+#[tauri::command]
+fn parse_workspace_link(input: String) -> Result<workspace_link::WorkspaceLink, String> {
+    workspace_link::parse_link(&input)
 }
 
 #[tauri::command]
@@ -4947,6 +4961,7 @@ fn main() {
             app.manage(Arc::new(NetworkManager::default()));
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
             app.manage(location);
+            app.manage(StartupLink(std::sync::Mutex::new(workspace_link::startup_link())));
             window.build()?;
             quick_terminal::setup(app);
             quick_shortcut::setup(app);
@@ -4955,6 +4970,8 @@ fn main() {
         .invoke_handler(terminal_window::restrict_commands(tauri::generate_handler![
             list_projects,
             get_runtime_info,
+            take_startup_link,
+            parse_workspace_link,
             get_workspace_resume,
             list_workspace_favorites,
             resolve_workspace_task_favorite,
