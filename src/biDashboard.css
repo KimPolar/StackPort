@@ -189,6 +189,37 @@
 .bi-export .field { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
 .bi-export .form-note { font-weight: 400; margin: 0; line-height: 1.55; word-break: keep-all; text-wrap: pretty; }
 .bi-export-summary .form-note { margin-top: 4px; }
+.bi-export-summary[data-list="true"] { grid-template-columns: 42px minmax(0, 1fr); gap: 12px; }
+.bi-document-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: var(--text-accent);
+  background: var(--surface-selected);
+  border-radius: 7px;
+}
+.bi-export-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.bi-export .bi-export-controls .field { flex: 1 1 130px; min-width: 0; margin: 0; }
+.bi-export .bi-print-note { margin: 6px 0 14px; }
+.bi-print-pages {
+  margin: 12px 0 8px;
+  padding: 2px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  max-height: min(260px, 32dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.bi-print-pages label { display: flex; align-items: center; gap: 9px; padding: 9px 2px; color: var(--text-muted); font-size: 12px; }
+.bi-print-pages label:has(input) { cursor: pointer; }
+.bi-print-pages label + label { border-top: 1px solid var(--divider); }
+.bi-print-pages strong { flex: 1; min-width: 0; font-size: 13px; }
+.bi-print-pages label[data-included="true"] strong { color: var(--text-strong); }
+.bi-print-pages label[data-included="true"] span:last-child { color: var(--text-accent); font-weight: 600; }
+.bi-print-pages span { white-space: nowrap; }
+.bi-print-pages span:last-child { min-width: 42px; text-align: end; }
+.bi-print-pages input { margin: 0; accent-color: var(--primary); }
 .bi-export .field :is(select, input) { height: 34px; font-size: 13px; }
 .bi-export .file-input input { flex: 1; }
 .bi-export [role="status"] { color: var(--text-accent); display: flex; align-items: center; gap: 6px; }

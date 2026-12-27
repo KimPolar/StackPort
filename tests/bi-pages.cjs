@@ -191,7 +191,7 @@ async function verify(page, invoke, db, file) {
 
   // A dashboard export covers the active page, even if the document has seven charts.
   await active(summary);
-  await action('이 페이지 내보내기');
+  await action('대시보드 내보내기');
   const exporter = role(page, 'dialog', '대시보드 내보내기');
   const png = path.join(root, 'summary.png');
   await exporter.getByLabel('새 PNG 파일 경로').fill(png);

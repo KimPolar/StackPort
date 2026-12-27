@@ -2,7 +2,7 @@ import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "r
 import { Calculator, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
-import { BiChart } from "./BiChart";
+import { chartReport, exportChart, ReportPlot, type ExportChart } from "./BiReport";
 import { BiLibrary } from "./BiLibrary";
 import { BiSave } from "./BiSave";
 import { BiFieldEditor } from "./BiFieldEditor";
@@ -13,10 +13,10 @@ import { BiProjectContext, type SavedDashboard } from "./biStorage";
 import { maxPageCharts, restoreLayout } from "./biLayout";
 import { changePage, nextPage, pageSettings, splitPages, type PageChange, type Sheet } from "./biPages";
 import { BiPageBar, BiPageDialog, type PageEdit } from "./BiPageBar";
-import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type Report } from "./BiInspector";
-import { BiExport, type BiExportRequest, type ExportChart } from "./BiExport";
+import { BiDiagnostics, BiInspector, scopes, type ChartSpec, type Report } from "./BiInspector";
+import { BiExport, type BiExportRequest } from "./BiExport";
 import { columnName, filterIndices, filterKey, inferGrouping, type BiSnapshot, type BiSource, type FilterControl, type Parameter } from "./biData";
-import { analyze, chartFilter } from "./biAnalysis";
+import { chartFilter } from "./biAnalysis";
 import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
 import "./biDashboard.css";
@@ -86,7 +86,6 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const [page, setPage] = useState(0);
   const panelId = useId();
   const charts = sheets[page].charts;
-  const exportLabel = sheets.length > 1 ? "이 페이지 내보내기" : "대시보드 내보내기";
   const allCharts = useMemo(() => sheets.flatMap(sheet => sheet.charts), [sheets]);
   const nextId = useRef(allCharts.length + 1);
   function setCharts(next: ChartSpec[]) {
@@ -121,15 +120,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   });
   const dark = document.documentElement.dataset.colorScheme === "dark";
   const indices = useMemo(() => filterIndices(data, filters), [data, filters]);
-  const reports = useMemo(() => charts.map(chart => {
-    const summary = analyze(data, chart, indices);
-    const description = chartSettings(data, chart);
-    const subtitle = (chart.title.trim() ? description + " · " : "") + "집계 " + number(summary.used) + "행"
-      + (summary.skipped ? " · 제외 " + number(summary.skipped) + "행" : "")
-      + (summary.totalGroups > summary.groups.length ? " · " + number(summary.totalGroups) + "개 그룹 중 " + summary.groups.length + "개 표시" : "")
-      + (chart.kind === "pie" || chart.kind === "donut" ? " · 표시한 값 기준 비율" : "");
-    return { chart, title: chart.title.trim() || description, subtitle, summary };
-  }), [data, charts, indices]);
+  const reports = useMemo(() => charts.map(chart => chartReport(data, chart, indices)), [data, charts, indices]);
   const active = charts.find(chart => chart.id === editing);
   const report = reports.find(item => item.chart.id === diagnosing);
   function label(column: number) {
@@ -213,25 +204,17 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   }
   function openExport(item?: Report) {
     const items: ExportChart[] = [];
-    for (const { chart, summary, title, subtitle } of item ? [item] : reports) {
-      const svg = board.current?.querySelector<SVGSVGElement>('[data-chart="' + chart.id + '"] .bi-plot > svg');
+    for (const report of item ? [item] : reports) {
+      const svg = board.current?.querySelector<SVGSVGElement>('[data-chart="' + report.chart.id + '"] .bi-plot > svg');
       if (!svg) return;
-      const total = [
-        chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값",
-        (summary.approximate ? "≈ " : "") + (summary.total ?? "없음"),
-        chart.kind === "histogram" ? "행" : chart.unit,
-      ].join(" ").trim();
-      items.push({ title, subtitle, total, svg: svg.cloneNode(true) as SVGSVGElement, summary: {
-        kind: chart.kind, axis: chart.axis === undefined ? null : data.columns[chart.axis],
-        dimension: chart.dimension === null ? null : data.columns[chart.dimension],
-        measure: chart.measure === null ? null : data.columns[chart.measure],
-        rollup: chart.rollup, groups: summary.groups,
-      } });
+      items.push(exportChart(report, data, svg.cloneNode(true) as SVGSVGElement));
     }
     pause(true);
+    const named = !!pageSettings(sheets);
     setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
-      scope: [...(pageSettings(sheets) ? [sheets[page].name + " (" + (page + 1) + "/" + sheets.length + ")"] : []),
-        scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
+      book: !item && named ? { sheets, page, data, indices } : undefined,
+      pageLabel: named ? sheets[page].name + " (" + (page + 1) + "/" + sheets.length + ")" : "",
+      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
       captured: time.format(data.captured) + " · " + zone });
   }
   function newChart() {
@@ -347,9 +330,9 @@ function Dashboard({ source, state, data: raw, pause, close }: {
         {!expanded && <button type="button" className="primary small" disabled={charts.length >= maxPageCharts} onClick={newChart}
           title={charts.length >= maxPageCharts ? "페이지당 차트 6개까지 · 페이지를 추가하세요" : undefined}>
           <Plus size={14} aria-hidden /> 차트 추가</button>}
-        <button type="button" className="secondary small bi-download" aria-label={exportLabel} title={exportLabel}
+        <button type="button" className="secondary small bi-download" aria-label="대시보드 내보내기" title="대시보드 내보내기"
           disabled={state.busy} onClick={() => openExport()}>
-          <Download size={14} aria-hidden /> <span>{exportLabel}</span></button>
+          <Download size={14} aria-hidden /> <span>대시보드 내보내기</span></button>
         <button type="button" className="icon-button" aria-label={expanded ? "편집 화면으로" : "보기 모드"}
           title={expanded ? "편집 화면으로 (Esc)" : "보기 모드 · 전체 화면과 자동 전환"} onClick={() => viewMode(!expanded)}>
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
@@ -407,13 +390,10 @@ function Dashboard({ source, state, data: raw, pause, close }: {
                 <Download size={16} /></button>
             </header>
             <div className="bi-plot">
-              <BiChart {...chart} points={summary.groups} title={title} dark={dark} total={summary.total} totalApproximate={summary.approximate}
-                unit={chart.kind === "histogram" ? "행" : chart.unit}
-                axisNames={chart.dimension !== null && chart.axis !== undefined
-                  ? { x: columnName(data, chart.dimension), y: columnName(data, chart.axis) } : undefined}
+              <ReportPlot report={item} data={data} dark={dark}
                 onSelect={(key, additive, extend) => setSelection(previous =>
                   selectPoint(previous, id, summary.groups.map(point => point.key), key, additive, extend))}
-                selected={selection?.id === id ? selection.keys : new Set()} />
+                selected={selection?.id === id ? selection.keys : undefined} />
             </div>
             <footer><span>{chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값"} <strong
               title={summary.total ?? undefined}>{summary.approximate && "≈ "}{summary.total ?? "없음"} {chart.kind === "histogram" ? "행" : chart.unit}</strong></span>
