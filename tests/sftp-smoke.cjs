@@ -408,7 +408,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
   const clients = new Set();
   const stats = { passwords: 0, signatures: 0, subsystem: 0, ptys: [], windowChanges: [], rejectPty: false, rejectSftp: false, dropSftp: false,
     sharedSftpFailure: '', sharedSftpFailures: 0,
-    interactiveMode: '', interactiveRequests: 0, interactiveAnswers: 0, transports: 0 };
+    interactiveMode: '', requireSecondAfter: '', interactiveRequests: 0, interactiveAnswers: 0, transports: 0 };
   const uploads = { files: new Map(), behavior: '', aliases: new Map(), unavailableDirectories: new Set(), comparisonDirectories: new Map(), moves: 0, moveCollision: false,
     openDirectories: 0, deletions: 0, edits: 0, editRace: null, advertiseEdit: true, advertisePermissions: true,
     permissionDirectories: new Map(), permissionRequests: [] };
@@ -417,8 +417,28 @@ async function startHost(host, identity, port = 0, terminal = false) {
     clients.add(client);
     client.on('error', () => {});
     client.on('close', () => clients.delete(client));
+    let partial = false;
+    function acceptFirst(context) {
+      if (!stats.requireSecondAfter) return context.accept();
+      partial = true;
+      return context.reject(['keyboard-interactive'], true);
+    }
     client.on('authentication', context => {
       if (context.username !== 'stackport') return context.reject(['password', 'publickey']);
+      if (stats.requireSecondAfter) {
+        if (context.method === 'keyboard-interactive') {
+          const request = ++stats.interactiveRequests;
+          if (!partial) return context.reject([stats.requireSecondAfter]);
+          partial = false;
+          return context.prompt([{ prompt: '확인 코드: ', echo: false }], '추가 인증', '일회용 코드를 입력하세요.', answers => {
+            if (answers instanceof Error) return;
+            stats.interactiveAnswers++;
+            if (answers.length === 1 && answers[0] === challengeCode(request)) context.accept();
+            else context.reject(['keyboard-interactive']);
+          });
+        }
+        if (partial || context.method !== stats.requireSecondAfter) return context.reject([stats.requireSecondAfter]);
+      }
       if (stats.interactiveMode) {
         if (stats.interactiveMode === 'explicit' && context.method === 'password') stats.passwords++;
         if (context.method !== 'keyboard-interactive') return context.reject(['keyboard-interactive']);
@@ -442,16 +462,17 @@ async function startHost(host, identity, port = 0, terminal = false) {
           stats.rejectNextPassword = false;
           return context.reject(['password', 'publickey']);
         }
-        if (context.password === password) return context.accept();
+        if (context.password === password) return acceptFirst(context);
       }
       if (context.method === 'publickey' && context.key.data.equals(identity.getPublicSSH())) {
         if (!context.signature) return context.accept();
         if (identity.verify(context.blob, context.signature, context.hashAlgo) === true) {
           stats.signatures++;
-          return context.accept();
+          return acceptFirst(context);
         }
       }
-      context.reject(['password', 'publickey']);
+      // Advertise the same next method on rejection, but without the partial-success bit.
+      context.reject(stats.requireSecondAfter ? ['keyboard-interactive'] : ['password', 'publickey']);
     });
     let openedSession = false;
     let openedShell = false;
@@ -562,20 +583,25 @@ async function startJump(host, jumpPassword, next) {
     clients.add(client);
     client.on('error', () => {});
     client.on('close', () => clients.delete(client));
+    let partial = false;
     client.on('authentication', context => {
       if (context.method === 'password') stats.attempts++;
-      if (stats.interactive) {
+      if (stats.interactive || partial) {
         if (context.username !== 'stackport' || context.method !== 'keyboard-interactive') {
           return context.reject(['keyboard-interactive']);
         }
         return context.prompt([{ prompt: '경유 인증 코드', echo: false }], answers => {
           if (answers instanceof Error) return;
-          if (answers.length === 1 && answers[0] === jumpPassword) context.accept();
+          if (answers.length === 1 && answers[0] === (partial ? stats.secondCode : jumpPassword)) context.accept();
           else context.reject(['keyboard-interactive']);
         });
       }
-      if (context.username === 'stackport' && context.method === 'password' && context.password === jumpPassword) context.accept();
-      else context.reject(['password']);
+      if (context.username !== 'stackport' || context.method !== 'password' || context.password !== jumpPassword) {
+        return context.reject(['password']);
+      }
+      if (!stats.secondCode) return context.accept();
+      partial = true;
+      context.reject(['keyboard-interactive'], true);
     });
     client.on('ready', () => client.on('tcpip', (accept, reject, info) => {
       if (stats.denied || info.destIP !== next.host || info.destPort !== next.port) return reject();
@@ -716,43 +742,64 @@ async function verifyRoutedSftp(page, command, identity) {
     await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
     await page.getByRole('button', { name: '경유 서버 사용', exact: true }).waitFor();
     await verifyHopsClosed(first, second);
-    if (!withVault && process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
-      // The first hop and target each own a prompt channel. The middle
-      // hop still uses its explicit password and never sees either answer.
-      first.stats.interactive = true;
-      target.stats.interactiveMode = 'password';
-      const before = first.stats.attempts;
-      await page.getByRole('button', { name: '경유 서버 사용', exact: true }).click();
-      await add.click();
-      await dialog.getByLabel('경유 1 서버').selectOption(firstProfile.id);
-      await add.click();
-      await dialog.getByLabel('경유 2 서버').selectOption(secondProfile.id);
-      for (const stage of ['경유 1', '대상 · 경유 대상']) {
-        await dialog.getByRole('group', { name: stage, exact: true }).getByLabel('인증 방식').selectOption('keyboard_interactive');
+    if (process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
+      // First verify independent interactive prompts around a password-only middle hop.
+      // Then require both the middle hop and the final server to add a second factor.
+      for (const combined of withVault ? [true] : [false, true]) {
+        first.stats.interactive = true;
+        second.stats.secondCode = combined ? 'fixture-second-once' : '';
+        target.stats.interactiveMode = combined ? '' : 'password';
+        target.stats.requireSecondAfter = combined ? 'password' : '';
+        const before = first.stats.attempts;
+        const middleAttempts = second.stats.attempts;
+        const logins = target.stats.passwords;
+        const replies = target.stats.interactiveAnswers;
+        await page.getByRole('button', { name: '경유 서버 사용', exact: true }).click();
+        await add.click();
+        await dialog.getByLabel('경유 1 서버').selectOption(firstProfile.id);
+        await add.click();
+        await dialog.getByLabel('경유 2 서버').selectOption(secondProfile.id);
+        const group = name => dialog.getByRole('group', { name, exact: true });
+        await group('경유 1').getByLabel('인증 방식').selectOption('keyboard_interactive');
+        if (combined) {
+          for (const [stage, value] of [['경유 2', 'fixture-second'], ['대상 · 경유 대상', password]]) {
+            await group(stage).getByLabel('인증 방식').selectOption('password_interactive');
+            if (withVault) await group(stage).getByLabel('저장한 암호 사용').check();
+            else await group(stage).getByLabel('SSH 암호', { exact: true }).fill(value);
+          }
+        } else {
+          await group('대상 · 경유 대상').getByLabel('인증 방식').selectOption('keyboard_interactive');
+          await secondSecret.fill('fixture-second');
+        }
+        await dialog.getByLabel('운영 환경 확인').fill('PROD');
+        await open.click();
+        const prompt = page.getByRole('dialog', { name: 'SSH 대화형 인증', exact: true });
+        async function answer(stage, endpoint, label, value) {
+          await prompt.getByText(stage, { exact: true }).waitFor();
+          await prompt.getByText(`stackport@${endpoint.host}:${endpoint.port}`, { exact: true }).waitFor();
+          const input = prompt.getByLabel(label, { exact: true });
+          assert.equal(await input.inputValue(), '');
+          await input.fill(value);
+          await prompt.getByRole('button', { name: '응답 보내기' }).click();
+        }
+        await answer('경유 1', firstProfile, '경유 인증 코드', 'fixture-first');
+        if (combined) {
+          await answer('경유 2', secondProfile, '경유 인증 코드', second.stats.secondCode);
+          await answer('대상 서버', profile, '확인 코드:', challengeCode(replies + 1));
+        } else await answer('대상 서버', profile, 'Password:', password);
+        await dialog.waitFor({ state: 'detached' });
+        await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
+        assert.equal(first.stats.attempts, before);
+        assert.equal(second.stats.attempts, middleAttempts + 1);
+        assert.equal(target.stats.passwords, logins + (combined ? 1 : 0));
+        assert.equal(target.stats.interactiveAnswers, replies + 1);
+        await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
+        await verifyHopsClosed(first, second);
       }
-      await secondSecret.fill('fixture-second');
-      await dialog.getByLabel('운영 환경 확인').fill('PROD');
-      await open.click();
-      const prompt = page.getByRole('dialog', { name: 'SSH 대화형 인증', exact: true });
-      for (const [stage, endpoint, label, value] of [
-        ['경유 1', firstProfile, '경유 인증 코드', 'fixture-first'],
-        ['대상 서버', profile, 'Password:', password],
-      ]) {
-        await prompt.getByText(stage, { exact: true }).waitFor();
-        await prompt.getByText(`stackport@${endpoint.host}:${endpoint.port}`, { exact: true }).waitFor();
-        const input = prompt.getByLabel(label, { exact: true });
-        assert.equal(await input.inputValue(), '');
-        await input.fill(value);
-        await prompt.getByRole('button', { name: '응답 보내기' }).click();
-      }
-      await dialog.waitFor({ state: 'detached' });
-      await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
-      assert.equal(first.stats.attempts, before);
-      assert.equal(target.stats.interactiveAnswers, 1);
       first.stats.interactive = false;
+      second.stats.secondCode = '';
       target.stats.interactiveMode = '';
-      await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
-      await verifyHopsClosed(first, second);
+      target.stats.requireSecondAfter = '';
     }
     await verifyRoutedTerminal(page, command, profile, firstProfile, secondProfile, first, second, target, withVault, identity, resumeProfile);
   } finally {
@@ -1145,7 +1192,8 @@ async function main() {
 
   try {
     if (process.env.STACKPORT_SSH_RECONNECT_ONLY === '1' || process.env.STACKPORT_SSH_GRID_ONLY === '1'
-      || process.env.STACKPORT_SFTP_PAIR_ONLY === '1' || process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1') {
+      || process.env.STACKPORT_SFTP_PAIR_ONLY === '1' || process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1'
+      || process.env.STACKPORT_SFTP_SECOND_ONLY === '1') {
       await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
       const { data_directory } = await command('get_runtime_info');
       const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(data_directory));
@@ -1195,6 +1243,12 @@ async function main() {
 
     const [project] = await command('list_projects');
     const [profile] = await command('list_ssh_profiles', { projectId: project.id });
+    if (process.env.STACKPORT_SFTP_SECOND_ONLY === '1') {
+      await verifySecondFactorSftp(page, command, server, keyFile);
+      assert.deepEqual(errors, []);
+      console.log('Password and signed encrypted-key logins with separate SSH challenges, cancellation, shared SFTP and fresh manual fallback passed.');
+      return;
+    }
     if (process.env.STACKPORT_SFTP_INTERACTIVE_ONLY === '1') {
       await verifyNativeInteractiveSftp(page, command, server);
       assert.deepEqual(errors, []);
@@ -1483,6 +1537,8 @@ async function main() {
     await verifyEditorCopyOnly(page, remote, server.uploads);
     await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
     await connect.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'SSH 호스트 키 확인' }).click();
+    await verifySecondFactorSftp(page, command, server, keyFile);
     const updatedProfile = await verifyDeleteToken(command, profile, authentication, server.uploads);
 
     await server.close();
@@ -4498,6 +4554,171 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   await standalone.waitFor({ state: 'detached' });
 }
 
+async function waitForSshDisconnect(server) {
+  for (let attempt = 0; server.clients.size && attempt < 50; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(server.clients.size, 0, 'The interactive SSH transport should be closed.');
+}
+
+async function verifySecondFactorSftp(page, command, server, keyFile) {
+  const { stats } = server;
+  const files = page.getByRole('region', { name: '파일 탐색', exact: true });
+  const remote = files.getByRole('region', { name: '원격 파일', exact: true });
+  const prompt = page.getByRole('dialog', { name: 'SSH 대화형 인증', exact: true });
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const listing = remote.getByText('대시보드.txt', { exact: true });
+  const test = button(files, '연결 테스트');
+  const connect = button(files, 'SFTP 연결');
+  const confirmation = files.getByLabel('운영 환경 확인', { exact: true });
+  const secret = files.getByLabel('SSH 암호', { exact: true });
+  const before = { ...stats, terminals: stats.ptys.length };
+  async function answer(request, action = 'submit') {
+    const code = prompt.getByLabel('확인 코드:', { exact: true });
+    await code.waitFor();
+    assert.equal(stats.interactiveRequests, before.interactiveRequests + request);
+    assert.ok((await prompt.innerText()).includes('stackport@127.0.0.1:' + server.port));
+    assert.equal(await code.evaluate(input => input.type), 'password');
+    assert.ok(!(await code.inputValue()), 'A new prompt must never reuse a password, key passphrase or previous code.');
+    if (action === 'cancel') await button(prompt, '취소').click();
+    else {
+      await code.fill(challengeCode(stats.interactiveRequests));
+      await button(prompt, '응답 보내기').click();
+    }
+    await prompt.waitFor({ state: 'detached' });
+  }
+
+  // A partial first step without consent to continue and a rejected first step with
+  // consent both stop, even though the fixture advertises the same remaining method.
+  stats.requireSecondAfter = 'password';
+  await files.getByLabel('인증 방식').selectOption('password');
+  await secret.fill(password);
+  await confirmation.fill('PROD');
+  await connect.click();
+  await files.getByRole('alert').filter({ hasText: '암호 + 서버 대화형 인증' }).waitFor();
+  await waitForSshDisconnect(server);
+  await files.getByLabel('인증 방식').selectOption('password_interactive');
+  await secret.fill('incorrect-fixture-password');
+  await confirmation.fill('PROD');
+  await connect.click();
+  await files.getByRole('alert').filter({ hasText: '인증을 거부' }).waitFor();
+  await waitForSshDisconnect(server);
+  assert.equal(stats.interactiveRequests, before.interactiveRequests);
+  assert.equal(stats.passwords, before.passwords + 2);
+
+  await secret.fill(password);
+  await confirmation.fill('PROD');
+  await connect.click();
+  await answer(1, 'cancel');
+  await files.getByText(/대화형 인증.*취소/).waitFor();
+  await waitForSshDisconnect(server);
+  assert.equal(stats.interactiveAnswers, before.interactiveAnswers);
+  assert.equal(stats.subsystem, before.subsystem);
+
+  await secret.fill(password);
+  await confirmation.fill('PROD');
+  await test.click();
+  await answer(2);
+  await files.getByText('SFTP 연결 테스트를 통과했습니다.', { exact: true }).waitFor();
+  await waitForSshDisconnect(server);
+  await secret.fill(password);
+  await confirmation.fill('PROD');
+  await connect.click();
+  await answer(3);
+  await listing.waitFor();
+  assert.equal(stats.passwords, before.passwords + 5);
+  assert.equal(stats.subsystem, before.subsystem + 2);
+  assert.equal(stats.ptys.length, before.terminals);
+  assert.equal(stats.interactiveAnswers, before.interactiveAnswers + 2);
+  await button(files, 'SFTP 연결 끊기').click();
+  await waitForSshDisconnect(server);
+
+  stats.requireSecondAfter = 'publickey';
+  await button(page.getByRole('navigation', { name: '작업 도구', exact: true }), '터미널').click();
+  await button(page, 'SSH 연결').click();
+  const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
+  assert.ok(await ssh.getByLabel('파일 탐색 함께 열기').isChecked());
+  await ssh.getByLabel('호스트 또는 IP').fill('127.0.0.1');
+  await ssh.getByLabel('포트', { exact: true }).fill(String(server.port));
+  await ssh.getByLabel('사용자 이름').fill('stackport');
+  await button(ssh, '지문 확인').click();
+  await ssh.getByLabel('SSH 인증 방식').selectOption('private_key_interactive');
+  assert.equal(await ssh.getByLabel('연결이 끊기면 자동 재연결').count(), 0);
+  await ssh.screenshot({ path: path.join(root, 'ssh-key-second-factor.png') });
+  await ssh.getByLabel('개인 키 파일 경로').fill(keyFile);
+  await ssh.getByLabel('개인 키 암호 (선택)').fill(passphrase);
+  const transports = stats.transports;
+  await button(ssh, '연결').click();
+  await answer(4);
+  await page.locator('[role=tabpanel]:visible .xterm-rows').getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  await files.getByLabel('SFTP 연결 대상').getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+  await listing.waitFor();
+  assert.equal(stats.signatures, before.signatures + 1);
+  assert.equal(stats.ptys.length, before.terminals + 1);
+  assert.equal(stats.subsystem, before.subsystem + 3);
+  assert.equal(stats.transports, transports + 1);
+  assert.equal(server.clients.size, 1);
+
+  // Refusal of a second shared subsystem must not sign again or replay the OTP.
+  await button(files, 'SFTP 연결 끊기').click();
+  stats.sharedSftpFailure = 'reject';
+  await button(files, 'SSH 세션의 SFTP 다시 열기').click();
+  await button(files, '별도 SFTP 연결').click();
+  assert.equal(stats.sharedSftpFailures, before.sharedSftpFailures + 1);
+  assert.equal(stats.transports, transports + 1);
+  assert.equal(stats.signatures, before.signatures + 1);
+  assert.equal(stats.interactiveRequests, before.interactiveRequests + 4);
+  const separate = page.getByRole('dialog', { name: '별도 SFTP 연결', exact: true });
+  await button(separate, 'SSH 호스트 키 확인').click();
+  await separate.getByLabel('인증 방식').waitFor();
+  assert.equal(await separate.getByLabel('인증 방식').inputValue(), 'private_key_interactive');
+  const keyPath = separate.getByLabel('개인 키 파일 경로');
+  const keySecret = separate.getByLabel('개인 키 암호 (선택)');
+  assert.ok(!(await keyPath.inputValue()) && !(await keySecret.inputValue()));
+  await keyPath.fill(keyFile);
+  await keySecret.fill(passphrase);
+  await button(separate, 'SFTP 연결').click();
+  await answer(5);
+  await files.getByText('터미널과 별도 연결', { exact: true }).waitFor();
+  await listing.waitFor();
+  assert.equal(stats.signatures, before.signatures + 2);
+  assert.equal(stats.interactiveAnswers, before.interactiveAnswers + 4);
+  assert.equal(server.clients.size, 2);
+  async function closeShell() {
+    page.once('dialog', confirmation => confirmation.accept());
+    await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
+    await waitForSshDisconnect(server);
+  }
+  await closeShell();
+
+  // Terminal-only mode chooses its method before inspecting the key.
+  stats.sharedSftpFailure = '';
+  stats.requireSecondAfter = 'password';
+  const subsystems = stats.subsystem;
+  await button(page, 'SSH 운영 파일 서버 연결').click();
+  await ssh.getByLabel('파일 탐색 함께 열기').uncheck();
+  await ssh.getByLabel('SSH 인증 방식').selectOption('password_interactive');
+  await button(ssh, '지문 확인').click();
+  await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
+  await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
+  await button(ssh, '연결').click();
+  await answer(6);
+  await page.locator('[role=tabpanel]:visible .xterm-rows').getByText('SFTP_FOLLOW_SHELL_READY', { exact: true }).waitFor();
+  assert.equal(stats.ptys.length, before.terminals + 2);
+  assert.equal(stats.passwords, before.passwords + 6);
+  assert.equal(stats.interactiveAnswers, before.interactiveAnswers + 5);
+  assert.equal(stats.subsystem, subsystems);
+  const audit = await command('list_audit_events', { before: null });
+  const recovery = await command('get_workspace_resume');
+  const view = await page.evaluate(() => [document.body.innerText, ...Array.from(document.querySelectorAll('input'), input => input.value)]);
+  const output = JSON.stringify([audit, recovery, view]);
+  for (const value of [password, passphrase, 'fixture-once-', 'incorrect-fixture-password']) {
+    assert.ok(!output.includes(value), 'First and second factors must not persist in the UI, audit or workspace recovery state.');
+  }
+  await closeShell();
+  stats.requireSecondAfter = '';
+}
+
 async function verifyNativeInteractiveSftp(page, command, server) {
   const { stats } = server;
   stats.interactiveMode = 'explicit';
@@ -4508,12 +4729,7 @@ async function verifyNativeInteractiveSftp(page, command, server) {
   const submit = button(prompt, '응답 보내기');
   const field = name => prompt.getByLabel(name, { exact: true });
   const endpoint = 'stackport@127.0.0.1:' + server.port;
-  const noConnection = async () => {
-    for (let attempt = 0; server.clients.size && attempt < 50; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.equal(server.clients.size, 0, 'The interactive SSH transport should be closed.');
-  };
+  const noConnection = () => waitForSshDisconnect(server);
 
   async function answer(request, action = 'submit') {
     await button(prompt, '계속').waitFor();
