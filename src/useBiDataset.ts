@@ -138,7 +138,9 @@ export function useBiDataset(source: BiSource, paused: boolean, opening?: Readin
     });
   }
 
-  const automatic = useEffectEvent(() => { void refresh("auto"); });
+  const automatic = useEffectEvent(() => {
+    if (interval && !document.hidden && data?.scope === "dataset") void refresh("auto");
+  });
   useEffect(() => {
     if (!interval || paused || busy || !current || current.data.scope !== "dataset") return;
     let timer: number | undefined;

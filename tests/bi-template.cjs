@@ -93,6 +93,16 @@ async function verify(page, invoke, file, db) {
   await button(chart, '2월 · 22').waitFor();
   assert.equal(await chart.locator('svg g[role="button"]').count(), 1);
   assert.doesNotMatch(await dashboard.evaluate(el => el.outerHTML), /fixture-secret|protected|••••/i);
+  await button(dashboard, '조회 진단').click();
+  const diagnostics = dialog(page, '조회 진단');
+  await diagnostics.getByText('SQLite 실행', { exact: true }).waitFor();
+  await diagnostics.getByText('열기', { exact: true }).waitFor();
+  assert.equal(await diagnostics.getByLabel('조회 결과 캐시').count(), 0);
+  const html = await diagnostics.evaluate(el => el.outerHTML);
+  assert.doesNotMatch(html, /fixture-secret|protected|••••|SELECT|FROM sales|:min|private_period|private_amount|\.sqlite/i);
+  assert.ok(!html.includes(firstMin) && !html.includes(nextMin));
+  await button(diagnostics, '닫기').click();
+  await diagnostics.waitFor({ state: 'detached' });
   db.exec('UPDATE sales SET amount=amount+10');
   await button(dashboard, '새로고침').click();
   await button(chart, '2월 · 32').waitFor();

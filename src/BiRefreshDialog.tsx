@@ -22,6 +22,7 @@ function Since({ reading }: { reading: Reading }) {
   }, []);
   const seconds = Math.floor(age(reading, now) / 1000);
   if (!Number.isFinite(seconds)) return <>시계 변경 감지</>;
+  if (seconds < 1) return <>방금</>;
   return <>{seconds < 60 ? seconds + "초" : seconds < 3600 ? number(Math.floor(seconds / 60)) + "분"
     : number(Math.floor(seconds / 3600)) + "시간"} 전</>;
 }
@@ -34,7 +35,7 @@ function budgetLabel(bytes: number) {
 function guidance(duration: number, m?: DatasetMetrics) {
   if (!m) return "";
   if (m.rows_read >= 8000 || (m.dataset_bytes ?? 0) >= budget * 0.8)
-    return "전체 조회 한도의 80%를 넘었습니다. 원본에서 불필요한 열을 빼거나 조회 기간을 줄이세요.";
+    return "전체 조회 한도의 80% 이상을 사용했습니다. 원본에서 불필요한 열을 빼거나 조회 기간을 줄이세요.";
   if (duration < 2000) return "";
   if (m.elapsed_micros < duration * 500)
     return "SQLite 실행 외 단계가 전체 시간의 절반 이상입니다. 연결 상태를 확인하고 반환할 행과 열을 줄여 보세요.";
@@ -87,14 +88,19 @@ export function BiRefreshDialog({ state, cacheable, close }: {
 }) {
   const { current, ttl, cached, stale, reused } = state.results!;
   const { data, attempt } = current;
-  const label = data.scope === "dataset" ? reused ? "캐시 사용 중" : "전체 조회" : "화면 복사본";
+  const label = data.scope === "dataset" ? reused ? "캐시에서 불러옴" : "전체 조회" : "화면 복사본";
+  const failure = state.error && state.history[0];
   return <Dialog title="조회 진단" className="bi-refresh" busy={false} onClose={close}>
     <div className="bi-refresh-details">
       <section>
         <h3><Activity size={16} aria-hidden />{label} · {number(data.rows.length)}행
-          <small data-warn={stale}>{stale && "오래된 결과 · "}<Since reading={current} /></small>
+          <small data-warn={stale || !!failure}>{failure ? "이전 결과 · " : stale ? "오래된 결과 · " : ""}<Since reading={current} /></small>
         </h3>
         <p className="bi-timestamp"><Clock3 size={13} aria-hidden />{attempt ? "조회" : "복사"} {date.format(data.captured)} · {zone}</p>
+        {failure && <p className="bi-advice" role="status">{failure.status === "timed_out"
+          ? "최근 조회가 10초 제한을 초과했습니다. 조건을 좁히거나 실행 계획을 확인하세요."
+          : "최근 조회 결과를 적용하지 못했습니다."} 현재 표시된 데이터의 통계입니다.</p>}
+        {!!state.interval && <p className="bi-metric-note">진단 창을 닫으면 자동 갱신을 재개합니다.</p>}
         {attempt ? <Performance attempt={attempt} /> :
           <p className="bi-metric-note">결과 표에서 가져온 행입니다. 전체 조회를 실행하면 SQLite 실행 통계를 볼 수 있습니다.</p>}
       </section>

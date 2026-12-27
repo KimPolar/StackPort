@@ -151,7 +151,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const notice = state.busy ? state.cancelling ? "중단 요청을 보냈습니다. 조회 결과를 기다리고 있습니다."
     : "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : state.error;
   const stale = state.results?.stale;
-  const origin = [state.results?.reused && "캐시 사용 중", stale && "오래된 결과"].filter(Boolean).join(" · ");
+  const origin = [state.results?.reused && "캐시 사용 중", state.error ? "이전 결과" : stale && "오래된 결과"].filter(Boolean).join(" · ");
 
   function clearChartState() {
     setEditing(null);
