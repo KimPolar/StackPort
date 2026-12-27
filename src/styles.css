@@ -795,7 +795,8 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .sftp-queue-dialog[open], .sftp-queue-dialog form { display: flex; flex-direction: column; }
 .sftp-queue-dialog .dialog-heading { flex: none; padding: 8px 18px; border-bottom: 1px solid var(--divider); }
 .dialog.sftp-queue-dialog form { min-height: 0; padding: 0; }
-.sftp-queue-body { display: contents; }
+.sftp-queue-body { min-height: 0; overflow: auto; }
+.sftp-queue-body .sftp-queue-list { max-height: none; overflow: visible; border-bottom: 0; }
 .sftp-queue-location { padding: 10px 18px; overflow-wrap: anywhere; }
 .sftp-queue-location .field, .sftp-queue-location p { margin: 0; }
 .sftp-queue-location p + :is(.field, p) { margin-top: 7px; }
@@ -808,11 +809,18 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .sftp-queue-list li > p { grid-column: 1 / -1; margin: 0; text-wrap: pretty; }
 .sftp-queue-list li[data-status="failed"] > :is(span, p) { color: var(--danger-text); }
 .sftp-queue-list li[data-status="unconfirmed"] > :is(span, p) { color: var(--warning-text); }
-.sftp-queue-footer { padding: 8px 18px; }
+.sftp-queue-footer { flex: none; padding: 10px 18px; border-top: 1px solid var(--divider); background: var(--surface-inset); overflow-wrap: anywhere; }
 .sftp-queue-footer .form-note { margin: 0; }
+.sftp-queue-footer > p + .sftp-queue-actions { margin-top: 7px; }
 .sftp-queue-footer .files-transfer { margin: 4px 0; }
-.sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.sftp-queue-current { margin: 0; font-size: 12px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sftp-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
+.sftp-queue-actions > :is(button, .sftp-queue-controls) { margin-inline-start: auto; }
+.sftp-queue-controls { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+@media (max-height: 540px) {
+  .sftp-queue-footer { max-height: 52dvh; overflow: auto; }
+  .sftp-queue-footer .sftp-queue-actions { position: sticky; bottom: -10px; padding-block: 5px 10px; margin-bottom: -10px; background: var(--surface-inset); }
+}
 .dialog.sftp-batch-delete-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: hidden; }
 .sftp-batch-delete-dialog[open], .sftp-batch-delete-dialog form { display: flex; flex-direction: column; }
 .sftp-batch-delete-dialog .dialog-heading { flex: none; padding: 8px 18px; border-bottom: 1px solid var(--divider); }

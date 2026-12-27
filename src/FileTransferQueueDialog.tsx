@@ -11,7 +11,7 @@ import { copyDestination, type PairQueue } from "./sftpPair";
 type ItemState = "pending" | "running" | "saved" | "skipped" | "failed" | "cancelled" | "unconfirmed";
 type CollisionPolicy = "error" | "skip" | "rename" | "match_metadata" | "match_sha256" | "overwrite";
 type OverwritePreview = { status: "vacant" } | { status: "identical" } | OverwriteReview;
-type QueueRun = { stop: boolean };
+type QueueRun = { stop: boolean; pause: boolean };
 type QueueItem = FileSelection & { status: ItemState; source?: SftpListedItem; message?: string; received?: string; sha256?: string };
 type QueueHealth = { connected: boolean; publication_state_available: boolean; unconfirmed_path: string | null };
 type QueueOutcome = TransferRunOutcome | { status: "failed"; error: string; beforeTransfer: true };
@@ -53,6 +53,9 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
     ? queue.files.map(file => ({ name: file.name, location: file.location, source: file, status: "pending" }))
     : queue.files.map(file => ({ ...file, status: "pending" })));
   const [running, setRunning] = useState(false);
+  const [hasNext, setHasNext] = useState(false);
+  const [pause, setPause] = useState<"requested" | Set<string> | null>(null);
+  const paused = pause instanceof Set ? pause : null;
   const [choosing, setChoosing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -61,6 +64,9 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
   const [error, setError] = useState("");
   const [disconnectedId, setDisconnectedId] = useState<string | null>(null);
   const run = useRef<QueueRun | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const approval = useRef<HTMLInputElement>(null);
+  const submit = useRef<HTMLButtonElement>(null);
   const downloadQueue = useRef<string | null>(null);
   const reviewResponse = useRef<((decision: OverwriteDecision) => void) | null>(null);
   const transfer = useSftpTransfer(queueId, action, ftp ? "cancel_ftp_transfer" : "cancel_sftp_transfer");
@@ -74,6 +80,16 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
   const ready = pairValid && (!production || confirmation === "PROD") && (!download || !!folder.trim());
   const current = items.find(item => item.status === "running");
   const started = running || items.some(item => item.status !== "pending");
+
+  useLayoutEffect(() => {
+    if (current) list.current?.querySelector('[data-status="running"]')?.scrollIntoView({ block: "nearest" });
+  }, [current?.location]);
+
+  useLayoutEffect(() => {
+    if (running || !started || !remaining || !pairValid || disconnected) return;
+    if (production) approval.current?.focus();
+    else if (paused) submit.current?.focus();
+  }, [running, started, remaining, pairValid, disconnected, production, paused]);
 
   useLayoutEffect(() => {
     if (!pairValid && run.current && !run.current.stop) stop();
@@ -175,13 +191,14 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
   async function start(event: FormEvent) {
     event.preventDefault();
     if (run.current || choosing || reconnecting || disconnected || !remaining || !ready) return;
-    const request = { stop: false };
+    const request = { stop: false, pause: false };
     run.current = request;
+    setPause(null);
+    setHasNext(false);
     setRunning(true);
     setDisconnectedId(null);
     setNotice("");
     setError("");
-    let saved = 0;
     try {
       if (download && !downloadQueue.current) {
         const id = await invoke<string>(beginDownloadQueue);
@@ -191,19 +208,24 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
         }
         downloadQueue.current = id;
       }
-      const pending = items.filter(canRetryItem);
+      const pending = items.filter(item => canRetryItem(item) && (!paused || paused.has(item.location)));
       if (canResume) pending.sort((left, right) => Number(Boolean(right.received)) - Number(Boolean(left.received)));
-      for (const item of pending) {
+      for (const [index, item] of pending.entries()) {
         if (request.stop) break;
+        if (request.pause) {
+          // Resume only the unstarted tail of this pass, never earlier failures.
+          setPause(new Set(pending.slice(index).map(file => file.location)));
+          break;
+        }
         if (download && !isLocalFilename(item.name)) {
           update(item.location, "failed", "파일 이름을 그대로 저장할 수 없습니다. 개별 다운로드에서 저장 이름을 지정하세요.");
           continue;
         }
+        setHasNext(index < pending.length - 1);
         update(item.location, "running", undefined, item.received);
         const outcome = await runItem(item, request);
         transfer.clearFeedback();
         if (outcome.status === "saved") {
-          saved++;
           update(item.location, "saved", [outcome.saved_as && `저장 이름 · ${outcome.saved_as}`,
             outcome.resumed_from && `${numbers.format(BigInt(outcome.resumed_from))} B 지점부터 이어받았습니다.`,
             outcome.warning, outcome.audit_warning].filter(Boolean).join(" "), undefined, paired ? outcome.sha256 : undefined);
@@ -259,11 +281,24 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
       setError(String(cause));
     } finally {
       run.current = null;
+      setPause(value => value === "requested" ? null : value);
       setRunning(false);
       setStopping(false);
       if (paired) setConfirmation("");
-      if (saved) onFilesSaved();
     }
+  }
+
+  function close() {
+    // A remote listing holds the same session lock as the next transfer.
+    if ((completed || unconfirmed) && (download || !disconnected)) onFilesSaved();
+    onClose();
+  }
+
+  function togglePause() {
+    const request = run.current;
+    if (!request || request.stop || !hasNext) return;
+    request.pause = !request.pause;
+    setPause(request.pause ? "requested" : null);
   }
 
   function stop() {
@@ -274,7 +309,7 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
   }
 
   return <><Dialog title={paired ? "SFTP 서버 간 일괄 복사" : `파일 일괄 ${action}`}
-    className={paired ? "sftp-queue-dialog sftp-pair-queue" : "sftp-queue-dialog"} busy={running || choosing || reconnecting} onClose={onClose}>
+    className={paired ? "sftp-queue-dialog sftp-pair-queue" : "sftp-queue-dialog"} busy={running || choosing || reconnecting} onClose={close}>
     <form onSubmit={event => void start(event)}>
       <div className="sftp-queue-body">
       <div className="sftp-queue-location">
@@ -284,14 +319,14 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
         </dl> : <>
         <p className="form-note">{queue.target}</p>
         {queue.kind === "download" ? <label className="field">로컬 저장 폴더<span className="file-input">
-          <input value={folder} required disabled={running || completed > 0 || canResume || choosing || reconnecting} onChange={event => setFolder(event.target.value)}
+          <input value={folder} required disabled={running || !!paused || completed > 0 || canResume || choosing || reconnecting} onChange={event => setFolder(event.target.value)}
             placeholder="기존 폴더의 절대 경로" />
-          <button type="button" className="secondary small" disabled={running || completed > 0 || canResume || choosing || reconnecting} onClick={() => void chooseFolder()}>폴더 선택</button>
+          <button type="button" className="secondary small" disabled={running || !!paused || completed > 0 || canResume || choosing || reconnecting} onClick={() => void chooseFolder()}>폴더 선택</button>
         </span></label> : <p className="form-note">원격 저장 폴더 <strong>{destination.path}</strong></p>}
         </>}
         {ftp ? <p className="form-note">{download ? "같은 이름의 로컬 파일은 보존합니다." : "서버가 업로드 파일마다 고유 이름을 할당합니다."}</p> : <div className="field sftp-queue-policy">
           <label htmlFor={collisionId}>이름 충돌 시</label>
-          <select id={collisionId} value={collision} disabled={running || reconnecting || canResume || !remaining}
+          <select id={collisionId} value={collision} disabled={running || !!paused || reconnecting || canResume || !remaining}
             onChange={event => setCollision(event.target.value as CollisionPolicy)}>
             <option value="error">실패로 표시</option>
             <option value="skip">건너뛰기</option>
@@ -306,14 +341,14 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
           : collision === "match_sha256" ? "같은 이름의 파일은 각각 16 MiB까지 비교합니다. 내용이 다르면 실패로 표시합니다."
           : "기존 파일은 덮어쓰지 않습니다. 새 파일은 SHA-256으로 검증한 뒤 저장합니다."}</p>}
         {production && remaining && !disconnected && pairValid && <label className="field sftp-queue-confirmation">운영 환경 확인
-          <input aria-label="운영 환경 확인" placeholder="PROD 입력" spellCheck={false} autoComplete="off"
+          <input ref={approval} aria-label="운영 환경 확인" placeholder="PROD 입력" spellCheck={false} autoComplete="off"
             required disabled={running} value={confirmation} onChange={event => setConfirmation(event.target.value)} />
         </label>}
         {!paired && !!queue.ignoredLocalItems && <p className="form-note">
           {numbers.format(queue.ignoredLocalItems)}개 항목은 일반 파일이 아니거나 접근할 수 없어 제외했습니다.
         </p>}
       </div>
-      <ul className="sftp-queue-list" aria-label="전송 파일">
+      <ul ref={list} className="sftp-queue-list" aria-label="전송 파일">
         {items.map(item => <li key={item.location} data-status={item.status}>
           <strong dir="auto">{item.name}</strong>
           <span>{stateText[item.status]}</span>
@@ -328,6 +363,8 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
         {checking && <p className="form-note" role="status">덮어쓸 파일의 SHA-256을 확인하는 중…</p>}
         <SftpTransferStatus transfer={transfer} />
         {stopping && <p className="form-note" role="status">현재 항목을 정리한 뒤 대기 중인 전송을 멈춥니다.</p>}
+        {!stopping && pause === "requested" && <p className="form-note" role="status">현재 파일을 처리한 뒤 일시정지합니다.</p>}
+        {paused && pairValid && <p className="form-note" role="status">파일 {paused.size}개를 남기고 일시정지했습니다. 창을 닫으면 대기열이 사라집니다.</p>}
         {paired && (!pairValid || disconnected) && <p className="form-error" role="alert">
           양쪽 연결과 폴더를 확인할 수 없습니다. 결과를 확인하고 남은 파일을 다시 선택하세요.</p>}
         {!paired && disconnected && <p className="form-error" role="alert">{protocol} 응답이 끊겼습니다. {canResume
@@ -339,12 +376,16 @@ export function FileTransferQueueDialog({ queue, protocol, pairValid = true, onC
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="sftp-queue-actions">
           <p className="form-note" role="status">{items.length}개 · 완료 {completed}개{skipped > 0 && ` · 건너뜀 ${skipped}개`}{failed > 0 && ` · 실패 ${failed}개`}{unconfirmed > 0 && ` · 저장 미확인 ${unconfirmed}개`}</p>
-          {running ? <button type="button" className="secondary small" disabled={stopping} onClick={stop}>전송 중지</button>
+          {running ? <div className="sftp-queue-controls">
+            {hasNext && <button type="button" className="secondary small" title="현재 파일을 처리한 뒤 일시정지"
+              disabled={stopping} onClick={togglePause}>{pause === "requested" ? "일시정지 취소" : "일시정지"}</button>}
+            <button type="button" className="secondary small" disabled={stopping} onClick={stop}>전송 중지</button>
+          </div>
             : disconnected && onReconnect ? <button type="button" className="primary small" disabled={reconnecting || choosing} onClick={onReconnect}>
               {reconnecting ? `${protocol} 연결 중…` : `${protocol} 다시 연결`}
-            </button> : remaining && !disconnected && pairValid ? <button type="submit" className="primary small" disabled={choosing || !ready}>
-              {started ? "남은 파일 전송" : `${action} 시작`}
-            </button> : <button type="button" className="secondary small" onClick={onClose}>확인</button>}
+            </button> : remaining && !disconnected && pairValid ? <button type="submit" ref={submit} className="primary small" disabled={choosing || !ready}>
+              {paused ? "전송 재개" : started ? "남은 파일 전송" : `${action} 시작`}
+            </button> : <button type="button" className="secondary small" onClick={close}>확인</button>}
         </div>
       </div>
     </form>
