@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Database, Download, Plug, RefreshCw, ShieldCheck, Upload } from "lucide-react";
+import { Activity, Database, Download, Plug, RefreshCw, ShieldCheck, Upload } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { mongoAddress, type MongoProfile } from "./MongoProfileDialog";
@@ -18,6 +18,7 @@ import { MongoIndexDialog, mongoIndexActionLabels, type MongoIndexAction } from 
 import { MongoNamespaceDialog, type MongoNamespaceReport, type MongoValidationSettings, type MongoViewSettings } from "./MongoNamespaceDialog";
 import { MongoCollectionActionDialog, type MongoCollectionAction } from "./MongoCollectionActionDialog";
 import { MongoPipeline } from "./MongoPipeline";
+import { MongoServerMonitor } from "./MongoServerMonitor";
 import { MongoArchiveDialog, MongoArchiveReport, type MongoArchiveResult } from "./MongoArchiveDialog";
 import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
@@ -161,6 +162,7 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
   const [namespaceNotice, setNamespaceNotice] = useState("");
   const [navigationError, setNavigationError] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [monitor, setMonitor] = useState<{ database: string | null } | null>(null);
   const [archiveResult, setArchiveResult] = useState<MongoArchiveResult | null>(null);
   const databaseArgs = useMemo(() => ({ id: session.id }), [session.id]);
   const collectionArgs = useMemo(() => ({ id: session.id, database }), [session.id, database]);
@@ -219,7 +221,10 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
     <div className="mongo-catalog">
       <Catalog<string> title="데이터베이스" command="mongo_databases" args={databaseArgs} revision={revision}
         name={item => item} selected={database} onOpen={item => { setDatabase(item); setCollection(null); }}
-        action={(archiveDatabase || session.allow_namespaces) && <div className="mongo-actions">
+        action={<div className="mongo-actions mongo-database-actions">
+          <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMonitor({ database })}>
+            <Activity size={14} aria-hidden />서버 모니터
+          </button>
           {(archiveDatabase || session.allow_namespaces) && <button type="button" className="secondary small" onClick={() => { setArchiveResult(null); setArchiveOpen(true); }}>
             {!archiveDatabase ? "복원" : session.allow_namespaces ? "백업·복원" : "백업"}
           </button>}
@@ -246,6 +251,9 @@ function Browse({ session, profile, onBusy, catalogObjectRequest, publishCatalog
           ? action => { setNamespaceNotice(""); setCollectionAction({ database, name: collection.name, action }); } : undefined}
         profileName={profileName} environment={environment} onBusy={onBusy} />
       : <section className="results-card"><p className="result-empty">데이터베이스와 컬렉션을 선택하세요.</p></section>}
+    {monitor && <MongoServerMonitor id={session.id} database={monitor.database} profileName={profileName} environment={environment}
+      showRoute={/[?&](?:replicaSet|readPreference)=/i.test(profile.settings.uri) || profile.settings.uri.startsWith("mongodb+srv://")}
+      onBusy={onBusy} onClose={() => setMonitor(null)} />}
     {creating && <MongoNamespaceDialog id={session.id} initialDatabase={database ?? ""} initialSource={collection?.name ?? ""}
       environment={environment} onBusy={onBusy} onClose={() => setCreating(false)} onDone={created} />}
     {collectionAction && <MongoCollectionActionDialog id={session.id} {...collectionAction} environment={environment}
