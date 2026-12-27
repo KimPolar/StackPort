@@ -154,7 +154,10 @@ impl SftpOpenError {
 
     pub(crate) fn with_manual_reconnect(mut self, method: &'static str) -> Self {
         self.suggested_authentication = Some(method);
-        self.message.push_str(" 별도 SFTP 연결을 선택해 서버 대화형 인증을 다시 진행하세요.");
+        self.message.push_str(match method {
+            "agent" | "agent_interactive" => " 별도 SFTP 연결을 선택해 SSH 에이전트 키를 다시 선택하세요.",
+            _ => " 별도 SFTP 연결을 선택해 서버 대화형 인증을 다시 진행하세요.",
+        });
         self
     }
 

@@ -24,7 +24,9 @@ use std::{
 use tokio::{sync::mpsc, time::{timeout, timeout_at, Instant}};
 use zeroize::Zeroizing;
 
+mod agent;
 mod interactive;
+pub use agent::{list_ssh_agent_keys, SshAgentKey};
 pub use interactive::{SshChallenge, SshPrompt};
 
 const MAX_KEY_FILE: u64 = 128 * 1024;
@@ -81,6 +83,9 @@ pub enum SshCredentials {
         #[serde(default, deserialize_with = "secret")]
         passphrase: Zeroizing<String>,
     },
+    Agent {
+        fingerprint: String,
+    },
     #[serde(skip)]
     BoundPassword {
         password: Zeroizing<String>,
@@ -105,7 +110,7 @@ pub(crate) struct SshConnection {
     handle: Handle<HostVerifier>,
     transport_lost: Arc<AtomicBool>,
     prompt_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
-    pub(crate) interactive_method: Option<&'static str>,
+    pub(crate) manual_file_method: Option<&'static str>,
     banners: Option<interactive::Banners>,
     first_deadline: Instant,
 }
@@ -572,7 +577,7 @@ async fn handshake(
     Ok(Handshake::Verified {
         connection: SshConnection {
             handle: connection, transport_lost, prompt_disconnect, first_deadline, banners,
-            interactive_method: credentials.interactive_method(),
+            manual_file_method: credentials.manual_file_method(),
         },
         public_key,
     })
@@ -590,7 +595,11 @@ pub(crate) async fn authenticate(
         SshCredentials::WithInteractive { first, ask } => (*first, Some(ask)),
         first => (first, None),
     };
-    let key = matches!(first, SshCredentials::PrivateKey { .. });
+    let additional_method = match &first {
+        SshCredentials::PrivateKey { .. } => "개인 키 + 서버 대화형 인증",
+        SshCredentials::Agent { .. } => "SSH 에이전트 + 서버 대화형 인증",
+        _ => "암호 + 서버 대화형 인증",
+    };
     let deadline = connection.first_deadline;
     let attempt = authenticate_first(connection, username, first, follow_up.is_none());
     let result = if follow_up.is_some() {
@@ -603,10 +612,22 @@ pub(crate) async fn authenticate(
         // Some servers accept the first factor alone and still send a notice.
         interactive::show_banner(connection, ask).await?;
     }
-    if let Some(ask) = interactive::next_prompt(result, key, follow_up)? {
+    if let Some(ask) = interactive::next_prompt(result, additional_method, follow_up)? {
         interactive::authenticate(connection, username, ask).await?;
     }
     Ok(())
+}
+
+async fn rsa_hash(connection: &mut SshConnection, algorithm: Algorithm) -> Result<Option<HashAlg>> {
+    if !algorithm.is_rsa() {
+        return Ok(None);
+    }
+    let supported = connection.best_supported_rsa_hash().await
+        .map_err(|_| "서버의 RSA 서명 방식을 확인할 수 없습니다.")?;
+    let hash = supported.flatten()
+        .or_else(|| supported.is_none().then_some(HashAlg::Sha256))
+        .ok_or("서버가 SHA-2 RSA 서명을 지원하지 않습니다.")?;
+    Ok(Some(hash))
 }
 
 async fn authenticate_first(
@@ -634,24 +655,14 @@ async fn authenticate_first(
             }
             Ok(result)
         }
+        SshCredentials::Agent { fingerprint } => {
+            agent::authenticate(connection, username, &fingerprint).await
+        }
         SshCredentials::PrivateKey { path, passphrase } => {
             let key = tokio::task::spawn_blocking(move || load_key(&path, &passphrase))
                 .await
                 .map_err(|_| "SSH 개인 키를 읽을 수 없습니다.")??;
-            let rsa_hash = if key.algorithm().is_rsa() {
-                let supported = connection
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|_| "서버의 RSA 서명 방식을 확인할 수 없습니다.")?;
-                Some(
-                    supported
-                        .flatten()
-                        .or_else(|| supported.is_none().then_some(HashAlg::Sha256))
-                        .ok_or("서버가 SHA-2 RSA 서명을 지원하지 않습니다.")?,
-                )
-            } else {
-                None
-            };
+            let rsa_hash = rsa_hash(connection, key.algorithm()).await?;
             connection
                 .authenticate_publickey(
                     username,

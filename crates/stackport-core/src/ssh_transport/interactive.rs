@@ -112,6 +112,7 @@ impl SshCredentials {
             (
                 first @ (Self::Password { .. }
                 | Self::BoundPassword { .. }
+                | Self::Agent { .. }
                 | Self::PrivateKey { .. }),
                 Self::Interactive { ask },
             ) => Ok(Self::WithInteractive {
@@ -129,11 +130,13 @@ impl SshCredentials {
         }
     }
 
-    pub(crate) fn interactive_method(&self) -> Option<&'static str> {
+    pub(crate) fn manual_file_method(&self) -> Option<&'static str> {
         match self {
             Self::Interactive { .. } => Some("keyboard_interactive"),
+            Self::Agent { .. } => Some("agent"),
             Self::WithInteractive { first, .. } => match first.as_ref() {
                 Self::PrivateKey { .. } => Some("private_key_interactive"),
+                Self::Agent { .. } => Some("agent_interactive"),
                 _ => Some("password_interactive"),
             },
             _ => None,
@@ -141,7 +144,10 @@ impl SshCredentials {
     }
 
     pub(crate) fn is_interactive(&self) -> bool {
-        self.interactive_method().is_some()
+        matches!(
+            self,
+            Self::Interactive { .. } | Self::WithInteractive { .. }
+        )
     }
 
     // Only a verified connection that explicitly asks a human for responses
@@ -159,7 +165,7 @@ impl SshCredentials {
 // factor must never cause another attempt or a prompt for an OTP.
 pub(super) fn next_prompt(
     result: AuthResult,
-    key: bool,
+    method: &str,
     follow_up: Option<Ask>,
 ) -> Result<Option<Ask>> {
     match result {
@@ -178,11 +184,6 @@ pub(super) fn next_prompt(
                 );
             }
             if follow_up.is_none() {
-                let method = if key {
-                    "개인 키 + 서버 대화형 인증"
-                } else {
-                    "암호 + 서버 대화형 인증"
-                };
                 return Err(format!(
                     "서버가 추가 SSH 인증을 요구합니다. ‘{method}’을 선택해 다시 연결하세요."
                 ));
@@ -406,20 +407,25 @@ mod tests {
         };
         assert!(key.clone().with_interactive(password.clone()).is_err());
         assert!(prompts.clone().with_interactive(prompts.clone()).is_err());
-        assert_eq!(prompts.interactive_method(), Some("keyboard_interactive"));
+        assert_eq!(prompts.manual_file_method(), Some("keyboard_interactive"));
         let saved = saved.with_interactive(prompts.clone()).unwrap();
         assert!(matches!(saved.first_method(),
             SshCredentials::BoundPassword { public_key, .. } if public_key == "pinned"
         ));
-        assert_eq!(saved.interactive_method(), Some("password_interactive"));
+        assert_eq!(saved.manual_file_method(), Some("password_interactive"));
         assert!(saved.with_interactive(prompts.clone()).is_err());
+        let agent = SshCredentials::Agent {
+            fingerprint: "selected".into(),
+        };
+        assert_eq!(agent.manual_file_method(), Some("agent"));
         for (first, method) in [
             (password, "password_interactive"),
             (key, "private_key_interactive"),
+            (agent, "agent_interactive"),
         ] {
             assert!(!first.is_interactive());
             let combined = first.with_interactive(prompts.clone()).unwrap();
-            assert_eq!(combined.interactive_method(), Some(method));
+            assert_eq!(combined.manual_file_method(), Some(method));
             assert!(combined.is_interactive());
         }
     }
@@ -432,18 +438,19 @@ mod tests {
             partial_success,
         };
         let methods = [MethodKind::Password, MethodKind::KeyboardInteractive];
-        for (key, label) in [
-            (false, "암호 + 서버 대화형 인증"),
-            (true, "개인 키 + 서버 대화형 인증"),
+        for label in [
+            "암호 + 서버 대화형 인증",
+            "개인 키 + 서버 대화형 인증",
+            "SSH 에이전트 + 서버 대화형 인증",
         ] {
-            let next = |result| next_prompt(result, key, Some(ask.clone()));
+            let next = |result| next_prompt(result, label, Some(ask.clone()));
             assert!(next(AuthResult::Success).unwrap().is_none());
             assert!(next(failure(false, &[MethodKind::KeyboardInteractive])).is_err());
             assert!(next(failure(true, &[MethodKind::Password])).is_err());
             assert!(next(failure(true, &[])).is_err());
             let callback = next(failure(true, &methods)).unwrap().unwrap();
             assert!(Arc::ptr_eq(&ask, &callback));
-            let plain = next_prompt(failure(true, &methods), key, None);
+            let plain = next_prompt(failure(true, &methods), label, None);
             assert!(matches!(plain, Err(message) if message.contains(label)));
         }
     }

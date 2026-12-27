@@ -50,8 +50,8 @@ impl SftpReconnect {
             host: address.host.into(),
             port: address.port,
             username: address.username.into(),
-            // Do not retain either factor or its prompt callback after login.
-            credentials: (!credentials.is_interactive()).then(|| credentials.clone()),
+            // A second signature or interactive prompt needs a fresh user action.
+            credentials: credentials.manual_file_method().is_none().then(|| credentials.clone()),
         }
     }
 
@@ -233,7 +233,7 @@ impl TerminalManager {
         };
         // A server may reject a later SFTP channel even after accepting the
         // first one. Preserve only the method for either manual login form.
-        let method = shell.connection.interactive_method;
+        let method = shell.connection.manual_file_method;
         let advise = |error: SftpOpenError| match method {
             Some(method) if error.retry_separately() => error.with_manual_reconnect(method),
             _ => error,
