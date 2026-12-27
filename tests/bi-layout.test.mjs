@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 const hooks = registerHooks({ resolve(name, context, next) {
-  return next(name === "./biKinds" ? name + ".ts" : name, context);
+  return next(name === "./biKinds" || name === "./biFields" ? name + ".ts" : name, context);
 } });
 const { makeLayout, restoreLayout } = await import("../src/biLayout.ts");
 const { kinds, chartFamilies } = await import("../src/biKinds.ts");
@@ -96,6 +96,62 @@ test("every picker kind round-trips, rebinding both axes and measures by their o
       measure: kind === "scatter" ? null : 1, ...(paired && { axis: 0 }) }], filterColumns: [2, 0] }, kind);
     assert.deepEqual(await makeLayout(target, restored.charts, restored.filterColumns), layout);
   }
+});
+
+test("dependent calculations persist only typed settings and rebind after a source permutation", async () => {
+  const names = ["secret_day", "secret_unused", "secret_quantity", "secret_price"];
+  const fields = [
+    { name: "금액", kind: "math", column: 3, op: "multiply", operand: { column: 2 } },
+    { name: "월", kind: "date", column: 0, part: "month" },
+    { name: "등급", kind: "condition", column: 4, op: "gte", operand: { literal: "100.25" }, yes: "높음", no: "낮음" },
+    { name: "월 매출", kind: "window", column: 4, rollup: "sum", partition: 5 },
+    { name: "표시", kind: "convert", column: 7, format: "text" },
+  ];
+  const extra = { sql: "secret", rows: ["secret row"], toJSON() { return "secret field"; } };
+  const chart = { ...sales, kind: "heatmap", dimension: 5, axis: 6, measure: 4 };
+  const layout = await makeLayout(names, [chart], [8], [
+    { ...fields[0], ...extra, operand: { ...fields[0].operand, ...extra } }, ...fields.slice(1),
+  ]);
+  assert.equal(layout.columns.length, 3);
+  assert.doesNotMatch(JSON.stringify(layout), /secret/i);
+  assert.deepEqual(layout.fields[0].operand, { column: 1 });
+  assert.equal(layout.fields[2].column, 3);
+  const next = [names[2], names[0], names[3]];
+  const restored = await restoreLayout(layout, next);
+  assert.deepEqual(restored, {
+    charts: [{ ...chart, id: 1, dimension: 4, axis: 5, measure: 3 }], filterColumns: [7],
+    fields: [
+      { ...fields[0], column: 2, operand: { column: 0 } }, { ...fields[1], column: 1 },
+      { ...fields[2], column: 3 }, { ...fields[3], column: 3, partition: 4 }, { ...fields[4], column: 6 },
+    ],
+  });
+  assert.deepEqual(await makeLayout(next, restored.charts, restored.filterColumns, restored.fields), layout);
+  await assert.rejects(restoreLayout(layout, next.slice(1)), /필요한 열/);
+  await assert.rejects(restoreLayout(layout, [...next, "월"]), /다른 계산 필드/);
+  await assert.rejects(restoreLayout(layout, next, ["금액"]), /마스킹/);
+});
+
+test("calculated fields forbid cycles, unknown operations, ambiguous definitions and malformed literals", async () => {
+  const field = { name: "나누기", kind: "math", column: 0, op: "divide", operand: { literal: "0.5" } };
+  const layout = await makeLayout(["raw"], [count], [], [field]);
+  assert.equal(layout.columns.length, 1);
+  for (const patch of [
+    { name: "  " }, { name: " label" }, { name: "A".repeat(49) }, { column: 1 }, { column: -1 },
+    { operand: { column: 1 } }, { operand: { column: 0, literal: "1" } }, { operand: null },
+    ...["", "9".repeat(65), "0", "-0.00", "12E5", "4.", "NaN", "1+1", "1\n"].map(literal => ({ operand: { literal } })),
+    { kind: "condition", op: "eq", yes: "X", no: "X" }, { kind: "window", rollup: "mean", partition: 1 },
+    { kind: "convert", format: "integer" }, { kind: "date", part: "abc" }, { op: "valueOf" }, { kind: "sql" },
+  ]) {
+    const bad = [{ ...field, ...patch }];
+    await assert.rejects(makeLayout(["raw"], [count], [], bad));
+    await assert.rejects(restoreLayout({ ...layout, fields: bad }, ["raw"]));
+  }
+  await assert.rejects(makeLayout(["raw"], [count], [], [{ ...field, name: "raw" }]));
+  await assert.rejects(makeLayout(["raw"], [count], [], [field, field]));
+  await assert.rejects(restoreLayout({ ...layout, fields: null }, ["raw"]));
+  const full = Array.from({ length: 13 }, (_, i) => ({ ...field, name: String(i), column: i }));
+  await assert.rejects(makeLayout(["raw"], [count], [], full));
+  assert.equal((await makeLayout(["raw"], [count], [], full.slice(0, 12))).fields.length, 12);
 });
 
 test("malformed axes and incompatible chart aggregations are rejected", async () => {

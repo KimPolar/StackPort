@@ -16,7 +16,7 @@ export type BiSnapshot = DataSet & {
 };
 export type Parameter = {
   column: number; axis?: number; values: { key: string; label: string }[];
-  accepts?: (row: StatCell[]) => boolean;
+  accepts?: (row: StatCell[], filter: Parameter) => boolean;
 };
 
 export function projectedSource(source: BiSource, page: QueryPage): BiSource {
@@ -86,7 +86,7 @@ export function filterKey({ column, axis }: Parameter) {
 
 export function filterIndices(data: DataSet, filters: readonly Parameter[]) {
   const tests = filters.map(filter => {
-    if (filter.accepts) return filter.accepts;
+    if (filter.accepts) return (row: StatCell[]) => filter.accepts!(row, filter);
     const keys = new Set(filter.values.map(value => value.key));
     return (row: StatCell[]) => keys.has(category(row[filter.column])?.key ?? "");
   });

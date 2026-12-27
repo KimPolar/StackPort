@@ -1,8 +1,9 @@
 import type { ChartSpec } from "./BiInspector";
 import { validGrouping } from "./biKinds";
+import { checkFieldNames, mapFields, type CalculatedField } from "./biFields";
 
 type SavedChart = Omit<ChartSpec, "id">;
-export type BiLayout = { columns: string[]; charts: SavedChart[]; filter_columns: number[] };
+export type BiLayout = { columns: string[]; charts: SavedChart[]; filter_columns: number[]; fields?: CalculatedField[] };
 
 const invalid = "대시보드 설정을 확인하세요.";
 const ambiguous = "같은 이름의 열이 여러 개 있습니다. 사용한 열에 서로 다른 별칭을 지정하세요.";
@@ -43,21 +44,32 @@ function remap(charts: readonly SavedChart[], filterColumns: readonly number[], 
   return { charts: settings, filter_columns: filterColumns.map(column) };
 }
 
-export async function makeLayout(columns: readonly string[], charts: readonly ChartSpec[], filterColumns: readonly number[]): Promise<BiLayout> {
+export async function makeLayout(columns: readonly string[], charts: readonly ChartSpec[], filterColumns: readonly number[],
+  fields: readonly CalculatedField[] = []): Promise<BiLayout> {
   checkColumns(columns);
   const indices = new Map<number, number>();
+  const count = columns.length + fields.length;
   function register(index: number) {
+    if (index >= columns.length) return index;
     if (columns.indexOf(columns[index]) !== columns.lastIndexOf(columns[index])) throw new Error(ambiguous);
     if (!indices.has(index)) indices.set(index, indices.size);
     return indices.get(index)!;
   }
-  const layout = remap(charts, filterColumns, columns.length, register);
+  // Only source columns use fingerprints. Calculations follow the compacted
+  // source columns, so determine the size of that prefix before renumbering.
+  const layout = remap(charts, filterColumns, count, register);
+  mapFields(fields, columns.length, register);
+  checkFieldNames(fields, columns);
   if (!indices.size) register(0); // Anchor an ungrouped COUNT(*) to this result.
   const names = Array.from(indices.keys(), index => fingerprint(columns[index]));
-  return { ...layout, columns: await Promise.all(names) };
+  const hashes = await Promise.all(names);
+  if (!fields.length) return { ...layout, columns: hashes };
+  const pack = (index: number) => index < columns.length ? indices.get(index)! : indices.size + index - columns.length;
+  return { ...remap(charts, filterColumns, count, pack), columns: hashes, fields: mapFields(fields, columns.length, pack) };
 }
 
-export async function restoreLayout(layout: BiLayout, columns: readonly string[]): Promise<{ charts: ChartSpec[]; filterColumns: number[] }> {
+export async function restoreLayout(layout: BiLayout, columns: readonly string[], masked: readonly string[] = []):
+  Promise<{ charts: ChartSpec[]; filterColumns: number[]; fields?: CalculatedField[] }> {
   checkColumns(columns);
   checkColumns(layout.columns);
   if (new Set(layout.columns).size !== layout.columns.length || layout.columns.some(hash => !/^[a-f0-9]{64}$/.test(hash)))
@@ -70,10 +82,15 @@ export async function restoreLayout(layout: BiLayout, columns: readonly string[]
     return index;
   });
   const used = new Set<number>();
-  const restored = remap(layout.charts, layout.filter_columns, indices.length, index => {
+  function unpack(index: number) {
+    if (index >= indices.length) return columns.length + index - indices.length;
     used.add(index);
     return indices[index];
-  });
+  }
+  const fields = mapFields(layout.fields === undefined ? [] : layout.fields, indices.length, unpack);
+  checkFieldNames(fields, columns, masked);
+  const restored = remap(layout.charts, layout.filter_columns, indices.length + fields.length, unpack);
   if (indices.length !== Math.max(1, used.size)) throw new Error(invalid);
-  return { charts: restored.charts.map((chart, index) => ({ ...chart, id: index + 1 })), filterColumns: restored.filter_columns };
+  return { charts: restored.charts.map((chart, index) => ({ ...chart, id: index + 1 })), filterColumns: restored.filter_columns,
+    ...(fields.length ? { fields } : {}) };
 }

@@ -50,8 +50,8 @@ export function chartFilter(chart: ChartGrouping, points: readonly Point[]): Par
     const column = chart.measure;
     if (column === null) return null;
     const intervals = values.map(({ label }) => binPredicate(label));
-    return { column, values, accepts(row) {
-      const cell = row[column];
+    return { column, values, accepts(row, filter) {
+      const cell = row[filter.column];
       return cell?.kind === "number" && typeof cell.value === "string" && intervals.some(test => test(cell.value!));
     } };
   }
@@ -59,5 +59,5 @@ export function chartFilter(chart: ChartGrouping, points: readonly Point[]): Par
   if (column === null) return null;
   if (axis === undefined) return { column, values };
   const keys = new Set(values.map(item => item.key));
-  return { column, axis, values, accepts: row => keys.has(pair(row, column, axis)?.key ?? "") };
+  return { column, axis, values, accepts: (row, filter) => keys.has(pair(row, filter.column, filter.axis!)?.key ?? "") };
 }

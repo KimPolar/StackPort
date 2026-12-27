@@ -7,6 +7,7 @@ const hooks = registerHooks({ resolve(name, context, next) {
 } });
 const { analyze, chartFilter } = await import("../src/biAnalysis.ts");
 const { filterIndices, filterKey } = await import("../src/biData.ts");
+const { removeField } = await import("../src/biFields.ts");
 hooks.deregister();
 
 const n = value => ({ kind: "number", value: String(value) });
@@ -43,6 +44,30 @@ test("filters sharing one axis have independent identities, including comma-sepa
   const xz = chartFilter(other, analyze(input, other, all(input)).groups.slice(0, 1));
   assert.equal(new Set([xy, xz, { column: 0 }].map(filterKey)).size, 3);
   assert.deepEqual(filterIndices(input, [xy, xz]), [0]);
+});
+
+test("deleting an unused earlier calculation keeps pair and bin predicates bound to the same values", () => {
+  const before = dataset([[1, 42, 1, 2, 0], [2, 42, 1, 4, 1], [3, 42, 1, 2, 2], [4, 42, 3, 2, 3]]);
+  before.columns = ["raw", "remove", "x", "y", "value"];
+  const source = { name: "remove", kind: "convert", format: "number", column: 0 };
+  const fields = [source, { ...source, name: "x" }, { ...source, name: "y" },
+    { kind: "math", column: 2, name: "value", op: "multiply", operand: { column: 3 } }];
+  const coords = { ...scatter, dimension: 2, axis: 3 };
+  const hist = { kind: "histogram", measure: 4, dimension: null, rollup: "count", limit: 3, sort: "source" };
+  const filters = [coords, hist].map(chart => chartFilter(chart, analyze(before, chart, all(before)).groups.slice(0, 1)));
+  const bindings = { fields, filters, charts: [coords, hist], pendingColumns: [4, 0] };
+  const result = removeField(0, 1, bindings);
+  assert.deepEqual(result.pendingColumns, [3, 0]);
+  assert.equal(result.fields[2].column, 1);
+  assert.deepEqual(result.fields[2].operand, { column: 2 });
+  assert.deepEqual(result.charts, [{ ...scatter, dimension: 1, axis: 2 }, { ...hist, measure: 3 }]);
+  const next = data(before.rows.map(([raw, , x, y, amount]) => [raw, x, y, amount]));
+  assert.deepEqual(filterIndices(next, result.filters), [0]);
+  assert.deepEqual(filterIndices(next, result.filters.slice(0, 1)), [0, 2]);
+  assert.deepEqual(filterIndices(before, filters), [0]);
+  assert.throws(() => removeField(1, 1, bindings), /계산/);
+  assert.throws(() => removeField(3, 1, bindings), /차트/);
+  assert.throws(() => removeField(3, 1, { ...bindings, charts: [], pendingColumns: [] }), /필터/);
 });
 
 test("map bounds are inclusive on both axes without rounding out-of-range decimals", () => {
