@@ -112,7 +112,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [separate, setSeparate] = useState<SeparateConnection | null>(null);
   const [resumeDialog, setResumeDialog] = useState<ResumeConnection | null>(null);
   const [closing, setClosing] = useState(false);
-  const [localFolder, setLocalFolder] = useState<DirectoryLocation | null>(null);
+  const [localFolder, setLocalFolder] = useState<Directory | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
   const [inspection, setInspection] = useState<FolderInspectionSelection | null>(null);
   const [showSyncProfiles, setShowSyncProfiles] = useState(false);
@@ -137,7 +137,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [ftpDialog, setFtpDialog] = useState(false);
   const [ftp, setFtp] = useState<FtpConnection | null>(null);
   const [ftpVisible, setFtpVisible] = useState(false);
-  const [ftpFolder, setFtpFolder] = useState<DirectoryLocation | null>(null);
+  const ftpFolder = ftp?.directory;
   const [ftpSelection, setFtpSelection] = useState<TransferSelection | null>(null);
   const [ftpMutation, setFtpMutation] = useState<FtpMutationSelection | null>(null);
   const [ftpMutationResult, setFtpMutationResult] = useState<{ kind: FtpMutationSelection["kind"]; path: string } | null>(null);
@@ -414,7 +414,6 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     }
     ownedFtp.current = connection.id;
     setFtp(connection);
-    setFtpFolder(directoryLocation(connection.directory));
     setFtpVisible(true);
     setFtpDialog(false);
     onQuickFtpHandled();
@@ -433,7 +432,6 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       ownedFtp.current = null;
       setFtp(null);
       setFtpVisible(false);
-      setFtpFolder(null);
       setFtpResult(null);
       setFtpMutation(null);
       setFtpMutationResult(null);
@@ -845,7 +843,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     if (!localFolder || !remote?.directory) return;
     const pair = {
       id: remote.id, target: remoteTarget, exactRoots: kind === "folder",
-      local: localFolder, remote: directoryLocation(remote.directory),
+      local: directoryLocation(localFolder), remote: directoryLocation(remote.directory),
     };
     const result = loadFolderComparison(pair);
     setComparison(kind === "folder" ? { kind, pair, result: result.then(asFolderTree) } : { kind, pair, result });
@@ -977,7 +975,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         onOpenTerminal={directory => onOpenLocalTerminal(displayFilePath(directory.path))}
         load={path => invoke("browse_local_directory", { path: path.value })} chooseFolder
         terminalPath={terminalDirectory?.kind === "local" ? terminalDirectory.path : null} followPaused={followPaused || Boolean(activeDrop)}
-        onFolder={directory => setLocalFolder(directoryLocation(directory))} refresh={localRefresh}
+        directory={localFolder} onFolder={setLocalFolder} refresh={localRefresh}
         onPreview={file => choosePreview(file.name, "로컬 파일", invoke("preview_local_browse_file", { path: file.location }))}
         onFileDrag={dragScope ? (event, files) => startFileDrag(event, "local", files) : undefined}
         drop={folder => fileDrop("local", folder)}
@@ -995,7 +993,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       {[...(standalone ? [standalone] : []), ...linkedConnections.values()].map(connection => {
         const visible = !activeFtp && connection.id === remoteId;
         return <DirectoryPane key={connection.id} id={visible ? "remote-files" : undefined} visible={visible} active={activePane === "remote"}
-          title="원격 파일" initial={connection.directory} initialError={connection.initial_directory_error} initialPath={connection.initialPath}
+          title="원격 파일" directory={connection.directory} initialError={connection.initial_directory_error} initialPath={connection.initialPath}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
           terminalPath={visible ? remoteTerminalPath : null} followPaused={followPaused || Boolean(activeDrop)}
           onOpenTerminal={visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
@@ -1024,9 +1022,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           }} />;
       })}
       {ftp && <DirectoryPane key={ftp.id} id={activeFtp ? "remote-files" : undefined} visible={Boolean(activeFtp)} active={activePane === "remote"}
-        title="원격 파일" initial={ftp.directory} initialError={ftp.initial_directory_error}
+        title="원격 파일" directory={ftp.directory} initialError={ftp.initial_directory_error}
         load={path => invoke("list_ftp_directory", { id: ftp.id, path: path.value })}
-        onFolder={directory => setFtpFolder(directoryLocation(directory))} refresh={ftpRefresh}
+        onFolder={directory => setFtp(current => current?.id === ftp.id ? { ...current, directory, initial_directory_error: undefined } : current)} refresh={ftpRefresh}
         onNameAction={chooseFtpMutation}
         onMove={(parent, item) => chooseFtpMutation({ kind: "move", parent, item })}
         onDelete={(parent, item) => chooseFtpMutation({ kind: "delete", parent, item })}
@@ -1296,8 +1294,8 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
-  id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
+function DirectoryPane({ id, visible = true, active, title, load, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+  id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; directory: Directory | null;
   initialError?: string; initialPath?: string; chooseFolder?: boolean;
   onPreview?: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
@@ -1312,16 +1310,15 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   onFileDrag?: (event: DragEvent<HTMLElement>, files: FileSelection[]) => void;
   drop: (folder?: FileSelection) => Partial<FileDropHandlers>;
   nativeUploadDrop?: boolean;
-  onFolder?: (directory: Directory) => void;
+  onFolder: (directory: Directory) => void;
   onOpenTerminal?: (directory: Directory) => void;
   action?: { kind: "download" | "upload"; selectionKey: string; run: (file: FileSelection) => void; queue?: (files: FileSelection[]) => void };
   refresh: number;
   terminalPath: string | null; followPaused: boolean; followAvailable?: boolean;
 }) {
-  const [directory, setDirectory] = useState<Directory | null>(initial ?? null);
-  const [value, setValue] = useState(initial ? displayFilePath(initial.path) : initialPath ?? (initialError ? "." : ""));
+  const [value, setValue] = useState(() => directory ? displayFilePath(directory.path) : initialPath ?? (initialError ? "." : ""));
   const [history, setHistory] = useState<DirectoryHistory>(() => ({
-    visits: initial ? [directoryLocation(initial)] : [], index: initial ? 0 : -1,
+    visits: directory ? [directoryLocation(directory)] : [], index: directory ? 0 : -1,
   }));
   const [hidden, setHidden] = useState(false);
   const [filter, setFilter] = useState("");
@@ -1381,9 +1378,8 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
         if (current.visits[current.index]?.location === next.location) return current;
         return { visits: [...current.visits.slice(0, current.index + 1), directoryLocation(next)], index: current.index + 1 };
       });
-      setDirectory(next);
       setValue(displayFilePath(next.path));
-      onFolder?.(next);
+      onFolder(next);
     } catch (error) {
       setError(fromTerminal ? `터미널 경로를 열지 못했습니다. ${String(error)}` : String(error));
     } finally {
