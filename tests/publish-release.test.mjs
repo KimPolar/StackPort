@@ -42,6 +42,11 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
     writeFileSync(join(repo, "release-assets", "SHA256SUMS.txt"), hashes.join(""));
   };
   writeAsset("original executable");
+  const notesDir = join(repo, "docs", "releases");
+  mkdirSync(notesDir, { recursive: true });
+  const notice = "## 업그레이드 안내\n\n앱과 `CLI`를 함께 업데이트하세요.";
+  writeFileSync(join(notesDir, "v0.1.0.md"), notice + "\n");
+  writeFileSync(join(notesDir, "v0.1.1.md"), "unrelated upgrade notice");
   const mock = join(mockBin, "gh");
   copyFileSync(fileURLToPath(new URL("./fixtures/mock-gh.sh", import.meta.url)), mock);
   chmodSync(mock, 0o755);
@@ -61,6 +66,11 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
   result = execute({ MOCK_FAIL_GENERATED_NOTES: "1", MOCK_FAIL_UPLOAD: "SHA256SUMS.txt" });
   assert.notEqual(result.status, 0, "the simulated upload must fail");
   assert.match(result.stdout, /Retrying draft creation with the bundled release notes/);
+  const body = readFileSync(join(releaseDir, "body"), "utf8");
+  assert.ok(body.startsWith(notice + "\n\n"));
+  assert.match(body, /WebView2 Runtime/);
+  assert.match(body, /<!-- stackport-actions-run:101 -->/);
+  assert.doesNotMatch(body, /unrelated upgrade notice/);
   assert.equal(readFileSync(join(releaseDir, "draft"), "utf8").trim(), "true");
   assert.equal(readFileSync(join(releaseDir, "assets", "StackPort-Windows-x64.exe"), "utf8"), "original executable");
   assert.equal(readFileSync(join(releaseDir, "assets", cliName), "utf8"), originalCli);
@@ -81,4 +91,11 @@ test("publishing falls back on generated-note errors, resumes its own draft and 
   result = execute({ GITHUB_RUN_ID: "102" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /different run or commit/);
+  const plain = join(root, "plain-release");
+  result = execute({ RELEASE_TAG: "v0.2.0", GITHUB_RUN_ID: "103", MOCK_RELEASE_DIR: posix(plain) });
+  assert.equal(result.status, 0, result.stderr);
+  const plainBody = readFileSync(join(plain, "body"), "utf8");
+  assert.match(plainBody, /WebView2 Runtime/);
+  assert.match(plainBody, /<!-- stackport-actions-run:103 -->/);
+  assert.doesNotMatch(plainBody, /업그레이드 안내|unrelated upgrade notice/);
 });

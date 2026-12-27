@@ -22,7 +22,9 @@ case "$action" in
       exit 1
     fi
     mkdir -p "$MOCK_RELEASE_DIR/assets"
-    printf '<!-- stackport-actions-run:%s -->\n' "$GITHUB_RUN_ID" > "$MOCK_RELEASE_DIR/body"
+    while [[ $# -gt 0 && "$1" != --notes ]]; do shift; done
+    [[ $# -ge 2 ]] || exit 1
+    printf '%s\n' "$2" > "$MOCK_RELEASE_DIR/body"
     echo true > "$MOCK_RELEASE_DIR/draft"
     ;;
   upload)

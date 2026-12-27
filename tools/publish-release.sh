@@ -28,9 +28,14 @@ fi
 
 marker="<!-- stackport-actions-run:$GITHUB_RUN_ID -->"
 if ! gh release view "$RELEASE_TAG" --json isDraft > /dev/null 2>&1; then
+  notes='Windows x64 데스크톱 앱과 백업 자동화 CLI를 제공합니다. 데스크톱 앱에는 WebView2 Runtime이 필요합니다. 실행 파일은 코드 서명되지 않았습니다.'
+  notes_file="docs/releases/$RELEASE_TAG.md"
+  if [[ -f "$notes_file" ]]; then
+    notes="$(cat -- "$notes_file")"$'\n\n'"$notes"
+  fi
   draft_options=(
     --draft --verify-tag --title "StackPort $RELEASE_TAG"
-    --notes "Windows x64 데스크톱 앱과 백업 자동화 CLI를 제공합니다. 데스크톱 앱에는 WebView2 Runtime이 필요합니다. 실행 파일은 코드 서명되지 않았습니다. $marker"
+    --notes "$notes $marker"
   )
   if ! gh release create "$RELEASE_TAG" "${draft_options[@]}" --generate-notes; then
     if ! gh release view "$RELEASE_TAG" --json isDraft > /dev/null 2>&1; then
