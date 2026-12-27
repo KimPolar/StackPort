@@ -19,6 +19,7 @@ PARTIAL = {
     "SP-BI-008": "서버 등 열별 값 검색·다중 선택, 날짜와 숫자의 양끝 입력·슬라이더, 조건 조합과 예상 행 수, 필터 이름 및 방식 복원",
     "SP-BI-009": "SQLite 수동·자동 갱신과 화면 복귀 시 지연 처리, 실패·취소·시간 초과 구분, 발표 중에도 오래된 결과 표시",
     "SP-BI-010": "보기 모드의 F11 전체 화면, 탭·버튼·키보드 이동, 5초~1분 자동 전환과 필터 편집·검증·내보내기 중 대기",
+    "SP-BI-011": "저장한 SQLite 원본의 현재 Windows 계정 읽기 권한과 승인된 PDF·PNG 공유 방식 안내, 연결 변경 시 재확인 및 누락된 파일 복원 후 재조회",
     "SP-BI-012": "SQLite 시간·결과 예산·행·열 제한, 창별 요청 병합, 캐시 만료, 최근 8건·스캔·정렬·SQLite 실행 시간 진단",
     "SP-BI-013": "차트 PNG·SVG, 대시보드 현재 탭 PNG 및 현재·전체·선택 탭 A4 가로 PDF, 표시 그룹과 두 축·구간별 행 수·사분위수·수염·이상치 수의 CSV·XLSX 집계표",
     "SP-BI-014": "로컬 프로젝트별 대시보드 페이지·계산 규칙 생성·검색·버전 추가·이전 버전 열기·복사·삭제, 페이지별 미리보기, 조회 데이터·SQL·매개변수·필터 값 제외",
@@ -347,7 +348,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 if requirement_id in {"SP-BI-005", "SP-BI-014", "SP-BI-015", "SP-BI-016", "SP-AT-020"}:
                     evidence += "; src/BiFieldEditor.tsx; src/biFieldEditor.css; src/biFields.ts; src/biCalculate.ts; crates/stackport-core/src/dashboards/fields.rs"
                     evidence += "; tests/bi-calculate.test.mjs; tests/bi-fields.cjs"
-                if requirement_id in {"SP-BI-001", "SP-BI-005", "SP-BI-006", "SP-BI-009", "SP-BI-014", "SP-BI-015", "SP-AT-020"}:
+                if requirement_id == "SP-BI-011":
+                    evidence += "; src/BiExport.tsx; src/biLibrary.css; tests/bi-access.cjs; crates/stackport-core/src/lib.rs"
+                if requirement_id in {"SP-BI-001", "SP-BI-005", "SP-BI-006", "SP-BI-009", "SP-BI-011", "SP-BI-014", "SP-BI-015", "SP-AT-020"}:
                     evidence += "; src/BiProjectLibrary.tsx; src/BiLibrary.tsx; src/BiSave.tsx; src/biLayout.ts; src/biStorage.ts; src-tauri/src/main.rs"
                     evidence += "; crates/stackport-core/src/dashboards.rs; crates/stackport-core/src/query.rs; crates/stackport-core/tests/dashboard_sources.rs; crates/stackport-core/tests/dashboards.rs; tests/bi-template.cjs; tests/bi-layout.test.mjs"
                 if requirement_id in {"SP-BI-001", "SP-BI-002", "SP-BI-009", "SP-BI-012", "SP-BI-015", "SP-AT-020"}:
