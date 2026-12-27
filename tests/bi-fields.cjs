@@ -131,8 +131,26 @@ async function verify(page, invoke, file, db) {
   await submit('수정');
   const all = expected(db);
   await check(all);
+  // A hidden page still owns its field references. Removing an earlier,
+  // unused field from a different tab must rebind both hidden charts.
+  await button(dashboard, '페이지 추가').click();
+  const pageDialog = role(page, 'dialog', '페이지 추가');
+  await pageDialog.getByLabel('페이지 이름').fill('원본 열만');
+  await button(pageDialog, '추가').click();
+  const activeTab = name => dashboard.getByRole('tab', { name, exact: true, selected: true }).waitFor();
+  await activeTab('원본 열만');
+  await edit('주문 월');
+  assert.ok(await button(editor, '삭제').isDisabled());
+  await button(editor, '닫기').click();
+  await editor.waitFor({ state: 'detached' });
   await edit('임시 번호');
   await submit('삭제');
+  await activeTab('원본 열만');
+  await button(dashboard, '페이지 관리').click();
+  const manage = role(page, 'dialog', '페이지 관리');
+  await button(manage, '페이지 삭제').click();
+  await button(manage, '삭제 확인').click();
+  await activeTab('페이지 1');
   await check(all);
   await edit('주문 등급');
   const preview = role(editor, 'table', '계산 예시');
