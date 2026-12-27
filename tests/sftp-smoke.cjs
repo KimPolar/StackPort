@@ -3243,7 +3243,10 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   const terminal = row(`SSH ${number} · ${profileName} 탭으로 이동`);
   const standalone = row(`SFTP · ${profileName} 파일 탐색으로 이동`);
   const linked = row(`SFTP ${number} · ${profileName} 파일 탐색으로 이동`);
-  for (const item of [terminal, standalone, linked]) await item.waitFor();
+  for (const item of [terminal, standalone, linked]) {
+    await item.waitFor();
+    await item.getByText('PROD', { exact: true }).waitFor();
+  }
   assert.equal(await explorer.getByRole('button', { name: '열린 세션', exact: true }).getAttribute('aria-expanded'), 'true');
   assert.doesNotMatch(await group.evaluate(node => node.outerHTML),
     /stackport@|127\.0\.0\.1|fixture-sftp-password|\/home\/stackport|보고서\.txt|대시보드\.txt/i);

@@ -1,4 +1,5 @@
 import type { ResumeSftpSelection } from "./WorkspaceResume";
+import type { SshProfile } from "./ssh-profile-types";
 import type { RefObject } from "react";
 
 export type SessionRow = {
@@ -8,6 +9,7 @@ export type SessionRow = {
   terminalId?: string;
   title: string;
   detail: string;
+  environment?: SshProfile["environment"];
   active: boolean;
   unread?: boolean;
 };
@@ -18,6 +20,7 @@ export type SelectSession = RefObject<((session: SessionRow) => boolean) | null>
 // A temporary SSH target or a local shell belongs to the window.
 type TerminalSummary = {
   id: string; number: number; pinned: boolean; restored?: boolean; detached?: boolean; unreadOutput?: boolean;
+  environment?: SshProfile["environment"] | null;
   launch: { kind: "ssh"; project_id: string; name: string }
     | { kind: "saved_ssh" | "routed_ssh"; projectId: string; name: string }
     | { kind: "direct_ssh" | "local" | "configured" };
@@ -37,20 +40,21 @@ export function terminalRow(tab: TerminalSummary, shell: string, activeId: strin
   else if (launch.kind === "local" || launch.kind === "configured") status = "실행 중";
   return {
     kind: "terminal", id: tab.id, projectId: owner, active: tab.id === activeId, unread: !!tab.unreadOutput,
+    environment: !tab.restored && owner ? tab.environment ?? undefined : undefined,
     title: shell + " " + tab.number + (name ? " · " + name : ""),
     detail: [status, tab.pinned && "고정됨", tab.unreadOutput && "새 출력"].filter(Boolean).join(" · "),
   };
 }
 
 type FileSummary = {
-  id: string; profile?: { project_id: string; name: string }; terminalId?: string; tabNumber?: number; separate?: boolean;
+  id: string; profile?: Pick<SshProfile, "project_id" | "name" | "environment">; terminalId?: string; tabNumber?: number; separate?: boolean;
 };
 
 export function sftpRow(connection: FileSummary, active: boolean): SessionRow {
   const { id, profile, terminalId, tabNumber, separate } = connection;
-  const label = terminalId ? "SFTP " + tabNumber : "SFTP";
+  const label = terminalId && tabNumber ? "SFTP " + tabNumber : "SFTP";
   return {
-    kind: "sftp", id, terminalId, projectId: profile?.project_id, active,
+    kind: "sftp", id, terminalId, projectId: profile?.project_id, environment: profile?.environment, active,
     title: label + " · " + (profile?.name ?? "임시 연결"),
     detail: !terminalId ? "파일 전용" : separate ? "터미널과 별도 연결" : "SSH 터미널과 공유",
   };

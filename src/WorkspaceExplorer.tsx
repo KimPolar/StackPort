@@ -239,7 +239,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const terms = useMemo(() => workspaceSearchTerms(query), [query]);
   const filtering = terms.length > 0;
   const sessionMatches = sessions.filter(row =>
-    matchesWorkspaceSearch(terms, "열린 세션", row.title, row.detail, sessionKeywords(row)));
+    matchesWorkspaceSearch(terms, "열린 세션", row.title, row.detail, row.environment, sessionKeywords(row)));
   const matchingItems = useMemo(() => filtering ? projectCatalog.items.filter(item => matchesProjectItem(terms, item))
     : projectCatalog.items, [filtering, terms, projectCatalog.items]);
 
@@ -451,7 +451,7 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
     const originals = new Map(commands.map(command => [command.id, command]));
     for (const row of sessions) {
       const id = sessionKey(row);
-      originals.set(id, { id, title: row.title, group: "열린 세션", detail: row.detail, keywords: sessionKeywords(row),
+      originals.set(id, { id, title: row.title, group: "열린 세션", detail: [row.detail, row.environment].filter(Boolean).join(" · "), keywords: sessionKeywords(row),
         Icon: row.kind === "terminal" ? TerminalSquare : FolderOpen, run: () => onSelectSession(row) });
     }
     for (const item of projectCatalog.items) {
@@ -832,12 +832,14 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
             const terminal = row.kind === "terminal";
             const Icon = terminal ? TerminalSquare : FolderOpen;
             const selected = row.active && (terminal ? terminalVisible : filesVisible);
+            const detail = [row.detail, row.environment].filter(Boolean).join(" · ");
             return <button key={sessionKey(row)} type="button" className="explorer-session"
               aria-label={row.title + (terminal ? " 탭으로 이동" : " 파일 탐색으로 이동")}
-              aria-description={row.detail} aria-current={selected ? "true" : undefined}
-              title={row.title + " · " + row.detail} onClick={() => onSelectSession(row)}>
+              aria-description={detail} aria-current={selected ? "true" : undefined}
+              title={row.title + " · " + detail} onClick={() => onSelectSession(row)}>
               <Icon size={15} aria-hidden /><span>{row.title}</span>
               <small data-unread={row.unread || undefined}>{row.detail}</small>
+              {row.environment && <span className={"environment " + row.environment.toLowerCase()}>{row.environment}</span>}
             </button>;
           })}
         </ExplorerGroup>}

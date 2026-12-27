@@ -29,6 +29,13 @@ test("original project ownership scopes saved and restored tabs, while local and
   assert.doesNotMatch(JSON.stringify([...terminals, temporary, sftpRow(connection, false)]), /private-/);
 });
 
+test("environment comes from the live session, never from a guess about a restored or temporary target", () => {
+  assert.equal(terminalRow({ ...tab, environment: "PROD" }, "SSH", "").environment, "PROD");
+  assert.equal(terminalRow({ ...tab, restored: true, launch: { kind: "ssh", ...resume } }, "SSH", "").environment, undefined);
+  assert.equal(terminalRow({ ...tab, environment: "PROD", launch: { kind: "direct_ssh" } }, "SSH", "").environment, undefined);
+  assert.equal(sftpRow({ ...connection, profile: { ...profile, environment: "STAGING" } }, false).environment, "STAGING");
+});
+
 test("same-name tabs keep stable, distinct commands and only their own live file rows in tab order", () => {
   const first = terminalRow(tab, "SSH", "tab-b");
   const second = terminalRow({ ...tab, id: "tab-b", number: 5 }, "SSH", "tab-b");

@@ -140,16 +140,18 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
   color: var(--text-accent);
   background: var(--surface-hover);
 }
-#explorer-sessions { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+#explorer-sessions { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .explorer-session {
   display: grid;
-  grid-template-columns: 15px minmax(0, 1fr);
+  grid-template-columns: 15px minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px 7px;
   line-height: 1.35;
   text-align: left;
 }
 .explorer-session svg { grid-row: span 2; color: var(--text-muted); }
+.explorer-session > span:first-of-type { grid-column: 2 / -1; }
+.explorer-session .environment { grid-column: 3; grid-row: 2; padding: 1px 4px; }
 .explorer-session > span, .explorer-session > small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .explorer-session small { font-size: 10.5px; color: var(--text-muted); }
 .explorer-session:is(:hover, :focus-visible) { background: var(--surface-hover); }
@@ -158,7 +160,7 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
   color: var(--text-accent);
   box-shadow: inset 2px 0 var(--text-accent);
 }
-.explorer-session[aria-current="true"] > span, .explorer-session small[data-unread] { font-weight: 700; color: var(--text-accent); }
+.explorer-session[aria-current="true"] > span:first-of-type, .explorer-session small[data-unread] { font-weight: 700; color: var(--text-accent); }
 .database-folder-row { display: flex; align-items: center; min-width: 0; gap: 2px; }
 .database-folder-toggle {
   display: flex;
