@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
+import { isLocalFilename } from "./fileBrowse";
+export { isLocalFilename } from "./fileBrowse";
 
 export type TransferResult = { kind: TransferSelection["kind"] | "copy" | "edit"; path: string; bytes: string; sha256: string; auditWarning: string | null };
 export type FileSelection = { name: string; location: string };
@@ -9,10 +11,6 @@ export type TransferDestination =
   | { kind: "download"; folder: string }
   | { kind: "upload"; remotePath: string; remoteDirectory: string };
 export type TransferSelection = FileSelection & TransferDestination;
-
-export function isLocalFilename(name: string) {
-  return Boolean(name) && !/[<>:"/\\|?*\p{Cc}]/u.test(name) && !/[ .]$/.test(name);
-}
 
 export function localFilePath(folder: string, name: string) {
   if (!folder) return "";
