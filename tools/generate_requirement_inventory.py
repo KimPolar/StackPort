@@ -58,6 +58,7 @@ PARTIAL = {
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
+    "SP-UI-018": "프로젝트·SSH·SQLite·SQL 템플릿·대시보드·SQLite 백업 계획의 로컬 링크, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
     "SP-UI-016": "작업 공간·도구 전환·터미널의 사용자 지정 단축키와 충돌 확인·해제·복원, 포커스에 따른 터미널·DB 연결·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
@@ -68,6 +69,7 @@ PARTIAL = {
     "SP-CN-003": "SQLite 연결 정의 생성·삭제, SSH·PostgreSQL·Redis 정의 생성·수정·삭제와 세션 열기·닫기, DBMS 9종과 SSH 연결 복제, 개별·그룹 DB 탭별 접속·종료와 SSH 순차 접속·건너뛰기·중단",
     "SP-CN-004": "내장 SSH 암호 연결에 한해 세션별 동의, 네트워크 단절 시 1~5회 누적 한도와 지수 백오프, 수동 중지·실패 이유 표시, 인증 실패 시 중단, 새 탭에서 명령·전송 재실행 방지",
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
+    "SP-CN-006": "stackport:// 링크에 로컬 ID만 허용, 활성 프로젝트와 소속 대상 대조, 사용자 승인 시 대상 재확인, SSH 별도 인증과 SQLite 읽기 전용 열기",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
     "SP-CN-008": "Windows SSH 세션에서 키 파일 1~8개 선택과 암호화된 키의 터미널 암호 입력",
     "SP-CN-009": "Windows SSH 서버 대화형 인증과 다중 질문·서버 안내·응답 표시 정책",
@@ -343,7 +345,9 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
         subset = PARTIAL.get(requirement_id, "")
         evidence = ""
         if subset:
-            if requirement_id.startswith("SP-BI-") or requirement_id == "SP-AT-020":
+            if requirement_id in {"SP-UI-018", "SP-CN-006"}:
+                evidence = "src-tauri/src/workspace_link.rs; src-tauri/src/workspace_shortcut.rs; src-tauri/src/workspace_protocol.rs; src-tauri/src/data_location.rs; src-tauri/src/main.rs; src/WorkspaceLinkDialog.tsx; src/workspaceLink.ts; src/workspaceLink.css; src/main.tsx; tests/workspace-link.test.mjs; tests/workspace-link.cjs; tests/workspace-link-launch.cjs"
+            elif requirement_id.startswith("SP-BI-") or requirement_id == "SP-AT-020":
                 evidence = "src/BiDashboard.tsx; src/biData.ts; src/biAggregate.ts; tests/bi-dashboard.cjs"
                 if requirement_id in {"SP-BI-005", "SP-BI-014", "SP-BI-015", "SP-BI-016", "SP-AT-020"}:
                     evidence += "; src/BiFieldEditor.tsx; src/biFieldEditor.css; src/biFields.ts; src/biCalculate.ts; crates/stackport-core/src/dashboards/fields.rs"
