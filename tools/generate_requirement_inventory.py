@@ -71,8 +71,8 @@ PARTIAL = {
     "SP-CN-005": "선택한 SSH·데이터베이스 연결의 버전형 JSON 내보내기, 검토한 파일에서 선택한 연결만 가져오기, DB 이름 변경·로컬 파일 연결과 일괄 등록",
     "SP-CN-006": "stackport:// 링크에 로컬 ID만 허용, 프로젝트와 소속 대상 대조, 승인 시 연결·계획 버전 재확인, SSH 별도 인증, SQLite 읽기 전용 열기와 원격 DB 탭 선택, 편집 중인 배치 보호",
     "SP-CN-007": "SSH 터미널 일회성 암호, SSH·SFTP와 PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle Windows 연결 성공 후 선택적 암호 저장·재사용·삭제",
-    "SP-CN-008": "Windows OpenSSH 키 파일 1~8개 선택과 암호화된 키의 터미널 암호 입력, 내장 SSH·SFTP 개인 키 서명과 선택적 추가 인증",
-    "SP-CN-009": "내장 SSH·SFTP와 경유 서버별 대화형 인증, 암호·개인 키 부분 승인 후 추가 인증, 서버 공지, 여러 단계의 질문과 개별 입력 표시 정책, 창별 일회성 응답과 취소, Windows OpenSSH 터미널 인증",
+    "SP-CN-008": "Windows OpenSSH 키 파일 1~8개 선택과 암호화된 키의 터미널 암호 입력, 내장 SSH·SFTP 개인 키 파일 및 SSH 에이전트 서명, 경유 단계별 지문 선택과 재확인",
+    "SP-CN-009": "내장 SSH·SFTP와 경유 서버별 대화형 인증, 암호·개인 키·SSH 에이전트 부분 승인 후 추가 인증, 서버 공지, 여러 단계의 질문과 개별 입력 표시 정책, 창별 일회성 응답과 취소, Windows OpenSSH 터미널 인증",
     "SP-CN-010": "SSH 호스트 키 지문 확인·고정·변경 차단과 명시적 교체",
     "SP-CN-011": "PostgreSQL·MySQL 계열 TLS에서 시스템 신뢰 저장소·선택적 PEM CA를 사용해 서버 인증서 체인·호스트 이름·유효기간 검증, MySQL 계열 PEM 클라이언트 인증",
     "SP-CN-012": "Windows 저장 암호를 사용하는 PostgreSQL 연결·모니터·백업·복원, MySQL·MariaDB 연결·예약 백업, Redis 연결·Pub/Sub 구독, MongoDB 연결·백업·복원, SQL Server 로그인·Oracle 연결, Snowflake Windows 저장 PAT·OAuth 토큰",
@@ -113,7 +113,7 @@ PARTIAL = {
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
-    "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 경로 재조회와 단계별 오류 안내·다른 경로 탐색, 공유 SFTP 거부 시 암호·개인 키 단독은 별도 연결 자동 시도, 대화형·추가 인증은 방식만 유지하고 수동 재인증",
+    "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 경로 재조회와 단계별 오류 안내·다른 경로 탐색, 공유 SFTP 거부 시 암호·개인 키 파일 단독은 별도 연결 자동 시도, 에이전트·대화형·추가 인증은 방식만 유지하고 수동 재인증",
     "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널, 두 SFTP 세션 간 탐색과 좌우 전환, 세션별 폴더 트리와 키보드 탐색, 이름 검색과 독립 정렬·방문 기록, 경로 이동과 새로고침, 좁은 창에서 패널 전환",
     "SP-FL-003": "SFTP·FTP·FTPS 원격 폴더 생성, 파일·폴더 이름 변경과 이동, 파일·빈 폴더 단일 삭제, SFTP 단일 세션 복사와 두 원격 창 간 다중 선택·드래그앤드롭 복사 및 SHA-256 확인, 검토 후 일괄 삭제, 세 프로토콜의 다중 선택과 로컬·원격 창 간 드래그앤드롭 전송, Windows 탐색기 파일 업로드",
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
@@ -516,6 +516,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-FL-001":
                 evidence = "crates/stackport-core/src/terminal/routed.rs; crates/stackport-core/src/sftp.rs; crates/stackport-core/src/ssh_diagnostics.rs; src/main.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshDiagnosticResult.tsx; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
                 evidence += "; crates/stackport-core/src/ssh_transport/interactive.rs; src/SshInteractive.tsx"
+                evidence += "; crates/stackport-core/src/ssh_transport/agent.rs; tests/ssh-agent.cjs"
             elif requirement_id == "SP-TM-002":
                 evidence = "crates/stackport-core/src/ssh.rs; crates/stackport-core/src/terminal/routed.rs; src/TerminalWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-UI-001", "SP-UI-002", "SP-CN-001", "SP-CN-003", "SP-CN-023"}:
@@ -731,6 +732,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id == "SP-CN-008":
                 evidence = "crates/stackport-core/src/ssh.rs; tests/ssh-key-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
                 evidence += "; crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/ssh_transport/interactive.rs; src/SftpWorkspace.tsx; tests/sftp-smoke.cjs"
+                evidence += "; crates/stackport-core/src/ssh_transport/agent.rs; src/SshAgentKeyField.tsx; src/SshRouteDialog.tsx; tests/ssh-agent.cjs"
             elif requirement_id == "SP-SEC-004":
                 evidence = "crates/stackport-core/src/ssh.rs; crates/stackport-core/src/web_check/windows.rs; crates/stackport-core/src/rdp.rs; tests/ssh-smoke.cjs; tests/ports-smoke.cjs; tests/rdp-smoke.cjs"
             elif requirement_id == "SP-UI-008":
@@ -738,6 +740,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; src/FtpDialogs.tsx; crates/stackport-core/src/ftp.rs; tests/ftp-smoke.cjs"
             elif requirement_id == "SP-CN-009":
                 evidence = "crates/stackport-core/src/ssh.rs; crates/stackport-core/src/ssh_transport/interactive.rs; crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/ssh_diagnostics.rs; src-tauri/src/ssh_interactive.rs; src-tauri/src/main.rs; src/SshInteractive.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshRouteDialog.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs"
+                evidence += "; crates/stackport-core/src/ssh_transport/agent.rs; tests/ssh-agent.cjs"
             elif requirement_id in {"SP-CN-007", "SP-CN-010", "SP-CN-024", "SP-SEC-008", "SP-AT-001"}:
                 evidence = "crates/stackport-core/src/ssh.rs; tests/ssh-smoke.cjs; src/TerminalWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-TM-005", "SP-TM-022"}:
