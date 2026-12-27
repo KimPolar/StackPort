@@ -20,13 +20,14 @@ function workspace() {
     environment: "PROD", revision: 3 };
   const query = { id: targetId, name: "합계", dialect: "postgres", folder: "월별", revision: 2 };
   const dashboard = { id: targetId, name: "추세", chart_count: 6, revision: 5 };
+  const model = { id: targetId, name: "매출 모형", revision: 3, draft_stamp: "private-1", has_draft: true };
   const plan = { project_id: projectId, project_name: project.name, profile_id: targetId, profile_name: profile.name,
     environment: "DEV", engine: "SQLite", revision: 4, requires_review: false };
   const lists = {
     list_projects: [project], list_ssh_profiles: [ssh], list_profiles: [profile],
     list_database_exchange_candidates: [{ source: { engine: "sqlite", id: targetId, revision: null },
       name: profile.name, target: "data.sqlite", environment: profile.environment }],
-    list_sql_templates: [query], list_dashboards: [dashboard], list_batch_backup_plans: [plan],
+    list_sql_templates: [query], list_dashboards: [dashboard], list_schema_models: [model], list_batch_backup_plans: [plan],
   };
   const calls = [];
   async function invoke(command, args) {
@@ -39,7 +40,7 @@ function workspace() {
     assert.deepEqual(Object.keys(args), ["projectId"]);
     return args.projectId === projectId ? lists[command] : [];
   }
-  return { project, profile, ssh, query, dashboard, plan, lists, calls, invoke };
+  return { project, profile, ssh, query, model, dashboard, plan, lists, calls, invoke };
 }
 
 test("workspace links carry only canonical local IDs and open no source during review", async () => {
@@ -47,7 +48,7 @@ test("workspace links carry only canonical local IDs and open no source during r
   const base = "stackport://open/" + projectId;
   for (const [kind, detail, revision] of [
     ["project", "프로젝트"], ["ssh", "tester@[::1]:2222", 3], ["database", "D:/private/data.sqlite"],
-    ["query", "PostgreSQL · 월별", 2], ["dashboard", "차트 6개", 5], ["backup", "D:/private/data.sqlite", 4],
+    ["query", "PostgreSQL · 월별", 2], ["model", "보관된 초안 있음", 3], ["dashboard", "차트 6개", 5], ["backup", "D:/private/data.sqlite", 4],
   ]) {
     const link = route(kind);
     const target = await resolveLink(link, invoke);
@@ -60,7 +61,7 @@ test("workspace links carry only canonical local IDs and open no source during r
   }
   assert.deepEqual(calls.map(([command]) => command), [
     "list_projects", "list_projects", "list_ssh_profiles", "list_projects", "list_database_exchange_candidates", "list_profiles",
-    "list_projects", "list_sql_templates", "list_projects", "list_dashboards",
+    "list_projects", "list_sql_templates", "list_projects", "list_schema_models", "list_projects", "list_dashboards",
     "list_projects", "list_database_exchange_candidates", "list_profiles", "list_batch_backup_plans",
   ]);
 });
@@ -168,7 +169,7 @@ test("archived projects and inaccessible targets never fall back to another proj
   await assert.rejects(resolveLink(route("ssh"), invoke), /프로젝트/);
   assert.deepEqual(calls, [["list_projects", undefined]]);
   lists.list_projects.push({ id: projectId, name: "데이터 팀" }, { id: other, name: "데이터 팀" });
-  for (const kind of ["ssh", "query", "database", "dashboard", "backup"]) {
+  for (const kind of ["ssh", "query", "database", "dashboard", "backup", "model"]) {
     await assert.rejects(resolveLink({ ...route(kind), projectId: other }, invoke), /링크 대상/);
     await assert.rejects(resolveLink({ ...route(kind), targetId: other }, invoke), /링크 대상/);
   }
@@ -197,6 +198,8 @@ test("review snapshots distinguish changes to identity, destination, revision an
     ["project", "project", { name: "재무팀" }], ["database", "profile", { path: "D:/changed.sqlite" }],
     ["ssh", "ssh", { environment: "DEV" }], ["ssh", "ssh", { revision: 4 }], ["ssh", "ssh", { port: 22 }],
     ["query", "query", { revision: 8 }], ["query", "query", { dialect: "tsql" }],
+    ["model", "model", { draft_stamp: "private-2" }], ["model", "model", { draft_stamp: null }],
+    ["model", "model", { revision: 4 }],
     ["dashboard", "dashboard", { chart_count: 7 }], ["dashboard", "dashboard", { name: "새 이름" }],
     ["backup", "plan", { revision: 9 }], ["backup", "plan", { requires_review: true }],
     ["backup", "plan", { requires_desktop_tunnel: true }],

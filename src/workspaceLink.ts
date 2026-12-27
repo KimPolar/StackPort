@@ -2,11 +2,12 @@ import type { BiProject, DashboardSummary } from "./biStorage";
 import { databaseEngineLabels, readNetworkDatabase, type DatabaseCandidate } from "./databaseCatalog";
 import type { FolderEngine } from "./DatabaseFolderDialog";
 import type { NetworkDatabase } from "./DatabaseNetworkPane";
+import type { ModelListEntry } from "./schemaModel";
 import { networkAddressText } from "./quickConnect";
 import { sqlTemplateDialects, type SqlTemplateSummary } from "./sqlTemplateMetadata";
 import type { SshProfile } from "./ssh-profile-types";
 
-export type LinkKind = "project" | "ssh" | "database" | "query" | "dashboard" | "backup";
+export type LinkKind = "project" | "ssh" | "database" | "query" | "dashboard" | "backup" | "model";
 export type WorkspaceLink = { projectId: string; kind: LinkKind; targetId: string | null };
 export type LinkTab = { projectId: string; id: string; name: string } & (
   | { kind: "database"; engine: "sqlite" }
@@ -29,6 +30,7 @@ export type LinkTarget = {
   connectionRevision?: number;
   requiresReview?: boolean;
   requiresDesktopTunnel?: boolean;
+  model?: Pick<ModelListEntry, "revision" | "draft_stamp">;
   ssh?: SshProfile;
   profile?: Profile;
 };
@@ -38,7 +40,7 @@ type Invoker = <T>(command: string, args?: Record<string, unknown>) => Promise<T
 const invalid = "올바른 StackPort 작업 공간 링크가 아닙니다.";
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const validId = (id: unknown): id is string => typeof id === "string" && idPattern.test(id);
-const kinds = new Set<LinkKind>(["project", "ssh", "database", "query", "dashboard", "backup"]);
+const kinds = new Set<LinkKind>(["project", "ssh", "database", "query", "dashboard", "backup", "model"]);
 
 // Keep this format aligned with the native parser. Names and addresses are
 // resolved from this workspace only, never taken from the incoming URI.
@@ -78,6 +80,13 @@ export async function listLinkTargets(projectId: string, kind: LinkKind, invoke:
         .filter(item => validId(item.id))
         .map(({ id, name, dialect, folder, revision }) => ({
           ...target(id, name, [sqlTemplateDialects[dialect].label, folder].filter(Boolean).join(" · ")), revision,
+        }));
+    case "model":
+      return (await read<ModelListEntry>("list_schema_models", args))
+        .filter(item => validId(item.id))
+        .map(({ id, name, revision, draft_stamp }) => ({
+          ...target(id, name, draft_stamp ? "보관된 초안 있음" : "저장된 버전"), revision,
+          model: { revision, draft_stamp },
         }));
     case "dashboard":
       return (await read<DashboardSummary>("list_dashboards", args))
@@ -151,6 +160,7 @@ export function sameLinkTarget(a: LinkTarget, b: LinkTarget): boolean {
   return a.link.projectId === b.link.projectId && a.link.kind === b.link.kind && a.link.targetId === b.link.targetId
     && a.projectName === b.projectName && a.name === b.name && a.detail === b.detail
     && a.engine === b.engine && a.connectionRevision === b.connectionRevision
+    && a.model?.draft_stamp === b.model?.draft_stamp
     && a.requiresReview === b.requiresReview && a.requiresDesktopTunnel === b.requiresDesktopTunnel
     && a.revision === b.revision && a.environment === b.environment && a.profile?.path === b.profile?.path
     && a.ssh?.username === b.ssh?.username && a.ssh?.host === b.ssh?.host && a.ssh?.port === b.ssh?.port;

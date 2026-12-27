@@ -109,7 +109,8 @@ import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./Works
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceGroups } from "./WorkspaceGroups";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
-import type { ModelTarget } from "./ModelDocumentEditor";
+import type { ModelRequest } from "./ModelWorkspace";
+import type { ModelListEntry } from "./schemaModel";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
@@ -285,8 +286,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
   const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
   const templateCatalog = useNativeRead<SqlTemplateSummary[]>("list_sql_templates", templateCatalogArgs, templateCatalogRevision, true);
-  const queryPresetCatalogArgs = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
-  const queryPresetCatalog = useNativeRead<QueryPresetShortcut[]>("list_query_preset_shortcuts", queryPresetCatalogArgs);
+  const paletteProject = useMemo(() => desktop && paletteOpen && projectId ? { projectId } : null, [paletteOpen, projectId]);
+  const queryPresetCatalog = useNativeRead<QueryPresetShortcut[]>("list_query_preset_shortcuts", paletteProject);
+  const modelCatalog = useNativeRead<ModelListEntry[]>("list_schema_models", paletteProject);
   const [queryPresetRequest, setQueryPresetRequest] = useState<{ shortcut: QueryPresetShortcut; ready: boolean } | null>(null);
   const [queryPresetError, setQueryPresetError] = useState("");
   const queryPresetGeneration = useRef(0);
@@ -554,7 +556,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const sftpExitGuard = useRef<(() => void) | null>(null);
   const gridEditExitGuard = useRef<GridEditExitGuard | null>(null);
   const modelExitGuard = useRef<{ projectId: string; guard: GridEditExitGuard } | null>(null);
-  const [modelRequest, setModelRequest] = useState<ModelTarget | null>(null);
+  const [modelRequest, setModelRequest] = useState<ModelRequest | null>(null);
   const consumeModelRequest = useCallback(() => setModelRequest(null), []);
   const localFileBusy = useRef(false);
   const networkBusy = useRef(new Set<string>());
@@ -1794,6 +1796,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       case "ssh":
         if (item.ssh) openSavedSsh(item.ssh);
         break;
+      case "model":
+        setModelRequest({ projectId, projectName: item.projectName, id: targetId!, reviewed: item.model });
+        showTool("models");
+        break;
       case "dashboard":
         setDashboardProject({ id: projectId, initialId: targetId! });
         break;
@@ -2345,6 +2351,14 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         keywords: "BI dashboard 차트 데이터 분석", Icon: ChartNoAxesCombined, run: () => setDashboardProject({ id: projectId }) });
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
+      for (const model of modelCatalog.data ?? []) commands.push({
+        id: "model:" + model.id, title: model.name, group: "데이터 모델", Icon: Boxes,
+        detail: "v" + model.revision + (model.has_draft ? " · 초안" : ""), keywords: "schema model ERD 관계도",
+        run: () => {
+          setModelRequest({ projectId, projectName: project.name, id: model.id });
+          showTool("models");
+        },
+      });
       for (const template of templateCatalog.data ?? []) commands.push({
         id: workspaceTargetCommandId({ kind: "sql_template", template_id: template.id }), title: template.name, group: "SQL 템플릿",
         detail: [template.folder, sqlTemplateDialects[template.dialect].label].filter(Boolean).join(" · "),
@@ -3062,7 +3076,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
           onOpenDashboards={() => setDashboardProject({ id: projectId })}
-          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog,
+          commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog, modelCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
             onClose: () => setPaletteOpen(false), onRun: runWorkspaceCommand } : undefined}

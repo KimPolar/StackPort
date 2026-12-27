@@ -10,13 +10,14 @@ import "./workspaceLink.css";
 
 const labels: Record<LinkKind, string> = {
   project: "프로젝트", ssh: "SSH 연결", database: "데이터베이스 연결",
-  query: "SQL 템플릿", dashboard: "대시보드", backup: "백업 계획",
+  query: "SQL 템플릿", model: "데이터 모델", dashboard: "대시보드", backup: "백업 계획",
 };
 const actions: Record<LinkKind, string> = {
   project: "작업 공간 탐색기에서 프로젝트를 선택합니다.",
   ssh: "SSH 연결 창에서 인증 정보와 연결 옵션을 확인합니다.",
   database: "연결 탭을 엽니다. 서버에 새로 접속하려면 탭에서 연결을 선택하세요.",
   query: "템플릿을 미리 봅니다. SQL은 실행되지 않습니다.",
+  model: "모델 편집기를 엽니다. 보관된 초안이 있으면 이어서 편집할 수 있습니다.",
   dashboard: "저장한 차트 구성을 엽니다. 원본 조회는 별도로 확인합니다.",
   backup: "백업 계획을 검토합니다. 백업은 실행되지 않습니다.",
 };

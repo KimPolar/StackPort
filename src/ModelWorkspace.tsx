@@ -12,6 +12,7 @@ import type { ModelMysqlConnection, ModelOracleConnection, ModelPostgresConnecti
 import "./modelWorkspace.css";
 
 type Project = { id: string; name: string };
+export type ModelRequest = ModelTarget & { reviewed?: Pick<ModelListEntry, "revision" | "draft_stamp"> };
 
 export function ModelWorkspace({ project, postgresConnections, mysqlConnections, sqlServerConnections, oracleConnections, snowflakeConnections, request, onRequestHandled, onExitGuard, onSchemaBusy, onSchemaApplied }: {
   project: Project | undefined;
@@ -20,7 +21,7 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
   sqlServerConnections: ModelSqlServerConnection[];
   oracleConnections: ModelOracleConnection[];
   snowflakeConnections: ModelSnowflakeConnection[];
-  request: ModelTarget | null;
+  request: ModelRequest | null;
   onRequestHandled: () => void;
   onExitGuard: (projectId: string | undefined, guard: GridEditExitGuard | null) => void;
   onSchemaBusy: (busy: boolean) => void;
@@ -66,13 +67,19 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
     else after();
   }
 
-  async function openModel(target: ModelTarget) {
+  async function openModel(target: ModelTarget, reviewed?: ModelRequest["reviewed"]) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError("");
     try {
       const initial = await invoke<OpenSchemaModel>("open_schema_model", { projectId: target.projectId, id: target.id });
+      // The user may have spent time resolving edits to the previous model.
+      if (reviewed && (reviewed.revision !== initial.revision || reviewed.draft_stamp !== (initial.draft?.stamp ?? null))) {
+        setError("모델 또는 초안이 변경되었습니다. 목록이나 링크에서 다시 확인하세요.");
+        updated();
+        return;
+      }
       setActive({ target, initial });
     } catch (cause) {
       setError(String(cause));
@@ -82,14 +89,15 @@ export function ModelWorkspace({ project, postgresConnections, mysqlConnections,
     }
   }
 
-  const openImported = useEffectEvent((target: ModelTarget) => {
+  const openRequested = useEffectEvent(({ reviewed, ...target }: ModelRequest) => {
     onRequestHandled();
     updated();
-    switchDocument(() => void openModel(target));
+    if (active?.target.id === target.id && active.target.projectId === target.projectId) return;
+    switchDocument(() => void openModel(target, reviewed));
   });
 
   useEffect(() => {
-    if (request && !busy) openImported(request);
+    if (request && !busy) openRequested(request);
   }, [request, busy]);
 
   const entries = list?.project === projectId ? list?.entries ?? [] : [];
