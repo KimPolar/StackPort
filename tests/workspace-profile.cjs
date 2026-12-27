@@ -65,6 +65,51 @@ async function verify(page) {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.emulateMedia({ colorScheme: 'light' });
   await nav.waitFor();
+  // The 'other' phase alone switches custom directories. Run all four
+  // processes with the same disposable WebView2 profile.
+  const phase = process.env.STACKPORT_PROFILE_PHASE;
+  if (phase) {
+    const personal = { name: '고객 지원팀', message: '작업 전 대상 연결을 확인하세요.' };
+    const selected = role(dialog, 'combobox', '시작 도구');
+    const rdp = role(dialog, 'checkbox', '원격 화면 표시');
+    const terminal = role(dialog, 'checkbox', '터미널 표시');
+    const policy = phase === 'managed';
+    if (phase === 'read' || policy) {
+      const expected = policy ? managed.branding : personal;
+      await startup(expected.name, expected.message);
+      if (!policy) {
+        await image.evaluate(img => img.decode());
+        assert.equal(await button(nav, '네트워크').getAttribute('aria-current'), 'page');
+        await capture(page, 'restored');
+      }
+    }
+    await profile();
+    if (!policy) await page.waitForFunction(() => document.querySelector('.profile-settings input[type=text]:enabled') !== null);
+    assert.equal(await title.isDisabled(), policy);
+    if (phase === 'write' || phase === 'other') {
+      assert.equal(await title.inputValue(), '');
+      assert.equal(await notice.inputValue(), '');
+      assert.equal(await image.count(), 0);
+      assert.equal(await banner.count(), 0);
+      await title.fill(phase === 'write' ? personal.name : '두 번째 작업 공간');
+      await notice.fill(phase === 'write' ? personal.message : '별도 안내');
+      if (phase === 'write') {
+        await dialog.getByLabel('로고 PNG 파일', { exact: true }).setInputFiles({ name: 'team.png', mimeType: 'image/png', buffer: badge() });
+        await image.evaluate(img => img.decode());
+      }
+    }
+    await role(dialog, 'tab', '작업 도구').click();
+    if (phase === 'write') {
+      await selected.selectOption('network');
+      await terminal.uncheck();
+    }
+    assert.equal(await selected.inputValue(), policy ? 'files' : 'network');
+    assert.equal(await rdp.isChecked(), !policy);
+    assert.equal(await terminal.isChecked(), policy);
+    if (policy) await button(dialog, '작업 도구 기본값 복원').click();
+    await close();
+    return;
+  }
   if (managed) {
     const tools = { workspace: '데이터베이스', terminal: '터미널', files: '파일 탐색', rdp: '원격 화면', network: '네트워크', models: '모델' };
     const { branding, hidden, startup: chosen } = managed;
@@ -178,7 +223,8 @@ async function main() {
   try {
     await verify(page);
     assert.deepEqual(errors, []);
-    console.log(managed ? 'Managed branding, toolbar restrictions and startup passed.' :
+    console.log(process.env.STACKPORT_PROFILE_PHASE ? 'Workspace profile ' + process.env.STACKPORT_PROFILE_PHASE + ' passed.' :
+      managed ? 'Managed branding, toolbar restrictions and startup passed.' :
       'Personal workspace branding, PNG normalization, startup message and reset passed.');
   } catch (error) {
     await capture(page, 'failure').catch(() => {});
