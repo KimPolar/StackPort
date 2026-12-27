@@ -8,6 +8,7 @@ import {
   type MongoOperator, type MongoPipelineSummary, type MongoStage,
 } from "./mongoPipelineFormat";
 import { useNativeRead } from "./usePostgresRead";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 
 type Target = { id: string; database: string; collection: string };
 type DraftStage = MongoStage & { key: number };
@@ -24,6 +25,7 @@ export function MongoPipeline({ target, projectId }: { target: Target; projectId
   const [exchange, setExchange] = useState(false);
   const [notice, setNotice] = useState("");
   const { data, error, loading } = useNativeRead<MongoDocumentPage>("mongo_pipeline_preview", preview);
+  useNetworkQueryActivity(loading);
   const definition = stages.map(({ key: _key, ...stage }) => stage);
 
   function update(next: DraftStage[]) {

@@ -15,6 +15,7 @@ import type { SqlEditorState } from "./SqlTabs";
 import type { GridEditExitGuard } from "./Dialog";
 import type { FavoriteScope, NetworkObjectFavorite, PostgresFavorite, WorkspaceFavorites } from "./workspaceFavorites";
 import type { QueryActivity } from "./WorkspaceStatus";
+import { NetworkQueryContext, useNetworkQueryReporter } from "./networkQueryActivity";
 import type { DatabaseConnectionStatus, ReportDatabaseConnection } from "./DatabaseConnectionTabs";
 
 export type NetworkDatabase =
@@ -46,33 +47,38 @@ export function DatabaseNetworkPane({ target, editor, visible, initialLogin, cat
   const publishCatalogSource = useCallback<PublishCatalogSource>(update => setCatalog(id, update), [id, setCatalog]);
   const onConnectionChange = useCallback((connection: PostgresConnection | null) => setPostgres(id, connection), [id, setPostgres]);
   const onQueryActivity = useCallback((activity: QueryActivity) => setActivity(id, activity), [id, setActivity]);
+  const reportQuery = useNetworkQueryReporter(onQueryActivity);
   const onEditExitGuard = useCallback((guard: GridEditExitGuard | null) => setEditGuard(id, guard), [id, setEditGuard]);
   useEffect(() => () => { onBusy(false); onEditExitGuard(null); onStatusChange(null); }, [onBusy, onEditExitGuard, onStatusChange]);
   const request = visible && objectRequest?.profile_id === id ? objectRequest : null;
   const catalog = { catalogObjectRequest: visible ? catalogObjectRequest : null, publishCatalogSource, initialLogin, onStatusChange };
   const favoritesProps = { favorites, favoriteScope, onFavoriteHandled: onObjectHandled };
 
-  switch (target.engine) {
-    case "postgres": return <PostgresWorkspace profile={target.profile} editor={editor} visible={visible} initialLogin={initialLogin}
-      onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity} onStatusChange={onStatusChange}
-      onFileBusy={onBusy} onEditExitGuard={onEditExitGuard} favorites={favorites} favoriteScope={favoriteScope}
-      objectRequest={visible && postgresObjectRequest?.profile_id === id ? postgresObjectRequest : null} onObjectHandled={onPostgresObjectHandled} />;
-    case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} visible={visible} {...catalog} {...favoritesProps}
-      favoriteRequest={request?.kind === "mysql_object" ? request : null} onOpenTunnels={onOpenTunnels} displayPath={displayPath} onFileBusy={onBusy} />;
-    case "redis": return <RedisWorkspace profile={target.profile} {...catalog} displayPath={displayPath} onBusy={onBusy} />;
-    case "mongo": return <MongoWorkspace profile={target.profile} {...catalog} {...favoritesProps}
-      favoriteRequest={request?.kind === "mongodb_object" ? request : null} displayPath={displayPath} onBusy={onBusy} />;
-    case "sqlServer": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
-      engine="SQL Server" prefix="sql_server" database={target.profile.settings.database} onFileBusy={onBusy}
-      favoriteRequest={request?.kind === "native_relational_object" && request.engine === "sql_server" ? request : null}
-      passwordless={target.profile.settings.authentication === "windows"} onBackupPlan={() => onSqlServerBackup(target.profile)} />;
-    case "oracle": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
-      engine="Oracle Database" prefix="oracle" database={target.profile.settings.service} passwordLimit={256} onFileBusy={onBusy}
-      favoriteRequest={request?.kind === "native_relational_object" && request.engine === "oracle" ? request : null}
-      transportNote={target.profile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined} onBackupPlan={() => onOracleBackup(target.profile)} />;
-    case "snowflake": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
-      engine="Snowflake" prefix="snowflake" database={target.profile.settings.database} onFileBusy={onBusy}
-      favoriteRequest={request?.kind === "native_relational_object" && request.engine === "snowflake" ? request : null}
-      tokenLabel={target.profile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} />;
+  function workspace() {
+    switch (target.engine) {
+      case "postgres": return <PostgresWorkspace profile={target.profile} editor={editor} visible={visible} initialLogin={initialLogin}
+        onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity} onStatusChange={onStatusChange}
+        onFileBusy={onBusy} onEditExitGuard={onEditExitGuard} favorites={favorites} favoriteScope={favoriteScope}
+        objectRequest={visible && postgresObjectRequest?.profile_id === id ? postgresObjectRequest : null} onObjectHandled={onPostgresObjectHandled} />;
+      case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} visible={visible} {...catalog} {...favoritesProps}
+        favoriteRequest={request?.kind === "mysql_object" ? request : null} onOpenTunnels={onOpenTunnels} displayPath={displayPath} onFileBusy={onBusy} />;
+      case "redis": return <RedisWorkspace profile={target.profile} {...catalog} displayPath={displayPath} onBusy={onBusy} />;
+      case "mongo": return <MongoWorkspace profile={target.profile} {...catalog} {...favoritesProps}
+        favoriteRequest={request?.kind === "mongodb_object" ? request : null} displayPath={displayPath} onBusy={onBusy} />;
+      case "sqlServer": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
+        engine="SQL Server" prefix="sql_server" database={target.profile.settings.database} onFileBusy={onBusy}
+        favoriteRequest={request?.kind === "native_relational_object" && request.engine === "sql_server" ? request : null}
+        passwordless={target.profile.settings.authentication === "windows"} onBackupPlan={() => onSqlServerBackup(target.profile)} />;
+      case "oracle": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
+        engine="Oracle Database" prefix="oracle" database={target.profile.settings.service} passwordLimit={256} onFileBusy={onBusy}
+        favoriteRequest={request?.kind === "native_relational_object" && request.engine === "oracle" ? request : null}
+        transportNote={target.profile.settings.transport === "tcp" ? ORACLE_TCP_NOTE : undefined} onBackupPlan={() => onOracleBackup(target.profile)} />;
+      case "snowflake": return <RelationalWorkspace profile={target.profile} editor={editor} {...catalog} {...favoritesProps}
+        engine="Snowflake" prefix="snowflake" database={target.profile.settings.database} onFileBusy={onBusy}
+        favoriteRequest={request?.kind === "native_relational_object" && request.engine === "snowflake" ? request : null}
+        tokenLabel={target.profile.settings.auth === "pat" ? "Snowflake 액세스 토큰 (PAT)" : "Snowflake OAuth 액세스 토큰"} />;
+    }
   }
+
+  return <NetworkQueryContext value={reportQuery}>{workspace()}</NetworkQueryContext>;
 }

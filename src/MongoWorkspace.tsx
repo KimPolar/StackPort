@@ -23,6 +23,7 @@ import { MongoArchiveDialog, MongoArchiveReport, type MongoArchiveResult } from 
 import { ObjectFavoriteButton } from "./ObjectFavoriteButton";
 import { ResultFileReport, type ExportReport } from "./ResultExportDialog";
 import { useNativeRead } from "./usePostgresRead";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 import { useOpenNetworkFavorite, type FavoriteScope, type NetworkObjectFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import "./mongoWorkspace.css";
 
@@ -327,6 +328,7 @@ function CollectionContent({ id, database, collection, projectId, revision, refr
     ? { ...args, filter: query.filter } : null, [args, countRequest, query.filter, view]);
   const documents = useNativeRead<MongoDocumentPage>("mongo_documents", docArgs, revision);
   const count = useNativeRead<string>("count_mongo_documents", countArgs, revision);
+  useNetworkQueryActivity(documents.loading || count.loading);
   const indexes = useNativeRead<Page<Index>>("mongo_indexes", view === "indexes" ? args : null, revision);
   const definition = useNativeRead<string>("mongo_namespace_definition", view === "definition" ? args : null, revision);
   const isView = collection.kind === "view";

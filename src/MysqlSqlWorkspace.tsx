@@ -11,6 +11,7 @@ import { MysqlScriptResults, type MysqlScriptOutcome } from "./MysqlScriptResult
 import type { MysqlExportTarget, MysqlSqlBinding } from "./MysqlResultExport";
 import { SqlParameterSets, type ParameterInput, type ParameterPlan, type ParameterSetScope } from "./SqlParameterSets";
 import { sqlDocumentEditorId, sqlTabTextLimit, useSqlTabBusy, type SqlTabEditor } from "./SqlTabs";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 import { needsSqlReview, SqlRiskSummary, type SqlExecutionReview } from "./SqlRiskReview";
 import { sqlHistorySource, sqlHistoryStatus, sumHistoryCounts } from "./sqlHistory";
 
@@ -60,6 +61,7 @@ export function MysqlSqlWorkspace({ id, projectId, database, capabilities, conne
   const editor = useRef<HTMLTextAreaElement>(null);
   const { text, onTextChange } = tab;
   useSqlTabBusy(tab, busy || !!draft || !!analysisTarget || !!scriptConfirmation);
+  useNetworkQueryActivity(running !== null, cancelPending);
   const setScope: ParameterSetScope | undefined = draft?.statement.parameterScope
     ? { project_id: projectId, engine: draft.statement.script ? "mysql_script" : "mysql", key: draft.statement.parameterScope }
     : undefined;
@@ -207,9 +209,9 @@ export function MysqlSqlWorkspace({ id, projectId, database, capabilities, conne
     setCancelPending(true);
     try {
       const sent = await invoke<boolean>("cancel_mysql_sql", { id, requestId });
-      if (!sent && mounted.current) setCancelPending(false);
+      if (!sent && mounted.current && active.current === requestId) setCancelPending(false);
     } catch (cause) {
-      if (mounted.current) { setCancelPending(false); setError(String(cause)); }
+      if (mounted.current && active.current === requestId) { setCancelPending(false); setError(String(cause)); }
     }
   }
 

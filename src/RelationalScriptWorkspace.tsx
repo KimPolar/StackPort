@@ -8,6 +8,7 @@ import { Dialog } from "./Dialog";
 import { OracleParameterFields, SnowflakeParameterFields, type OracleParameterValue, type SnowflakeParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
 import { sqlDocumentEditorId, sqlTabTextLimit, useSqlTabBusy, type SqlTabEditor } from "./SqlTabs";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 import { SqlRiskDialog, useSqlExecutionCheck } from "./SqlRiskReview";
 import { sqlHistorySource, sqlHistoryStatus, sumHistoryCounts, type SqlHistorySubmission } from "./sqlHistory";
 
@@ -77,6 +78,7 @@ export function RelationalScriptWorkspace({ id, projectId, database, connection,
   const ready = !blocked && Boolean(text.trim());
   const name = engineName[engine];
   useSqlTabBusy(tab, blocked);
+  useNetworkQueryActivity(busy, stopping);
 
   function run(scope: Scope, withParameters = false) {
     const field = editor.current;

@@ -8,6 +8,7 @@ import { Dialog } from "./Dialog";
 import { SqlServerParameterFields, type SqlParameter, type SqlServerParameterValue } from "./SqlParameterFields";
 import type { ParameterPlan } from "./SqlParameterSets";
 import { sqlDocumentEditorId, sqlTabTextLimit, useSqlTabBusy, type SqlTabEditor } from "./SqlTabs";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 import { SqlRiskDialog, useSqlExecutionCheck } from "./SqlRiskReview";
 import { sqlHistorySource, sqlHistoryStatus, sumHistoryCounts, type SqlHistorySubmission } from "./sqlHistory";
 
@@ -72,6 +73,7 @@ export function SqlServerSqlWorkspace({ id, projectId, database, connection, env
   const ready = !blocked && Boolean(text.trim());
   const result = outcome?.result_sets[resultIndex];
   useSqlTabBusy(tab, blocked);
+  useNetworkQueryActivity(busy, stopping);
 
   function queryInput(scope: Scope): QueryInput | null {
     const field = editor.current;

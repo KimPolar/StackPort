@@ -4,6 +4,7 @@ import { CornerDownLeft } from "lucide-react";
 import { Dialog } from "./Dialog";
 import type { RedisBytes } from "./RedisEditDialog";
 import { useNativeRead } from "./usePostgresRead";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 
 type Command = { name: string; usage: string; warning: string | null };
 type Reply = { kind: "simple" | "bulk"; value: RedisBytes } | { kind: "integer"; value: string }
@@ -25,6 +26,7 @@ export function RedisConsoleDialog({ id, target, history, onRecord, onClear, onC
   const [line, setLine] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  useNetworkQueryActivity(busy);
   const pending = useRef(false);
   const mounted = useRef(false);
   const field = useRef<HTMLInputElement>(null);
