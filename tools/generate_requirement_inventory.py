@@ -57,7 +57,7 @@ PARTIAL = {
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
-    "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류와 쿼리 상태 표시, 탐색기에 터미널 새 출력·재연결·종료와 파일 연결 구분 표시, 하단에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
+    "SP-UI-014": "원격 DB 탭별 연결과 쿼리·SQL 파일 실행 상태, 터미널 새 출력·재연결·종료와 파일 연결 구분, 하단 상태 표시줄과 작업 현황에서 도구·세션으로 이동",
     "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기, 도구 모음 순서·표시 설정",
@@ -303,6 +303,7 @@ PARTIAL = {
     "SP-NFR-009": "SQLite 대시보드 최초 조회와 갱신에서 중단 요청, SQLite 중단 확인, 완료 결과 폐기, 시간 초과와 확인 불가를 구분",
     "SP-NFR-010": "단축키 설정 창의 키보드 탐색과 동작 이름, 좁은 화면·강제 색 모드 지원, 도구와 연결·문서 탭 탐색. 전체 화면의 스크린리더·확대 검증은 남아 있음",
     "SP-NFR-013": "연결 테스트·SSH 연동·파일 전용·경유 SFTP 시작과 네트워크 검사별 오류 ID와 구성 요소, 프로토콜 단계, 재시도 조건, 확인할 항목을 기록하고 결과와 연결",
+    "SP-NFR-014": "Windows 작업 현황에서 터미널·파일 연결·RDP·SSH 터널과 클라이언트 수, DB 탭별 쿼리, 전송 상태·크기, 작업 공간의 백업 예약과 최근 실행을 확인하고 상세 기록으로 이동. 백업 이외의 예약 작업은 미집계",
     "SP-AT-025": "작업 공간 이관 전 검증된 백업과 실패 시 원본 보존, v32 이관 후 기본 이름 규칙 적용과 기존 계획·이력·파일 지문 보존",
     "SP-SEC-013": "Windows SQLite 예약 백업에 생성 지문 저장, 보존 기간 이후 미리보기와 파일 ID·경로·크기·SHA-256 재확인 및 대상 핸들로 영구 삭제",
     "SP-AT-024": "SQLite 로컬 메타데이터 및 로컬 조회",
@@ -548,6 +549,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/sshTerminalSettings.ts; src/terminalInput.ts; src/terminalPaste.ts; src/TerminalPasteDialog.tsx; src/TerminalWorkspace.tsx; src/terminalOutputPath.ts; src/TerminalOutputDialog.tsx; tests/terminal-appearance-smoke.cjs; tests/ssh-terminal-settings.cjs; tests/terminal-input.test.mjs; tests/terminal-paste.test.mjs; tests/terminal-clipboard.cjs; tests/terminal-output-path.test.mjs; tests/terminal-output-folder-smoke.cjs; tests/terminal-tool-picker.cjs"
             elif requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence = "src/CommandPalette.tsx; src/WorkspaceNavigation.tsx; src/WorkspaceSplit.tsx; src/TerminalWorkspace.tsx; src/main.tsx; tests/desktop-smoke.cjs; tests/terminal-smoke.cjs"
+            elif requirement_id == "SP-NFR-014":
+                evidence = "src/main.tsx; src/WorkspaceStatus.tsx; src/operationsOverview.css; src/SshTunnelPanel.tsx; tests/ssh-tunnel-smoke.cjs"
             elif requirement_id == "SP-NFR-009":
                 evidence = "src/BiProjectLibrary.tsx; src/useBiDataset.ts; src/biRefresh.ts; src/biStorage.ts; src/BiDashboard.tsx; src/BiRefreshDialog.tsx; crates/stackport-core/src/query.rs; crates/stackport-core/tests/sqlite_dataset.rs; tests/bi-refresh.test.mjs; tests/bi-refresh.cjs; tests/bi-template.cjs"
             elif requirement_id in {"SP-UI-016", "SP-NFR-010"}:
@@ -864,6 +867,10 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/audit_search.rs; src/auditSearch.ts; tests/audit-search-smoke.cjs"
             if requirement_id == "SP-UI-014":
                 evidence += "; src/WorkspaceStatus.tsx; tests/terminal-smoke.cjs; tests/rdp-smoke.cjs; tests/ssh-tunnel-smoke.cjs"
+            if requirement_id in {"SP-UI-014", "SP-NFR-014", "SP-AU-008"}:
+                evidence += "; src/OperationsOverview.tsx; src/OperationsButton.tsx; src/transferActivity.ts; src/SftpTransferStatus.tsx; tests/transfer-activity.test.mjs; tests/sftp-smoke.cjs"
+                evidence += "; src/networkQueryActivity.ts; src/DatabaseNetworkPane.tsx; src/SqlFileExecutionDialog.tsx; tests/mysql-smoke.cjs; tests/postgres-smoke.cjs; tests/desktop-smoke.cjs"
+                evidence += "; crates/stackport-core/src/backup_schedule/activity.rs; tests/operations-overview.cjs"
             if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-006"}:
                 evidence += "; crates/stackport-core/src/edit/row.rs; crates/stackport-core/src/postgres/edit/row.rs; src/RowChangeDialog.tsx"
             if requirement_id in {"SP-DT-003", "SP-DT-004", "SP-DT-006", "SP-DT-022"}:
@@ -1077,7 +1084,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/redis/console.rs; src/RedisConsoleDialog.tsx"
             if requirement_id in {"SP-NS-013", "SP-AT-018"}:
                 evidence += "; crates/stackport-core/src/redis/pubsub.rs; src/RedisPubSubDialog.tsx"
-        if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007", "SP-UI-012", "SP-UI-014", "SP-TM-016", "SP-DT-020", "SP-DT-022", "SP-DT-024"}:
+        if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007", "SP-UI-012", "SP-UI-014", "SP-TM-016", "SP-DT-020", "SP-DT-022", "SP-DT-024", "SP-NFR-014", "SP-AU-008"}:
             evidence = "; ".join(dict.fromkeys(p for p in evidence.split("; ") if p not in {"src/", "src-tauri/"}))
         writer.writerow([requirement_id, title, detail, "partial" if subset else "not_started", subset, evidence])
 print(f"{len(items)} requirements written to {OUTPUT}")
