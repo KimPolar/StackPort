@@ -1,4 +1,5 @@
 mod backup;
+mod capabilities;
 mod credentials;
 mod diagram;
 mod edit;
@@ -105,6 +106,7 @@ pub struct MysqlSessionInfo {
     id: String,
     engine: &'static str,
     version: String,
+    capabilities: capabilities::Capabilities,
     database: Option<String>,
     tunnel: Option<LocalTunnelEndpoint>,
     grid_edit: bool,
@@ -191,6 +193,8 @@ struct Session {
     connection: AsyncMutex<Option<Conn>>,
     options: Opts,
     sql_mode: sql::SqlMode,
+    version: String,
+    capabilities: capabilities::Capabilities,
     running_sql: Mutex<Option<sql::RunningSql>>,
     monitor: AsyncMutex<Option<monitor::MonitorConnection>>,
     grid_edit: bool,
@@ -330,27 +334,24 @@ impl MysqlManager {
             .ip_or_hostname(host)
             .tcp_port(port);
         drop(password);
-        let (connection, version, mode) = through_tunnel(tunnel.as_ref(), async {
+        let (connection, version, mode, engine, capabilities) = through_tunnel(tunnel.as_ref(), async {
             timeout(CONNECT, async {
                 let mut connection = Conn::new(options).await?;
-                let row = connection
-                    .query_first::<Row, _>("SELECT VERSION(), @@SESSION.sql_mode")
-                    .await?
-                    .ok_or(ReadError::Shape)?;
-                let (version, mode): (String, String) =
-                    from_row_opt(row).map_err(|_| ReadError::Shape)?;
-                Ok::<_, ReadError>((connection, version, sql::SqlMode::parse(&mode)))
+                let (version, mode) = server_dialect(&mut connection).await?;
+                let engine = if version.to_ascii_lowercase().contains("mariadb") {
+                    "MariaDB"
+                } else {
+                    "MySQL"
+                };
+                let capabilities = capabilities::Capabilities::detect(&mut connection, engine).await?;
+                Ok::<_, ReadError>((connection, version, mode, engine, capabilities))
             })
             .await
             .map_err(|_| "MySQL 연결 시간이 초과되었습니다.")?
             .map_err(|error| read_message(&error).to_owned())
         })
         .await?;
-        let engine = if version.to_ascii_lowercase().contains("mariadb") {
-            "MariaDB"
-        } else {
-            "MySQL"
-        };
+        let display_version = version.chars().take(128).collect();
         let id = Uuid::new_v4().to_string();
         let (closed, mut closed_listener) = watch::channel(false);
         self.sessions
@@ -361,6 +362,8 @@ impl MysqlManager {
                 Arc::new(Session {
                     options: connection.opts().clone(),
                     sql_mode: mode,
+                    version,
+                    capabilities,
                     running_sql: Mutex::default(),
                     monitor: AsyncMutex::new(None),
                     grid_edit,
@@ -406,7 +409,8 @@ impl MysqlManager {
         Ok(MysqlSessionInfo {
             id,
             engine,
-            version: version.chars().take(128).collect(),
+            version: display_version,
+            capabilities,
             database: settings.database,
             tunnel: endpoint,
             grid_edit,
@@ -617,6 +621,15 @@ async fn through_tunnel<T>(
         return Err(TUNNEL_STOPPED.into());
     }
     result
+}
+
+async fn server_dialect(connection: &mut Conn) -> ReadResult<(String, sql::SqlMode)> {
+    let row = connection
+        .query_first::<Row, _>("SELECT VERSION(), @@SESSION.sql_mode")
+        .await?
+        .ok_or(ReadError::Shape)?;
+    let (version, mode): (String, String) = from_row_opt(row).map_err(|_| ReadError::Shape)?;
+    Ok((version, sql::SqlMode::parse(&mode)))
 }
 
 fn read_message(error: &ReadError) -> &str {

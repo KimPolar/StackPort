@@ -3,7 +3,7 @@ use super::{
     Session, Value, CELL_BYTES, COLUMN_LIMIT, CONNECT, ROW_LIMIT,
 };
 use crate::Result;
-use mysql_async::{consts::ColumnType, from_row_opt, Column, Params, Row, Statement};
+use mysql_async::{consts::ColumnType, Column, Params, Row, Statement};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{atomic::AtomicU64, Arc},
@@ -188,13 +188,14 @@ impl MysqlManager {
         analyzed: bool,
     ) -> Result<plan::MysqlPlan> {
         let session = self.session(id)?;
+        let format = session.capabilities.format(analyzed)?;
         let values = validate_parameters(
             inspect_sql(&sql, session.sql_mode, true)?,
             database.as_deref(),
             parameters,
         )?;
         self.run_read_request(id, &session, &request_id, database, async |connection| {
-            plan::execute(connection, &sql, values, session.engine, analyzed).await
+            plan::execute(connection, &sql, values, format, analyzed, &session.version).await
         })
         .await
     }
@@ -308,23 +309,23 @@ pub(super) async fn prepare_query(
     connection: &mut Conn,
     sql: &str,
     count: usize,
-    plan_prefix: Option<&str>,
+    plan: Option<(&str, &str)>,
 ) -> Result<Statement> {
-    let row = connection
-        .query_first::<Row, _>("SELECT @@SESSION.sql_mode")
+    let (version, mode) = super::server_dialect(connection)
         .await
-        .map_err(sql_error)?
-        .ok_or("MySQL SQL 모드를 읽을 수 없습니다.")?;
-    let (mode,): (String,) = from_row_opt(row).map_err(|_| "MySQL SQL 모드를 읽을 수 없습니다.")?;
-    if inspect_sql(sql, SqlMode::parse(&mode), plan_prefix.is_some())? != count {
+        .map_err(|error| super::read_message(&error).to_owned())?;
+    if plan.is_some_and(|(_, expected)| version != expected) {
+        return Err("실행 계획을 준비할 서버 버전이 달라졌습니다. 다시 연결해 지원 형식을 확인하세요.".into());
+    }
+    if inspect_sql(sql, mode, plan.is_some())? != count {
         return Err("MySQL SQL 모드가 달라졌습니다. 문장과 매개변수를 다시 확인하세요.".into());
     }
     connection
         .query_drop("START TRANSACTION READ ONLY")
         .await
         .map_err(sql_error)?;
-    let statement = match plan_prefix {
-        Some(prefix) => connection.prep(format!("{prefix}\n{sql}")).await,
+    let statement = match plan {
+        Some((prefix, _)) => connection.prep(format!("{prefix}\n{sql}")).await,
         None => connection.prep(sql).await,
     }
     .map_err(sql_error)?;
