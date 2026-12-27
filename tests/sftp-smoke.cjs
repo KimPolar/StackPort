@@ -3691,12 +3691,16 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     assert.notEqual(id, sourceId);
     assert.equal(await leftSession.locator('option:disabled').getAttribute('value'), sourceId);
     assert.equal(await rightSession.locator('option:disabled').getAttribute('value'), id);
+    const currentSession = page.locator('.explorer-session[aria-current="true"]');
+    await currentSession.filter({ hasText: '개발 파일 서버' }).waitFor();
     await left.getByRole('button', { name: '문서', exact: true }).click();
+    await currentSession.filter({ hasText: '운영 파일 서버' }).waitFor();
     await left.getByText('보고서.txt', { exact: true }).waitFor();
     assert.equal(await right.getByLabel('오른쪽 원격 파일 경로').inputValue(), '/home/stackport');
     await swap.click();
     await right.getByText('보고서.txt', { exact: true }).waitFor();
     await left.getByText(name, { exact: true }).waitFor();
+    await currentSession.filter({ hasText: '운영 파일 서버' }).waitFor();
     assert.equal(await rightSession.inputValue(), id);
     assert.equal(await leftSession.inputValue(), sourceId);
     await swap.click();
@@ -3764,6 +3768,28 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     assert.equal(received.correlation_id, sent.correlation_id);
     assert.doesNotMatch(JSON.stringify([sent, received]), /서버 간 복사|fixture-sftp-password/);
 
+    const compare = workspace.getByRole('button', { name: '파일 비교', exact: true });
+    const comparison = page.getByRole('dialog', { name: '파일 비교', exact: true });
+    const leftFile = comparison.getByRole('combobox', { name: '왼쪽 원격 파일', exact: true });
+    const rightFile = comparison.getByRole('combobox', { name: '오른쪽 원격 파일', exact: true });
+    const run = comparison.getByRole('button', { name: '내용 비교', exact: true });
+    const view = comparison.getByRole('button', { name: '차이 보기', exact: true });
+    const difference = page.getByRole('dialog', { name: '파일 차이', exact: true });
+    const closeDialog = async modal => {
+      await modal.getByRole('button', { name: '닫기', exact: true }).click();
+      await modal.waitFor({ state: 'detached' });
+    };
+    const compareFiles = async (first, second, expected) => {
+      await leftFile.selectOption({ label: first });
+      await rightFile.selectOption({ label: second });
+      await run.click();
+      await comparison.getByText(expected, { exact: true }).waitFor();
+    };
+    await compare.click();
+    await compareFiles(name, name, '내용 일치');
+    assert.equal(await view.count(), 0);
+    await closeDialog(comparison);
+
     // A second copy with different contents must leave the published bytes untouched.
     fixture.data[0] ^= 0xff;
     await open.click();
@@ -3771,8 +3797,64 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     await submit.click();
     await dialog.getByRole('alert').filter({ hasText: /같은 이름/ }).waitFor();
     await dialog.getByRole('button', { name: '취소', exact: true }).click();
+    await dialog.waitFor({ state: 'detached' });
     assert.deepEqual(destination.uploads.files.get(target).data, bytes);
     for (const server of [source, destination]) assert.deepEqual([...server.uploads.files.keys()], [target]);
+
+    // Same path, size and timestamp, but only the right server's bytes changed.
+    await compare.click();
+    await compareFiles(name, name, '내용 다름');
+    await comparison.getByText(/차이 보기는 양쪽 파일 64 KiB 이하/).waitFor();
+    assert.equal(await view.count(), 0);
+    await comparison.getByText('SHA-256', { exact: true }).click();
+    assert.deepEqual(await comparison.locator('details dt').allTextContents(), ['왼쪽', '오른쪽']);
+    assert.deepEqual(await comparison.locator('details dd code').allTextContents(), [
+      digest, createHash('sha256').update(fixture.data).digest('hex'),
+    ]);
+    await comparison.screenshot({ path: path.join(root, 'sftp-pair-compare.png') });
+    try {
+      await page.setViewportSize({ width: 365, height: 460 });
+      assert.ok(await comparison.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await comparison.getByText('SHA-256', { exact: true }).scrollIntoViewIfNeeded();
+      await comparison.screenshot({ path: path.join(root, 'sftp-pair-compare-narrow.png') });
+    } finally {
+      await page.setViewportSize(viewport);
+    }
+
+    await compareFiles('대시보드.txt', '보고서.html', '내용 다름');
+    await view.click();
+    const lines = difference.getByRole('table', { name: '텍스트 줄 비교', exact: true });
+    await lines.getByText(downloadFixtures.get('대시보드.txt').data.toString(), { exact: true }).waitFor();
+    await lines.getByText(htmlSource, { exact: true }).waitFor();
+    assert.deepEqual(await lines.getByRole('columnheader').allTextContents(), ['왼쪽 줄', '오른쪽 줄', '내용']);
+    await difference.getByRole('button', { name: '텍스트 병합', exact: true }).click();
+    const merge = page.getByRole('dialog', { name: '텍스트 병합', exact: true });
+    assert.ok(await merge.getByRole('radio', { name: '왼쪽 사용', exact: true }).isChecked());
+    await merge.getByRole('radio', { name: '오른쪽 사용', exact: true }).check();
+    await merge.getByText(/병합 결과 미리보기/).click();
+    assert.equal(await merge.getByLabel('병합 결과', { exact: true }).textContent(), htmlSource);
+    await closeDialog(merge);
+    await closeDialog(difference);
+
+    await compareFiles('미리보기.png', '대시보드.txt', '내용 다름');
+    await view.click();
+    const hex = difference.getByRole('table', { name: '바이너리 바이트 비교', exact: true });
+    await hex.waitFor();
+    assert.deepEqual(await hex.getByRole('columnheader').allTextContents(), ['오프셋', '왼쪽 HEX', '오른쪽 HEX']);
+    const offset = page.getByRole('rowheader', { name: '00000000', exact: true });
+    const firstBytes = hex.getByRole('row').filter({ has: offset }).getByRole('cell');
+    assert.deepEqual(await firstBytes.evaluateAll(cells => cells.map(cell => cell.querySelector('mark').textContent)), ['89', '30']);
+    await closeDialog(difference);
+
+    await rightFile.selectOption({ label: name });
+    fixture.attrs.mtime++;
+    try {
+      await run.click();
+      await comparison.getByRole('alert').filter({ hasText: /오른쪽 파일.*목록을 읽은 뒤 파일이 변경/ }).waitFor();
+    } finally {
+      fixture.attrs.mtime--;
+    }
+    await closeDialog(comparison);
 
     // Reverse the transfer. Only the destination controls whether production approval is required.
     const returnName = '운영에서 받은 복사본.bin';
