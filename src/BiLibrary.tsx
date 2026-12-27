@@ -18,6 +18,27 @@ function sourceName(source: DashboardSummary["source"]) {
   return "결과 표에서 사용";
 }
 
+function ChartPreview({ layout }: Pick<SavedDashboard, "layout">) {
+  const charts = layout.charts.map((chart, i) => <li key={i}>
+    <span style={{ backgroundColor: chart.color }} />
+    <strong>{chart.title.trim() || kinds[chart.kind]}</strong>
+    <span>{chart.title.trim() && kinds[chart.kind] + " · "}{rollups[chart.rollup]}</span>
+  </li>);
+  if (!layout.pages?.length) return <ol>{charts}</ol>;
+  let offset = 0;
+  return <>
+    <p>페이지 {layout.pages.length}개 · 차트 {charts.length}개</p>
+    {layout.pages.map(({ name, count }, i) => {
+      const items = charts.slice(offset, offset + count);
+      offset += count;
+      return <details key={name} open={i === 0}>
+        <summary><strong>{name}</strong> · 차트 {count}개</summary>
+        <ol>{items}</ol>
+      </details>;
+    })}
+  </>;
+}
+
 export function BiLibrary({ projectId, projectName, mode, close, choose, deleted }: Props) {
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
@@ -108,16 +129,12 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
         {detail.loading && <p role="status">차트 구성을 불러오는 중…</p>}
         {entry && <>
           <p>{sourceName(entry.source)} · {new Date(entry.updated_at).toLocaleString("ko-KR")} 저장</p>
-          <ol>{entry.layout.charts.map((chart, i) => <li key={i}>
-            <span style={{ backgroundColor: chart.color }} />
-            <strong>{chart.title.trim() || kinds[chart.kind]}</strong>
-            <span>{chart.title.trim() && kinds[chart.kind] + " · "}{rollups[chart.rollup]}</span>
-          </li>)}</ol>
+          <ChartPreview key={entry.revision} layout={entry.layout} />
           <p>공통 필터 열 {entry.layout.filter_columns.length}개 · 필터 값은 저장하지 않습니다.</p>
           {!!entry.layout.controls?.length && <p>{entry.layout.controls.map(({ name, mode }) =>
             [name, mode === "date" ? "날짜 범위" : mode === "number" ? "숫자 범위" : "값 선택"].filter(Boolean).join(" · ")).join(", ")}</p>}
           {!!entry.layout.fields?.length && <p>계산 필드 {entry.layout.fields.length}개 · {entry.layout.fields.map(field => field.name).join(", ")}</p>}
-          <p>{apply ? "현재 결과에 적용하면 편집 중인 차트 구성이 교체되고 필터 값이 지워집니다. 쿼리를 다시 실행하지 않습니다."
+          <p>{apply ? "현재 결과에 적용하면 편집 중인 페이지와 차트 구성이 교체되고 필터 값이 지워집니다. 쿼리를 다시 실행하지 않습니다."
             : linked ? "원본 연결을 확인한 뒤 조회할 수 있습니다."
             : "결과 표에서 대시보드를 열고 이 구성을 현재 결과에 적용하세요."}</p>
         </>}

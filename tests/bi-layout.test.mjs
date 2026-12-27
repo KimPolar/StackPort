@@ -19,6 +19,64 @@ const count = {
 };
 const columns = ["ignored", "amount", "ignored", "region", "day"];
 
+test("pages store only boundaries and names and rebind every chart, shared filter and calculation", async () => {
+  const fields = [{ name: "조정 금액", kind: "math", column: 1, op: "multiply", operand: { literal: "2" } }];
+  const controls = [{ column: 5, mode: "number", name: "금액" }];
+  const pages = [{ name: "개요", count: 6 }, { name: "매출", count: 1 }];
+  const input = pages.map(page => ({ ...page, active: true, rows: ["private"], toJSON() { return "private"; } }));
+  const charts = [...Array(6).fill(count), { ...sales, measure: 5 }];
+  const layout = await makeLayout(columns, charts, [5], fields, controls, input);
+  assert.deepEqual(layout.pages, pages);
+  assert.doesNotMatch(JSON.stringify(layout), /private|active|region|amount/);
+  const next = ["amount", "region", "extra"];
+  const restored = await restoreLayout(layout, next);
+  assert.deepEqual(restored.pages, pages);
+  assert.deepEqual(restored.charts.at(-1), { ...sales, id: 7, dimension: 1, measure: 3 });
+  assert.deepEqual(restored.controls, [{ ...controls[0], column: 3 }]);
+  assert.deepEqual(await makeLayout(next, restored.charts, restored.filterColumns, restored.fields, restored.controls, restored.pages), layout);
+  await assert.rejects(restoreLayout(layout, ["amount"]), /필요한 열/);
+  await assert.rejects(restoreLayout(layout, next, ["조정 금액"]), /마스킹/);
+  const text = [{ name: "조정 금액", kind: "convert", column: 1, format: "text" }];
+  await assert.rejects(makeLayout(columns, charts, [], text, [], pages), /숫자/);
+  await assert.rejects(restoreLayout({ ...layout, fields: text }, next), /숫자/);
+});
+
+test("legacy pages stay sparse and custom single-page names and all 48 charts survive", async () => {
+  const original = await makeLayout(columns, [sales], []);
+  assert.deepEqual(await makeLayout(columns, [sales], [], [], [], []), original);
+  assert.deepEqual(await restoreLayout({ ...original, pages: [] }, columns), await restoreLayout(original, columns));
+  const single = [{ name: "🗓".repeat(20), count: 1 }];
+  const named = await makeLayout(columns, [sales], [], [], [], single);
+  assert.deepEqual((await restoreLayout(named, columns)).pages, single);
+  const pages = ["A", "a", "B", "C", "D", "E", "F", "G"].map(name => ({ name, count: 6 }));
+  const charts = Array.from({ length: 48 }, (_, i) => ({ ...sales, title: String(i) }));
+  const layout = await makeLayout(columns, charts, [], [], [], pages);
+  const restored = await restoreLayout(layout, columns);
+  assert.deepEqual(restored.pages, pages);
+  assert.deepEqual(restored.charts, charts.map((chart, i) => ({ ...chart, id: i + 1 })));
+  for (const missing of [[], undefined]) await assert.rejects(restoreLayout({ ...layout, pages: missing }, columns), /설정/);
+});
+
+test("page boundaries must cover all charts exactly and reject malformed names and counts", async () => {
+  const page = { name: "개요", count: 1 };
+  const legacy = await makeLayout(columns, [sales], []);
+  const check = async (pages, n = 1) => {
+    await assert.rejects(makeLayout(columns, Array(n).fill(sales), [], [], [], pages), /설정/);
+    await assert.rejects(restoreLayout({ ...legacy, charts: Array(n).fill(legacy.charts[0]), pages }, columns), /설정/);
+  };
+  for (const pages of [
+    null, {}, [null], [undefined], new Array(1), [page, { name: "상세", count: 1 }],
+    ...["", " 앞", "뒤 ", "탭\t문자", "🗓".repeat(21), "a".repeat(41), false, null].map(name => [{ ...page, name }]),
+    ...["1", null, -1, 0, 0.5, 2].map(count => [{ ...page, count }]),
+  ]) await check(pages);
+  await check([page], 2);
+  await check([page, page], 2);
+  await check([{ ...page, count: 7 }], 7);
+  await check([{ ...page, count: 0 }, { ...page, name: "상세" }]);
+  await check([{ ...page, count: 0.5 }, { name: "상세", count: 0.5 }]);
+  await check(Array.from({ length: 9 }, (_, i) => ({ name: String(i), count: 1 })), 9);
+});
+
 test("named filters keep their modes across column and calculated-field packing without persisting selected values", async () => {
   const fields = [
     { name: "연월일", kind: "date", column: 4, part: "day" },

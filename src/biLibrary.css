@@ -38,6 +38,20 @@
 .bil-items button:hover { background: var(--surface-hover); }
 .bil-items button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--surface-selected); color: var(--text-accent); }
 .bil-detail { padding: 14px 18px 16px; }
+.bil-detail details { margin-top: 6px; }
+.bil-detail details:first-of-type { margin-top: 12px; }
+.bil-detail summary {
+  padding: 7px 9px;
+  border-radius: 5px;
+  color: var(--text-muted);
+  background: var(--surface-inset);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.bil-detail summary strong { color: var(--text-strong); }
+.bil-detail summary:is(:hover, :focus-visible) { background: var(--surface-hover); }
+.bil-detail summary:focus-visible { outline: 2px solid var(--primary); }
+.bil-detail details ol { margin: 2px 8px 10px; border: 0; }
 .bil-version { justify-content: space-between; }
 .bil-version select { flex: none; }
 .bil-detail ol { padding: 0; list-style: none; margin: 15px 0; border-block: 1px solid var(--divider); }

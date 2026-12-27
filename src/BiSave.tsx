@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog } from "./Dialog";
-import { makeLayout } from "./biLayout";
+import { makeLayout, type BiPage } from "./biLayout";
 import type { ChartSpec } from "./BiInspector";
 import type { CalculatedField } from "./biFields";
 import type { BiSource, FilterControl } from "./biData";
@@ -30,9 +30,9 @@ async function choices(projectId: string, source: BiSource): Promise<Choice[]> {
   })), detached];
 }
 
-export function BiSave({ source, columns, charts, fields, filterColumns, controls, project, current, close, complete }: {
+export function BiSave({ source, columns, charts, pages, fields, filterColumns, controls, project, current, close, complete }: {
   source: BiSource; columns: string[]; charts: ChartSpec[]; filterColumns: number[]; project: BiProject;
-  fields: CalculatedField[]; controls: FilterControl[];
+  fields: CalculatedField[]; controls: FilterControl[]; pages?: BiPage[];
   current?: SavedDashboard; close: () => void; complete: (value: SavedDashboard) => void;
 }) {
   const [name, setName] = useState(current?.name ?? "");
@@ -67,7 +67,7 @@ export function BiSave({ source, columns, charts, fields, filterColumns, control
     setBusy(true);
     setError("");
     try {
-      const layout = await makeLayout(columns, charts, filterColumns, fields, controls);
+      const layout = await makeLayout(columns, charts, filterColumns, fields, controls, pages);
       const input = { name: name.trim(), id: copy ? null : current!.id, revision: copy ? null : current!.latest_revision,
         source: selected, layout };
       complete(await invoke<SavedDashboard>("save_dashboard", { projectId: project.id, input }));
@@ -77,7 +77,7 @@ export function BiSave({ source, columns, charts, fields, filterColumns, control
   }
   return <Dialog title="대시보드 저장" className="bi-save" initialFocus={focus} busy={busy} onClose={close}>
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
-      <p className="bi-save-project">{project.name} · 차트 {charts.length}개 · 공통 필터 열 {filterColumns.length}개
+      <p className="bi-save-project">{project.name}{!!pages?.length && " · 페이지 " + pages.length + "개"} · 차트 {charts.length}개 · 공통 필터 열 {filterColumns.length}개
         {!!fields.length && " · 계산 필드 " + fields.length + "개"}</p>
       {current && <label className="field">저장 방식
         <select disabled={busy} value={copy ? "copy" : "revision"} onChange={event => {
@@ -106,8 +106,9 @@ export function BiSave({ source, columns, charts, fields, filterColumns, control
       {warning && <p className="bi-save-warning">{warning}</p>}
       <p className="form-note">{selected?.kind === "result"
         ? "같은 열을 포함한 결과 표에서 불러오세요. 원본을 연결하려면 필터와 정렬이 없는 SQLite 테이블·뷰 또는 저장된 SQL 템플릿을 사용하세요."
-        : "다시 열 때 연결을 확인한 후 전체 결과를 조회합니다. 선택한 행과 현재 페이지는 유지되지 않습니다."}</p>
-      <p className="form-note">조회 데이터, SQL 원문, 매개변수와 필터 값은 저장하지 않습니다. 필터 이름, 차트 제목과 단위에 민감한 정보를 입력하지 마세요.</p>
+        : "다시 열 때 연결을 확인한 후 전체 결과를 조회합니다. 결과 표에서 선택한 행과 페이지는 유지되지 않습니다."}</p>
+      <p className="form-note">조회 데이터, SQL 원문, 매개변수와 필터 값은 저장하지 않습니다. {!!pages?.length && "페이지 이름, "}필터 이름, 차트 제목과 단위에 민감한 정보를 입력하지 마세요.</p>
+      {!!pages?.length && <p className="form-note">페이지 이름과 순서, 각 페이지의 차트 배치를 저장합니다.</p>}
       {!!controls.length && <p className="form-note">공통 필터의 이름과 입력 방식은 저장됩니다. 다시 열 때 값과 범위를 선택하세요.</p>}
       {!!fields.length && <p className="form-note">계산 규칙에는 필드 이름과 숫자 상수, 조건에 따라 표시할 문구가 저장됩니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}

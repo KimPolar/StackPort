@@ -4,8 +4,12 @@ import { checkChartTypes, checkFieldNames, mapFields, numericField, type Calcula
 import type { FilterControl } from "./biData";
 
 type SavedChart = Omit<ChartSpec, "id">;
+export const maxPages = 8;
+export const maxPageCharts = 6;
+export type BiPage = { name: string; count: number };
 export type BiLayout = {
   columns: string[]; charts: SavedChart[]; filter_columns: number[]; fields?: CalculatedField[]; controls?: FilterControl[];
+  pages?: BiPage[];
 };
 
 const invalid = "대시보드 설정을 확인하세요.";
@@ -24,16 +28,40 @@ function checkColumns(columns: readonly string[]) {
     throw new Error("대시보드에는 1개에서 128개까지 열이 필요합니다.");
 }
 
+// Pages partition the flat chart list so every page shares one column mapping.
+// A layout without page metadata keeps the original single-page limit.
+function packPages(charts: readonly SavedChart[], pages: readonly BiPage[] = []) {
+  if (!Array.isArray(charts) || !charts.length || !Array.isArray(pages) || pages.length > maxPages) throw new Error(invalid);
+  if (!pages.length) {
+    if (charts.length > maxPageCharts) throw new Error(invalid);
+    return {};
+  }
+  const names = new Set<string>();
+  const packed: BiPage[] = [];
+  let total = 0;
+  for (const page of pages) {
+    if (!page) throw new Error(invalid);
+    const { name, count } = page;
+    if (typeof name !== "string" || !name || name.trim() !== name || name.length > 40 || /\p{Cc}/u.test(name)
+      || names.has(name) || !Number.isInteger(count) || count < 1 || count > maxPageCharts) throw new Error(invalid);
+    names.add(name);
+    total += count;
+    packed.push({ name, count });
+  }
+  if (total !== charts.length) throw new Error(invalid);
+  return { pages: packed };
+}
+
 function remap(charts: readonly SavedChart[], filterColumns: readonly number[], count: number, resolve: (index: number) => number) {
-  if (!Array.isArray(charts) || !charts.length || charts.length > 6 || !Array.isArray(filterColumns)
-    || filterColumns.length > count || new Set(filterColumns).size !== filterColumns.length) throw new Error(invalid);
+  if (!Array.isArray(filterColumns) || filterColumns.length > count
+    || new Set(filterColumns).size !== filterColumns.length) throw new Error(invalid);
   function column(index: number) {
     if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error(invalid);
     return resolve(index);
   }
   // Explicit fields only. Runtime ids, generated titles and selected values
   // belong to the open dashboard, never to the saved chart definition.
-  const settings = charts.map(chart => {
+  const settings = Array.from(charts, chart => {
     if (!chart) throw new Error(invalid);
     const { title, kind, unit, color, labels, dimension, axis, measure, rollup, sort, limit } = chart;
     if (typeof title !== "string" || title.length > 60 || typeof unit !== "string" || unit.length > 12
@@ -70,8 +98,9 @@ function remapControls(controls: readonly FilterControl[], from: readonly number
 }
 
 export async function makeLayout(columns: readonly string[], charts: readonly ChartSpec[], filterColumns: readonly number[],
-  fields: readonly CalculatedField[] = [], controls: readonly FilterControl[] = []): Promise<BiLayout> {
+  fields: readonly CalculatedField[] = [], controls: readonly FilterControl[] = [], pages?: readonly BiPage[]): Promise<BiLayout> {
   checkColumns(columns);
+  const pagination = packPages(charts, pages);
   const indices = new Map<number, number>();
   const count = columns.length + fields.length;
   function register(index: number) {
@@ -92,14 +121,15 @@ export async function makeLayout(columns: readonly string[], charts: readonly Ch
   const pack = (index: number) => index < columns.length ? indices.get(index)! : indices.size + index - columns.length;
   const packed = fields.length ? remap(charts, filterColumns, count, pack) : layout;
   const settings = remapControls(controls, filterColumns, packed.filter_columns, fields, columns.length);
-  return { ...packed, columns: hashes, ...(fields.length ? { fields: mapFields(fields, columns.length, pack) } : {}),
+  return { ...packed, ...pagination, columns: hashes, ...(fields.length ? { fields: mapFields(fields, columns.length, pack) } : {}),
     ...(settings.length ? { controls: settings } : {}) };
 }
 
 export async function restoreLayout(layout: BiLayout, columns: readonly string[], masked: readonly string[] = []):
-  Promise<{ charts: ChartSpec[]; filterColumns: number[]; fields?: CalculatedField[]; controls?: FilterControl[] }> {
+  Promise<{ charts: ChartSpec[]; filterColumns: number[]; fields?: CalculatedField[]; controls?: FilterControl[]; pages?: BiPage[] }> {
   checkColumns(columns);
   checkColumns(layout.columns);
+  const pagination = packPages(layout.charts, layout.pages);
   if (new Set(layout.columns).size !== layout.columns.length || layout.columns.some(hash => !/^[a-f0-9]{64}$/.test(hash)))
     throw new Error(invalid);
   const available = await Promise.all(columns.map(fingerprint));
@@ -123,5 +153,5 @@ export async function restoreLayout(layout: BiLayout, columns: readonly string[]
     layout.filter_columns, restored.filter_columns, fields, indices.length);
   if (indices.length !== Math.max(1, used.size)) throw new Error(invalid);
   return { charts: restored.charts.map((chart, index) => ({ ...chart, id: index + 1 })), filterColumns: restored.filter_columns,
-    ...(fields.length ? { fields } : {}), ...(controls.length ? { controls } : {}) };
+    ...pagination, ...(fields.length ? { fields } : {}), ...(controls.length ? { controls } : {}) };
 }
