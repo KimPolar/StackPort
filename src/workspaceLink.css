@@ -1,0 +1,50 @@
+.dialog.workspace-link {
+  --link-pad: 20px;
+  width: min(510px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.dialog.workspace-link[open] { display: flex; flex-direction: column; }
+.workspace-link .dialog-heading { padding: 11px var(--link-pad); border-bottom: 1px solid var(--divider); }
+.workspace-link-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; padding: 16px var(--link-pad); overflow: auto; }
+.workspace-link p, .workspace-link .field { margin: 0; }
+.workspace-link p { word-break: keep-all; }
+.workspace-link .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.workspace-link .field :is(input,select) { height: 34px; font-size: 13px; text-overflow: ellipsis; }
+.workspace-link .field input[readonly] { font-family: Consolas, monospace; font-size: 12px; }
+.workspace-link-mode { display: flex; gap: 3px; width: fit-content; background: var(--surface-inset); padding: 3px; border-radius: 6px; }
+.workspace-link-mode button {
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.workspace-link-mode button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text-accent);
+  border-color: var(--border);
+  font-weight: 600;
+}
+.workspace-link-mode button[aria-pressed="false"]:enabled:hover { background: var(--surface-hover); color: var(--text-strong); }
+.workspace-link-fields { display: grid; grid-template-columns: 155px minmax(0, 1fr); gap: 10px; }
+.workspace-link section { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.workspace-link-project { color: var(--text-muted); }
+.workspace-link-project strong { margin-left: 6px; color: var(--text-strong); }
+.workspace-link-target { padding: 13px 15px; background: var(--surface-inset); border-radius: 6px; }
+.workspace-link-target div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-accent); font-size: 12px; }
+.workspace-link-target h3 { margin: 6px 0 0; font-size: 15px; color: var(--text-strong); }
+.workspace-link-target p { color: var(--text-muted); font-size: 12px; margin-top: 3px; user-select: text; }
+.workspace-link-target strong[data-env="PROD"] { padding: 1px 5px; background: var(--danger-surface); color: var(--danger-text); border-radius: 3px; }
+.workspace-link .dialog-actions { flex-wrap: wrap; margin: 0; padding: 11px var(--link-pad); background: var(--surface-raised); border-top: 1px solid var(--divider); }
+.workspace-link .dialog-actions button:first-child:nth-last-child(3) { margin-right: auto; }
+@media (max-width: 510px) {
+  .dialog.workspace-link { --link-pad: 14px; }
+  .workspace-link-fields { grid-template-columns: minmax(0, 1fr); }
+  :root:has(.workspace-link:modal) { overflow: hidden; }
+}

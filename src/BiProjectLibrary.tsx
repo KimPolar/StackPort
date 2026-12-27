@@ -14,7 +14,7 @@ import { queryDataset, readMasks, runDashboard, type BiProject, type DashboardPr
 
 type Review = { saved: SavedDashboard; profile: DashboardProfile; label: string };
 
-export default function BiProjectLibrary({ project, close }: { project: BiProject; close: () => void }) {
+export default function BiProjectLibrary({ project, close, initialId }: { project: BiProject; close: () => void; initialId?: string }) {
   const accessId = useId();
   const [review, setReview] = useState<Review>();
   const [parameters, setParameters] = useState<SqlParameter[]>();
@@ -120,7 +120,7 @@ export default function BiProjectLibrary({ project, close }: { project: BiProjec
   }
   if (source) return <BiDashboard source={source} opening={opening} close={close} />;
   return <>
-    <BiLibrary projectId={projectId} projectName={project.name} mode="open" close={close} choose={choose} />
+    <BiLibrary projectId={projectId} projectName={project.name} mode="open" initialId={initialId} close={close} choose={choose} />
     {review && !parameters && <Dialog title="대시보드 원본 확인" className="bi-reopen" onClose={back} busy={busy} describedBy={accessId}>
       <div className="bi-origin">
         <h3>{review.saved.name} <span>v{review.saved.revision}</span></h3>

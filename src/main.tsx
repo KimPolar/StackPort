@@ -13,8 +13,9 @@ import {
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, Boxes, ChartNoAxesCombined, ChevronDown, ChevronRight,
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
-  Keyboard, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
+  Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
+import type { LinkTarget, WorkspaceLink } from "./workspaceLink";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
@@ -184,6 +185,7 @@ const TerminalWorkspace = React.lazy(() => import("./TerminalWorkspace").then(mo
 const SqlResultComparison = React.lazy(() => import("./SqlResultComparison").then(module => ({ default: module.SqlResultComparison })));
 const SqlTemplateLibrary = React.lazy(() => import("./SqlTemplateLibrary").then(module => ({ default: module.SqlTemplateLibrary })));
 const BiProjectLibrary = React.lazy(() => import("./BiProjectLibrary"));
+const WorkspaceLinkDialog = React.lazy(() => import("./WorkspaceLinkDialog"));
 const SqlHistoryDialog = React.lazy(() => import("./SqlHistoryDialog").then(module => ({ default: module.SqlHistoryDialog })));
 const SqlQueryBuilderDialog = React.lazy(() => import("./SqlQueryBuilderDialog").then(module => ({ default: module.SqlQueryBuilderDialog })));
 const SqlSchemaDiagramDialog = React.lazy(() => import("./SqlSchemaDiagramDialog").then(module => ({ default: module.SqlSchemaDiagramDialog })));
@@ -269,7 +271,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [resumeReadError, setResumeReadError] = useState(false);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [projectId, setProjectId] = useState("");
-  const [dashboardProject, setDashboardProject] = useState<string | null>(null);
+  const [dashboardProject, setDashboardProject] = useState<{ id: string; initialId?: string } | null>(null);
+  const [links, setLinks] = useState<{ startup?: WorkspaceLink; invalid?: boolean } | null>(null);
+  const [approvedLink, setApprovedLink] = useState<LinkTarget | null>(null);
+  const startupLink = useRef<Promise<WorkspaceLink | null> | null>(null);
   const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
   const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
   const refreshTemplateCatalog = useCallback(() => setTemplateCatalogRevision(current => current + 1), []);
@@ -1708,6 +1713,60 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     return saved && folderEngines[saved.engine] === target.engine ? saved : undefined;
   }
 
+  useEffect(() => {
+    if (!desktop || !startupLoaded) return;
+    let live = true;
+    // The native launch request can be consumed once, even if React remounts effects.
+    startupLink.current ??= call<WorkspaceLink | null>("take_startup_link");
+    void startupLink.current.then(startup => {
+      if (live && startup) setLinks({ startup });
+    }).catch(() => { if (live) setLinks({ invalid: true }); });
+    return () => { live = false; };
+  }, [startupLoaded]);
+
+  function approveLink(item: LinkTarget) {
+    if (!projects.some(p => p.id === item.link.projectId && p.name === item.projectName)) {
+      throw new Error("프로젝트 목록이 바뀌었습니다. 목록을 새로고침한 뒤 다시 시도하세요.");
+    }
+    setLinks(null);
+    setProjectId(item.link.projectId);
+    setApprovedLink(item);
+  }
+
+  const revealLink = useEffectEvent((item: LinkTarget) => {
+    const { kind, targetId } = item.link;
+    switch (kind) {
+      case "project":
+        setExplorerOpen(true);
+        showTool("workspace");
+        break;
+      case "database":
+        setHistoryOpen(false);
+        selectSqliteProfile(targetId!);
+        break;
+      case "ssh":
+        if (item.ssh) openSavedSsh(item.ssh);
+        break;
+      case "dashboard":
+        setDashboardProject({ id: projectId, initialId: targetId! });
+        break;
+      case "query":
+        showSqlTemplates(null, null, "common", "", targetId!);
+        break;
+      case "backup":
+        if (item.profile) setFavoritePlan({ projectId, profile: item.profile });
+        break;
+    }
+    setApprovedLink(null);
+  });
+  useEffect(() => {
+    if (!approvedLink) return;
+    if (approvedLink.link.projectId !== projectId) { setApprovedLink(null); return; }
+    // A project switch clears dialogs and connection tabs. Reveal the destination
+    // only after that reset, so it cannot be opened in the previous project.
+    if (databaseProject === projectId) revealLink(approvedLink);
+  }, [approvedLink, projectId, databaseProject]);
+
   const revealRecoveredSql = useEffectEvent((target: NonNullable<typeof recoveryTarget>) => {
     if (target.engine === "sqlite") {
       selectSqliteProfile(target.profileId);
@@ -2194,6 +2253,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           showTool("terminal");
           setSnippetsOpen(true);
         } },
+        { id: "open:workspace-link", title: "작업 공간 링크", group: "작업", keywords: "링크 만들기 열기 복사 바로가기 stackport:// url uri link", Icon: Link2, run: () => setLinks({}) },
         { id: "open:quick-connect", title: "빠른 연결", group: "작업", detail: shortcuts.quickConnect, keywords: "quick connect 주소 ssh sftp rdp postgres sqlite mysql mariadb redis mongodb sql server oracle snowflake", Icon: Plug, run: () => setQuickConnectOpen(true) },
         { id: "open:sql-recovery", title: "SQL 초안 복구", group: "작업", keywords: "자동 저장 recovery autosave", Icon: History, run: () => setSqlRecoveryOpen(true) },
         { id: "open:sftp-recovery", title: "SFTP 초안 복구", group: "작업", keywords: "원격 파일 자동 저장 recovery autosave", Icon: History, run: () => {
@@ -2225,7 +2285,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         { id: "export:database-connections", title: "데이터베이스 연결 내보내기", group: "작업", Icon: FileDown, run: () => setDatabaseExchange({ mode: "export" }) },
       );
       if (desktop) commands.push({ id: "open:dashboards", title: "저장한 대시보드", group: "작업",
-        keywords: "BI dashboard 차트 데이터 분석", Icon: ChartNoAxesCombined, run: () => setDashboardProject(projectId) });
+        keywords: "BI dashboard 차트 데이터 분석", Icon: ChartNoAxesCombined, run: () => setDashboardProject({ id: projectId }) });
       if (desktop) commands.push({ id: "open:sql-templates", title: "SQL 템플릿", group: "작업",
         keywords: "query templates snippets favorites", Icon: FileCode2, run: openSqlTemplates });
       for (const template of templateCatalog.data ?? []) commands.push({
@@ -2942,7 +3002,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           sqlTemplates={{ items: templateCatalog.data ?? [], open: openSqlTemplates }}
-          onOpenDashboards={() => setDashboardProject(projectId)}
+          onOpenDashboards={() => setDashboardProject({ id: projectId })}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, templateCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
             auditSearch: desktop ? { projectId: projectId || null, open: showHistory } : undefined,
@@ -3127,8 +3187,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {resultComparison && resultComparison.tabId === sqlDraft?.id && <React.Suspense fallback={null}>
       <SqlResultComparison sources={resultComparison.sources} initial={resultComparison.initial} onClose={() => setResultComparison(null)} />
     </React.Suspense>}
-    {project && dashboardProject === project.id && <React.Suspense fallback={null}>
-      <BiProjectLibrary key={project.id} project={project} close={() => setDashboardProject(null)} />
+    {links && <React.Suspense fallback={null}>
+      <WorkspaceLinkDialog projectId={projectId} {...links}
+        allowShortcut={runtime?.data_mode === "standard" || runtime?.data_mode === "portable"}
+        close={() => setLinks(null)} open={approveLink} />
+    </React.Suspense>}
+    {project && dashboardProject?.id === project.id && <React.Suspense fallback={null}>
+      <BiProjectLibrary key={project.id} project={project} initialId={dashboardProject.initialId} close={() => setDashboardProject(null)} />
     </React.Suspense>}
     {templateLibrary && project && templateLibrary.projectId === project.id && <React.Suspense fallback={null}>
       <SqlTemplateLibrary key={project.id} projectId={project.id} projectName={project.name}

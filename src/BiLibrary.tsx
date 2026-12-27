@@ -8,7 +8,7 @@ import { useNativeRead } from "./usePostgresRead";
 import "./biLibrary.css";
 
 type Props = {
-  projectId: string; projectName: string; mode: "apply" | "open";
+  projectId: string; projectName: string; mode: "apply" | "open"; initialId?: string;
   close: () => void; choose: (dashboard: SavedDashboard) => Promise<void>; deleted?: (id: string) => void;
 };
 
@@ -39,10 +39,10 @@ function ChartPreview({ layout }: Pick<SavedDashboard, "layout">) {
   </>;
 }
 
-export function BiLibrary({ projectId, projectName, mode, close, choose, deleted }: Props) {
+export function BiLibrary({ projectId, projectName, mode, close, choose, deleted, initialId }: Props) {
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
-  const [picked, pick] = useState<{ id: string; revision?: number } | null>(null);
+  const [picked, pick] = useState<{ id: string; revision?: number } | null>(initialId ? { id: initialId } : null);
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -51,14 +51,16 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
   const catalog = useNativeRead<DashboardSummary[]>("list_dashboards", args, reload);
   const terms = query.normalize().toLowerCase().trim().split(/\s+/);
   const matches = catalog.data?.filter(item => terms.every(term => item.name.normalize().toLowerCase().includes(term))) ?? [];
-  const current = matches.find(item => item.id === picked?.id) ?? matches[0];
+  const missing = initialId && picked?.id === initialId && !query && catalog.data && !catalog.data.some(item => item.id === initialId);
+  const current = missing ? undefined : matches.find(item => item.id === picked?.id) ?? matches[0];
   const id = current?.id;
   const revision = current && (picked?.id === id ? picked?.revision ?? current.revision : current.revision);
   const request = useMemo(() => id ? { projectId, id, revision } : null, [projectId, id, revision]);
   const detail = useNativeRead<SavedDashboard>("read_dashboard", request, reload);
   const entry = detail.data;
   const stale = entry && entry.latest_revision !== current?.revision;
-  const problem = error || catalog.error || detail.error || (stale && "다른 곳에서 저장한 버전이 있습니다. 목록을 새로고침하세요.");
+  const problem = error || catalog.error || detail.error || (missing && "링크의 대시보드를 찾을 수 없습니다.")
+    || (stale && "다른 곳에서 저장한 버전이 있습니다. 목록을 새로고침하세요.");
   const apply = mode === "apply";
   const linked = entry && entry.source.kind !== "result";
 
@@ -106,7 +108,8 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
         <label><Search size={15} aria-hidden />
           <input type="search" aria-label="대시보드 검색" placeholder="이름 검색" disabled={pending} value={query}
             onChange={event => { setQuery(event.target.value); setError(""); }} /></label>
-        {current && <select aria-label="대시보드 목록" disabled={pending} value={id} onChange={event => select(event.target.value)}>
+        {(current || missing) && <select aria-label="대시보드 목록" disabled={pending} value={id ?? ""} onChange={event => select(event.target.value)}>
+          {missing && <option disabled value="">다른 대시보드 선택</option>}
           {matches.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>}
         <div className="bil-items" key={query}>
@@ -117,7 +120,7 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
         </div>
       </section>
       <section className="bil-detail" aria-label="대시보드 미리보기" key={id}>
-        {!current && <p role="status">검색 결과가 없습니다.</p>}
+        {!current && !missing && <p role="status">검색 결과가 없습니다.</p>}
         {current && <div className="bil-version">
           <h3>{entry?.name ?? current.name}</h3>
           <select aria-label="버전 이력" value={revision} disabled={pending}
@@ -147,7 +150,7 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
         : current && <button type="button" className="primary small" disabled={pending || !entry || (!apply && !linked)}
           onClick={() => void act(false)}>{apply ? "현재 결과에 적용" : "원본 확인"}<ArrowRight size={14} aria-hidden /></button>}
     </div>
-    {confirm && entry && <Dialog title="대시보드 삭제" role="alertdialog" className="bil-confirm" busy={pending}
+    {confirm && current && entry && <Dialog title="대시보드 삭제" role="alertdialog" className="bil-confirm" busy={pending}
       initialFocus={cancel} onClose={() => setConfirm(false)}>
       <p>‘{current.name}’의 모든 버전({entry.latest_revision}개)을 삭제합니다. 삭제한 대시보드는 복구할 수 없습니다.</p>
       <div className="bil-footer">
