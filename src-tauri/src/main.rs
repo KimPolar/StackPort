@@ -9,6 +9,7 @@ mod ftp_commands;
 mod pdf_export;
 mod quick_shortcut;
 mod quick_terminal;
+mod ssh_interactive;
 mod terminal_link;
 mod terminal_window;
 mod tool_packages;
@@ -1914,6 +1915,9 @@ enum SshDiagnosticTarget {
 
 #[tauri::command]
 async fn test_ssh_connection(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     ssh: State<'_, Arc<SshManager>>,
     network: State<'_, Arc<NetworkManager>>,
@@ -1922,6 +1926,7 @@ async fn test_ssh_connection(
     password_choice: Option<SshPasswordChoice>,
     access: stackport_core::SshDiagnosticAccess,
 ) -> Result<stackport_core::SshDiagnostic, String> {
+    let authentication = prompts.prepare(&window, interactive, authentication)?;
     let manager = Arc::clone(ssh.inner());
     let (host, port, username, credentials) = match target {
         SshDiagnosticTarget::Direct { host, port, username } => {
@@ -1940,6 +1945,9 @@ async fn test_ssh_connection(
 
 #[tauri::command]
 async fn open_saved_native_ssh_terminal(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     ssh: State<'_, Arc<SshManager>>,
     terminals: State<'_, Arc<TerminalManager>>,
@@ -1952,6 +1960,7 @@ async fn open_saved_native_ssh_terminal(
     with_files: Option<bool>,
     reconnect_attempts: Option<u8>,
 ) -> Result<SshConnectionResult<TerminalInfo>, String> {
+    let authentication = prompts.prepare(&window, interactive, authentication)?;
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
@@ -1963,17 +1972,21 @@ async fn open_saved_native_ssh_terminal(
 
 #[tauri::command]
 async fn open_direct_native_ssh_terminal(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     ssh: State<'_, Arc<SshManager>>,
     terminals: State<'_, Arc<TerminalManager>>,
     host: String,
     port: u16,
     username: String,
-    authentication: SshCredentials,
+    authentication: Option<SshCredentials>,
     rows: u16,
     cols: u16,
     with_files: Option<bool>,
     reconnect_attempts: Option<u8>,
 ) -> Result<TerminalInfo, String> {
+    let authentication = prompts.prepare(&window, interactive, authentication)?.ok_or("SSH 인증 방법을 선택하세요.")?;
     terminals.open_direct_native_ssh_with_recovery(
         Arc::clone(ssh.inner()), &host, port, &username, authentication, rows, cols, with_files.unwrap_or_default(),
         reconnect_attempts,
@@ -2009,13 +2022,17 @@ async fn open_terminal_sftp(
 
 #[tauri::command]
 async fn open_direct_sftp(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     ssh: State<'_, Arc<SshManager>>,
     sftp: State<'_, SftpManager>,
     host: String,
     port: u16,
     username: String,
-    authentication: SftpAuthentication,
+    authentication: Option<SftpAuthentication>,
 ) -> Result<SftpOpened, String> {
+    let authentication = prompts.prepare(&window, interactive, authentication)?.ok_or("SSH 인증 방법을 선택하세요.")?;
     sftp.open_direct(Arc::clone(ssh.inner()), &host, port, &username, authentication).await
 }
 
@@ -2036,6 +2053,9 @@ fn confirmed_ssh_profile(
 
 #[tauri::command]
 async fn open_sftp(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     ssh: State<'_, Arc<SshManager>>,
     sftp: State<'_, SftpManager>,
@@ -2044,6 +2064,7 @@ async fn open_sftp(
     authentication: Option<SftpAuthentication>,
     password_choice: Option<SshPasswordChoice>,
 ) -> Result<SshConnectionResult<SftpOpened>, String> {
+    let authentication = prompts.prepare(&window, interactive, authentication)?;
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let (destination, save) = prepare_saved_ssh(store.clone(), Arc::clone(&ssh), profile, confirmation, authentication, password_choice).await?;
@@ -2053,6 +2074,9 @@ async fn open_sftp(
 
 #[tauri::command]
 async fn open_routed_sftp(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     ssh: State<'_, Arc<SshManager>>,
     sftp: State<'_, SftpManager>,
@@ -2064,14 +2088,17 @@ async fn open_routed_sftp(
 ) -> Result<SshRouteResult<SshConnectionResult<SftpOpened>>, String> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
-    let target = SshRouteInput { profile, authentication, password_choice };
-    let route = prepare_ssh_route(&store, &ssh, target, hops, confirmation, false).await?;
+    let target = SshRouteInput { profile, authentication, password_choice, interactive };
+    let route = prepare_ssh_route(&store, &ssh, &window, &prompts, target, hops, confirmation, false).await?;
     let opened = sftp.open_routed(Arc::clone(&ssh), route.destination, route.hops).await?;
     Ok(finish_ssh_route(store, ssh, opened, route.saves).await)
 }
 
 #[tauri::command]
 async fn open_routed_ssh_terminal(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     ssh: State<'_, Arc<SshManager>>,
     terminals: State<'_, Arc<TerminalManager>>,
@@ -2086,8 +2113,8 @@ async fn open_routed_ssh_terminal(
 ) -> Result<SshRouteResult<SshConnectionResult<TerminalInfo>>, String> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
-    let target = SshRouteInput { profile, authentication, password_choice };
-    let route = prepare_ssh_route(&store, &ssh, target, hops, confirmation, false).await?;
+    let target = SshRouteInput { profile, authentication, password_choice, interactive };
+    let route = prepare_ssh_route(&store, &ssh, &window, &prompts, target, hops, confirmation, false).await?;
     let opened = terminals.open_routed_ssh(
         Arc::clone(&ssh), route.destination, route.hops, rows, cols, with_files.unwrap_or_default(),
     ).await?;
@@ -2100,6 +2127,7 @@ struct SshRouteInput {
     profile: SshProfile,
     authentication: Option<SshCredentials>,
     password_choice: Option<SshPasswordChoice>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
 }
 
 struct PreparedSshRoute {
@@ -2111,11 +2139,16 @@ struct PreparedSshRoute {
 async fn prepare_ssh_route(
     store: &Store,
     ssh: &Arc<SshManager>,
+    window: &tauri::WebviewWindow,
+    prompts: &ssh_interactive::InteractiveRequests,
     mut target: SshRouteInput,
     mut hops: Vec<SshRouteInput>,
     confirmation: String,
     allow_direct: bool,
 ) -> Result<PreparedSshRoute, String> {
+    for stage in hops.iter_mut().chain(std::iter::once(&mut target)) {
+        stage.authentication = prompts.prepare(window, stage.interactive.take(), stage.authentication.take())?;
+    }
     let store = store.clone();
     let ssh = Arc::clone(ssh);
     worker(move || {
@@ -2144,7 +2177,7 @@ async fn prepare_ssh_route(
 
         let mut saves = Vec::new();
         let mut prepare = |input: SshRouteInput, stage: String| {
-            let SshRouteInput { profile, authentication, password_choice } = input;
+            let SshRouteInput { profile, authentication, password_choice, .. } = input;
             let (authentication, save) = store.prepare_ssh_credentials(&ssh, &profile, authentication, password_choice)
                 .map_err(|error| format!("{stage} — {error}"))?;
             if let Some(save) = save {
@@ -3973,6 +4006,9 @@ fn ssh_tunnel_status(tunnels: State<'_, SshTunnelManager>) -> Result<Vec<SshTunn
 
 #[tauri::command]
 async fn start_ssh_tunnel(
+    window: tauri::WebviewWindow,
+    prompts: State<'_, ssh_interactive::InteractiveRequests>,
+    interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
     tunnels: State<'_, SshTunnelManager>,
     ssh: State<'_, Arc<SshManager>>,
@@ -3990,8 +4026,8 @@ async fn start_ssh_tunnel(
     if tunnel.settings.kind != stackport_core::SshTunnelKind::Local && !scope_confirmed {
         return Err("터널 수신 범위를 확인하세요.".into());
     }
-    let target = SshRouteInput { profile, authentication, password_choice };
-    let route = prepare_ssh_route(&store, &ssh, target, hops, confirmation.clone(), true).await?;
+    let target = SshRouteInput { profile, authentication, password_choice, interactive };
+    let route = prepare_ssh_route(&store, &ssh, &window, &prompts, target, hops, confirmation.clone(), true).await?;
     let opened = tunnels.start(Arc::clone(&ssh), tunnel, route.destination, route.hops, &confirmation, scope_confirmed).await?;
     Ok(finish_ssh_route(store, ssh, opened, route.saves).await)
 }
@@ -4998,6 +5034,7 @@ fn main() {
             let store = Store::open(path).map_err(std::io::Error::other)?;
             store.activate_column_mask().map_err(std::io::Error::other)?;
             app.manage(SftpManager::new(store.clone()));
+            app.manage(ssh_interactive::InteractiveRequests::default());
             app.manage(stackport_core::ftp::FtpManager::default());
             app.manage(SshTunnelManager::new(store.clone()));
             app.manage(PostgresManager::new(store.clone()));
@@ -5254,6 +5291,7 @@ fn main() {
             inspect_ssh_host,
             diagnose_ssh_network,
             test_ssh_connection,
+            ssh_interactive::answer_ssh_challenge,
             test_database_connection,
             trust_ssh_host,
             reinspect_ssh_host,
