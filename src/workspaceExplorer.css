@@ -113,7 +113,7 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 }
 .explorer-group-content { display: grid; gap: 3px; margin-top: 4px; }
 #explorer-project-items { grid-template-columns: minmax(0, 1fr); gap: 1px; }
-.explorer-project-item, .explorer-items-more {
+.explorer-project-item, .explorer-items-more, .explorer-session {
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -140,6 +140,25 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
   color: var(--text-accent);
   background: var(--surface-hover);
 }
+#explorer-sessions { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.explorer-session {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 7px;
+  line-height: 1.35;
+  text-align: left;
+}
+.explorer-session svg { grid-row: span 2; color: var(--text-muted); }
+.explorer-session > span, .explorer-session > small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.explorer-session small { font-size: 10.5px; color: var(--text-muted); }
+.explorer-session:is(:hover, :focus-visible) { background: var(--surface-hover); }
+.explorer-session[aria-current="true"] {
+  background: var(--surface-selected);
+  color: var(--text-accent);
+  box-shadow: inset 2px 0 var(--text-accent);
+}
+.explorer-session[aria-current="true"] > span, .explorer-session small[data-unread] { font-weight: 700; color: var(--text-accent); }
 .database-folder-row { display: flex; align-items: center; min-width: 0; gap: 2px; }
 .database-folder-toggle {
   display: flex;
@@ -270,5 +289,5 @@ button.explorer-group-title:hover { background: var(--surface-hover); color: var
 .group-title { display: flex; justify-content: space-between; padding: 3px 5px; }
 .group-title span { font-size: 10px; font-variant-numeric: tabular-nums; }
 .app-shell[data-density="compact"] .explorer-fixed { padding-block: 6px; }
-.app-shell[data-density="compact"] .explorer .profile-row { min-height: 34px; padding-block: 3px; }
+.app-shell[data-density="compact"] .explorer :is(.profile-row, .explorer-session, .explorer-project-item) { min-height: 34px; padding-block: 3px; }
 .app-shell[data-density="compact"] .explorer .object-row { min-height: 24px; padding-block: 3px; }

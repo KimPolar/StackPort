@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { sftpRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
@@ -36,7 +37,7 @@ import { emptySftpRecoveryStatus, type SftpRecoveryEntry, type SftpRecoveryStatu
 type Session = { id: string; recovery_identity: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
-type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
+type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; tabNumber?: number; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
 type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
@@ -72,7 +73,10 @@ function FileAction({ icon: Icon, label, onClick, disabled, dialog, count }: {
 }
 
 export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExit, terminalDirectory, terminalFiles, liveTerminalIds, isFilePaused, setFilePaused, terminalProjectName, onDirectoryInput,
-  quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen, onOpenLocalTerminal }: {
+  quickTarget, onQuickTargetHandled, quickFtp, onQuickFtpHandled, resume, onResumeChange, resumeProjectName, recoveryOpen, onRecoveryOpen, onOpenLocalTerminal, onSessions, selectSession, selectTerminal }: {
+  onSessions: (rows: SessionRow[]) => void;
+  selectSession: SelectSession;
+  selectTerminal: SelectSession;
   projectName: string;
   profiles: SshProfile[];
   onExitGuard: (guard: (() => void) | null) => void;
@@ -184,6 +188,38 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     ? terminalDirectory.terminalId === remote.terminalId
     : remoteProfile && terminalDirectory.profileId === remoteProfile.id && terminalDirectory.revision === remoteProfile.revision)
     ? terminalDirectory.path : null;
+
+  useEffect(() => {
+    const rows: SessionRow[] = [];
+    for (const [id, connection] of linkedConnections) {
+      if (liveTerminalIds.has(id)) rows.push(sftpRow(connection, !activeFtp && remote === connection));
+    }
+    if (standalone) rows.push(sftpRow(standalone, !activeFtp && remote === standalone));
+    if (ftp) rows.push({ kind: "ftp", id: ftp.id, title: ftp.settings.security === "ftp" ? "FTP" : "FTPS",
+      detail: "파일 전용", active: !!activeFtp });
+    onSessions(rows);
+  }, [linkedConnections, liveTerminalIds, standalone, ftp, activeFtp, remote, onSessions]);
+
+  useImperativeHandle(selectSession, () => (row: SessionRow) => {
+    if (followFrozen || activeDrop || ftpReconnecting) return false;
+    if (row.kind === "ftp") {
+      if (ownedFtp.current !== row.id || ftp?.id !== row.id) return false;
+    } else if (row.kind === "resume") {
+      if (standalone || resume?.project_id !== row.projectId || resume?.profile_id !== row.id) return false;
+    } else if (row.kind === "sftp") {
+      const connection = row.terminalId ? linkedConnections.get(row.terminalId) : standalone;
+      if (connection?.id !== row.id || connection.profile?.project_id !== row.projectId || !ownedSessions.current.has(row.id)) return false;
+      if (row.terminalId) {
+        if (!liveTerminalIds.has(row.terminalId) || !selectTerminal.current?.(row)) return false;
+        setStandalone(current => current && { ...current, preferStandalone: false, resumePriorityTerminal: undefined });
+      } else {
+        setStandalone(current => current && { ...current, resumePriorityTerminal: activeTerminalId ?? undefined });
+      }
+    } else return false;
+    setFtpVisible(row.kind === "ftp");
+    setActivePane("remote");
+    return true;
+  });
 
   useLayoutEffect(() => {
     currentTerminals.current = liveTerminalIds;

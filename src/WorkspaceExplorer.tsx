@@ -22,6 +22,7 @@ import { matchesProjectItem, projectItemLabels, type ProjectItem } from "./proje
 import type { ProjectCatalog } from "./useProjectItems";
 import { networkAddressText } from "./quickConnect";
 import { matchesWorkspaceSearch, workspaceSearchTerms } from "./workspaceSearch";
+import { sessionKey, sessionKeywords, type SessionRow } from "./sessionNavigation";
 import { favoriteKey, favoriteScopeNames as scopeNames, workspaceTargetCommandId, type FavoriteScope, type FavoriteTarget,
   type NetworkObjectFavorite, type PostgresFavorite, type TaskFavoriteTarget, type WorkspaceFavorites } from "./workspaceFavorites";
 import { queryPresetDescription } from "./tableQueryShortcuts";
@@ -54,6 +55,10 @@ type ExplorerProps = {
   onOpenSqlScript: (id: string, scope: FavoriteScope) => void;
   commandPalette?: ComponentProps<typeof CommandPalette>;
   projectCatalog: ProjectCatalog;
+  sessions: SessionRow[];
+  onSelectSession: (row: SessionRow) => void;
+  terminalVisible: boolean;
+  filesVisible: boolean;
   onOpenProjectItem: (item: ProjectItem) => void;
   onRevealExplorer: () => void;
   sqlite: {
@@ -213,6 +218,7 @@ function ObjectGroup({ name, items, selected, onOpen, favoriteAction }: {
 }
 
 export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favorites, favoriteScope, onFavoriteScope, onOpenNetworkObject, onOpenTaskFavorite, onOpenQueryPreset, onOpenSqlScript, commandPalette, projectCatalog, onOpenProjectItem, onRevealExplorer, onOpenDashboards,
+  sessions, onSelectSession, terminalVisible, filesVisible,
   sqlite, postgres, redis, mysql, mongo, sqlServer, oracle, snowflake, ssh, onProjectSelect, onProjectAction, onAddDatabase, onDatabaseExchange, onSshExport,
   onSshGroupOpen, onDatabaseGroupOpen, onBackupBatch, localSqlImpact, onDeletedConnections, checkRenameBusy, onRenamedConnections }: ExplorerProps) {
   const [query, setQuery] = useState("");
@@ -232,6 +238,8 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
   const project = projects.find(item => item.id === projectId);
   const terms = useMemo(() => workspaceSearchTerms(query), [query]);
   const filtering = terms.length > 0;
+  const sessionMatches = sessions.filter(row =>
+    matchesWorkspaceSearch(terms, "열린 세션", row.title, row.detail, sessionKeywords(row)));
   const matchingItems = useMemo(() => filtering ? projectCatalog.items.filter(item => matchesProjectItem(terms, item))
     : projectCatalog.items, [filtering, terms, projectCatalog.items]);
 
@@ -441,6 +449,11 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
 
   function commandsWithFavorites(commands: WorkspaceCommand[]) {
     const originals = new Map(commands.map(command => [command.id, command]));
+    for (const row of sessions) {
+      const id = sessionKey(row);
+      originals.set(id, { id, title: row.title, group: "열린 세션", detail: row.detail, keywords: sessionKeywords(row),
+        Icon: row.kind === "terminal" ? TerminalSquare : FolderOpen, run: () => onSelectSession(row) });
+    }
     for (const item of projectCatalog.items) {
       const id = projectCommandId(item);
       originals.set(id, { id, title: item.name, group: projectItemLabels[item.kind], detail: item.detail,
@@ -758,10 +771,10 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
         </select>
         <ChevronDown size={14} aria-hidden />
       </div>
-      {project && <div className="object-search explorer-search" role="search" aria-label="프로젝트 탐색기 필터">
+      {(project || sessions.length > 0 || filtering) && <div className="object-search explorer-search" role="search" aria-label="프로젝트 탐색기 필터">
         <Search size={15} aria-hidden />
         <input ref={input} type="search" aria-label="탐색기 검색" value={query} onChange={event => { setQuery(event.target.value); setRemoteSearch(null); }}
-          placeholder="연결, 객체, 프로젝트 항목 찾기" autoComplete="off" spellCheck={false}
+          placeholder={project ? "연결, 세션, 객체, 항목 찾기" : "열린 세션 찾기"} autoComplete="off" spellCheck={false}
           onKeyDown={event => {
             if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
             event.preventDefault(); event.stopPropagation(); clearSearch();
@@ -801,18 +814,34 @@ export function WorkspaceExplorer({ desktop, hidden, projectId, projects, favori
       </div>}
     </div>
     <div className="explorer-scroll">
-      {!project ? <p className="sidebar-empty">프로젝트를 선택하거나 새 프로젝트를 만드세요.</p> : <>
         {filtering && <p className="explorer-search-status" role="status">
-          {connections || objects.length || visibleFavorites.length || matchingFolders || visibleGroupCount || matchingItems.length ? [
-            ...(!matchingItems.length || connections || objects.length ? [`연결 ${connections}개`, `객체 ${objects.length}개`] : []),
+          {connections || objects.length || visibleFavorites.length || matchingFolders || visibleGroupCount || matchingItems.length || sessionMatches.length ? [
+            ...((!matchingItems.length && !sessionMatches.length) || connections || objects.length ? [`연결 ${connections}개`, `객체 ${objects.length}개`] : []),
+            sessionMatches.length ? `열린 세션 ${sessionMatches.length}개` : "",
             matchingFolders ? `폴더 ${matchingFolders}개` : "",
             visibleGroupCount ? `가상 그룹 ${visibleGroupCount}개` : "", visibleFavorites.length ? `즐겨찾기 ${visibleFavorites.length}개` : "",
             matchingItems.length ? `프로젝트 항목 ${matchingItems.length}개` : "",
           ].filter(Boolean).join(" · ") :
             sqlite.loading && loaded ? "SQLite 객체를 불러오는 중…" : submitted ? "로컬 탐색기 결과 0개" :
               projectCatalog.loading ? "프로젝트 항목을 불러오는 중…" :
-              projectCatalog.items.length ? "일치하는 항목이 없습니다." : "일치하는 연결이나 객체가 없습니다."}
+              projectCatalog.items.length || sessions.length ? "일치하는 항목이 없습니다." : "일치하는 연결이나 객체가 없습니다."}
         </p>}
+        {sessions.length > 0 && <ExplorerGroup id="explorer-sessions" name="열린 세션" unit="세션" Icon={TerminalSquare}
+          count={sessionMatches.length} filtering={filtering} actions={null}>
+          {sessionMatches.map(row => {
+            const terminal = row.kind === "terminal";
+            const Icon = terminal ? TerminalSquare : FolderOpen;
+            const selected = row.active && (terminal ? terminalVisible : filesVisible);
+            return <button key={sessionKey(row)} type="button" className="explorer-session"
+              aria-label={row.title + (terminal ? " 탭으로 이동" : " 파일 탐색으로 이동")}
+              aria-description={row.detail} aria-current={selected ? "true" : undefined}
+              title={row.title + " · " + row.detail} onClick={() => onSelectSession(row)}>
+              <Icon size={15} aria-hidden /><span>{row.title}</span>
+              <small data-unread={row.unread || undefined}>{row.detail}</small>
+            </button>;
+          })}
+        </ExplorerGroup>}
+      {!project ? <p className="sidebar-empty">프로젝트를 선택하거나 새 프로젝트를 만드세요.</p> : <>
         {filtering && activePostgres && pg && <button type="button" className="secondary small explorer-postgres-search"
           aria-label={`PostgreSQL ${activePostgres.settings.name}에서 객체 검색`} title={activePostgres.settings.database}
           onClick={() => setRemoteSearch({ id: pg.id, term, page: 0 })}>

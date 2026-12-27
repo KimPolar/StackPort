@@ -103,6 +103,7 @@ import { PostgresProfileDialog } from "./PostgresProfileDialog";
 import { RdpWorkspace } from "./RdpWorkspace";
 import { SftpWorkspace, type SftpOpenRequest } from "./SftpWorkspace";
 import { recoveredTerminalId, type TerminalDirectory, type TerminalFileTabs, type TerminalOpenRequest } from "./terminalDirectory";
+import { sessionRows, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { WorkspaceCopyDialog } from "./WorkspaceCopyDialog";
 import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { SqlRecoveryDialog } from "./SqlRecoveryDialog";
@@ -261,6 +262,11 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [{ tabs: terminalTabCount, live: terminalLiveCount, logs: terminalLogCount }, setTerminalCounts] = useState({ tabs: 0, live: 0, logs: 0 });
   const [terminalResume, setTerminalResume] = useState<ResumeTerminalSelection | null>(null);
   const [sftpResume, setSftpResume] = useState<ResumeSftpSelection | null>(null);
+  const [terminalSessions, setTerminalSessions] = useState<SessionRow[]>([]);
+  const [fileSessions, setFileSessions] = useState<SessionRow[]>([]);
+  const selectTerminal: SelectSession = useRef(null);
+  const selectFiles: SelectSession = useRef(null);
+  const [sessionNotice, setSessionNotice] = useState("");
   const [sftpRecoveryOpen, setSftpRecoveryOpen] = useState(false);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [rdpResume, setRdpResume] = useState<ResumeRdpClient[]>([]);
@@ -609,6 +615,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const drafts = useRef(sqlTabSets);
   drafts.current = sqlTabSets;
   const project = projects.find(item => item.id === projectId);
+  const sessions = useMemo(() => sessionRows(projectId, terminalSessions, fileSessions, sftpResume),
+    [projectId, terminalSessions, fileSessions, sftpResume]);
   const profile = profiles.find(item => item.id === profileId && item.project_id === projectId);
   const networkDatabases = useMemo(() => new Map<string, NetworkDatabase>([
     ...postgresProfiles.map(profile => ({ engine: "postgres" as const, profile })),
@@ -770,7 +778,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         setRdpResume(saved.rdp_selection ?? []);
         setSqlTabSets(restoreSqlTabSets(saved.sql_tabs ?? null));
         setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0, logs: 0 });
-        setLoadedPages(new Set(["workspace", ...paneTools(restored)]));
+        const pages = new Set<WorkspacePage>(["workspace", ...paneTools(restored)]);
+        if (saved.terminal_selection?.tabs.length) pages.add("terminal");
+        setLoadedPages(pages);
         setLayout(restored);
       }
       setStartupLoaded(true);
@@ -1602,6 +1612,26 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   function showTool(next: WorkspacePage) {
     if (!toolVisible(next)) openPage(next);
     else if (next === "workspace") setHistoryOpen(false);
+  }
+
+  function goToSession(row: SessionRow) {
+    if (row.projectId !== undefined && row.projectId !== selectedProject.current) return;
+    if (row.kind === "terminal") {
+      if (!selectTerminal.current?.(row)) {
+        setSessionNotice("터미널 탭이 닫혔습니다. 열린 세션 목록을 확인하세요.");
+        return;
+      }
+      showTool("terminal");
+      return;
+    }
+    const restored = row.kind === "resume" && !selectFiles.current && sftpResume?.profile_id === row.id
+      && sftpResume.project_id === row.projectId;
+    if (!restored && !selectFiles.current?.(row)) {
+      setSessionNotice("파일 연결이 종료되었거나 작업 중입니다. 열린 세션 목록과 진행 중인 작업을 확인하세요.");
+      return;
+    }
+    if (row.terminalId && toolVisible("terminal")) showTerminalFiles();
+    else showTool("files");
   }
 
   function showTerminalFiles() {
@@ -3004,6 +3034,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     terminal: startupLoaded && loadedPages.has("terminal") && <div id="workspace-pane-terminal" className="tool-body terminal-body">
       <React.Suspense fallback={<p className="terminal-loading" role="status">터미널을 불러오는 중…</p>}>
         <TerminalWorkspace visible={toolVisible("terminal")} colorScheme={colorScheme} onCountChange={updateTerminalCount} request={terminalRequest} sshProfiles={sshProfiles} projectId={projectId}
+          onSessions={setTerminalSessions} selectSession={selectTerminal}
           onLink={fromTab => setLinks({ fromTab })}
           popupFocus={popup.layout ? popup.focusRequest : 0} onQuickOpen={() => void popup.request("open")}
           appearance={terminalAppearance} inputSettings={terminalInput} onOpenAppearance={() => setAppearanceSection("terminal")}
@@ -3026,6 +3057,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     </div>,
     files: startupLoaded && loadedPages.has("files") && <div id="workspace-pane-files" className="tool-body network-body">
       <SftpWorkspace projectName={project?.name ?? ""} profiles={sshProfiles} onExitGuard={setSftpExitGuard}
+        onSessions={setFileSessions} selectSession={selectFiles} selectTerminal={selectTerminal}
         onOpenLocalTerminal={localDirectory => {
           setTerminalRequest({ localDirectory, sequence: ++terminalRequestSequence.current });
           if (!toolVisible("terminal")) changePaneTool("files", "terminal");
@@ -3095,6 +3127,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           favoriteScope={favoriteScope} onFavoriteScope={setFavoriteScope} onOpenNetworkObject={openNetworkObject}
           onOpenTaskFavorite={openTaskFavorite} onOpenQueryPreset={openQueryPreset} onOpenSqlScript={openSqlScript}
           projectCatalog={projectCatalog} onOpenProjectItem={openProjectItem}
+          sessions={sessions} onSelectSession={goToSession} terminalVisible={toolVisible("terminal")} filesVisible={toolVisible("files")}
           onOpenDashboards={() => setDashboardProject({ id: projectId })}
           commandPalette={paletteOpen ? { commands: workspaceCommands(), recent: recentCommands, projectCatalog, queryPresetCatalog,
             catalogSearch: availableCatalog,
@@ -3260,6 +3293,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     {favoritePlan?.projectId === projectId && <BackupPlanDialog key={favoritePlan.profile.id} {...favoritePlan}
       favoriteProjectId={projectId} displayPath={displayPath} onClose={() => setFavoritePlan(null)}
       onFileBusy={busy => { localFileBusy.current = busy; }} onOpenTunnels={openTunnels} />}
+    {sessionNotice && <Dialog title="열린 세션" busy={false} onClose={() => setSessionNotice("")}>
+      <p className="dialog-error form-error" role="alert">{sessionNotice}</p>
+    </Dialog>}
     {sqlScriptError && <Dialog title="SQL 파일 즐겨찾기" busy={false} onClose={() => setSqlScriptError("")}>
       <p className="dialog-error form-error" role="alert">{sqlScriptError}</p>
     </Dialog>}

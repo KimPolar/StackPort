@@ -1,4 +1,5 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { terminalRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { ShortcutContext, useTabCycle } from "./ShortcutContext";
 import { shortcutAria, shortcutFor, shortcutTitle } from "./workspaceShortcuts";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -196,7 +197,9 @@ const searchDecorations = {
   matchOverviewRuler: "#d59836", activeMatchColorOverviewRuler: "#248569",
 };
 
-export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, onLink, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles }: {
+export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorScheme, appearance, inputSettings, onOpenAppearance, onCountChange, initialResume, onResumeChange, request, sshProfiles, onLink, projectId, projectName, snippetsOpen, onSnippetsOpen, onRequestHandled, onDirectoryChange, directoryInputRef, onFilesChange, isFilePaused, filesVisible, onShowFiles, onReturnToFiles, onSessions, selectSession }: {
+  onSessions: (rows: SessionRow[]) => void;
+  selectSession: SelectSession;
   visible: boolean;
   popupFocus: number;
   onQuickOpen: () => void;
@@ -285,7 +288,21 @@ export function TerminalWorkspace({ visible, popupFocus, onQuickOpen, colorSchem
         ".terminal-detached-placeholder button, .xterm-helper-textarea, .terminal-resume button")?.focus();
     });
   }
-  const cycle = useTabCycle(tabs.filter(tab => !closing.includes(tab.id)), activeId, tab => focusTerminal(tab.id));
+  const availableTabs = useMemo(() => tabs.filter(tab => !closing.includes(tab.id)), [tabs, closing]);
+  const cycle = useTabCycle(availableTabs, activeId, tab => focusTerminal(tab.id));
+  useEffect(() => {
+    onSessions(availableTabs.map(tab => terminalRow(tab, shellName(tab.shell), activeId)));
+  }, [availableTabs, activeId, onSessions]);
+  useImperativeHandle(selectSession, () => (row: SessionRow) => {
+    const id = row.kind === "terminal" ? row.id : row.terminalId;
+    if (!id || closingRef.current.has(id)) return false;
+    const tab = availableTabs.find(item => item.id === id);
+    if (!tab || terminalRow(tab, shellName(tab.shell), activeId).projectId !== row.projectId) return false;
+    if (row.kind === "terminal") focusTerminal(id);
+    else if (row.kind === "sftp" && tab.files && !tab.exit) setActiveId(id);
+    else return false;
+    return true;
+  });
   useLayoutEffect(() => {
     if (!visible || !activeId) return;
     const cell = workspace.current?.querySelector<HTMLElement>('.terminal-cell[data-active="true"]');
