@@ -27,13 +27,13 @@ function workspace() {
     list_projects: [project], list_ssh_profiles: [ssh], list_profiles: [profile],
     list_database_exchange_candidates: [{ source: { engine: "sqlite", id: targetId, revision: null },
       name: profile.name, target: "data.sqlite", environment: profile.environment }],
-    list_sql_templates: [query], list_dashboards: [dashboard], list_schema_models: [model], list_batch_backup_plans: [plan],
+    list_sql_templates: [query], list_dashboards: [dashboard], list_schema_models: [model], list_project_backup_plans: [plan],
   };
   const calls = [];
   async function invoke(command, args) {
     calls.push([command, args]);
     assert.ok(Object.hasOwn(lists, command), "Link resolution only reads metadata catalogs");
-    if (command === "list_projects" || command === "list_batch_backup_plans") {
+    if (command === "list_projects") {
       assert.equal(args, undefined);
       return lists[command];
     }
@@ -62,7 +62,7 @@ test("workspace links carry only canonical local IDs and open no source during r
   assert.deepEqual(calls.map(([command]) => command), [
     "list_projects", "list_projects", "list_ssh_profiles", "list_projects", "list_database_exchange_candidates", "list_profiles",
     "list_projects", "list_sql_templates", "list_projects", "list_schema_models", "list_projects", "list_dashboards",
-    "list_projects", "list_database_exchange_candidates", "list_profiles", "list_batch_backup_plans",
+    "list_projects", "list_database_exchange_candidates", "list_profiles", "list_project_backup_plans",
   ]);
 });
 
@@ -186,10 +186,10 @@ test("a backup link requires an unambiguous plan matching the reviewed engine, p
     { engine: "PostgreSQL" }, { project_id: other }, { profile_id: other }, { project_name: "이전 프로젝트" },
     { profile_name: "이전 연결" }, { environment: "PROD" },
   ]) {
-    lists.list_batch_backup_plans = [{ ...plan, ...change }];
+    lists.list_project_backup_plans = [{ ...plan, ...change }];
     await assert.rejects(resolveLink(route("backup"), invoke), /링크 대상/);
   }
-  lists.list_batch_backup_plans = [plan, { ...plan, revision: 5 }];
+  lists.list_project_backup_plans = [plan, { ...plan, revision: 5 }];
   await assert.rejects(resolveLink(route("backup"), invoke), /링크 대상/);
 });
 

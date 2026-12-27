@@ -56,6 +56,11 @@ impl Store {
         list_plans(&self.connect()?, &workspace, None)
     }
 
+    pub fn list_project_backup_plans(&self, project: &str) -> Result<Vec<AutomationBackupPlan>> {
+        let workspace = self.backup_workspace_path()?;
+        list_plans(&self.connect()?, &workspace, Some(project))
+    }
+
     pub fn list_approved_backup_plans(
         &self,
         grant: &BackupGrant,

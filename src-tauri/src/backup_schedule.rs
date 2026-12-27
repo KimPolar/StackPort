@@ -98,6 +98,12 @@ pub(crate) async fn save_backup_workspace_variables(store: State<'_, Store>, rev
 }
 
 #[tauri::command]
+pub(crate) async fn list_project_backup_plans(store: State<'_, Store>, project_id: String) -> Result<Vec<AutomationBackupPlan>, String> {
+    let store = store.inner().clone();
+    super::worker(move || store.list_project_backup_plans(&project_id)).await
+}
+
+#[tauri::command]
 pub(crate) async fn list_batch_backup_plans(store: State<'_, Store>) -> Result<Vec<AutomationBackupPlan>, String> {
     let store = store.inner().clone();
     super::worker(move || store.list_automation_backup_plans()).await

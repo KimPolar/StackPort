@@ -2381,6 +2381,40 @@ mod tests {
     }
 
     #[test]
+    fn project_backup_plans_only_include_profiles_in_the_requested_project() {
+        let f = Fixture::new();
+        let first = unix_now().unwrap() + 120;
+        f.plan(first, None);
+        let other = f.store.create_project("다른 프로젝트").unwrap();
+        let source = f.root.path().join("source.sqlite");
+        let profile = f.store
+            .create_sqlite_profile(&other.id, "원본", source.to_str().unwrap(), "DEV")
+            .unwrap();
+        f.store
+            .save_sqlite_backup_plan(&profile.id, f.plan_input(first, None))
+            .unwrap();
+
+        assert_eq!(f.store.list_automation_backup_plans().unwrap().len(), 2);
+        for (project, expected) in [(&f.project_id, &f.profile_id), (&other.id, &profile.id)] {
+            let plans = f.store.list_project_backup_plans(project).unwrap();
+            assert_eq!(plans.len(), 1);
+            assert_eq!(&plans[0].profile_id, expected);
+        }
+    }
+
+    #[test]
+    fn project_backup_plans_hide_archived_and_unknown_projects() {
+        let f = Fixture::new();
+        f.plan(unix_now().unwrap() + 120, None);
+        assert!(f.store.list_project_backup_plans("").unwrap().is_empty());
+        assert!(f.store.list_project_backup_plans("unknown").unwrap().is_empty());
+        f.store.archive_project(&f.project_id).unwrap();
+        assert!(f.store.list_project_backup_plans(&f.project_id).unwrap().is_empty());
+        f.store.unarchive_project(&f.project_id).unwrap();
+        assert_eq!(f.store.list_project_backup_plans(&f.project_id).unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_workspace_copy_requires_review_and_archival_skips_new_runs() {
         let f = Fixture::new();
         let first = unix_now().unwrap() + 120;

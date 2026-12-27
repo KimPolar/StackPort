@@ -15,7 +15,7 @@ export type LinkTab = { projectId: string; id: string; name: string } & (
   | { kind: "ssh"; revision?: number }
 );
 type Profile = Pick<SshProfile, "id" | "project_id" | "name" | "environment"> & { path: string };
-type Plan = {
+export type ProjectBackupPlan = {
   project_id: string; project_name: string; profile_id: string; profile_name: string;
   environment: string; engine: string; revision: number; requires_review: boolean; requires_desktop_tunnel: boolean;
 };
@@ -125,7 +125,7 @@ export async function listLinkTargets(projectId: string, kind: LinkKind, invoke:
       if (kind === "database") return profiles;
       const byId = new Map(profiles.map(item => [item.link.targetId, item]));
       const plans: LinkTarget[] = [];
-      for (const plan of await read<Plan>("list_batch_backup_plans")) {
+      for (const plan of await read<ProjectBackupPlan>("list_project_backup_plans", args)) {
         if (plan.project_id !== projectId || plan.project_name !== projectName) continue;
         const item = byId.get(plan.profile_id);
         if (!item?.engine || item.engine === "snowflake" || databaseEngineLabels[item.engine] !== plan.engine
