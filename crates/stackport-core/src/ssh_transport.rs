@@ -105,6 +105,7 @@ pub(crate) struct SshConnection {
     handle: Handle<HostVerifier>,
     transport_lost: Arc<AtomicBool>,
     prompt_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(crate) interactive_method: Option<&'static str>,
     first_deadline: Instant,
 }
 
@@ -553,7 +554,10 @@ async fn handshake(
     };
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
     Ok(Handshake::Verified {
-        connection: SshConnection { handle: connection, transport_lost, prompt_disconnect, first_deadline },
+        connection: SshConnection {
+            handle: connection, transport_lost, prompt_disconnect, first_deadline,
+            interactive_method: credentials.interactive_method(),
+        },
         public_key,
     })
 }

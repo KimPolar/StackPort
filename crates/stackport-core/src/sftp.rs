@@ -152,8 +152,8 @@ impl SftpOpenError {
         self.retry_separately
     }
 
-    pub(crate) fn with_manual_reconnect(mut self) -> Self {
-        self.suggested_authentication = Some("keyboard_interactive");
+    pub(crate) fn with_manual_reconnect(mut self, method: &'static str) -> Self {
+        self.suggested_authentication = Some(method);
         self.message.push_str(" 별도 SFTP 연결을 선택해 서버 대화형 인증을 다시 진행하세요.");
         self
     }

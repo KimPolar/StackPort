@@ -50,7 +50,7 @@ impl SftpReconnect {
             host: address.host.into(),
             port: address.port,
             username: address.username.into(),
-            // Never retain a prompt callback after the initial SSH login.
+            // Do not retain either factor or its prompt callback after login.
             credentials: (!credentials.is_interactive()).then(|| credentials.clone()),
         }
     }
@@ -62,7 +62,7 @@ impl SftpReconnect {
             Err(error) => return Err(error),
         };
         let Some(credentials) = self.credentials else {
-            return Err(rejection.with_manual_reconnect());
+            return Err(rejection);
         };
         let address = SshAddress { host: &self.host, port: self.port, username: &self.username };
         let route = shell
@@ -231,9 +231,16 @@ impl TerminalManager {
             let remote = remote.as_ref().ok_or("이 터미널에서 공유 SFTP 연결을 열 수 없습니다.")?;
             (remote.profile.clone(), Arc::clone(&remote.route), Arc::clone(&remote.files))
         };
+        // A server may reject a later SFTP channel even after accepting the
+        // first one. Preserve only the method for either manual login form.
+        let method = shell.connection.interactive_method;
+        let advise = |error: SftpOpenError| match method {
+            Some(method) if error.retry_separately() => error.with_manual_reconnect(method),
+            _ => error,
+        };
         let (prepared, route, separate) = {
             let mut file_state = file_state.lock().await;
-            let mut prepared = file_state.take_initial_session().await?;
+            let mut prepared = file_state.take_initial_session().await.map_err(advise)?;
             if file_state.separate.as_ref().is_some_and(|route| route.is_closed()) {
                 file_state.separate = None;
                 prepared = None;
@@ -243,7 +250,7 @@ impl TerminalManager {
                 None => (prepared, shell, false),
             }
         };
-        files.open_on_terminal(profile, route, prepared, separate).await
+        files.open_on_terminal(profile, route, prepared, separate).await.map_err(advise)
     }
 
     pub async fn open_routed_ssh(
