@@ -99,13 +99,26 @@ export function filterIndices(data: DataSet, filters: readonly Parameter[]) {
   return indices;
 }
 
-export function optionsFor(data: DataSet, column: number, search: string) {
+export function optionsFor(data: DataSet, column: number, search: string, selected: string | null = null) {
   const values = new Map<string, string>();
   const term = search.trim().toLowerCase();
+  let limited = false;
   for (const row of data.rows) {
     const item = category(row[column]);
-    if (item && (!term || item.label.toLowerCase().includes(term))) values.set(item.key, item.label);
-    if (values.size > 200) break;
+    if (!item || (term && !item.label.toLowerCase().includes(term)) || values.has(item.key)) continue;
+    if (values.size < 200) {
+      values.set(item.key, item.label);
+      continue;
+    }
+    limited = true;
+    if (selected === null || values.has(selected)) break;
+    // A filter selected via search can fall outside the first page when
+    // reopened or refreshed. Retain it only if the value still exists.
+    if (item.key === selected) {
+      values.delete([...values.keys()][199]);
+      values.set(item.key, item.label);
+      break;
+    }
   }
-  return { limited: values.size > 200, options: [...values].slice(0, 200).map(([key, label]) => ({ key, label })) };
+  return { limited, options: [...values].map(([key, label]) => ({ key, label })) };
 }

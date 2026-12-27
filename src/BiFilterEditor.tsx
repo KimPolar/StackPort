@@ -41,10 +41,12 @@ export function BiFilterEditor({ data, column, filters, controls, choose, add, c
   const [invalid, setInvalid] = useState({ lower: false, upper: false });
   const [term, setTerm] = useState("");
   const initial = current && !current.accepts ? current.values : [];
-  const [picked, setPicked] = useState(initial.length > 1 ? initial : []);
+  // null is single-value mode. An empty list means the user explicitly
+  // removed the last item, so applying must not pick the first option.
+  const [picked, setPicked] = useState<Parameter["values"] | null>(initial.length > 1 ? initial : null);
   const [key, setKey] = useState<string | null>(initial.length === 1 ? initial[0].key : null);
   const { options, limited } = useMemo(() => mode === "value"
-    ? optionsFor(data, column, term) : { options: [], limited: false }, [data, column, term, mode]);
+    ? optionsFor(data, column, term, key) : { options: [], limited: false }, [data, column, term, mode, key]);
   const index = key === null ? 0 : options.findIndex(option => option.key === key);
   const selected = options[index];
   // Hold the identity, not the row index, across automatic dataset refreshes.
@@ -58,7 +60,7 @@ export function BiFilterEditor({ data, column, filters, controls, choose, add, c
   }, [data, filters, current]);
   const draft = useMemo(() => {
     if (mode === "value") {
-      const values = picked.length ? picked : selected ? [selected] : [];
+      const values = picked ?? (selected ? [selected] : []);
       return { filter: values.length ? { column, values } : null, error: "" };
     }
     if (invalid.lower || invalid.upper) return { filter: null, error: "올바른 날짜를 입력하세요." };
@@ -70,13 +72,14 @@ export function BiFilterEditor({ data, column, filters, controls, choose, add, c
   }, [mode, column, picked, selected, invalid, lower, upper, domain]);
   const matches = useMemo(() => draft.filter ? filterIndices(base, [draft.filter]).length : null, [base, draft]);
   const custom = name.trim();
-  const error = custom && controls.some(item => item.column !== column && item.name === custom)
-    ? "이미 사용 중인 필터 이름입니다." : draft.error;
+  const error = /\p{Cc}/u.test(custom) ? "필터 이름에서 탭과 제어 문자를 제거하세요."
+    : custom && controls.some(item => item.column !== column && item.name === custom)
+      ? "이미 사용 중인 필터 이름입니다." : draft.error;
   const ready = !!draft.filter && !error;
-  const hint = mode === "value" ? picked.length ? "목록에 추가한 값 중 하나와 일치하는 행을 표시합니다."
-    : limited ? "검색 결과 중 첫 200개를 표시합니다." : "여러 값을 고르려면 각 값을 목록에 추가하세요."
-    : mode === "date" ? "원본에 적힌 날짜로 비교합니다. 시작일과 종료일을 포함합니다."
-    : "양 끝값을 포함합니다. 한쪽을 비우면 그 방향은 제한하지 않습니다.";
+  const hint = mode === "value" ? picked ? "목록에 추가한 값 중 하나와 일치하는 행을 표시합니다."
+    : initial.length ? "목록에 추가하면 기존 값도 유지됩니다." : "여러 값을 고르려면 각 값을 목록에 추가하세요."
+    : mode === "date" ? "원본의 날짜를 기준으로 시작일과 종료일을 포함합니다."
+    : "양 끝값을 포함합니다. 한쪽만 입력해도 됩니다.";
 
   function apply() {
     if (draft.filter && ready) add(draft.filter, { column, mode, name: custom });
@@ -121,8 +124,11 @@ export function BiFilterEditor({ data, column, filters, controls, choose, add, c
             {options.length ? options.map((option, i) => <option key={option.key} value={i}>{option.label}</option>) : <option>결과 없음</option>}
           </select>
         </label>
-        <button type="button" className="secondary small" disabled={!selected || picked.some(it => it.key === selected.key)}
-          onClick={() => setPicked([...picked, selected])}><Plus size={14} aria-hidden /> 목록에 추가</button>
+        <button type="button" className="secondary small" disabled={!selected || picked?.some(it => it.key === selected.key)}
+          onClick={() => {
+            const kept = picked ?? initial.filter(item => item.key !== selected.key);
+            setPicked([...kept, selected]);
+          }}><Plus size={14} aria-hidden /> 목록에 추가</button>
       </div> : <div className="bi-filter-bounds">
         <RangeEnd kind={mode} side="lower" value={lower} values={domain!.values}
           change={(value, bad) => { setLower(value); setInvalid({ ...invalid, lower: bad }); }} />
@@ -130,20 +136,20 @@ export function BiFilterEditor({ data, column, filters, controls, choose, add, c
           change={(value, bad) => { setUpper(value); setInvalid({ ...invalid, upper: bad }); }} />
       </div>}
     </div>
-    {mode === "value" && !!picked.length && <div className="bi-picked" role="group" aria-label="선택한 필터 값">
+    {mode === "value" && picked && <div className="bi-picked" role="group" aria-label="선택한 필터 값">
       {picked.map(item => <button className="bi-chip" key={item.key} type="button" title={item.label}
-        onClick={() => {
-          if (picked.length === 1) setKey("");
-          setPicked(picked.filter(value => value.key !== item.key));
-        }}>
+        onClick={() => setPicked(picked.filter(value => value.key !== item.key))}>
         <span>{item.label}</span><X size={12} aria-label="제외" />
       </button>)}
+      {!picked.length && <span>선택한 값이 없습니다.</span>}
+      <button type="button" className="bi-link" onClick={() => setPicked(null)}>단일 선택으로 전환</button>
     </div>}
     <div className="bi-filter-foot">
       <div className="bi-filter-description">
         {error ? <span role="alert">{error}</span> : <>
           {matches !== null && <strong role="status">적용 시 {number(matches)}행</strong>}
           <span>{hint}</span>
+          {limited && <span>최대 200개 표시 · 검색으로 범위를 좁히세요.</span>}
           {domain && domain.valid < data.rows.length && <span>비교 불가 {number(data.rows.length - domain.valid)}행 제외</span>}
         </>}
       </div>

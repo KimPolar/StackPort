@@ -112,7 +112,12 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   }), [data, charts, indices]);
   const active = charts.find(chart => chart.id === editing);
   const report = reports.find(item => item.chart.id === diagnosing);
-  const label = (column: number) => controls.find(item => item.column === column)?.name || columnName(data, column);
+  function label(column: number) {
+    const custom = controls.find(item => item.column === column)?.name;
+    if (!custom) return columnName(data, column);
+    return data.columns.some((_, i) => i !== column && columnName(data, i) === custom)
+      ? custom + " (" + columnName(data, column) + ")" : custom;
+  }
   const filterNames = filters.map(filter => label(filter.column)
     + (filter.axis !== undefined ? " × " + label(filter.axis) : "")
     + (filter.range ? " · " : " = ") + filter.values.map(value => value.label).join(", "));
@@ -270,8 +275,9 @@ function Dashboard({ source, state, data: raw, pause, close }: {
           onClick={() => show("fields")}><Calculator size={14} aria-hidden /> 계산 필드{fields.length ? " " + fields.length : ""}</button>}
         {!expanded && <button type="button" className="primary small" disabled={charts.length >= 6} onClick={newChart}>
           <Plus size={14} aria-hidden /> 차트 추가</button>}
-        <button type="button" className="secondary small" disabled={state.busy} onClick={() => openExport()}>
-          <Download size={14} aria-hidden /> 대시보드 내보내기</button>
+        <button type="button" className="secondary small bi-download" aria-label="대시보드 내보내기" title="대시보드 내보내기"
+          disabled={state.busy} onClick={() => openExport()}>
+          <Download size={14} aria-hidden /> <span>대시보드 내보내기</span></button>
         <button type="button" className="icon-button" aria-label={expanded ? "편집 화면으로" : "보기 모드"} title={expanded ? "편집 화면으로" : "보기 모드"}
           onClick={() => { setExpanded(!expanded); setEditing(null); }}>
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>

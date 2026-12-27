@@ -163,6 +163,15 @@ test("search limits distinct matching options and can find a value past the firs
   assert.equal(all.options.length, 200);
   assert.deepEqual(optionsFor(data, 0, "  GANGnam "), { limited: false, options: [category(text("서울 GangNam"))] });
   assert.deepEqual(optionsFor(data, 0, "missing"), { limited: false, options: [] });
+  const saved = category(text("서울 GangNam"));
+  data.rows.splice(200, 0, [text("other")]);
+  const pinned = optionsFor(data, 0, "", saved.key);
+  assert.equal(pinned.options.length, 200);
+  assert.deepEqual(pinned.options.at(-1), saved);
+  assert.equal(pinned.limited, true);
+  assert.equal(optionsFor(data, 0, "region", saved.key).options.some(option => option.key === saved.key), false);
+  data.rows.pop();
+  assert.equal(optionsFor(data, 0, "", saved.key).options.some(option => option.key === saved.key), false);
 });
 
 test("snapshot rejects oversized data before reading cells and accepts exact limits", () => {

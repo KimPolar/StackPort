@@ -43,7 +43,7 @@
 }
 .bi-filter-foot { justify-content: space-between; }
 .bi-filter-foot .bi-actions { margin-left: auto; }
-.bi-filter-description { color: var(--text-muted); word-break: keep-all; overflow-wrap: anywhere; }
+.bi-filter-description { color: var(--text-muted); word-break: keep-all; overflow-wrap: anywhere; text-wrap: pretty; }
 .bi-filter-description strong { color: var(--text-accent); }
 .bi-filter-description [role="alert"] { color: var(--danger-text); }
 .bi-picked { gap: 5px; max-height: 92px; overflow-y: auto; }
@@ -76,6 +76,10 @@
   .bi-filter-fields { grid-template-columns: minmax(0, 1fr); gap: 9px; }
 }
 @media (max-width: 560px) {
+  .bi-toolbar .bi-actions { gap: 6px; }
+  .bi-actions .bi-download span { display: none; }
+  .bi-actions button.bi-download { padding: 8px; }
+  .bi-filter-tag .bi-chip { max-width: min(180px, 45vw); }
   .bi-filter-source { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bi-filter-source label:last-child { grid-column: 1 / -1; }
   .bi-filter-options { grid-template-columns: minmax(0, 1fr) auto; }
