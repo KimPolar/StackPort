@@ -113,7 +113,7 @@ PARTIAL = {
     "SP-NW-002": "네트워크·SSH 연결 화면의 DNS·TCP 진단과 Windows Ping·경로 추적, 도구 전환 후 진단 상태 유지",
     "SP-NW-003": "Windows HTTP/HTTPS HEAD·GET, 최대 5회 가용성 측정, 상태 코드·헤더·경과 시간·TLS 정보",
     "SP-NW-007": "로컬 터널 루프백 독점 바인딩, SOCKS5 무인증 범위와 원격 수신 범위 확인, 원격 루프백 채널만 허용",
-    "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 폴더 실패 시 다른 경로 탐색, 공유 SFTP 시작 거부·채널 종료 시 호스트 키를 검증하는 별도 파일 연결 자동 시도",
+    "SP-FL-001": "직접 입력·저장·경유 SSH의 터미널과 SFTP 자동 표시, 4분할 자동 표시, 탭별 파일 연결 및 폴더 위치·이력 유지, 시작 경로 재조회와 단계별 오류 안내·다른 경로 탐색, 공유 SFTP 시작 거부·채널 종료 시 호스트 키를 검증하는 별도 파일 연결 자동 시도",
     "SP-FL-002": "로컬·SFTP·FTP·FTPS 이중 패널, 이름 검색과 독립 정렬·방문 기록, 경로·상위/하위 폴더 이동과 새로고침, 좁은 창에서 패널 전환",
     "SP-FL-003": "SFTP·FTP·FTPS 원격 폴더 생성, 파일·폴더 이름 변경과 이동, 파일·빈 폴더 단일 삭제, SFTP 일반 파일 복사 및 검토 후 일괄 삭제, 세 프로토콜의 다중 선택과 로컬·원격 창 간 드래그앤드롭 전송, Windows 탐색기 파일 업로드",
     "SP-FL-004": "호스트 키 검증을 거치는 SFTP v3, 평문 FTP와 명시적·암시적 FTPS, Active·Passive 파일 탐색 및 전송",
@@ -121,7 +121,7 @@ PARTIAL = {
     "SP-FL-006": "SFTP·FTP·FTPS 업·다운로드의 다중 선택과 순차 대기열, 파일별 진행 바이트·속도·잔여 시간 및 전송 중단",
     "SP-FL-007": "SFTP·FTP·FTPS 대기열의 수동 재연결과 원래 대상·폴더 확인, SFTP 오프셋과 바이너리 FTP REST 다운로드 재개 및 겹치는 구간 검증, 저장 미확인 파일 재시도 제외, SFTP 임시 파일 후 게시",
     "SP-FL-008": "SFTP 충돌 정책과 파일별 결과, FTP·FTPS 다운로드의 같은 이름 보호와 서버 고유 이름 업로드",
-    "SP-FL-009": "로컬·SFTP·FTP·FTPS 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID",
+    "SP-FL-009": "로컬·SFTP·FTP·FTPS 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID, 유형을 생략한 SFTP 항목의 수동 폴더 조회",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
     "SP-FL-011": "로컬·SFTP 파일의 UTF-8 원문, HEX 및 정적 PNG 미리보기, 전체를 읽은 JSON 들여쓰기·XML 구조·CSV 표와 원문 전환",
     "SP-FL-012": "최대 512 KiB SFTP UTF-8 편집기, SQL·JSON·XML 구문 강조, 줄 번호·커서 위치와 찾기·바꾸기, BOM·LF/CRLF 유지, 로컬 초안과 선택형 암호화 복구",
@@ -514,7 +514,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             elif requirement_id in {"SP-CN-004", "SP-ST-004", "SP-NFR-004"}:
                 evidence = "crates/stackport-core/src/ssh_transport.rs; crates/stackport-core/src/ssh/credentials.rs; crates/stackport-core/src/terminal/routed/recovery.rs; crates/stackport-core/src/terminal/routed.rs; src-tauri/src/main.rs; src/TerminalWorkspace.tsx; src/SshRecovery.tsx; src/SftpWorkspace.tsx; src/terminalDirectory.ts; src/QuickTerminalBar.tsx; src/main.tsx; tests/terminal-directory.test.mjs; tests/ssh-reconnect.cjs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-FL-001":
-                evidence = "crates/stackport-core/src/terminal/routed.rs; crates/stackport-core/src/sftp.rs; src/main.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
+                evidence = "crates/stackport-core/src/terminal/routed.rs; crates/stackport-core/src/sftp.rs; crates/stackport-core/src/ssh_diagnostics.rs; src/main.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; src/SshDiagnosticResult.tsx; src/SshRouteDialog.tsx; src-tauri/src/main.rs; tests/sftp-smoke.cjs"
             elif requirement_id == "SP-TM-002":
                 evidence = "crates/stackport-core/src/ssh.rs; crates/stackport-core/src/terminal/routed.rs; src/TerminalWorkspace.tsx; tests/ssh-smoke.cjs; tests/sftp-smoke.cjs"
             elif requirement_id in {"SP-UI-001", "SP-UI-002", "SP-CN-001", "SP-CN-003", "SP-CN-023"}:
@@ -602,6 +602,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/ftp/proxy.rs; tests/ftp_fixture.py"
                 else:
                     evidence += "; crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs"
+                    if requirement_id in {"SP-FL-002", "SP-FL-009"}:
+                        evidence += "; src/fileBrowse.ts"
             elif requirement_id.startswith("SP-FL-"):
                 evidence = "crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-RG-001", "SP-RG-002", "SP-RG-003", "SP-RG-004", "SP-RG-018"}:
