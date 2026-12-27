@@ -60,7 +60,7 @@ PARTIAL = {
     "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류와 쿼리 상태 표시, 탐색기에 터미널 새 출력·재연결·종료와 파일 연결 구분 표시, 하단에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
-    "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
+    "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기, 도구 모음 순서·표시 설정",
     "SP-UI-016": "작업 공간·도구 전환·터미널 단축키의 충돌 확인·변경·해제·복원, Ctrl+Shift+E와 방향키로 탐색기 검색·폴더 이동, DB 연결 양식 검색·키보드 선택, 터미널·DB·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
     "SP-UI-017": "F1 단축키 도움말과 키 조합·기능·사용 위치별 검색, DB 엔진과 문서 모드에 따른 SQL 실행 범위 표시. 연결 테스트 결과에서 단계별 오류와 진단 기록 열기",
     "SP-UI-020": "SSH·SFTP와 DB 연결 테스트, SFTP 시작, 네트워크 검사에서 실패 단계·코드·재시도 조건·조치 표시, CLI 작업 공간 누락·폴더 지정 오류와 복구 방법 구분",
@@ -281,6 +281,8 @@ PARTIAL = {
     "SP-ST-016": "연결 테스트·SFTP 시작·네트워크 진단의 세션별 기록 수준과 최근 100건 관리, 허용된 항목만 담은 JSON 미리보기와 로컬 저장",
     "SP-ST-017": "SQLite 트랜잭션과 버전 비교로 여러 창의 작업 공간 배치 저장 충돌 감지",
     "SP-ST-011": "Windows 휴대형·표준·지정 데이터 경로 및 새 폴더로 검증 복사",
+    "SP-ST-012": "작업 공간별 상단 표시 이름·정지 PNG 로고·시작 안내와 시작 도구 선택, 조직 지정 프로필과 시작 도구 적용, 이전 분할 배치 보존",
+    "SP-ST-013": "도구 모음에서 여섯 도구의 표시를 개인이 선택하거나 조직이 지정, 숨긴 도구를 더보기와 명령 팔레트에서 실행. 서비스와 기능별 실행 차단은 남아 있음",
     "SP-ST-001": "화면 설정의 테마·밀도, 터미널 표시·스크롤백·시각적 알림 설정과 재시작 뒤 선택 유지",
     "SP-ST-002": "터미널 글꼴·색상·스크롤백, 내장 SSH 연결별 문자 인코딩, 키 매핑, 붙여넣기 확인·지연 정책, 기기별 출력·로그 기본 폴더",
     "SP-ST-014": "Windows 작업 공간과 선택한 SSH 신뢰 파일을 검증하여 새 폴더에 백업",
@@ -538,6 +540,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "crates/stackport-core/src/workspace_resume.rs; crates/stackport-core/tests/workspace_resume.rs; tests/workspace-resume-smoke.cjs; src/WorkspaceResume.ts; src/main.tsx"
             elif requirement_id == "SP-UI-013":
                 evidence = "src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; tests/sftp-smoke.cjs; src/DatabaseFolderDialog.tsx; crates/stackport-core/tests/database_folders.rs; src/ConnectionRenameDialog.tsx; crates/stackport-core/tests/connection_rename.rs; src/ConnectionDeleteDialog.tsx; crates/stackport-core/tests/connection_delete.rs; tests/workspace-batch-selection-smoke.cjs; src/BackupBatchView.tsx; tests/backup-batch-smoke.cjs"
+            elif requirement_id in {"SP-ST-012", "SP-ST-013"}:
+                evidence = "src-tauri/src/workspace_presentation.rs; src-tauri/src/main.rs; src/WorkspaceProfile.tsx; src/profileLogo.ts; src/workspaceProfile.css; src/main.tsx; tests/profile-logo.test.mjs; tests/workspace-profile.cjs"
             elif requirement_id in {"SP-UI-015", "SP-ST-001", "SP-TM-008"}:
                 evidence = "src/appearance.ts; src/theme.css; src/styles.css; src/main.tsx; src/AppearanceDialog.tsx; src/terminalAppearance.ts; src/TerminalWorkspace.tsx; tests/appearance-smoke.cjs; tests/terminal-appearance.test.mjs; tests/terminal-appearance-smoke.cjs; tests/terminal-smoke.cjs"
             elif requirement_id == "SP-ST-002":
@@ -821,6 +825,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 "SP-DT-006",
             }:
                 evidence += "; crates/stackport-core/src/postgres/; tests/postgres-smoke.cjs"
+            if requirement_id in {"SP-ST-012", "SP-ST-013", "SP-UI-015", "SP-UI-012", "SP-ST-001"}:
+                evidence += "; src/AppearanceDialog.tsx; src/ToolPreferencesPanel.tsx; src/toolPreferencesPanel.css; src/toolPreferences.ts; src/WorkspaceNavigation.tsx; src/WorkspaceLayout.ts; tests/tool-preferences.test.mjs; tests/tool-preferences.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007", "SP-UI-018", "SP-CN-006"}:
                 evidence += "; src/ModelWorkspace.tsx; src/schemaModel.ts; crates/stackport-core/src/schema_model.rs; crates/stackport-core/tests/schema_model.rs; tests/workspace-model-link.cjs"
             if requirement_id in {"SP-UI-001", "SP-UI-002", "SP-UI-006"}:
