@@ -88,6 +88,11 @@ pub enum SshCredentials {
     },
     #[serde(skip)]
     Interactive { ask: interactive::Ask },
+    #[serde(skip)]
+    WithInteractive {
+        first: Box<SshCredentials>,
+        ask: interactive::Ask,
+    },
 }
 
 fn secret<'de, D: Deserializer<'de>>(
@@ -100,6 +105,7 @@ pub(crate) struct SshConnection {
     handle: Handle<HostVerifier>,
     transport_lost: Arc<AtomicBool>,
     prompt_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
+    first_deadline: Instant,
 }
 
 impl std::ops::Deref for SshConnection {
@@ -438,6 +444,7 @@ async fn handshake(
     remote: Option<Arc<RemoteForward>>,
     expected_key: Option<&str>,
 ) -> Result<Handshake> {
+    let first_deadline = Instant::now() + CONNECT_TIMEOUT;
     let host = ssh::normalize_host(address.host)?;
     let port = address.port;
     ssh::validate_port(port)?;
@@ -449,7 +456,7 @@ async fn handshake(
     if expected_key.is_some_and(|expected| pinned.as_deref() != Some(expected)) {
         return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
     }
-    if let SshCredentials::BoundPassword { public_key, .. } = credentials {
+    if let SshCredentials::BoundPassword { public_key, .. } = credentials.first_method() {
         if pinned.as_ref() != Some(public_key) {
             return Err("SSH 호스트 키가 변경되었습니다. 지문을 다시 확인하세요.".into());
         }
@@ -546,7 +553,7 @@ async fn handshake(
     };
     let public_key = pinned.ok_or("SSH 호스트 키를 확인할 수 없습니다.")?;
     Ok(Handshake::Verified {
-        connection: SshConnection { handle: connection, transport_lost, prompt_disconnect },
+        connection: SshConnection { handle: connection, transport_lost, prompt_disconnect, first_deadline },
         public_key,
     })
 }
@@ -556,10 +563,35 @@ pub(crate) async fn authenticate(
     username: &str,
     credentials: SshCredentials,
 ) -> Result<()> {
-    let authentication = match credentials {
+    let (first, follow_up) = match credentials {
         SshCredentials::Interactive { ask } => {
             return interactive::authenticate(connection, username, ask).await;
         }
+        SshCredentials::WithInteractive { first, ask } => (*first, Some(ask)),
+        first => (first, None),
+    };
+    let key = matches!(first, SshCredentials::PrivateKey { .. });
+    let deadline = connection.first_deadline;
+    let attempt = authenticate_first(connection, username, first, follow_up.is_none());
+    let result = if follow_up.is_some() {
+        // The extra time for human input must not extend the first login attempt.
+        timeout_at(deadline, attempt).await.map_err(|_| "SSH 첫 인증 시간이 초과되었습니다.")??
+    } else {
+        attempt.await?
+    };
+    if let Some(ask) = interactive::next_prompt(result, key, follow_up)? {
+        interactive::authenticate(connection, username, ask).await?;
+    }
+    Ok(())
+}
+
+async fn authenticate_first(
+    connection: &mut SshConnection,
+    username: &str,
+    credentials: SshCredentials,
+    allow_password_prompt: bool,
+) -> Result<AuthResult> {
+    match credentials {
         SshCredentials::Password { password } | SshCredentials::BoundPassword { password, .. } => {
             if password.is_empty() || password.len() > 4096 {
                 return Err("SSH 암호를 확인하세요.".into());
@@ -569,11 +601,12 @@ pub(crate) async fn authenticate(
                 .await
                 .map_err(|_| "SSH 사용자 인증을 완료할 수 없습니다.")?;
             // Fall back only when the server offers interactive authentication in place of password authentication.
-            if matches!(&result, AuthResult::Failure { remaining_methods, partial_success: false }
+            if allow_password_prompt && matches!(&result, AuthResult::Failure { remaining_methods, partial_success: false }
                 if !remaining_methods.contains(&MethodKind::Password)
                     && remaining_methods.contains(&MethodKind::KeyboardInteractive))
             {
-                return authenticate_password_prompt(connection, username, &password).await;
+                authenticate_password_prompt(connection, username, &password).await?;
+                return Ok(AuthResult::Success);
             }
             Ok(result)
         }
@@ -601,13 +634,12 @@ pub(crate) async fn authenticate(
                     PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash),
                 )
                 .await
+                .map_err(|_| "SSH 사용자 인증을 완료할 수 없습니다.".into())
+        }
+        SshCredentials::Interactive { .. } | SshCredentials::WithInteractive { .. } => {
+            Err("SSH 인증 방식 조합을 확인하세요.".into())
         }
     }
-    .map_err(|_| "SSH 사용자 인증을 완료할 수 없습니다.")?;
-    if !authentication.success() {
-        return Err("서버가 SSH 사용자 인증을 거부했습니다.".into());
-    }
-    Ok(())
 }
 
 async fn authenticate_password_prompt(

@@ -1,6 +1,9 @@
 use super::{SshConnection, SshCredentials, CONNECT_TIMEOUT};
 use crate::Result;
-use russh::client::{KeyboardInteractiveAuthResponse as Response, Prompt};
+use russh::{
+    client::{AuthResult, KeyboardInteractiveAuthResponse as Response, Prompt},
+    MethodKind,
+};
 use serde::Serialize;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::{
@@ -69,8 +72,41 @@ impl SshCredentials {
         }
     }
 
+    pub fn with_interactive(self, prompts: Self) -> Result<Self> {
+        match (self, prompts) {
+            (
+                first @ (Self::Password { .. }
+                | Self::BoundPassword { .. }
+                | Self::PrivateKey { .. }),
+                Self::Interactive { ask },
+            ) => Ok(Self::WithInteractive {
+                first: Box::new(first),
+                ask,
+            }),
+            _ => Err("SSH 인증 방식 조합을 확인하세요.".into()),
+        }
+    }
+
+    pub(super) fn first_method(&self) -> &Self {
+        match self {
+            Self::WithInteractive { first, .. } => first,
+            _ => self,
+        }
+    }
+
+    pub(crate) fn interactive_method(&self) -> Option<&'static str> {
+        match self {
+            Self::Interactive { .. } => Some("keyboard_interactive"),
+            Self::WithInteractive { first, .. } => match first.as_ref() {
+                Self::PrivateKey { .. } => Some("private_key_interactive"),
+                _ => Some("password_interactive"),
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_interactive(&self) -> bool {
-        matches!(self, Self::Interactive { .. })
+        self.interactive_method().is_some()
     }
 
     // Only a verified connection that explicitly asks a human for responses
@@ -80,6 +116,43 @@ impl SshCredentials {
             Instant::now() + INTERACTIVE_TIMEOUT
         } else {
             deadline
+        }
+    }
+}
+
+// Advertising keyboard-interactive alone is not enough. A rejected first
+// factor must never cause another attempt or a prompt for an OTP.
+pub(super) fn next_prompt(
+    result: AuthResult,
+    key: bool,
+    follow_up: Option<Ask>,
+) -> Result<Option<Ask>> {
+    match result {
+        AuthResult::Success => Ok(None),
+        AuthResult::Failure {
+            partial_success: false,
+            ..
+        } => Err("서버가 SSH 사용자 인증을 거부했습니다.".into()),
+        AuthResult::Failure {
+            remaining_methods,
+            partial_success: true,
+        } => {
+            if !remaining_methods.contains(&MethodKind::KeyboardInteractive) {
+                return Err(
+                    "서버가 추가 SSH 인증을 요구하지만 대화형 인증을 허용하지 않습니다.".into(),
+                );
+            }
+            if follow_up.is_none() {
+                let method = if key {
+                    "개인 키 + 서버 대화형 인증"
+                } else {
+                    "암호 + 서버 대화형 인증"
+                };
+                return Err(format!(
+                    "서버가 추가 SSH 인증을 요구합니다. ‘{method}’을 선택해 다시 연결하세요."
+                ));
+            }
+            Ok(follow_up)
         }
     }
 }
@@ -239,6 +312,68 @@ mod tests {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         assert_eq!(plain.authentication_deadline(deadline), deadline);
         assert!(challenge.authentication_deadline(deadline) > deadline);
+    }
+
+    #[test]
+    fn adding_prompts_keeps_the_first_method_and_saved_host_binding() {
+        let raw = serde_json::json!({
+            "kind": "with_interactive", "first": {"kind": "password", "password": "test"}, "ask": null
+        });
+        assert!(serde_json::from_value::<SshCredentials>(raw).is_err());
+        let prompts = SshCredentials::interactive(|_| async { Ok(vec![]) });
+        let password = SshCredentials::Password {
+            password: Default::default(),
+        };
+        let saved = SshCredentials::BoundPassword {
+            password: Default::default(),
+            public_key: "pinned".into(),
+        };
+        let key = SshCredentials::PrivateKey {
+            path: "id".into(),
+            passphrase: Default::default(),
+        };
+        assert!(key.clone().with_interactive(password.clone()).is_err());
+        assert!(prompts.clone().with_interactive(prompts.clone()).is_err());
+        assert_eq!(prompts.interactive_method(), Some("keyboard_interactive"));
+        let saved = saved.with_interactive(prompts.clone()).unwrap();
+        assert!(matches!(saved.first_method(),
+            SshCredentials::BoundPassword { public_key, .. } if public_key == "pinned"
+        ));
+        assert_eq!(saved.interactive_method(), Some("password_interactive"));
+        assert!(saved.with_interactive(prompts.clone()).is_err());
+        for (first, method) in [
+            (password, "password_interactive"),
+            (key, "private_key_interactive"),
+        ] {
+            assert!(!first.is_interactive());
+            let combined = first.with_interactive(prompts.clone()).unwrap();
+            assert_eq!(combined.interactive_method(), Some(method));
+            assert!(combined.is_interactive());
+        }
+    }
+
+    #[test]
+    fn only_partial_success_with_an_offered_and_selected_second_method_continues() {
+        let ask: Ask = Arc::new(|_| panic!("method selection must not prompt"));
+        let failure = |partial_success, methods: &[MethodKind]| AuthResult::Failure {
+            remaining_methods: methods.into(),
+            partial_success,
+        };
+        let methods = [MethodKind::Password, MethodKind::KeyboardInteractive];
+        for (key, label) in [
+            (false, "암호 + 서버 대화형 인증"),
+            (true, "개인 키 + 서버 대화형 인증"),
+        ] {
+            let next = |result| next_prompt(result, key, Some(ask.clone()));
+            assert!(next(AuthResult::Success).unwrap().is_none());
+            assert!(next(failure(false, &[MethodKind::KeyboardInteractive])).is_err());
+            assert!(next(failure(true, &[MethodKind::Password])).is_err());
+            assert!(next(failure(true, &[])).is_err());
+            let callback = next(failure(true, &methods)).unwrap().unwrap();
+            assert!(Arc::ptr_eq(&ask, &callback));
+            let plain = next_prompt(failure(true, &methods), key, None);
+            assert!(matches!(plain, Err(message) if message.contains(label)));
+        }
     }
 
     #[tokio::test]
