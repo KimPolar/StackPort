@@ -4,6 +4,8 @@ use super::{
 use crate::{Result, Store};
 use serde::Deserialize;
 
+mod workbook;
+
 fn decimal(raw: &str) -> bool {
     let unsigned = raw.strip_prefix('-').unwrap_or(raw);
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -26,7 +28,7 @@ fn aggregate_name(rollup: &str) -> Result<&'static str> {
     })
 }
 
-fn visible_columns<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
+pub(crate) fn visible_columns<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let mask = ColumnMask::current();
     for name in names {
         if mask.matches(name) || name.len() > 4096 || name.contains('\0') {
@@ -34,31 +36,6 @@ fn visible_columns<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn chart_file(
-    destination: &str,
-    names: impl IntoIterator<Item = String>,
-) -> Result<(ExportFile, Vec<TypedExportColumn>)> {
-    let columns = names
-        .into_iter()
-        .map(|name| TypedExportColumn {
-            name,
-            data_type: "text".into(),
-            numeric: false,
-            encoding: None,
-        })
-        .collect::<Vec<_>>();
-    let file = ExportFile::create_typed(
-        destination,
-        ExportFormat::Csv {
-            include_header: true,
-            spreadsheet_safe: true,
-        },
-        "stackport.chart",
-        &columns,
-    )?;
-    Ok((file, columns))
 }
 
 impl Store {
@@ -72,40 +49,18 @@ impl Store {
         rollup: &str,
         rows: &[(String, String, u32, bool)],
     ) -> Result<ExportReport> {
-        let label = aggregate_name(rollup)?;
-        visible_columns(dimension.into_iter().chain(measure))?;
-        if (rollup == "count") != measure.is_none()
-            || rows.is_empty()
-            || rows.len() > 12
-            || rows.iter().any(|(group, value, count, _)| {
-                group.len() > 32768 || group.contains('\0') || !decimal(value) || *count > 10_000
-            })
-        {
-            return Err("차트 집계 결과를 확인하세요.".into());
-        }
-        let (mut output, columns) = chart_file(
-            destination,
-            [
-                dimension.unwrap_or("그룹").to_string(),
-                measure.map_or_else(|| label.to_string(), |name| format!("{label} · {name}")),
-                "집계에 사용한 행".to_string(),
-                "반올림".to_string(),
-            ],
-        )?;
-        for (index, (group, value, count, rounded)) in rows.iter().enumerate() {
-            let count = count.to_string();
-            output.write_typed_row(
-                [
-                    TypedExportValue::Text(group),
-                    TypedExportValue::Number(value),
-                    TypedExportValue::Number(&count),
-                    TypedExportValue::Text(if *rounded { "예" } else { "아니요" }),
-                ],
-                &columns,
-                index as u64,
-            )?;
-        }
-        output.finish()?.publish(rows.len() as u64)
+        Format::Csv.chart(destination, dimension, measure, rollup, rows)
+    }
+
+    pub fn save_chart_xlsx(
+        &self,
+        destination: &str,
+        dimension: Option<&str>,
+        measure: Option<&str>,
+        rollup: &str,
+        rows: &[(String, String, u32, bool)],
+    ) -> Result<ExportReport> {
+        Format::Xlsx.chart(destination, dimension, measure, rollup, rows)
     }
 
     pub fn save_analysis_csv(
@@ -113,9 +68,102 @@ impl Store {
         destination: &str,
         input: serde_json::Value,
     ) -> Result<ExportReport> {
+        Format::Csv.analysis(destination, input)
+    }
+
+    pub fn save_analysis_xlsx(
+        &self,
+        destination: &str,
+        input: serde_json::Value,
+    ) -> Result<ExportReport> {
+        Format::Xlsx.analysis(destination, input)
+    }
+}
+
+enum Format {
+    Csv,
+    Xlsx,
+}
+
+enum ChartFile {
+    Csv(ExportFile, Vec<TypedExportColumn>),
+    Xlsx(Box<workbook::Workbook>),
+}
+
+impl Format {
+    fn open(self, destination: &str, names: Vec<String>, rows: usize) -> Result<ChartFile> {
+        if matches!(self, Self::Xlsx) {
+            let sheet = workbook::Workbook::create(destination, &names, rows)?;
+            return Ok(ChartFile::Xlsx(Box::new(sheet)));
+        }
+        let columns = names
+            .into_iter()
+            .map(|name| TypedExportColumn {
+                name,
+                data_type: "text".into(),
+                numeric: false,
+                encoding: None,
+            })
+            .collect::<Vec<_>>();
+        let file = ExportFile::create_typed(
+            destination,
+            ExportFormat::Csv {
+                include_header: true,
+                spreadsheet_safe: true,
+            },
+            "stackport.chart",
+            &columns,
+        )?;
+        Ok(ChartFile::Csv(file, columns))
+    }
+
+    fn chart(
+        self,
+        destination: &str,
+        dimension: Option<&str>,
+        measure: Option<&str>,
+        rollup: &str,
+        rows: &[(String, String, u32, bool)],
+    ) -> Result<ExportReport> {
+        let label = aggregate_name(rollup)?;
+        visible_columns(dimension.into_iter().chain(measure))?;
+        if (rollup == "count") != measure.is_none()
+            || rows.is_empty()
+            || rows.len() > 12
+            || rows.iter().any(|(group, value, count, _)| {
+                !text_ok(group) || !decimal(value) || *count > 10_000
+            })
+        {
+            return Err("차트 집계 결과를 확인하세요.".into());
+        }
+        let mut output = self.open(
+            destination,
+            vec![
+                dimension.unwrap_or("그룹").to_string(),
+                measure.map_or_else(|| label.to_string(), |name| format!("{label} · {name}")),
+                "집계에 사용한 행".to_string(),
+                "반올림".to_string(),
+            ],
+            rows.len(),
+        )?;
+        for (index, (group, value, count, rounded)) in rows.iter().enumerate() {
+            let count = count.to_string();
+            output.write_row(
+                index,
+                [
+                    TypedExportValue::Text(group),
+                    TypedExportValue::Number(value),
+                    TypedExportValue::Number(&count),
+                    TypedExportValue::Text(if *rounded { "예" } else { "아니요" }),
+                ],
+            )?;
+        }
+        output.publish(rows.len() as u64)
+    }
+
+    fn analysis(self, destination: &str, input: serde_json::Value) -> Result<ExportReport> {
         let chart: Analysis = serde_json::from_value(input).map_err(|_| INVALID.to_string())?;
-        let names = chart.headers()?;
-        let (mut output, columns) = chart_file(destination, names)?;
+        let mut output = self.open(destination, chart.headers()?, chart.rows.len())?;
         for (i, point) in chart.rows.iter().enumerate() {
             let count = point.count.to_string();
             let outliers = point
@@ -124,9 +172,29 @@ impl Store {
                 .map(|s| s.outliers.to_string())
                 .unwrap_or_default();
             let values = point.values(chart.kind, &count, &outliers)?;
-            output.write_typed_row(values, &columns, i as u64)?;
+            output.write_row(i, values)?;
         }
-        output.finish()?.publish(chart.rows.len() as u64)
+        output.publish(chart.rows.len() as u64)
+    }
+}
+
+impl ChartFile {
+    fn write_row<'a>(
+        &mut self,
+        index: usize,
+        values: impl IntoIterator<Item = TypedExportValue<'a>>,
+    ) -> Result<()> {
+        match self {
+            Self::Csv(file, columns) => file.write_typed_row(values, columns, index as u64),
+            Self::Xlsx(sheet) => sheet.write_row(index + 2, values),
+        }
+    }
+
+    fn publish(self, rows: u64) -> Result<ExportReport> {
+        match self {
+            Self::Csv(file, _) => file.finish()?.publish(rows),
+            Self::Xlsx(sheet) => sheet.publish(),
+        }
     }
 }
 
@@ -256,7 +324,7 @@ fn text_ok(text: &str) -> bool {
 }
 
 impl AnalysisPoint {
-    // Separate category fields are always written as protected CSV text.
+    // Separate category fields are always written as protected text.
     // Only strict, complete decimal strings can enter numeric cells.
     fn values<'a>(
         &'a self,
