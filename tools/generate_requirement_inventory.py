@@ -121,7 +121,7 @@ PARTIAL = {
     "SP-FL-006": "SFTP·FTP·FTPS 업·다운로드의 다중 선택과 순차 대기열, 파일별 진행 바이트·속도·잔여 시간 및 전송 중단",
     "SP-FL-007": "SFTP·FTP·FTPS 대기열의 수동 재연결과 원래 대상·폴더 확인, SFTP 오프셋과 바이너리 FTP REST 다운로드 재개 및 겹치는 구간 검증, 저장 미확인 파일 재시도 제외, SFTP 임시 파일 후 게시",
     "SP-FL-008": "SFTP 충돌 정책과 파일별 결과, FTP·FTPS 다운로드의 같은 이름 보호와 서버 고유 이름 업로드",
-    "SP-FL-009": "로컬·SFTP·FTP·FTPS 항목의 유형·크기·수정 시각, 숨김 표시와 크기·시각 정렬, SFTP 권한·소유자/그룹 ID, 유형을 생략한 SFTP 항목의 수동 폴더 조회",
+    "SP-FL-009": "로컬·SFTP·FTP·FTPS 유형·크기·수정 시각, 숨김 표시와 정렬, SFTP 개별 속성·접근 시각·Unix 권한·UID/GID·링크 대상, 유형 누락 시 속성 재조회와 수동 폴더 열기",
     "SP-FL-010": "SFTP 일반 파일·폴더의 Unix 권한·소유자 변경, 변경 전후 확인과 서버 거부·미지원 사유 표시",
     "SP-FL-011": "로컬·SFTP 파일의 UTF-8 원문, HEX 및 정적 PNG 미리보기, 전체를 읽은 JSON 들여쓰기·XML 구조·CSV 표와 원문 전환",
     "SP-FL-012": "최대 512 KiB SFTP UTF-8 편집기, SQL·JSON·XML 구문 강조, 줄 번호·커서 위치와 찾기·바꾸기, BOM·LF/CRLF 유지, 로컬 초안과 선택형 암호화 복구",
@@ -604,6 +604,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs"
                     if requirement_id in {"SP-FL-002", "SP-FL-009"}:
                         evidence += "; src/fileBrowse.ts"
+                    if requirement_id == "SP-FL-009":
+                        evidence += "; crates/stackport-core/src/sftp/properties.rs; src-tauri/src/main.rs; src/SftpPropertiesDialog.tsx; src/sftpProperties.ts; tests/sftp-properties.test.mjs"
             elif requirement_id.startswith("SP-FL-"):
                 evidence = "crates/stackport-core/src/sftp.rs; tests/sftp-smoke.cjs; src/SftpWorkspace.tsx; src-tauri/"
             elif requirement_id in {"SP-RG-001", "SP-RG-002", "SP-RG-003", "SP-RG-004", "SP-RG-018"}:
