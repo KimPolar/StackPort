@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutE
 import { sftpRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
@@ -20,6 +20,8 @@ import { SftpDeleteDialog, type SftpDeletePreview, type SftpDeleteSelection } fr
 import { SftpDestinationDialog, type SftpDestinationSelection } from "./SftpDestinationDialog";
 import { SftpEditorDialog, type SftpEditDocument, type SftpEditorSelection } from "./SftpEditorDialog";
 import { SftpFolderInspectionDialog, type FolderInspection, type FolderInspectionSelection } from "./SftpFolderInspectionDialog";
+import { SftpPropertiesDialog, type PropertyView } from "./SftpPropertiesDialog";
+import { replaceSftpEntry, type SftpProperties } from "./sftpProperties";
 import { listedItemSnapshot, SftpNameDialog, type SftpListedItem, type SftpNameAction } from "./SftpNameDialog";
 import { SftpPermissionsDialog, type PermissionSelection } from "./SftpPermissionsDialog";
 import { SftpRecoveryDialog } from "./SftpRecoveryDialog";
@@ -115,6 +117,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const [localFolder, setLocalFolder] = useState<Directory | null>(null);
   const [comparison, setComparison] = useState<ComparisonSelection | null>(null);
   const [inspection, setInspection] = useState<FolderInspectionSelection | null>(null);
+  const [properties, setProperties] = useState<PropertyView | null>(null);
+  const propertyRequest = useRef<symbol | null>(null);
   const [showSyncProfiles, setShowSyncProfiles] = useState(false);
   const [transfer, setTransfer] = useState<TransferSelection | null>(null);
   const [queue, setQueue] = useState<TransferQueueSelection | null>(null);
@@ -156,7 +160,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   const pendingNativeDrop = useRef<symbol | null>(null);
   const [nativeDropTarget, setNativeDropTarget] = useState<FileDropTarget | null>(null);
   const selected = profiles.find(profile => profile.id === selectedId) ?? profiles[0];
-  const followPaused = Boolean(directoryRequest || closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
+  const followPaused = Boolean(directoryRequest || closing || quickTarget || quickFtp || resumeDialog || transfer || queue || comparison || inspection || properties || showSyncProfiles || nameAction || destinationSelection || deleteSelection || batchDelete || archive || editorSelection || recoveryOpen || permissionSelection || preview || ftpDialog || ftpSelection || ftpMutation || ftpQueue);
   const followFrozen = followPaused || connecting || separate !== null;
   const activeTerminalId = terminalFiles?.terminalId ?? null;
   const linkedTerminal = followFrozen ? lastFollowedTerminal : activeTerminalId;
@@ -849,6 +853,23 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     setComparison(kind === "folder" ? { kind, pair, result: result.then(asFolderTree) } : { kind, pair, result });
   }
 
+  async function inspectEntry(connection: FileConnection, parent: string, name: string, location: string) {
+    const request = Symbol();
+    propertyRequest.current = request;
+    const view = { name, target: remoteTarget, refresh: () => void inspectEntry(connection, parent, name, location) };
+    setProperties(view);
+    try {
+      const result = await invoke<SftpProperties>("sftp_entry_properties", { id: connection.id, parent, location });
+      if (propertyRequest.current !== request) return;
+      setProperties({ ...view, result });
+      updateConnection(connection, current => ({
+        ...current, directory: replaceSftpEntry(current.directory, parent, location, result.entry),
+      }));
+    } catch (error) {
+      if (propertyRequest.current === request) setProperties({ ...view, error: String(error) });
+    }
+  }
+
   function inspectFolder(connection: FileConnection, directory: Directory) {
     const result = invoke<FolderInspection>("inspect_sftp_folder", { id: connection.id, location: directory.location });
     setInspection({
@@ -1008,6 +1029,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           onArchive={(parent, items, extract) => chooseArchive(connection, parent, items, extract)}
           onEdit={chooseEditor}
           onInspect={directory => inspectFolder(connection, directory)}
+          onProperties={(parent, name, location) => void inspectEntry(connection, parent, name, location)}
           onPermissions={selection => { setFinished(null); setNameResult(null); setPermissionSelection(selection); }}
           onPreview={file => choosePreview(file.name, remoteTarget,
             invoke("preview_sftp_file", { id: connection.id, location: file.location }))}
@@ -1139,6 +1161,10 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       onSynced={() => { setLocalRefresh(value => value + 1); refreshRemote(); }} />}
     {comparison?.kind === "files" && <FilePairCompareDialog pair={comparison.pair} initial={comparison.result} onClose={() => setComparison(null)} />}
     {inspection && <SftpFolderInspectionDialog selection={inspection} onClose={() => setInspection(null)} />}
+    {properties && <SftpPropertiesDialog view={properties} onClose={() => {
+      propertyRequest.current = null;
+      setProperties(null);
+    }} />}
   </section>;
 }
 
@@ -1294,12 +1320,13 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+function DirectoryPane({ id, visible = true, active, title, load, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onProperties, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; directory: Directory | null;
   initialError?: string; initialPath?: string; chooseFolder?: boolean;
   onPreview?: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
   onInspect?: (directory: Directory) => void;
+  onProperties?: (parent: string, name: string, location: string) => void;
   onDestination?: (selection: SftpDestinationSelection) => void;
   onMove?: (directory: Directory, item: SftpListedItem) => void;
   onDelete?: (directory: Directory, item: SftpListedItem) => void;
@@ -1567,14 +1594,18 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
             ? <button type="button" className="files-sort files-permission-value" disabled={busy} aria-label={`${entry.name} 권한 변경`}
               title="권한·소유자 변경" onClick={() => onPermissions({ parent: directory, item: { ...entry, kind, location } })}>{rights}</button>
             : rights}</td>}
-          <td className="files-actions-cell">{unknown && location && !entry.name_is_lossy &&
+          <td className="files-actions-cell">{location && (onProperties || kind === "file" || kind === "directory") && <div className="files-row-actions">
+            {onProperties && <button type="button" className="icon-button" disabled={busy || !!selectedItems}
+              aria-haspopup="dialog" aria-label={`${entry.name} 속성`} title="속성"
+              onClick={() => onProperties(directory.location, entry.name, location)}><Info size={14} aria-hidden /></button>}
+            {unknown && !entry.name_is_lossy &&
             <button type="button" className="files-try-folder" disabled={busy}
               title="서버가 유형을 알려주지 않았습니다. 폴더인지 확인하고 엽니다."
               aria-label={`${entry.name} 폴더로 열어 보기`}
               onClick={() => void navigate({ kind: "token", value: location })}>
               <FolderSearch size={14} aria-hidden />폴더로 열어 보기
             </button>}
-            {location && (kind === "file" || kind === "directory") && <div className="files-row-actions">
+            {(kind === "file" || kind === "directory") && <>
             {kind === "file" && <>
               {onPreview && <button type="button" className="icon-button" disabled={busy} aria-label={`${entry.name} 미리보기`} title="미리보기"
                 onClick={() => onPreview({ name: entry.name, location })}><Eye size={14} /></button>}
@@ -1606,6 +1637,7 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
             {onDelete && <button type="button" className="icon-button" disabled={busy}
               aria-label={`${entry.name} 삭제`} title="삭제"
               onClick={() => onDelete(directory, { ...entry, kind, location })}><Trash2 size={14} /></button>}
+            </>}
           </div>}</td>
         </tr>;
       })}</tbody>

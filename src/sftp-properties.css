@@ -1,0 +1,70 @@
+.dialog.sftp-properties-dialog {
+  --gutter: clamp(14px, 4vw, 20px);
+  width: min(468px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  color: var(--text);
+  overflow: hidden;
+}
+.sftp-properties-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.sftp-properties-dialog .dialog-heading {
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--divider);
+}
+.sftp-properties-dialog .dialog-heading h2 { font-size: 15px; }
+.sftp-properties-content {
+  padding: 0 var(--gutter);
+  min-width: 0;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.sftp-properties-content header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--divider);
+}
+.sftp-properties-content header > span {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  color: var(--text-accent);
+  background: var(--surface-selected);
+  border-radius: 7px;
+}
+.sftp-properties-content header h3 { font-size: 15px; line-height: 1.4; margin: 0; white-space: pre-wrap; }
+.sftp-properties-content header p { color: var(--text-muted); margin: 2px 0 0; }
+.sftp-properties-content > p { margin: 12px 0; }
+.sftp-property-list { display: grid; gap: 9px; margin: 14px 0 18px; }
+.sftp-property-list > div {
+  display: grid;
+  grid-template-columns: minmax(78px, 25%) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.sftp-property-list dt { color: var(--text-muted); }
+.sftp-property-list dd { margin: 0; font-variant-numeric: tabular-nums; }
+.sftp-property-list code { color: inherit; white-space: pre-wrap; user-select: text; unicode-bidi: isolate; }
+.sftp-property-path { display: flex; gap: 8px; align-items: baseline; }
+.sftp-property-path code { flex: 1; min-width: 0; }
+.sftp-property-path .icon-button { flex: none; margin-block: -4px; align-self: start; width: 26px; height: 26px; }
+.sftp-property-hidden { margin-left: 10px; color: var(--text-muted); }
+.sftp-property-list [role="alert"] { color: var(--danger-text); }
+.sftp-property-list [role="status"] { color: var(--warning-text); }
+.sftp-properties-dialog .dialog-actions {
+  margin: 0;
+  padding: 11px var(--gutter);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--divider);
+  background: var(--surface-inset);
+}
+.sftp-properties-dialog .dialog-actions > .primary { min-width: 72px; }

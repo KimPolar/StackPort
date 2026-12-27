@@ -17,6 +17,7 @@ const password = 'fixture-sftp-password';
 const passphrase = 'fixture-encrypted-key';
 const { STATUS_CODE: code } = utils.sftp;
 const posixRename = 'posix-rename@openssh.com';
+const relativeLinkTarget = '../문서/<b>보고서</b>.txt';
 
 function requestNativeClose(pid) {
   if (!/^\d+$/.test(pid)) throw new Error('Set STACKPORT_TEST_WINDOW_PID to the isolated app PID.');
@@ -54,6 +55,17 @@ function homeWithoutTypeBits(entries) {
 }
 
 function sftpChannel(channel, uploads) {
+  const propertyRequests = uploads.homeResolution?.propertyRequests;
+  if (propertyRequests) {
+    for (const operation of ['REALPATH', 'LSTAT', 'STAT', 'READLINK', 'OPEN', 'OPENDIR']) {
+      channel.on(operation, (_, remotePath) => propertyRequests.push([operation, remotePath]));
+    }
+    channel.on('STAT', id => channel.status(id, code.OP_UNSUPPORTED));
+    channel.on('READLINK', (id, remotePath) => {
+      if (remotePath !== '/home/stackport/알려진 링크') return channel.status(id, code.FAILURE);
+      channel.name(id, [{ filename: relativeLinkTarget, longname: '', attrs: {} }]);
+    });
+  }
   const lsetstat = 'lsetstat@openssh.com';
   const extensions = [
     ...(uploads.advertiseEdit ? [posixRename, '1'] : []),
@@ -154,6 +166,11 @@ function sftpChannel(channel, uploads) {
     channel.status(id, handles.delete(handle.toString('hex')) ? code.OK : code.FAILURE);
   });
   channel.on('LSTAT', (id, remotePath) => {
+    if (propertyRequests && remotePath === '/home/stackport/알려진 링크') return channel.attrs(id, { mode: 0o120777 });
+    if (uploads.homeResolution?.denyStatOnce === remotePath) {
+      delete uploads.homeResolution.denyStatOnce;
+      return channel.status(id, code.PERMISSION_DENIED, '/private/denied-stat');
+    }
     const existing = lookup(remotePath);
     if (directories.has(remotePath) || uploads.comparisonDirectories.has(remotePath)) channel.attrs(id, directoryAttrs(remotePath));
     else if (existing) channel.attrs(id, existing.attrs);
@@ -3300,6 +3317,68 @@ async function verifySftpConnectionTest(page, command, profile, server) {
   assert.equal(server.clients.size, 0, 'The connection tests must close their temporary SSH transport.');
 }
 
+async function verifyEntryProperties(page, remote, requests, home) {
+  const properties = page.getByRole('dialog', { name: '원격 항목 속성', exact: true });
+  const action = name => remote.getByRole('button', { name, exact: true });
+  const close = async () => {
+    await properties.getByRole('button', { name: '확인', exact: true }).click();
+    await properties.waitFor({ state: 'detached' });
+  };
+  assert.equal(requests.some(([operation]) => operation === 'LSTAT' || operation === 'STAT' || operation === 'READLINK'), false,
+    'Listing or trying a folder must not automatically request item properties.');
+  let start = requests.length;
+  const stat = name => [['REALPATH', home], ['LSTAT', home + '/' + name]];
+  const original = await remote.getByRole('row').filter({ hasText: '문서' }).elementHandle();
+  const before = await original.innerText();
+  await action('문서 속성').click();
+  const failure = properties.getByRole('alert').filter({ hasText: /LSTAT/ });
+  await failure.waitFor();
+  assert.doesNotMatch(await failure.innerText(), /private|denied-stat/);
+  assert.deepEqual(requests.slice(start), stat('문서'));
+  assert.equal(await original.evaluate(row => row.isConnected && row.innerText), before);
+  await properties.getByRole('button', { name: '새로고침', exact: true }).click();
+  await properties.getByText('0750', { exact: true }).waitFor();
+  await failure.waitFor({ state: 'detached' });
+  await close();
+  await action('문서').waitFor();
+  assert.equal(await action('문서 폴더로 열어 보기').count(), 0);
+  assert.deepEqual(requests.slice(start), [...stat('문서'), ...stat('문서')]);
+
+  start = requests.length;
+  await action('알려진 링크 속성').click();
+  const target = properties.getByText(relativeLinkTarget, { exact: true });
+  await target.waitFor();
+  assert.equal(await target.evaluate(node => !node.closest('a,button') && !node.querySelector('a,b,button')), true);
+  await close();
+  assert.deepEqual(requests.slice(start), [...stat('알려진 링크'), ['READLINK', home + '/알려진 링크']]);
+  assert.equal(await remote.getByRole('row').filter({ hasText: '알려진 링크' }).getByRole('button').count(), 1);
+  await action('알려진 링크 속성').waitFor();
+
+  start = requests.length;
+  const name = '대시보드.txt';
+  const expected = downloadFixtures.get(name).data;
+  await action(name + ' 속성').click();
+  await properties.getByText('일반 파일', { exact: true }).waitFor();
+  await properties.getByText('0640', { exact: true }).waitFor();
+  await properties.screenshot({ path: path.join(root, 'sftp-properties.png') });
+  await close();
+  assert.deepEqual(requests.slice(start), stat(name), 'Inspecting a file must not open it.');
+  assert.equal(await action(name + ' 폴더로 열어 보기').count(), 0);
+  await action(name + ' 미리보기').click();
+  const preview = page.getByRole('dialog', { name: '파일 미리보기' });
+  assert.equal(await preview.getByLabel('UTF-8 원문', { exact: true }).textContent(), expected.toString());
+  await page.keyboard.press('Escape');
+  await preview.waitFor({ state: 'detached' });
+
+  await action(name + ' 다운로드').click();
+  const download = page.getByRole('dialog', { name: '원격 파일 다운로드' });
+  const destination = path.join(root, '유형확인.txt');
+  await download.getByLabel('로컬 저장 경로').fill(destination);
+  await download.getByRole('button', { name: '다운로드', exact: true }).click();
+  await page.getByRole('status').getByText('다운로드 완료', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(destination), expected);
+}
+
 async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   const passwordsBefore = server.stats.passwords;
   const subsystemsBefore = server.stats.subsystem;
@@ -3320,22 +3399,27 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
   await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
   const home = '/home/stackport';
-  const paths = ['.', '', home + '/대시보드.txt', home + '/문서', home];
-  await withHomeResolution(server, { dotError: code.OP_UNSUPPORTED, missingTypeBits: true }, paths, async () => {
+  const paths = ['.', '', home + '/대시보드.txt', home + '/문서', home, ...Array(4).fill(home)];
+  const propertyRequests = [];
+  await withHomeResolution(server, {
+    dotError: code.OP_UNSUPPORTED, missingTypeBits: true, propertyRequests, denyStatOnce: home + '/문서',
+  }, paths, async () => {
     await ssh.getByRole('button', { name: '연결', exact: true }).click();
     await shared.waitFor();
     const entry = name => remote.getByRole('row').filter({ hasText: name });
     const tryFolder = name => entry(name).getByRole('button', { name: name + ' 폴더로 열어 보기', exact: true });
     for (const name of ['문서', '대시보드.txt', '정리']) {
       await tryFolder(name).waitFor();
-      assert.equal(await entry(name).getByRole('button').count(), 1, 'Unknown entries only allow opening as a folder.');
+      await entry(name).getByRole('button', { name: name + ' 속성', exact: true }).waitFor();
+      assert.equal(await entry(name).getByRole('button').count(), 2, 'Unknown entries only allow properties and opening as a folder.');
       assert.equal(await entry(name).locator('[draggable="true"], [data-native-upload-target], input[type="checkbox"]').count(), 0);
     }
     assert.equal(await remote.getByRole('button', { name: / 폴더로 열어 보기$/ }).count(), 3);
     await entry('정리').getByText('0750 · 42/9', { exact: true }).waitFor();
     for (const name of ['알려진 링크', '명명된 파이프']) {
       await entry(name).waitFor();
-      assert.equal(await entry(name).getByRole('button').count(), 0);
+      await entry(name).getByRole('button', { name: name + ' 속성', exact: true }).waitFor();
+      assert.equal(await entry(name).getByRole('button').count(), 1);
     }
     await tryFolder('문서').scrollIntoViewIfNeeded();
     await remote.screenshot({ path: path.join(root, 'sftp-unknown-types.png') });
@@ -3352,6 +3436,8 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
     assert.equal(await address.inputValue(), home + '/문서');
     await remote.getByRole('button', { name: '원격 파일 상위 폴더', exact: true }).click();
     await tryFolder('문서').waitFor();
+    assert.equal(await address.inputValue(), home);
+    await verifyEntryProperties(page, remote, propertyRequests, home);
     assert.equal(await address.inputValue(), home);
   });
   assert.equal(server.stats.passwords - passwordsBefore, 2, 'Only one login for each of the standalone and terminal connections.');
