@@ -133,6 +133,12 @@ import "./theme.css";
 import "./styles.css";
 
 type Project = { id: string; name: string };
+
+function withReviewedItem<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some(entry => entry.id === item.id)
+    ? items.map(entry => entry.id === item.id ? item : entry)
+    : [...items, item];
+}
 type RuntimeInfo = { version: string; data_mode: "standard" | "custom" | "portable"; data_directory: string };
 type Profile = { id: string; project_id: string; name: string; path: string; environment: "DEV" | "STAGING" | "PROD" };
 type BatchStop = SqlReferenceRange & { status: "error" | "cancelled" | "timed_out" | "parameters_required"; message: string };
@@ -1725,9 +1731,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   }, [startupLoaded]);
 
   function approveLink(item: LinkTarget) {
-    if (!projects.some(p => p.id === item.link.projectId && p.name === item.projectName)) {
-      throw new Error("프로젝트 목록이 바뀌었습니다. 목록을 새로고침한 뒤 다시 시도하세요.");
-    }
+    // resolveLink has just checked the current catalog twice. The window's
+    // cached list may predate a project created or renamed in another window.
+    const project = { id: item.link.projectId, name: item.projectName };
+    setProjects(current => withReviewedItem(current, project));
     setLinks(null);
     setProjectId(item.link.projectId);
     setApprovedLink(item);
@@ -1735,6 +1742,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
 
   const revealLink = useEffectEvent((item: LinkTarget) => {
     const { kind, targetId } = item.link;
+    const { profile, ssh } = item;
+    if (profile) setProfiles(current => withReviewedItem(current, profile));
+    if (ssh) setSshProfiles(current => withReviewedItem(current, ssh));
     switch (kind) {
       case "project":
         setExplorerOpen(true);

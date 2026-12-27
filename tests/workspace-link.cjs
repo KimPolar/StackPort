@@ -187,6 +187,19 @@ async function verify(page, invoke) {
   await button(links, '닫기').click();
   await links.waitFor({ state: 'detached' });
   assert.equal(await project.inputValue(), other.id);
+  // Simulate additions in a second window without refreshing this one's lists.
+  const file = path.join(root, 'added.sqlite');
+  const db = new DatabaseSync(file);
+  try { db.exec('CREATE TABLE new_inventory(quantity INTEGER)'); } finally { db.close(); }
+  const added = await invoke('create_sqlite_profile', { projectId: other.id, name: '추가 창고', path: file, environment: 'DEV' });
+  await paste(target + '/database/' + added.id);
+  await approve.click();
+  await button(role(page, 'complementary', '작업 공간 탐색기'), 'new_inventory').waitFor();
+  const recent = await invoke('create_project', { name: '새로 만든 프로젝트' });
+  await paste(prefix + recent.id);
+  await approve.click();
+  await page.waitForFunction(id => document.querySelector('#project-select')?.value === id, recent.id);
+  assert.equal(await project.locator('option:checked').innerText(), recent.name);
   assert.deepEqual(executions, [], 'Link previews must not trigger a query');
   assert.deepEqual(errors, []);
 }
