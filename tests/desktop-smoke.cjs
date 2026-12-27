@@ -21,6 +21,19 @@ function mutateFixture(sql) {
 }
 
 async function main() {
+  if (process.env.STACKPORT_DATABASE_EXPLORER_ONLY === '1') {
+    const { runDatabaseWorkspace } = require('./database-workspace.cjs');
+    const { DatabaseSync } = require('node:sqlite');
+    return runDatabaseWorkspace(async page => {
+      assert.equal(path.resolve(database), path.resolve(process.env.STACKPORT_TEST_ROOT, 'explorer.sqlite'));
+      assert.equal(fs.existsSync(database), false);
+      const fixture = new DatabaseSync(database);
+      fixture.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY);');
+      fixture.close();
+      await verifyDatabaseExplorer(page);
+      console.log('Database explorer passed all eight profiles, duplication, editing, export and import.');
+    });
+  }
   const browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL || 'http://127.0.0.1:9331');
   const page = browser.contexts().flatMap(context => context.pages())[0];
   if (!page) throw new Error('No WebView2 page found.');
