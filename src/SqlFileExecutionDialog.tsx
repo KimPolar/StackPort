@@ -3,8 +3,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { DatabasePasswordField, useDatabaseCredentials } from "./DatabasePasswordField";
 import { Dialog } from "./Dialog";
 import { displayFilePath } from "./fileBrowse";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
+import { OperationsButton } from "./OperationsButton";
 import type { PostgresProfile } from "./PostgresWorkspace";
 import { fileEncodings, type FileEncoding } from "./structuredFilePreview";
+import type { QueryActivity } from "./WorkspaceStatus";
 
 type Progress = { phase: "running" | "committing" | "rolling_back"; bytes_read: string; total_bytes: string; statements: number; line: number };
 type Report = { status: "succeeded" | "failed" | "cancelled" | "timed_out";
@@ -30,9 +33,10 @@ const finished: Record<Report["transaction"], string> = {
   unknown: "트랜잭션 결과를 확인하지 못했습니다. 대상 데이터를 확인하세요.",
 };
 
-export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, onApplied }: {
+export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, onApplied, onSqliteActivity }: {
   target: Target; unavailable: string;
   onBusy?: (busy: boolean) => void; onClose: () => void; onApplied?: () => void;
+  onSqliteActivity?: (id: string, activity: QueryActivity) => void;
 }) {
   const pathId = useId();
   const [path, setPath] = useState("");
@@ -58,6 +62,9 @@ export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, o
     : target.engine === "postgres" ? `${target.server} / ${target.profile.settings.database}` : `${target.server} · 시작 DB ${target.database ?? "미선택"}`;
   const production = environment === "PROD";
   const locked = busy || picking;
+  const running = busy && progress !== null;
+  useNetworkQueryActivity(running, cancelling, target.engine === "sqlite" && onSqliteActivity
+    ? { id: target.profile.id, report: onSqliteActivity } : undefined);
   const canRun = !locked && !unavailable && !credentials.clearing && path.trim() && confirmed && (!production || confirmation === "PROD");
   const retryable = report?.transaction === "not_started" || (!direct && report?.transaction === "rolled_back");
   const percentage = progress ? Number(BigInt(progress.bytes_read) * 100n / BigInt(progress.total_bytes)) : 0;
@@ -110,8 +117,10 @@ export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, o
     job.cancelRequested = true;
     setCancelling(true);
     try {
-      if (job.token && !await cancelToken(job.token)) { job.cancelRequested = false; setCancelling(false); }
-    } catch (reason) { job.cancelRequested = false; setError(String(reason)); setCancelling(false); }
+      if (job.token && !await cancelToken(job.token) && request.current === job) { job.cancelRequested = false; setCancelling(false); }
+    } catch (reason) {
+      if (request.current === job) { job.cancelRequested = false; setError(String(reason)); setCancelling(false); }
+    }
   }
 
   function cancelToken(token: string) {
@@ -171,6 +180,7 @@ export function SqlFileExecutionDialog({ target, unavailable, onBusy, onClose, o
       </>}
       {(error || unavailable) && <p className="form-error" role="alert">{error || unavailable}</p>}
       <div className="dialog-actions">
+        {running && <OperationsButton />}
         <button type="button" className="secondary" disabled={picking || cancelling || (busy && !!progress && progress.phase !== "running")}
           onClick={busy ? () => void cancel() : onClose}>{busy ? "실행 중단" : "닫기"}</button>
         {report ? retryable && <button type="button" className="primary" disabled={Boolean(unavailable)} onClick={reviewRetry}>다시 실행 검토</button>

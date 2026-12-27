@@ -39,7 +39,6 @@ import { PostgresResultExport, type PostgresExportTarget } from "./PostgresResul
 import type { ExportReport } from "./ResultExportDialog";
 import { emptyTableQueryClauses, TableQueryControls, type TableQueryClauses } from "./TableQueryControls";
 import { usePostgresRead as useRead } from "./usePostgresRead";
-import type { QueryActivity } from "./WorkspaceStatus";
 import { favoriteKey, favoriteScopeNames, type FavoriteScope, type PostgresFavorite, type WorkspaceFavorites } from "./workspaceFavorites";
 import { WorkspaceGroupButton } from "./WorkspaceGroups";
 import "./postgresWorkspace.css";
@@ -84,7 +83,7 @@ function filterBindings(query: TableQueryClauses, types: number[]): PostgresBind
   return { types, values: values.map(value => ({ kind: "text", value })) };
 }
 
-export function PostgresWorkspace({ profile, editor, visible, initialLogin = false, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onQueryActivity, onStatusChange,
+export function PostgresWorkspace({ profile, editor, visible, initialLogin = false, onFileBusy, onEditExitGuard, onOpenTunnels, onConnectionChange, onStatusChange,
   objectRequest, onObjectHandled, favorites, favoriteScope }: {
   profile: PostgresProfile; editor: SqlEditorState; onFileBusy: (busy: boolean) => void;
   visible: boolean; initialLogin?: boolean;
@@ -92,7 +91,6 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
   onOpenTunnels: () => void;
   onConnectionChange: (connection: PostgresConnection | null) => void;
   onStatusChange: ReportDatabaseConnection;
-  onQueryActivity: (activity: QueryActivity) => void;
   objectRequest: PostgresFavorite | null; onObjectHandled: (request: PostgresFavorite, opened?: boolean) => void;
   favorites: WorkspaceFavorites; favoriteScope: FavoriteScope;
 }) {
@@ -253,7 +251,7 @@ export function PostgresWorkspace({ profile, editor, visible, initialLogin = fal
     </>}
     <div hidden={view !== "sql"}><PostgresSqlWorkspace session={online ? session.id : null} projectId={profile.project_id} environment={environment}
       connection={profile.settings.name} database={session?.database ?? profile.settings.database} editor={editor} onExport={requestExport}
-      onQueryActivity={onQueryActivity} onRunFile={() => setSqlFileFor(activeId)} /></div>
+      onRunFile={() => setSqlFileFor(activeId)} /></div>
     {online && <PostgresServerMonitor key={session.id} workspace={session} profile={profile} environment={environment} database={database}
       visible={visible && view === "monitor"} onBusy={onFileBusy} />}
     {exportTarget && <PostgresResultExport profile={profile.settings} projectId={profile.project_id} target={exportTarget}

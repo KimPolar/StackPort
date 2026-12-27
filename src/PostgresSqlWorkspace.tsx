@@ -12,7 +12,7 @@ import type { PostgresExportTarget, PostgresScope } from "./PostgresResultExport
 import { PostgresScriptResults, type PostgresScriptOutcome } from "./PostgresScriptResults";
 import { sqlDocumentEditorId, sqlTabButtonId, sqlTabPanelId, sqlTabTitle, SqlFileResumePane, SqlTabStrip, type SqlDraft, type SqlEditorState } from "./SqlTabs";
 import { SqlScriptFavoriteButton } from "./SqlScriptFavoriteButton";
-import type { QueryActivity } from "./WorkspaceStatus";
+import { useNetworkQueryActivity } from "./networkQueryActivity";
 import { needsSqlReview, SqlRiskSummary, type SqlExecutionReview } from "./SqlRiskReview";
 import { sqlHistorySource, sqlHistoryStatus, sumHistoryCounts, type SqlHistoryOutcome, type SqlSourceRange } from "./sqlHistory";
 
@@ -56,7 +56,7 @@ function historyOutcome(outcome: Outcome, database: string): SqlHistoryOutcome |
   }
 }
 
-export function PostgresSqlWorkspace({ session, projectId, environment, connection, database, editor, onExport, onQueryActivity, onRunFile }: {
+export function PostgresSqlWorkspace({ session, projectId, environment, connection, database, editor, onExport, onRunFile }: {
   session: string | null;
   projectId: string;
   environment: string;
@@ -64,7 +64,6 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   database: string;
   editor: SqlEditorState;
   onExport: (target: PostgresExportTarget) => void;
-  onQueryActivity: (activity: QueryActivity) => void;
   onRunFile: () => void;
 }) {
   const editorId = sqlDocumentEditorId(editor.tabs.activeId);
@@ -96,12 +95,7 @@ export function PostgresSqlWorkspace({ session, projectId, environment, connecti
   const exporting = running?.mode === "script" && running.exportDestination ? running : null;
   const exportProgress = exporting ? `${written.toLocaleString("ko-KR")}행 기록 · 결과 파일 만드는 중…` : "";
   const cannotRun = !session || busy || reviewing || !source.trim();
-  const activity = session && running?.session === session
-    ? cancelStatus === "취소 요청 중…" ? "cancelling" : "running" : null;
-  useEffect(() => {
-    onQueryActivity(activity);
-    return () => onQueryActivity(null);
-  }, [activity, onQueryActivity]);
+  useNetworkQueryActivity(!!session && running?.session === session, cancelStatus === "취소 요청 중…");
   useEffect(() => {
     if (!exporting) return;
     let pending = false;

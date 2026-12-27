@@ -15,9 +15,12 @@ export function useNetworkQueryReporter(onChange: (activity: QueryActivity) => v
   }, [onChange]);
 }
 
-export function useNetworkQueryActivity(running: boolean, cancelling = false) {
-  const report = useContext(NetworkQueryContext);
-  const source = useId();
+export function useNetworkQueryActivity(running: boolean, cancelling = false, local?: { id: string; report: ReportQuery }) {
+  const reportNetwork = useContext(NetworkQueryContext);
+  const sourceId = useId();
+  // The SQLite file dialog lives outside the per-connection network pane.
+  const report = local?.report ?? reportNetwork;
+  const source = local?.id ?? sourceId;
   const activity = running ? cancelling ? "cancelling" : "running" : null;
   useEffect(() => { report?.(source, activity); }, [report, source, activity]);
   useEffect(() => () => report?.(source, null), [report, source]);

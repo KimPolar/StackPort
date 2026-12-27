@@ -57,7 +57,7 @@ export function DatabaseNetworkPane({ target, editor, visible, initialLogin, cat
   function workspace() {
     switch (target.engine) {
       case "postgres": return <PostgresWorkspace profile={target.profile} editor={editor} visible={visible} initialLogin={initialLogin}
-        onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onQueryActivity={onQueryActivity} onStatusChange={onStatusChange}
+        onOpenTunnels={onOpenTunnels} onConnectionChange={onConnectionChange} onStatusChange={onStatusChange}
         onFileBusy={onBusy} onEditExitGuard={onEditExitGuard} favorites={favorites} favoriteScope={favoriteScope}
         objectRequest={visible && postgresObjectRequest?.profile_id === id ? postgresObjectRequest : null} onObjectHandled={onPostgresObjectHandled} />;
       case "mysql": return <MysqlWorkspace profile={target.profile} editor={editor} visible={visible} {...catalog} {...favoritesProps}
