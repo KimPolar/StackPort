@@ -3479,6 +3479,13 @@ async function main() {
   let jump;
   let browser;
   try {
+    if (process.env.STACKPORT_PG_MONITOR_ACTION_ONLY === '1') {
+      const { verifyPostgresMonitorActions } = require('./postgres-monitor-action.cjs');
+      await require('./database-workspace.cjs').runDatabaseWorkspace((page, invoke) =>
+        verifyPostgresMonitorActions(page, invoke, { fixture, bin, root, password, otherPassword }));
+      console.log('PostgreSQL monitor actions passed (TLS, view-only and restricted accounts, stale targets, cancellation, termination, rollback and audit).');
+      return;
+    }
     if (process.env.STACKPORT_MASK_TEST === '1') {
       browser = await chromium.connectOverCDP(process.env.STACKPORT_CDP_URL);
       await require('./column-mask-native.cjs').verify(browser.contexts()[0].pages()[0], fixture, 'PostgreSQL', password);
