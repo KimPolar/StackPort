@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { Calculator, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
@@ -6,13 +6,14 @@ import { BiChart } from "./BiChart";
 import { BiLibrary } from "./BiLibrary";
 import { BiSave } from "./BiSave";
 import { BiFieldEditor } from "./BiFieldEditor";
+import { BiFilterEditor } from "./BiFilterEditor";
 import { calculateFields } from "./biCalculate";
 import { changesFilter, fieldUsage, removeField, type CalculatedField } from "./biFields";
 import { BiProjectContext, type SavedDashboard } from "./biStorage";
 import { restoreLayout } from "./biLayout";
 import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type Report } from "./BiInspector";
 import { BiExport, type BiExportRequest, type ExportChart } from "./BiExport";
-import { columnName, filterIndices, filterKey, inferGrouping, optionsFor, type BiSnapshot, type BiSource, type Parameter } from "./biData";
+import { columnName, filterIndices, filterKey, inferGrouping, type BiSnapshot, type BiSource, type FilterControl, type Parameter } from "./biData";
 import { analyze, chartFilter } from "./biAnalysis";
 import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
@@ -58,35 +59,9 @@ function SourceBar({ source, state, data }: { source: BiSource; state: DatasetSt
   </div>;
 }
 
-function FilterBuilder({ data, initial, add, close }: { data: BiSnapshot; initial: number; add: (filter: Parameter) => void; close: () => void }) {
-  const [column, change] = useState(initial);
-  const [term, setTerm] = useState("");
-  const [key, setKey] = useState<string | null>(null);
-  const { options, limited } = useMemo(() => optionsFor(data, column, term), [data, column, term]);
-  const index = key === null ? 0 : options.findIndex(option => option.key === key);
-  const selected = options[index];
-  // Retain even the default option by identity when rows arrive in a different order.
-  useEffect(() => {
-    if (key === null && selected) setKey(selected.key);
-  }, [key, selected]);
-  return <div className="bi-filter-editor" role="group" aria-label="공통 필터 설정">
-    <select aria-label="필터 열" value={column} onChange={event => { change(Number(event.target.value)); setTerm(""); setKey(null); }}>
-      {data.columns.map((_, i) => <option key={i} value={i}>{columnName(data, i)}</option>)}
-    </select>
-    <input type="search" aria-label="필터 값 검색" placeholder="값 검색" maxLength={160}
-      value={term} onChange={event => { setTerm(event.target.value); setKey(null); }} />
-    <select aria-label="필터 값" disabled={!options.length} value={index} onChange={event => setKey(options[Number(event.target.value)].key)}>
-      {index < 0 && options.length > 0 && <option disabled value={-1}>값을 다시 선택하세요</option>}
-      {options.length ? options.map((option, i) => <option key={i} value={i}>{option.label}</option>) : <option>결과 없음</option>}
-    </select>
-    {limited && <span>첫 200개 표시</span>}
-    <button type="button" className="primary small" disabled={!selected} onClick={() => add({ column, values: [selected] })}>적용</button>
-    <button type="button" className="secondary small" onClick={close}>취소</button>
-  </div>;
-}
-
-function layoutKey(charts: ChartSpec[], columns: number[], fields: CalculatedField[]) {
-  return JSON.stringify([charts.map(({ id: _id, ...chart }) => chart), [...columns].sort((a, b) => a - b), fields]);
+function layoutKey(charts: ChartSpec[], columns: number[], fields: CalculatedField[], controls: FilterControl[]) {
+  return JSON.stringify([charts.map(({ id: _id, ...chart }) => chart), [...columns].sort((a, b) => a - b), fields,
+    [...controls].sort((a, b) => a.column - b.column).map(item => [item.column, item.mode, item.name])]);
 }
 
 function Dashboard({ source, state, data: raw, pause, close }: {
@@ -107,11 +82,12 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const nextId = useRef(charts.length + 1);
   const [current, setCurrent] = useState(initial?.saved);
   const [pendingColumns, setPendingColumns] = useState(initial?.filterColumns ?? []);
+  const [controls, setControls] = useState<FilterControl[]>(initial?.controls ?? []);
   const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | null>(null);
   const [filters, setFilters] = useState<Parameter[]>([]);
   const filterColumns = Array.from(new Set([...pendingColumns,
     ...filters.flatMap(filter => filter.axis === undefined ? [filter.column] : [filter.column, filter.axis])]));
-  const layout = layoutKey(charts, filterColumns, fields);
+  const layout = layoutKey(charts, filterColumns, fields, controls);
   const [baseline, setBaseline] = useState(layout);
   const dirty = !!project && baseline !== layout;
   const [selection, setSelection] = useState<ChartSelection | null>(null);
@@ -136,17 +112,34 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   }), [data, charts, indices]);
   const active = charts.find(chart => chart.id === editing);
   const report = reports.find(item => item.chart.id === diagnosing);
-  const filterNames = filters.map(filter => columnName(data, filter.column)
-    + (filter.axis !== undefined ? " × " + columnName(data, filter.axis) : "")
-    + " = " + filter.values.map(value => value.label).join(", "));
+  const label = (column: number) => controls.find(item => item.column === column)?.name || columnName(data, column);
+  const filterNames = filters.map(filter => label(filter.column)
+    + (filter.axis !== undefined ? " × " + label(filter.axis) : "")
+    + (filter.range ? " · " : " = ") + filter.values.map(value => value.label).join(", "));
   const chosen = reports.find(item => item.chart.id === selection?.id);
   const selected = chosen?.summary.groups.filter(point => selection?.keys.has(point.key)) ?? [];
   const notice = state.error || (state.busy ? "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : "");
 
-  function addFilter(next: Parameter) {
+  function addFilter(next: Parameter, control?: FilterControl) {
     setFilters([...filters.filter(filter => filterKey(filter) !== filterKey(next)), next]);
+    if (next.axis === undefined) {
+      const setting = control ?? { column: next.column, mode: "value",
+        name: controls.find(item => item.column === next.column)?.name ?? "" };
+      const others = controls.filter(item => item.column !== next.column);
+      setControls(setting.mode === "value" && !setting.name ? others : [...others, setting]);
+    }
     setSelection(null);
     setPendingColumns(pendingColumns.filter(column => column !== next.column && column !== next.axis));
+    setBuilding(null);
+  }
+  function removeFilter(target: Parameter | number) {
+    const remaining = filters.filter(item => item !== target);
+    const pending = pendingColumns.filter(column => column !== target);
+    setControls(controls.filter(({ column }) => pending.includes(column)
+      || remaining.some(item => item.column === column || item.axis === column)));
+    setPendingColumns(pending);
+    setFilters(remaining);
+    setSelection(null);
     setBuilding(null);
   }
   function move(id: number, position: number) {
@@ -194,6 +187,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       const changed = (column: number) => column >= raw.columns.length &&
         changesFilter(fields[column - raw.columns.length], next[column - raw.columns.length]);
       const reset = filters.filter(f => changed(f.column) || (f.axis !== undefined && changed(f.axis)));
+      setControls(controls.flatMap(item => !changed(item.column) ? [item]
+        : item.name ? [{ ...item, mode: "value" as const }] : []));
       if (reset.length) {
         const keep = filters.filter(f => !reset.includes(f));
         setFilters(keep);
@@ -211,13 +206,16 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     setCharts(next.charts);
     setFilters(next.filters);
     setPendingColumns(next.pendingColumns);
+    const removed = raw.columns.length + index;
+    setControls(controls.map(item => item.column > removed ? { ...item, column: item.column - 1 } : item));
     changeFields(next.fields);
   }
   async function apply(saved: SavedDashboard) {
     const restored = await restoreLayout(saved.layout, raw.columns, state.masks);
     setCharts(restored.charts);
     setFields(restored.fields ?? []);
-    setBaseline(layoutKey(restored.charts, restored.filterColumns, restored.fields ?? []));
+    setBaseline(layoutKey(restored.charts, restored.filterColumns, restored.fields ?? [], restored.controls ?? []));
+    setControls(restored.controls ?? []);
     nextId.current = restored.charts.length + 1;
     setCurrent(saved);
     setSelection(null);
@@ -248,13 +246,23 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       <div className="bi-actions">
         <button type="button" className="secondary small" aria-expanded={building !== null} onClick={() => setBuilding(building === null ? 0 : null)}>
           <Filter size={14} aria-hidden /> 공통 필터</button>
-        {pendingColumns.map(column => <button type="button" key={column} className="bi-chip bi-unset" onClick={() => setBuilding(column)}>
-          <span>{columnName(data, column)} · 값 선택</span></button>)}
-        {filters.map((filter, i) => <button type="button" key={filterKey(filter)} className="bi-chip" title={filterNames[i]}
-          onClick={() => { setFilters(filters.filter(other => other !== filter)); setSelection(null); }}>
-          <span>{filterNames[i]}</span><X size={12} aria-label="해제" /></button>)}
+        {pendingColumns.map(column => <span className="bi-filter-tag bi-unset" key={column}>
+          <button type="button" className="bi-chip" title={columnName(data, column)} onClick={() => setBuilding(column)}>
+            <span>{label(column)} · 값 선택</span></button>
+          <button type="button" className="bi-chip-remove" aria-label={label(column) + " 필터 삭제"}
+            onClick={() => removeFilter(column)}><X size={12} aria-hidden /></button>
+        </span>)}
+        {filters.map((filter, i) => filter.accepts && !filter.range
+          ? <button type="button" key={filterKey(filter)} className="bi-chip" title={filterNames[i]}
+            onClick={() => removeFilter(filter)}><span>{filterNames[i]}</span><X size={12} aria-label="해제" /></button>
+          : <span className="bi-filter-tag" key={filterKey(filter)}>
+            <button type="button" className="bi-chip" title={filterNames[i]} onClick={() => setBuilding(filter.column)}>
+              <span>{filterNames[i]}</span></button>
+            <button type="button" className="bi-chip-remove" aria-label={label(filter.column) + " 필터 해제"}
+              onClick={() => removeFilter(filter)}><X size={12} aria-hidden /></button>
+          </span>)}
         {(!!filters.length || !!pendingColumns.length) && <button type="button" className="bi-link"
-          onClick={() => { setFilters([]); setPendingColumns([]); setSelection(null); setBuilding(null); }}>필터 모두 해제</button>}
+          onClick={() => { setFilters([]); setPendingColumns([]); setControls([]); setSelection(null); setBuilding(null); }}>필터 모두 해제</button>}
         <span role="status">필터 결과 {number(indices.length)}행</span>
       </div>
       <div className="bi-actions">
@@ -269,7 +277,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
       </div>
     </div>
-    {building !== null && <FilterBuilder key={building} initial={building} data={data} add={addFilter} close={() => setBuilding(null)} />}
+    {building !== null && <BiFilterEditor key={building} column={building} data={data} choose={setBuilding}
+      controls={controls} filters={filters} add={addFilter} close={() => setBuilding(null)} />}
     {!!selected.length && chosen && <div className="bi-selected">
       <strong>{selected.length}개 그룹 선택</strong>
       <span>{selected.map(point => point.label).join(", ")}</span>
@@ -346,7 +355,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     {panel === "fields" && <BiFieldEditor data={data} sourceCount={raw.columns.length} fields={fields} masks={state.masks} charts={charts}
       usage={column => fieldUsage(column, bindings)} update={changeFields} remove={dropField} close={() => show(null)} />}
     {panel === "save" && project && <BiSave project={project} source={source} columns={raw.columns} charts={charts} fields={fields}
-      filterColumns={filterColumns} current={current} close={() => show(null)} complete={saved => {
+      filterColumns={filterColumns} controls={controls} current={current} close={() => show(null)} complete={saved => {
         setCurrent(saved); setBaseline(layout); state.savedVersion(saved); show(null);
       }} />}
     {panel === "library" && project && <BiLibrary key={project.id} projectId={project.id} projectName={project.name} mode="apply"

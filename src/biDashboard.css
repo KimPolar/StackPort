@@ -24,7 +24,7 @@
 }
 .bi-loading { padding: 20px; }
 .bi-dashboard button, .bi-diagnostics button { font-family: inherit; }
-.bi-source select, .bi-filter-editor :is(input, select), .bi-inspector :is(input:not([type="checkbox"]), select) {
+.bi-source select, .bi-filter-editor :is(input:not([type="range"]), select), .bi-inspector :is(input:not([type="checkbox"]), select) {
   height: 31px;
   min-width: 0;
   padding: 0 8px;
@@ -35,14 +35,14 @@
   background: var(--surface);
   text-overflow: ellipsis;
 }
-.bi-actions, .bi-inline, .bi-source, .bi-toolbar, .bi-filter-editor, .bi-selected, .bi-bottom, .bi-tile header, .bi-tile footer {
+.bi-actions, .bi-inline, .bi-source, .bi-toolbar, .bi-selected, .bi-bottom, .bi-tile header, .bi-tile footer {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 .bi-source, .bi-toolbar, .bi-bottom, .bi-tile footer { justify-content: space-between; }
-.bi-actions, .bi-source, .bi-toolbar, .bi-filter-editor, .bi-selected, .bi-bottom { flex-wrap: wrap; }
+.bi-actions, .bi-source, .bi-toolbar, .bi-selected, .bi-bottom { flex-wrap: wrap; }
 .bi-source, .bi-toolbar, .bi-bottom, .bi-selected, .bi-filter-editor {
   padding: 9px var(--bi-gap);
   border-bottom: 1px solid var(--divider);
@@ -89,8 +89,6 @@
 .bi-chip svg { flex: none; }
 .bi-selected { background: var(--surface-selected); }
 .bi-selected span { max-width: 38%; }
-.bi-filter-editor { background: var(--surface-inset); }
-.bi-filter-editor :is(input,select) { flex: 1 1 128px; max-width: 260px; }
 .bi-layout {
   display: flex;
   flex: 1 1 auto;
@@ -239,7 +237,6 @@
 }
 .bi-save-warning { color: var(--warning-text); background: var(--warning-surface); padding: 8px; }
 .bi-save select { text-overflow: ellipsis; }
-.bi-chip.bi-unset { background: var(--surface); border: 1px dashed var(--border-accent); }
 @media (max-width: 620px) {
   .bi-library-actions button span { display: none; }
   .bi-dashboard > .dialog-heading { padding-inline: 10px; gap: 5px; }
@@ -258,7 +255,6 @@
   .bi-dashboard > .dialog-heading { position: sticky; top: 0; background: var(--surface); z-index: 2; }
 }
 @media (max-width: 490px) {
-  .bi-filter-editor :is(input,select) { max-width: none; flex-basis: 100%; }
   .bi-inspector { grid-template-columns: minmax(0, 1fr); }
   .bi-source .bi-actions button { padding-inline: 8px; }
   .bi-tile footer { padding-inline: 9px; }

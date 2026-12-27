@@ -4,7 +4,7 @@ import { Dialog } from "./Dialog";
 import { makeLayout } from "./biLayout";
 import type { ChartSpec } from "./BiInspector";
 import type { CalculatedField } from "./biFields";
-import type { BiSource } from "./biData";
+import type { BiSource, FilterControl } from "./biData";
 import { sameSource, type BiProject, type DashboardSource, type SavedDashboard } from "./biStorage";
 import type { SqlTemplateSummary } from "./sqlTemplateMetadata";
 
@@ -30,9 +30,9 @@ async function choices(projectId: string, source: BiSource): Promise<Choice[]> {
   })), detached];
 }
 
-export function BiSave({ source, columns, charts, fields, filterColumns, project, current, close, complete }: {
+export function BiSave({ source, columns, charts, fields, filterColumns, controls, project, current, close, complete }: {
   source: BiSource; columns: string[]; charts: ChartSpec[]; filterColumns: number[]; project: BiProject;
-  fields: CalculatedField[];
+  fields: CalculatedField[]; controls: FilterControl[];
   current?: SavedDashboard; close: () => void; complete: (value: SavedDashboard) => void;
 }) {
   const [name, setName] = useState(current?.name ?? "");
@@ -67,7 +67,7 @@ export function BiSave({ source, columns, charts, fields, filterColumns, project
     setBusy(true);
     setError("");
     try {
-      const layout = await makeLayout(columns, charts, filterColumns, fields);
+      const layout = await makeLayout(columns, charts, filterColumns, fields, controls);
       const input = { name: name.trim(), id: copy ? null : current!.id, revision: copy ? null : current!.latest_revision,
         source: selected, layout };
       complete(await invoke<SavedDashboard>("save_dashboard", { projectId: project.id, input }));
@@ -107,7 +107,8 @@ export function BiSave({ source, columns, charts, fields, filterColumns, project
       <p className="form-note">{selected?.kind === "result"
         ? "같은 열을 포함한 결과 표에서 불러오세요. 원본을 연결하려면 필터와 정렬이 없는 SQLite 테이블·뷰 또는 저장된 SQL 템플릿을 사용하세요."
         : "다시 열 때 연결을 확인한 후 전체 결과를 조회합니다. 선택한 행과 현재 페이지는 유지되지 않습니다."}</p>
-      <p className="form-note">조회 데이터, SQL 원문, 매개변수와 필터 값은 저장하지 않습니다. 이름, 차트 제목과 단위에 민감한 정보를 입력하지 마세요.</p>
+      <p className="form-note">조회 데이터, SQL 원문, 매개변수와 필터 값은 저장하지 않습니다. 필터 이름, 차트 제목과 단위에 민감한 정보를 입력하지 마세요.</p>
+      {!!controls.length && <p className="form-note">공통 필터의 이름과 입력 방식은 저장됩니다. 다시 열 때 값과 범위를 선택하세요.</p>}
       {!!fields.length && <p className="form-note">계산 규칙에는 필드 이름과 숫자 상수, 조건에 따라 표시할 문구가 저장됩니다.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">

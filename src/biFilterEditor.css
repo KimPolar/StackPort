@@ -1,0 +1,87 @@
+.bi-filter-editor {
+  flex: none;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  background: var(--surface-inset);
+  box-shadow: inset 3px 0 var(--primary);
+}
+.bi-filter-fields, .bi-filter-source, .bi-filter-options, .bi-filter-bounds {
+  display: grid;
+  align-items: start;
+  gap: 10px;
+  min-width: 0;
+}
+.bi-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.bi-filter-source { grid-template-columns: minmax(0, 1.2fr) minmax(110px, .8fr) minmax(0, 1fr); }
+.bi-filter-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; align-items: end; }
+.bi-filter-options button { min-height: 31px; }
+.bi-filter-editor label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.bi-filter-editor label :is(input, select) { width: 100%; font-weight: 400; }
+.bi-filter-bounds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.bi-bound { min-width: 0; }
+.bi-bound input[type="range"] {
+  accent-color: var(--primary);
+  display: block;
+  width: 100%;
+  margin: 6px 0 0;
+  height: 17px;
+}
+.bi-bound input[type="range"]:enabled { cursor: pointer; }
+.bi-filter-foot, .bi-filter-description, .bi-picked {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.bi-filter-foot { justify-content: space-between; }
+.bi-filter-foot .bi-actions { margin-left: auto; }
+.bi-filter-description { color: var(--text-muted); word-break: keep-all; overflow-wrap: anywhere; }
+.bi-filter-description strong { color: var(--text-accent); }
+.bi-filter-description [role="alert"] { color: var(--danger-text); }
+.bi-picked { gap: 5px; max-height: 92px; overflow-y: auto; }
+.bi-filter-tag {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-accent);
+  background: var(--surface-selected);
+}
+.bi-filter-tag.bi-unset { background: var(--surface); border: 1px dashed var(--border-accent); }
+.bi-filter-tag .bi-chip, .bi-chip-remove { min-width: 0; background: transparent; }
+.bi-chip-remove {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  border: 0;
+  color: var(--text-accent);
+  border-radius: 4px;
+}
+.bi-chip-remove:hover { background: var(--surface-hover); }
+@media (min-width: 851px) and (min-height: 541px) {
+  .bi-toolbar { max-height: 17dvh; overflow-y: auto; flex: none; }
+  .bi-filter-editor { max-height: 38dvh; overflow-y: auto; }
+}
+@media (max-width: 960px) {
+  .bi-filter-fields { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+}
+@media (max-width: 560px) {
+  .bi-filter-source { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bi-filter-source label:last-child { grid-column: 1 / -1; }
+  .bi-filter-options { grid-template-columns: minmax(0, 1fr) auto; }
+  .bi-filter-options label:first-child { grid-column: 1 / -1; }
+  .bi-filter-foot { row-gap: 9px; }
+}
+@media (max-width: 390px) {
+  .bi-filter-bounds { grid-template-columns: minmax(0, 1fr); }
+}

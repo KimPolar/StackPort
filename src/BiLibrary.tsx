@@ -114,6 +114,8 @@ export function BiLibrary({ projectId, projectName, mode, close, choose, deleted
             <span>{chart.title.trim() && kinds[chart.kind] + " · "}{rollups[chart.rollup]}</span>
           </li>)}</ol>
           <p>공통 필터 열 {entry.layout.filter_columns.length}개 · 필터 값은 저장하지 않습니다.</p>
+          {!!entry.layout.controls?.length && <p>{entry.layout.controls.map(({ name, mode }) =>
+            [name, mode === "date" ? "날짜 범위" : mode === "number" ? "숫자 범위" : "값 선택"].filter(Boolean).join(" · ")).join(", ")}</p>}
           {!!entry.layout.fields?.length && <p>계산 필드 {entry.layout.fields.length}개 · {entry.layout.fields.map(field => field.name).join(", ")}</p>}
           <p>{apply ? "현재 결과에 적용하면 편집 중인 차트 구성이 교체되고 필터 값이 지워집니다. 쿼리를 다시 실행하지 않습니다."
             : linked ? "원본 연결을 확인한 뒤 조회할 수 있습니다."
