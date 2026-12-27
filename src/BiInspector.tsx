@@ -163,8 +163,8 @@ export function BiInspector({ data, chart, update, remove, close, fields: calcul
 
 const indexOfOption = (value: string) => value === "" ? null : Number(value);
 
-export function BiDiagnostics({ data, report, count, initial, filterNames, close }: {
-  data: BiSnapshot; report: Report; count: number; initial?: string; filterNames: string; close: () => void;
+export function BiDiagnostics({ data, report, count, initial, origin, filterNames, close }: {
+  data: BiSnapshot; report: Report; count: number; initial?: string; origin: string; filterNames: string; close: () => void;
 }) {
   const [key, select] = useState(initial);
   const [page, setPage] = useState(0);
@@ -175,7 +175,7 @@ export function BiDiagnostics({ data, report, count, initial, filterNames, close
   return <Dialog title="데이터 검증" className="bi-diagnostics" busy={false} onClose={close}>
     <div className="bi-review">
       <h3>{title}</h3>
-      <p>{new Date(data.captured).toLocaleString("ko-KR")} · {Intl.DateTimeFormat().resolvedOptions().timeZone} · {scopes[data.scope]} {data.rows.length}행</p>
+      <p>{new Date(data.captured).toLocaleString("ko-KR")} · {Intl.DateTimeFormat().resolvedOptions().timeZone} · {scopes[data.scope]} {data.rows.length}행{origin && " · " + origin}</p>
       <p>공통 필터 {filterNames || "없음"} · 필터 결과 {count}행 · 집계에 사용 {summary.used}행 · 제외 {summary.skipped}행</p>
       <p>{chartSettings(data, chart)} · 전체 집계값 <strong>{summary.approximate && "≈ "}{summary.total ?? "없음"}</strong>
         {" · "}총 {summary.totalGroups}개 그룹 중 {summary.groups.length}개 표시</p>

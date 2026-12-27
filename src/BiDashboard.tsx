@@ -1,5 +1,5 @@
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Calculator, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
+import { Activity, Calculator, Clock3, Database, Download, Filter, FolderOpen, GripVertical, Maximize2, Minimize2, Plus, RefreshCw, Save,
   SlidersHorizontal, Square, TableProperties, X } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { chartReport, exportChart, ReportPlot, type ExportChart } from "./BiReport";
@@ -19,6 +19,7 @@ import { columnName, filterIndices, filterKey, inferGrouping, type BiSnapshot, t
 import { chartFilter } from "./biAnalysis";
 import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
+import { BiRefreshDialog } from "./BiRefreshDialog";
 import type { Reading } from "./biRefresh";
 import "./biDashboard.css";
 
@@ -34,14 +35,21 @@ function createChart(id: number, data: BiSnapshot): ChartSpec {
 
 type DatasetState = ReturnType<typeof useBiDataset>;
 
-function SourceBar({ source, state, data }: { source: BiSource; state: DatasetState; data: BiSnapshot }) {
+function SourceBar({ source, state, data, inspect }: {
+  source: BiSource; state: DatasetState; data: BiSnapshot; inspect: () => void;
+}) {
   const { choosePage, busy, refresh, interval, setInterval, cancel, duration } = state;
   const full = data.scope === "dataset";
   return <div className="bi-source">
     <div>
       <strong title={source.title}>{source.title}</strong>
       <span>{scopes[data.scope]} · {number(data.rows.length)}행</span>
-      <span>{full ? "조회" : "복사"} {time.format(data.captured)} · {zone}{full && " · " + number(duration) + " ms"}</span>
+      <span>{full ? "조회" : "복사"} {time.format(data.captured)} · {zone}</span>
+      {(source.sqlite || source.linked) && <button type="button" className="bi-link bi-health" onClick={inspect}
+        aria-label="조회 진단" aria-haspopup="dialog" disabled={busy} data-slow={full && duration >= 2000}
+        title="조회 시간, 실행 통계와 최근 갱신 기록 확인">
+        <Activity size={14} aria-hidden />조회 진단{full && " · " + number(duration) + " ms"}
+      </button>}
     </div>
     <div className="bi-actions" role="group" aria-label="분석 데이터 범위">
       {!source.linked && <button type="button" className="secondary small" aria-pressed={data.scope === "page"} disabled={busy}
@@ -50,10 +58,15 @@ function SourceBar({ source, state, data }: { source: BiSource; state: DatasetSt
       {!!source.selected?.size && <button type="button" className="secondary small" aria-pressed={data.scope === "selected"} disabled={busy}
         onClick={() => choosePage(true)}>선택한 행</button>}
       {(source.sqlite || source.linked) && <>
+        {!full && state.results?.cached && <button type="button" className="secondary small" disabled={busy}
+          title={time.format(state.results.cached.data.captured) + "에 조회한 결과로 돌아갑니다."} onClick={state.restoreCache}>
+          <Database size={13} aria-hidden /> 캐시 사용
+        </button>}
         {!busy ? <button type="button" className="secondary small" aria-pressed={full} onClick={() => void refresh()}
           title="현재 편집 내용과 관계없이 마지막으로 실행한 조회와 같은 조건을 사용합니다. 최대 10,000행, 128열, 8 MiB입니다.">
           <RefreshCw size={13} aria-hidden /> {full ? "새로고침" : "전체 조회"}
-        </button> : <button type="button" className="secondary small" onClick={cancel}><Square size={13} aria-hidden /> 조회 중단</button>}
+        </button> : <button type="button" className="secondary small" disabled={state.cancelling} onClick={cancel}>
+          <Square size={13} aria-hidden /> {state.cancelling ? "중단 요청 중" : "조회 중단"}</button>}
         {full && <select aria-label="자동 새로고침" disabled={busy || !!state.error} value={interval} onChange={event => setInterval(Number(event.target.value))}>
           <option value={0}>자동 갱신 끔</option>
           <option value={15}>15초마다</option><option value={60}>1분마다</option><option value={300}>5분마다</option>
@@ -95,7 +108,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const [current, setCurrent] = useState(initial?.saved);
   const [pendingColumns, setPendingColumns] = useState(initial?.filterColumns ?? []);
   const [controls, setControls] = useState<FilterControl[]>(initial?.controls ?? []);
-  const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | "add" | "manage" | null>(null);
+  const [panel, setPanel] = useState<"save" | "library" | "discard" | "fields" | "add" | "manage" | "refresh" | null>(null);
   const [filters, setFilters] = useState<Parameter[]>([]);
   const filterColumns = Array.from(new Set([...pendingColumns,
     ...filters.flatMap(filter => filter.axis === undefined ? [filter.column] : [filter.column, filter.axis])]));
@@ -135,7 +148,10 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     + (filter.range ? " · " : " = ") + filter.values.map(value => value.label).join(", "));
   const chosen = reports.find(item => item.chart.id === selection?.id);
   const selected = chosen?.summary.groups.filter(point => selection?.keys.has(point.key)) ?? [];
-  const notice = state.error || (state.busy ? "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : "");
+  const notice = state.busy ? state.cancelling ? "중단 요청을 보냈습니다. 조회 결과를 기다리고 있습니다."
+    : "전체 조회 중입니다. 완료되면 차트를 갱신합니다." : state.error;
+  const stale = state.results?.stale;
+  const origin = [state.results?.reused && "캐시 사용 중", stale && "오래된 결과"].filter(Boolean).join(" · ");
 
   function clearChartState() {
     setEditing(null);
@@ -215,7 +231,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     setExporting({ name: current?.name || "결과 대시보드", charts: items, dark, dashboard: !item,
       book: !item && named ? { sheets, page, data, indices } : undefined,
       pageLabel: named ? sheets[page].name + " (" + (page + 1) + "/" + sheets.length + ")" : "",
-      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개"].join(" · "),
+      scope: [scopes[data.scope], number(indices.length) + "행", "공통 필터 " + filters.length + "개", origin].filter(Boolean).join(" · "),
       captured: time.format(data.captured) + " · " + zone });
   }
   function newChart() {
@@ -299,9 +315,17 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       </>}
     </div>}>
     <div className="bi-body" data-expanded={expanded}>
-    {!expanded && <SourceBar source={source} state={state} data={data} />}
-    {notice && <div className="bi-notice" role={state.error ? "alert" : "status"}>
-      {notice}{state.error && " 이전 결과를 표시하고 있습니다. 자동 갱신은 꺼졌습니다."}</div>}
+    {!expanded && <SourceBar source={source} state={state} data={data} inspect={() => show("refresh")} />}
+    {notice ? <div className="bi-notice" role={state.busy ? "status" : "alert"}>
+      {notice}{!state.busy && " 이전 결과를 표시하고 있습니다. 자동 갱신은 꺼졌습니다."}</div>
+      : origin && <div className="bi-notice bi-freshness" role="status" data-warn={stale}>
+        <Clock3 size={14} aria-hidden /><strong>{origin}</strong>
+        {expanded && <span>{time.format(data.captured)} · {zone}</span>}
+        <span>{data.scope === "dataset" ? "새로고침하면 원본을 다시 조회합니다."
+          : source.sqlite ? "최신 값은 전체 조회로 확인하세요." : "결과 표에서 다시 조회하세요."}</span>
+        {data.scope === "dataset" && expanded &&
+          <button type="button" className="bi-link" onClick={() => void state.refresh()}>새로고침</button>}
+      </div>}
     <div className="bi-toolbar">
       <div className="bi-actions">
         <button type="button" className="secondary small" aria-expanded={building !== null} onClick={() => setBuilding(building === null ? 0 : null)}>
@@ -427,7 +451,8 @@ function Dashboard({ source, state, data: raw, pause, close }: {
         : "Ctrl 개별 선택 · Shift 범위 선택 · 필터 값은 창을 닫으면 삭제"}</span>
     </footer>
     {report && <BiDiagnostics report={report} data={data} count={indices.length} initial={selection?.id === report.chart.id ? selected[0]?.key : undefined}
-      filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
+      origin={origin} filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
+    {panel === "refresh" && <BiRefreshDialog state={state} cacheable={!!source.sqlite} close={() => show(null)} />}
     {exporting && <BiExport request={exporting} close={() => { setExporting(null); pause(false); }} />}
     {(panel === "add" || panel === "manage") && <BiPageDialog sheets={sheets} index={page} adding={panel === "add"}
       edit={editPage} close={() => show(null)} />}
