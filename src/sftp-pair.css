@@ -25,6 +25,20 @@
   text-overflow: ellipsis;
 }
 .files-pair-copy { color: var(--text-accent); }
+@container directory-list (min-width: 465px) and (max-width: 660px) {
+  .files-table[data-pair] tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px 105px 78px;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+  .files-table[data-pair] tbody td:not(.files-entry-cell, .files-actions-cell) { order: 0; }
+  .files-table[data-pair] tr > :nth-child(2) { text-align: end; }
+  .files-table[data-pair] tr > :nth-child(4),
+  .files-table[data-pair] tbody tr::after { display: none; }
+  .files-table[data-pair] .files-row-actions { justify-content: end; }
+}
 .dialog.sftp-pair-dialog {
   --gutter: clamp(14px, 4vw, 20px);
   width: min(500px, calc(100vw - 28px));
@@ -60,11 +74,13 @@
   border-bottom: 1px solid var(--divider);
 }
 .sftp-pair-body dl > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
-.sftp-pair-body dt, .sftp-pair-body code { color: var(--text-muted); }
+.sftp-pair-body dt, .sftp-pair-body dd > div { color: var(--text-muted); }
+.sftp-pair-body .environment { margin-inline-end: 7px; }
+.sftp-pair-body dd > div { margin-top: 4px; }
 .sftp-pair-body dd, .sftp-pair-body .field { margin: 0; }
 .sftp-pair-body code { display: block; white-space: pre-wrap; user-select: text; margin-top: 2px; }
 .sftp-pair-body .field input { height: 34px; }
-.sftp-pair-body p { margin: 7px 0 0; }
+.sftp-pair-body p { margin: 7px 0 0; word-break: keep-all; }
 .sftp-pair-body .field + p + .field { margin-top: 12px; color: var(--danger-text); }
 .sftp-pair-dialog .dialog-actions {
   margin: 0;

@@ -19,7 +19,8 @@ export function SftpPairDialog({ copy, valid, onClose, onSaved, onExitGuard }: {
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [skipped, setSkipped] = useState("");
   const transfer = useSftpTransfer(to.id, "복사");
-  const ready = valid && !transfer.running && !unconfirmed && name.trim() && (!to.production || confirmation === "PROD");
+  const production = to.environment === "PROD";
+  const ready = valid && !transfer.running && !unconfirmed && name.trim() && (!production || confirmation === "PROD");
 
   useLayoutEffect(() => {
     if (!transfer.running) return;
@@ -51,16 +52,22 @@ export function SftpPairDialog({ copy, valid, onClose, onSaved, onExitGuard }: {
     <form onSubmit={event => void submit(event)}>
       <div className="sftp-pair-body">
         <dl>
-          <div><dt>원본</dt><dd><strong>{from.label}</strong>
-            <code dir="auto">{from.path.endsWith("/") ? from.path : from.path + "/"}{item.name}</code></dd></div>
-          <div><dt>대상 폴더</dt><dd><strong>{to.label}</strong><code dir="auto">{to.path}</code></dd></div>
+          {[from, to].map(server => <div key={server.id}>
+            <dt>{server === from ? "원본" : "대상 폴더"}</dt>
+            <dd>
+              {server.environment && <span className={`environment ${server.environment.toLowerCase()}`}>{server.environment}</span>}
+              <strong>{server.label}</strong>
+              {server.endpoint && <div>{server.endpoint}</div>}
+              <code dir="auto">{server.path}{server === from && (from.path.endsWith("/") ? "" : "/") + item.name}</code>
+            </dd>
+          </div>)}
         </dl>
         <label className="field">대상 파일 이름
           <input ref={input} value={name} required disabled={transfer.running || unconfirmed}
             onChange={event => { setName(event.target.value); setSkipped(""); transfer.clearFeedback(); }} />
         </label>
         <p className="form-note">같은 이름의 파일이 있으면 복사를 멈춥니다. 전송 후 SHA-256으로 내용을 확인합니다.</p>
-        {to.production && <label className="field">운영 환경 확인
+        {production && <label className="field">운영 환경 확인
           <input aria-label="운영 환경 확인" placeholder="PROD 입력" autoComplete="off" spellCheck={false}
             required value={confirmation} disabled={transfer.running || unconfirmed} onChange={event => setConfirmation(event.target.value)} />
         </label>}

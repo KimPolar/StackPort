@@ -3,7 +3,7 @@ import type { SftpListedItem } from "./SftpNameDialog";
 
 export type SftpPairIds = { left: string; right: string };
 type Session = { id: string; terminalId?: string; directory: Directory | null };
-export type CopyEndpoint = DirectoryLocation & { id: string; label: string; production: boolean };
+export type CopyEndpoint = DirectoryLocation & { id: string; label: string; endpoint: string; environment?: string };
 export type PairCopy = { from: CopyEndpoint; to: CopyEndpoint; item: SftpListedItem };
 
 export function initialPair(sessions: Session[], current?: string): SftpPairIds | null {

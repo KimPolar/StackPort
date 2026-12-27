@@ -72,15 +72,20 @@ function sessionTarget({ profile, endpoint }: FileConnection) {
   return profile ? `${profile.name} · ${profile.environment}` : endpoint;
 }
 
-function pairLabel(connection: FileConnection) {
+function pairName(connection: FileConnection) {
   const { profile, endpoint, projectName, terminalId, tabNumber } = connection;
-  return [sessionTarget(connection), terminalId ? `SSH ${tabNumber ?? ""}` : "파일 전용",
-    profile && projectName, profile && endpoint].filter(Boolean).join(" · ");
+  return [profile?.name ?? endpoint, terminalId ? `SSH ${tabNumber ?? ""}` : "파일 전용",
+    profile && projectName].filter(Boolean).join(" · ");
+}
+
+function pairLabel(connection: FileConnection) {
+  const { profile, endpoint } = connection;
+  return [profile?.environment, pairName(connection), profile && endpoint].filter(Boolean).join(" · ");
 }
 
 function copyEndpoint(connection: FileConnection, directory: Directory) {
-  return { ...directoryLocation(directory), id: connection.id, label: pairLabel(connection),
-    production: connection.profile?.environment === "PROD" };
+  return { ...directoryLocation(directory), id: connection.id, label: pairName(connection),
+    endpoint: connection.profile ? connection.endpoint : "", environment: connection.profile?.environment };
 }
 
 function FileAction({ icon: Icon, label, onClick, disabled, dialog, count, pressed }: {
@@ -1077,7 +1082,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
                 const id = event.target.value;
                 if (id !== peer.id) setPairedIds(left ? { left: id, right: peer.id } : { left: peer.id, right: id });
               }}>
-              {available.map(session => <option key={session.id} value={session.id} disabled={session === peer}>{pairLabel(session)}</option>)}
+              {available.map(session => <option key={session.id} value={session.id} disabled={session === peer}>
+                {session === connection && environment ? pairName(session) + " · " + session.endpoint : pairLabel(session)}
+              </option>)}
             </select>
           </div>}
           peerCopy={peer ? { direction: left ? "오른쪽" : "왼쪽", disabled: !peer.directory, open: (directory, item) => {
@@ -1675,7 +1682,7 @@ function DirectoryPane({ id, visible = true, active, title, sessionPicker, peerC
       {outline && <FolderNavigation label={`${title} 폴더 트리`} current={directory.location} outline={outline}
         hidden={hidden} status={branchStatus} busy={busy} onToggle={row => void toggleBranch(row)} onDismiss={toggleOutline}
         onOpen={location => void navigate({ kind: "token", value: location }, undefined, "tree")} />}
-      <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
+      <div className="files-table-wrap"><table className="files-table" data-pair={peerCopy ? "" : undefined} aria-label={`${title} 목록`}>
       <thead><tr>{selectedItems && <th scope="col" className="files-selection-cell"><span className="sr-only">{deletion ? "삭제 선택" : "전송 선택"}</span></th>}
         {fileColumns.map(([key, label]) => {
         const active = sort.key === key;

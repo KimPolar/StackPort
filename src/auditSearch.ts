@@ -190,6 +190,8 @@ export const auditOperationNames: Record<string, string> = {
   "sftp.chown": "SFTP 소유자·그룹 변경",
   "sftp.move": "SFTP 이동",
   "sftp.copy": "SFTP 복사", "sftp.copy.cancel": "SFTP 복사",
+  "sftp.copy.send": "SFTP 서버 간 복사 · 송신", "sftp.copy.send.cancel": "SFTP 서버 간 복사 · 송신",
+  "sftp.copy.receive": "SFTP 서버 간 복사 · 수신", "sftp.copy.receive.cancel": "SFTP 서버 간 복사 · 수신",
   "sftp.delete": "SFTP 삭제",
   "sftp.delete.batch": "SFTP 일괄 삭제",
   "sftp.archive.create": "SFTP 보관 파일 만들기",
