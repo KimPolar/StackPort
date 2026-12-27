@@ -6,8 +6,14 @@ export type Grouping = {
   dimension: number | null; measure: number | null; rollup: Rollup;
   sort: "source" | "label" | "asc" | "desc"; limit: number;
 };
-type Category = { key: string; label: string };
-export type Point = Category & { value: string; rows: number[]; approximate: boolean };
+type Category = { key: string; label: string; x?: string; y?: string };
+export type Point = Category & {
+  value: string; rows: number[]; approximate: boolean;
+  box?: {
+    min: string; q1: string; median: string; q3: string; max: string; low: string; high: string;
+    outliers: number; outlierValues?: string[];
+  };
+};
 export type AggregateResult = {
   groups: Point[]; totalGroups: number; skipped: number; used: number; total: string | null; approximate: boolean;
 };
@@ -66,7 +72,8 @@ function display(group: Group, rollup: Rollup) {
   return { value: mean, approximate };
 }
 
-export function aggregate(data: DataSet, config: Grouping, indices?: readonly number[]): AggregateResult {
+export function aggregate(data: DataSet, config: Grouping, indices?: readonly number[],
+  groupBy?: (row: StatCell[]) => Category | null): AggregateResult {
   if (data.rows.length > datasetRowLimit) throw new RangeError("데이터 세트는 최대 10,000행까지 분석할 수 있습니다.");
   const { dimension, measure, rollup, sort, limit } = config;
   const filtered = indices === undefined ? null : new Set(indices);
@@ -77,7 +84,7 @@ export function aggregate(data: DataSet, config: Grouping, indices?: readonly nu
     column !== null && Number.isInteger(column) && column >= 0 && column < data.columns.length;
   for (const [index, row] of data.rows.entries()) {
     if (filtered && !filtered.has(index)) continue;
-    const name = dimension === null ? all : valid(dimension) ? category(row?.[dimension]) : null;
+    const name = groupBy ? groupBy(row) : dimension === null ? all : valid(dimension) ? category(row?.[dimension]) : null;
     if (!name) { skipped++; continue; }
     // COUNT(*) does not read a measure. Other rollups require a complete cell.
     let value: Decimal | string | null = null;
@@ -113,7 +120,8 @@ export function aggregate(data: DataSet, config: Grouping, indices?: readonly nu
   const summary = used || rollup === "count" || rollup === "distinct" ? display(total, rollup) : null;
   return {
     groups: ordered.slice(0, Math.max(0, limit)).map(group =>
-      ({ key: group.key, label: group.label, rows: group.rows, ...display(group, rollup) })),
+      ({ key: group.key, label: group.label, rows: group.rows, ...display(group, rollup),
+        ...(group.x !== undefined && { x: group.x, y: group.y }) })),
     totalGroups: groups.size, skipped, used, total: summary?.value ?? null, approximate: summary?.approximate ?? false,
   };
 }

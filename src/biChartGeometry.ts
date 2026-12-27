@@ -7,14 +7,14 @@ export function validValue(value: string) {
   return value.length <= 4096 && /^-?\d+(?:\.\d+)?$/.test(value);
 }
 
-function decimals(raw: readonly string[]) {
+export function decimals(raw: readonly string[]) {
   const parts = raw.map(value => value.split("."));
   const places = Math.max(...parts.map(([, fraction]) => fraction?.length ?? 0));
   const values = parts.map(([whole, fraction = ""]) => BigInt(whole + fraction.padEnd(places, "0")));
   return { values, places };
 }
 
-function decimal(value: bigint, places: number) {
+export function decimal(value: bigint, places: number) {
   const digits = (value < 0n ? -value : value).toString().padStart(places + 1, "0");
   const fraction = places ? digits.slice(-places).replace(/0+$/, "") : "";
   return (value < 0n ? "-" : "") + digits.slice(0, digits.length - places) + (fraction ? "." + fraction : "");
