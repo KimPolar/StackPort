@@ -1,0 +1,46 @@
+.folder-tree-toggle[aria-pressed="true"] {
+  color: var(--text-accent);
+  background: var(--surface-selected);
+  box-shadow: inset 0 0 0 1px var(--border-accent);
+}
+.files-browser { display: grid; flex: 1; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.files-panes:has(.files-browser[data-outline="true"]) { min-height: 470px; }
+.files-browser[data-outline="true"] { grid-template-columns: clamp(164px, 31%, 280px) minmax(0, 1fr); }
+.folder-navigation {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  background: var(--surface-inset);
+  border-block-start: 1px solid var(--divider);
+  border-inline-end: 1px solid var(--divider);
+  font-size: 12px;
+  color: var(--text);
+}
+.folder-navigation [role="treeitem"] {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  min-width: 104px;
+  padding-inline-end: 5px;
+  border-radius: 4px;
+  user-select: none;
+  cursor: pointer;
+}
+.folder-navigation [role="treeitem"]:hover { background: var(--surface); }
+.folder-navigation [aria-selected="true"] { color: var(--text-accent); background: var(--surface-selected); font-weight: 600; }
+.folder-navigation [role="treeitem"]:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.folder-navigation [role="treeitem"][aria-disabled="true"] { cursor: progress; }
+.folder-navigation [data-disclosure] { display: grid; place-items: center; width: 24px; height: 26px; flex: none; color: var(--text-muted); }
+.folder-navigation [data-disclosure]:hover { background: var(--surface-selected); border-radius: 4px; }
+.folder-navigation svg { flex: none; }
+.folder-navigation-name { min-width: 0; margin-inline-start: 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.folder-navigation p { margin: 2px 5px 5px 24px; font-size: 11px; color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.folder-navigation [role="alert"] { color: var(--danger-text); }
+@container files-pane (max-width: 605px) {
+  .files-browser[data-outline="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(82px, 38%, 200px) minmax(0, 1fr);
+  }
+  .folder-navigation { border-inline-end: 0; }
+}

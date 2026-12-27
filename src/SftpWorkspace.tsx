@@ -2,11 +2,13 @@ import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutE
 import { sftpRow, type SessionRow, type SelectSession } from "./sessionNavigation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, FolderTree, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
 import { displayFilePath, type BrowsePath, type Directory, type DirectoryLocation, type Entry } from "./fileBrowse";
+import { FolderNavigation, type BranchStatus } from "./FolderNavigation";
+import { collapseBranch, expandBranch, startOutline, syncOutline, type FolderOutline, type FolderRow } from "./folderOutline";
 import { FilePreviewDialog, type FilePreview, type PreviewSelection } from "./FilePreviewDialog";
 import { FolderCompareDialog } from "./FolderCompareDialog";
 import { FolderSyncProfilesDialog, type SavedSyncProfile } from "./FolderSyncProfilesDialog";
@@ -558,7 +560,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     // Tauri reports physical pixels relative to the webview's client area.
     const { x, y } = event.position;
     const element = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
-    const target = element?.closest<HTMLElement>("[data-native-upload-target]");
+    const target = element?.closest(".folder-navigation") ? null : element?.closest<HTMLElement>("[data-native-upload-target]");
     const hit = target && workspacePanel.current?.contains(target) ? target : null;
     const folder = hit?.dataset.nativeUploadFolder;
     const name = hit?.dataset.nativeUploadName;
@@ -995,6 +997,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <DirectoryPane id="local-files" active={activePane === "local"} title="로컬 파일"
         onOpenTerminal={directory => onOpenLocalTerminal(displayFilePath(directory.path))}
         load={path => invoke("browse_local_directory", { path: path.value })} chooseFolder
+        loadBranch={path => invoke("list_local_branch", { path })}
         terminalPath={terminalDirectory?.kind === "local" ? terminalDirectory.path : null} followPaused={followPaused || Boolean(activeDrop)}
         directory={localFolder} onFolder={setLocalFolder} refresh={localRefresh}
         onPreview={file => choosePreview(file.name, "로컬 파일", invoke("preview_local_browse_file", { path: file.location }))}
@@ -1016,6 +1019,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         return <DirectoryPane key={connection.id} id={visible ? "remote-files" : undefined} visible={visible} active={activePane === "remote"}
           title="원격 파일" directory={connection.directory} initialError={connection.initial_directory_error} initialPath={connection.initialPath}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
+          loadBranch={location => invoke("list_sftp_branch", { id: connection.id, location })}
           terminalPath={visible ? remoteTerminalPath : null} followPaused={followPaused || Boolean(activeDrop)}
           onOpenTerminal={visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
             terminal: inputTerminal, connectionId: connection.id, folder: directoryLocation(folder),
@@ -1046,6 +1050,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       {ftp && <DirectoryPane key={ftp.id} id={activeFtp ? "remote-files" : undefined} visible={Boolean(activeFtp)} active={activePane === "remote"}
         title="원격 파일" directory={ftp.directory} initialError={ftp.initial_directory_error}
         load={path => invoke("list_ftp_directory", { id: ftp.id, path: path.value })}
+        loadBranch={(path, enter) => invoke(enter ? "list_ftp_directory" : "ftp_mutation_folder", { id: ftp.id, path })}
         onFolder={directory => setFtp(current => current?.id === ftp.id ? { ...current, directory, initial_directory_error: undefined } : current)} refresh={ftpRefresh}
         onNameAction={chooseFtpMutation}
         onMove={(parent, item) => chooseFtpMutation({ kind: "move", parent, item })}
@@ -1320,8 +1325,9 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onProperties, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+function DirectoryPane({ id, visible = true, active, title, load, loadBranch, directory, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onProperties, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; directory: Directory | null;
+  loadBranch: (location: string, enter: boolean) => Promise<Directory>;
   initialError?: string; initialPath?: string; chooseFolder?: boolean;
   onPreview?: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
@@ -1358,6 +1364,13 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
   const pending = useRef(false);
   const filterInput = useRef<HTMLInputElement>(null);
   const pathInput = useRef<HTMLInputElement>(null);
+  const treeToggle = useRef<HTMLButtonElement>(null);
+  const [outline, setOutline] = useState<FolderOutline | null>(null);
+  const [branchStatus, setBranchStatus] = useState<BranchStatus | null>(null);
+  useLayoutEffect(() => {
+    setOutline(current => current && directory ? syncOutline(current, directory) : null);
+    setBranchStatus(null);
+  }, [directory]);
   const { shown, available } = useMemo(() => {
     const entries = directory?.entries.filter(entry => hidden || !entry.hidden) ?? [];
     const query = filter.normalize("NFC").toLocaleLowerCase("ko-KR");
@@ -1382,7 +1395,36 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
     });
   }
 
-  async function navigate(path: BrowsePath | null, historyIndex?: number, fromTerminal = false) {
+  function toggleOutline() {
+    if (!directory || pending.current) return;
+    setBranchStatus(null);
+    setOutline(outline ? null : startOutline(directory));
+    treeToggle.current?.focus();
+  }
+
+  async function toggleBranch(row: FolderRow) {
+    if (!outline || !directory || pending.current) return;
+    setBranchStatus(null);
+    if (row.expanded) {
+      setOutline(collapseBranch(outline, row.location));
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    setBranchStatus({ location: row.location });
+    try {
+      const children = row.location === directory.location ? directory : await loadBranch(row.location, false);
+      setOutline(expandBranch(outline, row.location, children));
+      setBranchStatus(null);
+    } catch (cause) {
+      setBranchStatus({ location: row.location, error: String(cause) });
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function navigate(path: BrowsePath | null, historyIndex?: number, origin?: "terminal" | "tree") {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -1393,7 +1435,7 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
         if (!picked) return;
         path = { kind: "text", value: picked };
       }
-      const next = await load(path);
+      const next = origin === "tree" ? await loadBranch(path.value, true) : await load(path);
       if (next.location !== directory?.location) setFilter("");
       setSelection(null);
       setHistory(current => {
@@ -1408,7 +1450,7 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
       setValue(displayFilePath(next.path));
       onFolder(next);
     } catch (error) {
-      setError(fromTerminal ? `터미널 경로를 열지 못했습니다. ${String(error)}` : String(error));
+      setError(origin === "terminal" ? `터미널 경로를 열지 못했습니다. ${String(error)}` : String(error));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -1423,7 +1465,7 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
   const follow = useEffectEvent((path: string) => {
     if (pending.current || lastTerminalPath.current === path) return;
     lastTerminalPath.current = path;
-    if (path !== displayFilePath(directory?.path ?? "")) void navigate({ kind: "text", value: path }, undefined, true);
+    if (path !== displayFilePath(directory?.path ?? "")) void navigate({ kind: "text", value: path }, undefined, "terminal");
   });
   useEffect(() => {
     if (!visible) return;
@@ -1506,6 +1548,11 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
       {following && !terminalPath && <span role="status">{chooseFolder ? "활성 PowerShell의 폴더 경로를 기다리는 중" : "같은 SSH 연결의 활성 터미널 경로를 기다리는 중"}</span>}
     </div>}
     {directory && <div className="files-list-controls">
+      <button type="button" className="icon-button folder-tree-toggle" ref={treeToggle}
+        aria-label={`${title} 폴더 트리`} aria-pressed={!!outline} disabled={busy}
+        title={outline ? "폴더 트리 숨기기" : "폴더 트리 표시"} onClick={toggleOutline}>
+        <FolderTree size={16} aria-hidden />
+      </button>
       <div className="files-filter">
         <Search size={14} aria-hidden />
         <input ref={filterInput} type="search" aria-label={`${title} 이름으로 찾기`} placeholder="이름으로 찾기" spellCheck={false} autoComplete="off"
@@ -1535,7 +1582,7 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
         onClick={() => onBatchDelete(directory, Array.from(deletion.items.values()))}>삭제 검토 {deletion.items.size}개</button>}
     </div>}
     {deletion && <p className="form-note files-note">파일과 빈 폴더를 한 번에 {maxSftpBatchDeleteItems}개까지 선택할 수 있습니다.</p>}
-    {busy && <p className="form-note files-note" role="status">폴더를 읽는 중…</p>}
+    {busy && !branchStatus && <p className="form-note files-note" role="status">폴더를 읽는 중…</p>}
     {error && (initialError && !directory && !chooseFolder
       ? <div className="files-path-recovery" role="alert">
         <FolderSearch size={19} aria-hidden />
@@ -1547,7 +1594,11 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
       </div>
       : <p className="form-error files-note" role="alert">{error}</p>)}
     {directory?.truncated && <p className="form-note files-note">처음 2,000개 항목을 표시합니다. 하위 폴더는 경로를 입력해 열 수 있습니다.</p>}
-    {directory && <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
+    {directory && <div className="files-browser" data-outline={!!outline}>
+      {outline && <FolderNavigation label={`${title} 폴더 트리`} current={directory.location} outline={outline}
+        hidden={hidden} status={branchStatus} busy={busy} onToggle={row => void toggleBranch(row)} onDismiss={toggleOutline}
+        onOpen={location => void navigate({ kind: "token", value: location }, undefined, "tree")} />}
+      <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
       <thead><tr>{selectedItems && <th scope="col" className="files-selection-cell"><span className="sr-only">{deletion ? "삭제 선택" : "전송 선택"}</span></th>}
         {fileColumns.map(([key, label]) => {
         const active = sort.key === key;
@@ -1641,8 +1692,9 @@ function DirectoryPane({ id, visible = true, active, title, load, directory, ini
           </div>}</td>
         </tr>;
       })}</tbody>
-    </table></div>}
+    </table>
+    {!shown.length && <p className="form-note files-note">{filter ? "이름이 일치하는 항목이 없습니다." : "표시할 파일이 없습니다."}</p>}
+    </div></div>}
     {!directory && !busy && !error && <div className="files-empty"><p>폴더를 선택하거나 경로를 입력하세요.</p></div>}
-    {directory && !shown.length && <p className="form-note files-note">{filter ? "이름이 일치하는 항목이 없습니다." : "표시할 파일이 없습니다."}</p>}
   </section>;
 }
