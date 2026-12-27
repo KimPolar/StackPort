@@ -684,3 +684,4 @@ fn valid_text(value: &[u8], format: ExportFormat) -> Result<&str> {
 mod masking;
 
 mod chart;
+pub(crate) use chart::visible_columns;

@@ -255,6 +255,8 @@ mod model_bulk_edit;
 pub use model_bulk_edit::{ModelBulkColumnEdit, ModelBulkPreview};
 mod model_dictionary;
 pub use model_dictionary::{render_model_dictionary, save_model_dictionary, ModelDictionary, ModelDictionaryFormat};
+mod bi_artwork;
+pub use bi_artwork::DashboardArtwork;
 mod diagram_export;
 pub use diagram_export::{render_diagram, save_diagram, save_diagram_png, DiagramArtwork, DiagramExportData, DiagramExportFormat};
 mod model_glossary;
