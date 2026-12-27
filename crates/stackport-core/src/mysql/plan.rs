@@ -413,6 +413,25 @@ mod tests {
     }
 
     #[test]
+    fn mysql_json_decodes_a_live_84_range_plan_without_its_bound_values() {
+        // Captured from the isolated CAPABILITIES_ONLY fixture, where TREE would normally win.
+        let bytes = include_bytes!("../../tests/support/mysql-plan-8.4.json");
+        let plan = decode(bytes, PlanFormat::MysqlJson, false).unwrap();
+        let [root, order, scan] = plan.steps.as_slice() else {
+            panic!("expected a query block, ordering and range scan");
+        };
+        assert_eq!(root.cost, Some(6.06));
+        assert_eq!(order.operation, "Ordering");
+        assert_eq!(scan.operation, "Index range scan");
+        assert_eq!(scan.relation.as_deref(), Some("sample_limit"));
+        assert_eq!(scan.index.as_deref(), Some("PRIMARY"));
+        assert_eq!(scan.estimated_rows, Some(29.0));
+        assert_eq!(scan.depth, 2);
+        let output = serde_json::to_string(&plan).unwrap();
+        assert!(!output.contains("visible_db") && !output.contains("between 3 and 31"));
+    }
+
+    #[test]
     fn mysql_json_tracks_per_scan_estimates_costs_and_nested_tables_without_expressions() {
         let document = serde_json::json!({
             "query_block": {

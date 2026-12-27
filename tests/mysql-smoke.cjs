@@ -2196,6 +2196,13 @@ async function verifyMonitor(command, id, openAs, server) {
 }
 
 async function verifyMonitorControls(page, workspace) {
+  // Switching back from the diagram's linked database clears the previous table.
+  // Establish the selection the monitor must preserve, independent of previous checks.
+  const list = workspace.getByRole('region', { name: 'MySQL 테이블과 뷰', exact: true });
+  await list.getByRole('button', { name: /catalog_child/ }).click();
+  const heading = workspace.getByRole('region', { name: 'MySQL 객체 상세' })
+    .getByRole('heading', { name: 'catalog_child', exact: true });
+  await heading.waitFor();
   const toggle = workspace.getByRole('button', { name: '서버 모니터', exact: true });
   await toggle.click();
   const monitor = workspace.getByRole('region', { name: 'MySQL 서버 모니터', exact: true });
@@ -2216,7 +2223,7 @@ async function verifyMonitorControls(page, workspace) {
   }, previous, { timeout: 12000 });
   await toggle.click();
   await monitor.waitFor({ state: 'detached' });
-  await workspace.getByRole('region', { name: 'MySQL 객체 상세' }).getByRole('heading', { name: 'catalog_child', exact: true }).waitFor();
+  await heading.waitFor();
 }
 
 async function verifyStructure(command, id) {
@@ -2569,6 +2576,17 @@ async function verifyPlanCapabilities(page, workspace, command, profile, port, c
     return Number(value);
   };
   const executed = () => counter('Com_stmt_execute');
+  if (!maria) {
+    // Keep a reproducible sample for the Rust fallback decoder even on a server that prefers TREE.
+    const sql = 'EXPLAIN FORMAT=JSON SELECT number FROM sample_limit WHERE number BETWEEN 3 AND 31 ORDER BY number DESC LIMIT 7';
+    const sample = run(client, ['--no-defaults', '--protocol=TCP', '-h', 'localhost', '-P', String(port),
+      '-u', 'catalog_reader', '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + path.join(root, 'ca.pem'),
+      '--batch', '--raw', '--skip-column-names', '--database=visible_db', '--execute=' + sql],
+      { env: { ...process.env, MYSQL_PWD: secret } });
+    const document = JSON.parse(sample);
+    assert.ok(document.query_block && sample.includes('sample_limit'));
+    fs.writeFileSync(path.join(root, 'mysql-estimate.json'), JSON.stringify(document, null, 2) + '\n');
+  }
   // The disposable loopback server can still answer text queries while PREPARE is unavailable.
   async function withoutPreparation(login) {
     const limit = admin(port, 'SELECT @@GLOBAL.max_prepared_stmt_count;').trim();

@@ -1,0 +1,38 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "6.06"
+    },
+    "ordering_operation": {
+      "using_filesort": false,
+      "table": {
+        "table_name": "sample_limit",
+        "access_type": "range",
+        "possible_keys": [
+          "PRIMARY"
+        ],
+        "key": "PRIMARY",
+        "used_key_parts": [
+          "number"
+        ],
+        "key_length": "4",
+        "rows_examined_per_scan": 29,
+        "rows_produced_per_join": 29,
+        "filtered": "100.00",
+        "backward_index_scan": true,
+        "using_index": true,
+        "cost_info": {
+          "read_cost": "3.16",
+          "eval_cost": "2.90",
+          "prefix_cost": "6.06",
+          "data_read_per_join": "232"
+        },
+        "used_columns": [
+          "number"
+        ],
+        "attached_condition": "(`visible_db`.`sample_limit`.`number` between 3 and 31)"
+      }
+    }
+  }
+}
