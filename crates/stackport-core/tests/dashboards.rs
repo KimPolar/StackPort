@@ -23,6 +23,173 @@ fn input(value: &Value) -> DashboardInput {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+fn calculated_layout() -> Value {
+    let mut item = definition("월별 매출");
+    let layout = &mut item["layout"];
+    // Each source is used only by a calculation. The chart and filters use
+    // indices in the appended range, and the final two fields are reusable.
+    layout["columns"] = json!(["a".repeat(64), "b".repeat(64), "c".repeat(64)]);
+    layout["fields"] = json!([
+        {"name":"단가", "kind":"convert", "column":1, "format":"number"},
+        {"name":"금액", "kind":"math", "column":3, "op":"multiply", "operand":{"column":2}},
+        {"name":"주문 월", "kind":"date", "column":0, "part":"month"},
+        {"name":"월 평균", "kind":"window", "column":4, "rollup":"mean", "partition":5},
+        {"name":"구분", "kind":"condition", "column":4, "op":"gte", "operand":{"column":6},
+            "yes":"평균 이상", "no":"평균 미만"},
+        {"name":"공급가", "kind":"math", "column":4, "op":"divide", "operand":{"literal":"1.10"}},
+        {"name":"전체 합계", "kind":"window", "column":8, "rollup":"sum", "partition":null}
+    ]);
+    let chart = &mut layout["charts"][0];
+    chart["kind"] = json!("heatmap");
+    chart["dimension"] = json!(5);
+    chart["measure"] = json!(4);
+    chart["axis"] = json!(7);
+    layout["filter_columns"] = json!([6, 7]);
+    item
+}
+
+#[test]
+fn calculated_fields_round_trip_and_tampered_revisions_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    let original = definition("월별 매출");
+    let id = store
+        .save_dashboard(&project, input(&original))
+        .unwrap()
+        .summary
+        .id;
+    let mut item = calculated_layout();
+    item["id"] = json!(id);
+    item["revision"] = json!(1);
+    store.save_dashboard(&project, input(&item)).unwrap();
+    let reopened = Store::open_existing(&path).unwrap();
+    for (revision, expected) in [(1, &original), (2, &item)] {
+        let saved = reopened
+            .read_dashboard(&project, &id, Some(revision))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(saved.layout).unwrap(),
+            expected["layout"]
+        );
+    }
+
+    let db = Connection::open(&path).unwrap();
+    for (key, value) in [("column", json!(4)), ("rows", json!(["private"]))] {
+        let mut bad = item["layout"].clone();
+        bad["fields"][0][key] = value;
+        db.execute(
+            "UPDATE dashboard_revisions SET layout=?1 WHERE dashboard_id=?2 AND revision=2",
+            rusqlite::params![bad.to_string(), id],
+        )
+        .unwrap();
+        assert!(reopened.read_dashboard(&project, &id, None).is_err());
+        assert!(reopened.read_dashboard(&project, &id, Some(1)).is_ok());
+    }
+}
+
+#[test]
+fn calculations_only_accept_known_operations_and_exact_operand_shapes() {
+    for (path, value) in [
+        ("/fields/0/kind", json!("script")),
+        ("/fields/0/format", json!("binary")),
+        ("/fields/1/op", json!("gte")),
+        ("/fields/1/operand", json!({"column":2, "literal":"1"})),
+        ("/fields/1/operand", json!({"column":2, "sql":"private"})),
+        ("/fields/1/operand", json!({"literal":1})),
+        ("/fields/1/operand", json!({"column":-1})),
+        ("/fields/2/part", json!("epoch")),
+        ("/fields/3/rollup", json!("median")),
+        ("/fields/4/op", json!("add")),
+    ] {
+        let mut item = calculated_layout();
+        *item["layout"].pointer_mut(path).unwrap() = value;
+        assert!(
+            serde_json::from_value::<DashboardInput>(item).is_err(),
+            "{path}"
+        );
+    }
+    let mut item = calculated_layout();
+    item["layout"]["fields"][4]["rows"] = json!(["private"]);
+    assert!(serde_json::from_value::<DashboardInput>(item).is_err());
+    let mut item = calculated_layout();
+    item["layout"]["fields"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("partition");
+    assert!(serde_json::from_value::<DashboardInput>(item).is_err());
+}
+
+#[test]
+fn calculated_fields_reject_invalid_labels_numbers_and_forward_references() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    for (path, value) in [
+        ("/fields/0/name", json!("")),
+        ("/fields/0/name", json!("단가 ")),
+        ("/fields/0/name", json!("금액")),
+        ("/fields/0/name", json!("🧾".repeat(25))),
+        ("/fields/0/column", json!(3)), // Self.
+        ("/fields/1/column", json!(8)), // A later field.
+        ("/fields/1/operand/column", json!(4)),
+        ("/fields/1/operand/column", json!(1)), // Leaves source 2 unused.
+        ("/fields/3/partition", json!(6)),
+        ("/fields/4/operand/column", json!(7)),
+        ("/fields/4/yes", json!("평균 미만")),
+        ("/fields/4/no", json!("개\n행")),
+        ("/fields/4/no", json!("가".repeat(49))),
+        ("/charts/0/dimension", json!(10)),
+        ("/charts/0/axis", json!(10)),
+        ("/charts/0/measure", json!(10)),
+        ("/filter_columns", json!([10])),
+    ] {
+        let mut item = calculated_layout();
+        *item["layout"].pointer_mut(path).unwrap() = value;
+        assert!(
+            store.save_dashboard(&project, input(&item)).is_err(),
+            "{path}"
+        );
+    }
+    for literal in [
+        "",
+        "-",
+        "+1",
+        " 1",
+        "1.",
+        ".5",
+        "1e2",
+        "0",
+        "-00.00",
+        "NaN",
+        "1+1",
+        "５",
+        &"1".repeat(65),
+    ] {
+        let mut item = calculated_layout();
+        item["layout"]["fields"][5]["operand"]["literal"] = json!(literal);
+        assert!(
+            store.save_dashboard(&project, input(&item)).is_err(),
+            "{literal}"
+        );
+    }
+    assert!(store.list_dashboards(&project).unwrap().is_empty());
+
+    let mut item = calculated_layout();
+    item["layout"]["fields"][5]["operand"]["literal"] = json!("1".repeat(64));
+    let fields = item["layout"]["fields"].as_array_mut().unwrap();
+    for i in 7..13 {
+        fields.push(
+            json!({"name":format!("결과 {i}"), "kind":"convert", "column":i+2, "format":"text"}),
+        );
+    }
+    assert!(store.save_dashboard(&project, input(&item)).is_err());
+    item["layout"]["fields"].as_array_mut().unwrap().pop();
+    item["layout"]["filter_columns"] = json!([6, 7, 14]);
+    store.save_dashboard(&project, input(&item)).unwrap();
+}
+
 #[test]
 fn chart_specific_sources_are_validated_and_mapped_on_reopen() {
     let temp = tempfile::tempdir().unwrap();

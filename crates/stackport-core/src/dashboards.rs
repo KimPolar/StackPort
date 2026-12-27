@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+mod fields;
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dashboards (
     id TEXT PRIMARY KEY,
@@ -73,6 +75,8 @@ pub struct DashboardChart {
 #[serde(deny_unknown_fields)]
 pub struct DashboardLayout {
     pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<fields::CalculatedField>,
     pub charts: Vec<DashboardChart>,
     pub filter_columns: Vec<usize>,
 }
@@ -139,15 +143,16 @@ impl DashboardChart {
 
 impl DashboardLayout {
     fn validate(&self) -> Result<()> {
-        let len = self.columns.len();
-        if !(1..=128).contains(&len)
+        let sources = self.columns.len();
+        let len = sources + self.fields.len();
+        if !(1..=128).contains(&sources)
             || self.columns.iter().any(|s| {
                 s.len() != 64
                     || !s
                         .bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             })
-            || self.columns.iter().collect::<HashSet<_>>().len() != len
+            || self.columns.iter().collect::<HashSet<_>>().len() != sources
             || self.filter_columns.len() > len
             || self.filter_columns.iter().any(|&i| i >= len)
             || self.filter_columns.iter().collect::<HashSet<_>>().len() != self.filter_columns.len()
@@ -158,6 +163,7 @@ impl DashboardLayout {
             return Err("대시보드에는 1개에서 6개까지 차트를 저장할 수 있습니다.".into());
         }
         let mut used: HashSet<_> = self.filter_columns.iter().copied().collect();
+        fields::validate(&self.fields, sources, &mut used)?;
         for chart in &self.charts {
             if !plain_text(&chart.title, 60)
                 || !plain_text(&chart.unit, 12)
@@ -204,8 +210,10 @@ impl DashboardLayout {
             used.extend(chart.axis);
             used.extend(chart.measure);
         }
-        // An ungrouped count is anchored to one column even without a measure.
-        if used.len().max(1) != len {
+        // Calculations can be saved for later use. Only source fingerprints
+        // must be consumed, except for the anchor of an ungrouped count.
+        used.retain(|&i| i < sources);
+        if used.len().max(1) != sources {
             return Err(BAD_FIELD.into());
         }
         Ok(())
