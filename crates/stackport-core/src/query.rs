@@ -1074,6 +1074,7 @@ impl Store {
             metrics: QueryMetrics {
                 elapsed_micros: started.elapsed().as_micros() as u64,
                 rows_read,
+                dataset_bytes: dataset.then_some(MAX_DATASET_BYTES - dataset_bytes),
                 fullscan_steps: count(StatementStatus::FullscanStep),
                 sort_operations: count(StatementStatus::Sort),
                 autoindex_rows: count(StatementStatus::AutoIndex),

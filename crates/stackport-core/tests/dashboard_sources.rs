@@ -106,6 +106,11 @@ impl Fixture {
         assert_eq!(result.page, 0);
         assert!(!result.has_more);
         assert!(result.generated_sql.is_none());
+        assert_eq!(result.metrics.rows_read, result.rows.len());
+        assert!(result
+            .metrics
+            .dataset_bytes
+            .is_some_and(|bytes| (1..=8 * 1024 * 1024).contains(&bytes)));
         result
     }
 }

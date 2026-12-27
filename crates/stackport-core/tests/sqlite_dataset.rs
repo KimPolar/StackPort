@@ -1,6 +1,7 @@
 use rusqlite::Connection;
 use serde_json::json;
-use stackport_core::{ExportQuery, QueryOutcome, QueryPage, SqlParameterValue, Store};
+use stackport_core::{Cell, ExportQuery, QueryOutcome, QueryPage, SqlParameterValue, Store};
+use std::mem::size_of;
 use tempfile::TempDir;
 
 struct Fixture {
@@ -126,6 +127,55 @@ fn masks_duplicate_column_names_and_marks_unusable_values() {
     let output = serde_json::to_string(&page).unwrap();
     assert!(!output.contains("private@example.test"));
     assert!(!output.contains("DEADBEEF"));
+
+    // A protected value's original length must not affect the reported budget.
+    let short = f.read(&sql("SELECT 'x' AS private_value")).unwrap();
+    let long = f
+        .read(&sql("SELECT printf('%05000d', 1) AS private_value"))
+        .unwrap();
+    let expected = size_of::<String>()
+        + "private_value".len()
+        + size_of::<Vec<Cell>>()
+        + size_of::<Cell>()
+        + "••••".len();
+    assert_eq!(short.metrics.dataset_bytes, Some(expected));
+    assert_eq!(long.metrics.dataset_bytes, Some(expected));
+    assert_eq!(
+        serde_json::to_value(&long).unwrap()["metrics"]["dataset_bytes"],
+        expected
+    );
+}
+
+#[test]
+fn charges_dataset_headers_and_utf8_rows_but_omits_the_metric_for_pages_and_batches() {
+    let f = Fixture::new();
+    let empty = f.read(&sql("SELECT '서울' AS 지역 WHERE 0")).unwrap();
+    let two = f
+        .read(&sql("SELECT '서울' AS 지역 UNION ALL SELECT '제주'"))
+        .unwrap();
+    let header = size_of::<String>() + "지역".len();
+    let row = size_of::<Vec<Cell>>() + size_of::<Cell>() + "서울".len();
+    assert_eq!(empty.metrics.dataset_bytes, Some(header));
+    assert_eq!(two.metrics.dataset_bytes, Some(header + 2 * row));
+
+    let page = f.store.query(&f.id, "SELECT 1", 0).unwrap();
+    assert!(page.metrics.dataset_bytes.is_none());
+    assert!(serde_json::to_value(&page.metrics)
+        .unwrap()
+        .get("dataset_bytes")
+        .is_none());
+    let token = f.store.prepare_query().unwrap();
+    let batch = f
+        .store
+        .query_document_prepared(&token, &f.id, "SELECT 1; SELECT 2", None)
+        .unwrap();
+    let json = serde_json::to_value(&batch).unwrap();
+    let items = json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let metrics = item["result"]["metrics"].as_object().unwrap();
+        assert!(!metrics.contains_key("dataset_bytes"));
+    }
 }
 
 #[test]
