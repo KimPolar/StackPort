@@ -100,6 +100,7 @@
   min-width: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  grid-auto-rows: max-content;
   align-content: start;
   gap: var(--bi-gap);
   overflow-y: auto;
@@ -124,6 +125,28 @@
 .bi-tile h3 { font-size: 14px; }
 .bi-tile p { margin-top: 2px; }
 .bi-plot { max-width: 720px; margin: 0 auto; }
+.bi-point-tip {
+  position: fixed;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  display: grid;
+  gap: 3px;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: hidden;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 16px var(--shadow-large);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+.bi-point-tip strong { font-size: 13px; color: var(--text-accent); }
+.bi-point-tip :is(strong, span) { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; -webkit-line-clamp: 4; }
+.bi-point-tip span { -webkit-line-clamp: 6; font-size: 13px; }
 .bi-plot [role="button"]:focus-visible { outline: 2px solid var(--primary); }
 .bi-tile footer { padding: 8px 14px; border-top: 1px solid var(--divider); }
 .bi-tile footer strong { color: var(--text); margin-left: 4px; }
@@ -145,6 +168,11 @@
 .bi-inspector :is(select,input:not([type="checkbox"])) { width: 100%; }
 .bi-check { display: flex; align-items: center; gap: 6px; }
 .bi-check input { accent-color: var(--primary); }
+.bi-display-switches { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
+.bi-display-switches .bi-check { gap: 5px; white-space: nowrap; }
+.bi-display-switches input { margin: 0; }
+.bi-inspector .bi-appearance { flex-wrap: wrap; }
+.bi-inspector .bi-appearance label:not(.bi-check) { min-width: 90px; }
 .dialog.bi-diagnostics {
   width: min(800px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);

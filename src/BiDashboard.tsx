@@ -20,6 +20,7 @@ import { chartFilter } from "./biAnalysis";
 import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
 import { BiRefreshDialog } from "./BiRefreshDialog";
+import { BiChartTips } from "./BiChartTips";
 import type { Reading } from "./biRefresh";
 import "./biDashboard.css";
 
@@ -224,7 +225,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     for (const report of item ? [item] : reports) {
       const svg = board.current?.querySelector<SVGSVGElement>('[data-chart="' + report.chart.id + '"] .bi-plot > svg');
       if (!svg) return;
-      items.push(exportChart(report, data, svg.cloneNode(true) as SVGSVGElement));
+      items.push(exportChart(report, data, svg));
     }
     pause(true);
     const named = !!pageSettings(sheets);
@@ -443,6 +444,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
         </label>}
       </BiInspector>}
     </div>
+    {!panel && !report && !exporting && <BiChartTips board={board} reports={reports} />}
     <footer className="bi-bottom">
       <span>{data.scope === "dataset" ? "SQLite 읽기 전용" : "화면에 불러온 행만 분석"} · {raw.columns.length}열
         {!!fields.length && " · 계산 필드 " + fields.length + "개"}{!!rounded && " · 계산 반올림 " + number(rounded) + "셀"}

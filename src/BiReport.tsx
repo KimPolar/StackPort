@@ -27,7 +27,18 @@ export function chartReport(data: BiSnapshot, chart: ChartSpec, indices: number[
   return { chart, title: chart.title.trim() || description, subtitle, summary };
 }
 
-export function exportChart({ chart, title, subtitle, summary }: Report, data: BiSnapshot, svg: SVGSVGElement): ExportChart {
+export function exportChart({ chart, title, subtitle, summary }: Report, data: BiSnapshot, plot: SVGSVGElement): ExportChart {
+  // The interactive plot uses the keyboard/pointer overlay. Only the detached
+  // export copy needs native SVG titles, so the two never overlap on screen.
+  const svg = plot.cloneNode(true) as SVGSVGElement;
+  for (const mark of Array.from(svg.querySelectorAll<SVGElement>("[data-tip], [data-outlier]"))) {
+    const text = mark.dataset.outlier ?? mark.getAttribute("aria-label");
+    if (text) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      node.textContent = text;
+      mark.prepend(node);
+    }
+  }
   const total = [
     chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값",
     (summary.approximate ? "≈ " : "") + (summary.total ?? "없음"),
