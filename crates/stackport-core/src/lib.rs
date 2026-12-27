@@ -181,7 +181,7 @@ mod sql_refactor;
 mod sql_templates;
 pub use sql_templates::{SqlTemplate, SqlTemplateDialect, SqlTemplateInput, SqlTemplateSummary, SqlTemplateWrite};
 mod dashboards;
-pub use dashboards::{Dashboard, DashboardChart, DashboardInput, DashboardLayout, DashboardSource, DashboardSummary};
+pub use dashboards::{Dashboard, DashboardChart, DashboardInput, DashboardLayout, DashboardPage, DashboardSource, DashboardSummary};
 mod sql_parameter_sets;
 pub use sql_parameter_sets::{SqlParameterPlan, SqlParameterSet, SqlParameterSetScope, SqlParameterSetSummary, SqlParameterSetWrite};
 pub use sql_statement::sqlite_statement_at;
@@ -266,7 +266,7 @@ pub use model_ddl_export::{
     preview_schema_model_changes, preview_schema_model_ddl, ModelDdlChange, ModelDdlPreview,
 };
 
-const SCHEMA_VERSION: i64 = 80;
+const SCHEMA_VERSION: i64 = 81;
 pub const PAGE_SIZE: usize = 100;
 const CELL_MAX_CHARS: usize = 4096;
 const AUDIT_SCHEMA: &str = "CREATE TABLE audit_events (
@@ -674,7 +674,11 @@ impl Store {
                 tx.execute_batch(terminal_snippets::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(terminal_macros::SCHEMA).map_err(db_error)?;
                 tx.execute_batch(column_mask::SCHEMA).map_err(db_error)?;
-                tx.execute_batch(dashboards::SCHEMA).map_err(db_error)?;
+                if current < 80 {
+                    tx.execute_batch(dashboards::SCHEMA).map_err(db_error)?;
+                } else if current == 80 {
+                    dashboards::migrate_v80(&tx)?;
+                }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(db_error)?;
             } else if current != SCHEMA_VERSION {

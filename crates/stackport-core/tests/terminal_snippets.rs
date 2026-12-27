@@ -298,7 +298,7 @@ fn v76_migration_preserves_existing_projects_and_creates_empty_collections() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        80
+        81
     );
     let backup = std::fs::read_dir(dir.path())
         .unwrap()

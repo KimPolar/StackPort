@@ -6,7 +6,7 @@ use stackport_core::{
 };
 use std::path::{Path, PathBuf};
 
-const CURRENT_WORKSPACE_VERSION: i64 = 80;
+const CURRENT_WORKSPACE_VERSION: i64 = 81;
 
 #[test]
 fn v79_preserves_masks_and_backs_up_before_adding_dashboard_versions() {

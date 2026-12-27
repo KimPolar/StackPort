@@ -24,11 +24,26 @@ CREATE TABLE IF NOT EXISTS dashboard_revisions (
     revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 100),
     name TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    chart_count INTEGER NOT NULL CHECK (chart_count BETWEEN 1 AND 6),
+    chart_count INTEGER NOT NULL CHECK (chart_count BETWEEN 1 AND 48),
     source TEXT NOT NULL,
     layout TEXT NOT NULL,
     PRIMARY KEY (dashboard_id, revision)
 );";
+
+// v80 only allowed a single page. Widen the summary constraint inside the
+// workspace migration transaction without decoding or rewriting old layouts.
+pub(super) fn migrate_v80(db: &Connection) -> Result<()> {
+    db.execute_batch("ALTER TABLE dashboard_revisions RENAME TO dashboard_revisions_v80;")
+        .map_err(db_error)?;
+    db.execute_batch(SCHEMA).map_err(db_error)?;
+    db.execute_batch(
+        "INSERT INTO dashboard_revisions(rowid, dashboard_id, revision, name, updated_at, chart_count, source, layout)
+         SELECT rowid, dashboard_id, revision, name, updated_at, chart_count, source, layout
+         FROM dashboard_revisions_v80;
+         DROP TABLE dashboard_revisions_v80;",
+    )
+    .map_err(db_error)
+}
 
 const MAX_DASHBOARDS: i64 = 128;
 const MAX_VERSIONS: i64 = 100;
@@ -37,6 +52,7 @@ const INVALID: &str = "대시보드 구성을 확인할 수 없습니다.";
 const BAD_FIELD: &str = "대시보드의 열 구성이 올바르지 않습니다.";
 const BAD_CHART: &str = "차트 설정이 올바르지 않습니다.";
 const BAD_CONTROL: &str = "공통 필터의 열, 방식과 이름을 확인하세요.";
+const BAD_PAGE: &str = "페이지 이름과 페이지별 차트 수를 확인하세요.";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -82,11 +98,20 @@ pub struct DashboardControl {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct DashboardPage {
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DashboardLayout {
     pub columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<fields::CalculatedField>,
     pub charts: Vec<DashboardChart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<DashboardPage>,
     pub filter_columns: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<DashboardControl>,
@@ -158,6 +183,39 @@ impl DashboardChart {
 }
 
 impl DashboardLayout {
+    fn validate_pages(&self) -> Result<()> {
+        // Pages partition the ordered chart list. An omitted page list is the
+        // original single page layout and retains its six-chart limit.
+        let per_page = 1..=6;
+        if self.pages.is_empty() {
+            if !per_page.contains(&self.charts.len()) {
+                return Err("한 페이지에는 1개에서 6개까지 차트를 저장할 수 있습니다.".into());
+            }
+            return Ok(());
+        }
+        if self.pages.len() > 8 {
+            return Err("대시보드에는 최대 8개 페이지를 저장할 수 있습니다.".into());
+        }
+        let mut names = HashSet::new();
+        let mut total = 0;
+        for page in &self.pages {
+            let name = page.name.as_str();
+            if !per_page.contains(&page.count)
+                || name.is_empty()
+                || !plain_text(name, 40)
+                || name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') != name
+                || !names.insert(name)
+            {
+                return Err(BAD_PAGE.into());
+            }
+            total += page.count;
+        }
+        if total != self.charts.len() {
+            return Err(BAD_PAGE.into());
+        }
+        Ok(())
+    }
+
     fn validate_controls(&self, text_fields: &HashSet<usize>) -> Result<()> {
         // A control describes one existing filter column. Selections and bounds
         // belong to the open dashboard and must not be stored in the revision.
@@ -202,9 +260,7 @@ impl DashboardLayout {
         {
             return Err(BAD_FIELD.into());
         }
-        if !(1..=6).contains(&self.charts.len()) {
-            return Err("대시보드에는 1개에서 6개까지 차트를 저장할 수 있습니다.".into());
-        }
+        self.validate_pages()?;
         let mut used: HashSet<_> = self.filter_columns.iter().copied().collect();
         let text_fields = fields::validate(&self.fields, sources, &mut used)?;
         self.validate_controls(&text_fields)?;

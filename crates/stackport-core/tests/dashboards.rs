@@ -62,6 +62,175 @@ fn controlled_layout() -> Value {
     item
 }
 
+fn paged_layout(counts: &[usize]) -> Value {
+    let mut item = controlled_layout();
+    let layout = &mut item["layout"];
+    let mut charts = Vec::new();
+    let mut pages = Vec::new();
+    for (index, count) in counts.iter().copied().enumerate() {
+        pages.push(json!({"name": format!("페이지 {index}"), "count": count}));
+        for position in 0..count {
+            let mut chart = layout["charts"][0].clone();
+            chart["title"] = json!(format!("{index} · {position}"));
+            charts.push(chart);
+        }
+    }
+    layout["pages"] = Value::Array(pages);
+    layout["charts"] = Value::Array(charts);
+    item
+}
+
+#[test]
+fn v80_migration_preserves_revisions_and_allows_eight_ordered_pages() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP TABLE dashboard_revisions;
+         CREATE TABLE dashboard_revisions (
+            dashboard_id TEXT NOT NULL REFERENCES dashboards(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 100),
+            name TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            chart_count INTEGER NOT NULL CHECK (chart_count BETWEEN 1 AND 6),
+            source TEXT NOT NULL,
+            layout TEXT NOT NULL,
+            PRIMARY KEY (dashboard_id, revision)
+         );
+         PRAGMA user_version=80;",
+    )
+    .unwrap();
+    let first = store
+        .save_dashboard(&project, input(&definition("초안")))
+        .unwrap();
+    let id = &first.summary.id;
+    let mut item = calculated_layout();
+    item["id"] = json!(id);
+    item["revision"] = json!(1);
+    let second = store.save_dashboard(&project, input(&item)).unwrap();
+    drop(db);
+    drop(store);
+
+    let migrated = Store::open_existing(&path).unwrap();
+    let backup = std::fs::read_dir(temp.path())
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("workspace.sqlite.v80-")
+        })
+        .unwrap();
+    let old = Connection::open(backup.path()).unwrap();
+    assert_eq!(
+        old.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        80
+    );
+    let db = Connection::open(&path).unwrap();
+    let rows = |db: &Connection| {
+        db.prepare(
+            "SELECT json_array(rowid, dashboard_id, revision, name, updated_at, chart_count, source, layout)
+             FROM dashboard_revisions ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    assert_eq!(rows(&db), rows(&old));
+    let mut item = paged_layout(&[6; 8]);
+    item["id"] = json!(id);
+    item["revision"] = json!(2);
+    migrated.save_dashboard(&project, input(&item)).unwrap();
+    let reopened = Store::open_existing(&path).unwrap();
+    assert_eq!(
+        reopened.list_dashboards(&project).unwrap()[0].chart_count,
+        48
+    );
+    for (revision, expected) in [
+        (1, serde_json::to_value(&first.layout).unwrap()),
+        (2, serde_json::to_value(&second.layout).unwrap()),
+        (3, item["layout"].clone()),
+    ] {
+        let saved = reopened
+            .read_dashboard(&project, id, Some(revision))
+            .unwrap();
+        assert_eq!(saved.latest_revision, 3);
+        assert_eq!(serde_json::to_value(saved.layout).unwrap(), expected);
+    }
+    assert!(db
+        .execute("UPDATE dashboard_revisions SET chart_count=49", [])
+        .is_err());
+    reopened.delete_project(&project).unwrap();
+    assert!(rows(&db).is_empty());
+    assert_eq!(rows(&old).len(), 2);
+}
+
+#[test]
+fn pages_must_exactly_cover_charts_and_only_store_names_and_sizes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    for item in [
+        paged_layout(&[1, 0]),
+        paged_layout(&[7]),
+        paged_layout(&[1; 9]),
+    ] {
+        assert!(store.save_dashboard(&project, input(&item)).is_err());
+    }
+    for (path, bad) in [
+        ("/pages", json!([])),
+        ("/pages/0/count", json!(1)),
+        ("/pages/0/count", json!(3)),
+        ("/pages/0/name", json!("페이지 1")),
+        ("/pages/0/name", json!("")),
+        ("/pages/0/name", json!(" 앞")),
+        ("/pages/0/name", json!("끝\u{feff}")),
+        ("/pages/0/name", json!("두\n줄")),
+        ("/pages/0/name", json!("📊".repeat(21))),
+        ("/charts/7/dimension", json!(50)),
+    ] {
+        let mut item = paged_layout(&[2, 6]);
+        *item["layout"].pointer_mut(path).unwrap() = bad;
+        assert!(
+            store.save_dashboard(&project, input(&item)).is_err(),
+            "{path}"
+        );
+    }
+    let mut item = paged_layout(&[2, 6]);
+    item["layout"].as_object_mut().unwrap().remove("pages");
+    assert!(store.save_dashboard(&project, input(&item)).is_err());
+    for key in ["sql", "values", "selected", "interval", "rows"] {
+        let mut item = paged_layout(&[1]);
+        item["layout"]["pages"][0][key] = json!("private");
+        assert!(serde_json::from_value::<DashboardInput>(item).is_err());
+    }
+    assert!(store.list_dashboards(&project).unwrap().is_empty());
+    let mut item = paged_layout(&[1, 6, 2]);
+    item["layout"]["pages"][0]["name"] = json!("📊".repeat(20));
+    item["layout"]["pages"][1]["name"] = json!("Profit");
+    item["layout"]["pages"][2]["name"] = json!("profit");
+    let saved = store.save_dashboard(&project, input(&item)).unwrap();
+    assert_eq!(serde_json::to_value(saved.layout).unwrap(), item["layout"]);
+    item["layout"]["pages"][1]["count"] = json!(5);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE dashboard_revisions SET layout=?1 WHERE dashboard_id=?2",
+            rusqlite::params![item["layout"].to_string(), saved.summary.id],
+        )
+        .unwrap();
+    assert!(store
+        .read_dashboard(&project, &saved.summary.id, None)
+        .is_err());
+}
+
 #[test]
 fn filter_controls_round_trip_beside_legacy_revisions_and_reject_tampering() {
     let temp = tempfile::tempdir().unwrap();
@@ -71,6 +240,7 @@ fn filter_controls_round_trip_beside_legacy_revisions_and_reject_tampering() {
     let legacy = calculated_layout();
     let mut empty = legacy.clone();
     empty["layout"]["controls"] = json!([]);
+    empty["layout"]["pages"] = json!([]);
     let saved = store.save_dashboard(&project, input(&empty)).unwrap();
     assert_eq!(
         serde_json::to_value(saved.layout).unwrap(),
