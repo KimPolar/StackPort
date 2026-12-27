@@ -121,7 +121,7 @@ pub async fn test_ssh_connection(
     report.passed(Phase::Handshake);
 
     match timeout_at(
-        deadline,
+        credentials.authentication_deadline(deadline),
         ssh_transport::authenticate(&mut route.connection, &username, credentials),
     )
     .await

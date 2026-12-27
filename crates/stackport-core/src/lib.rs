@@ -136,7 +136,7 @@ mod sftp_recovery;
 pub use sftp_recovery::{SftpRecoveryContent, SftpRecoveryEntry, SftpRecoverySource, SftpRecoveryStatus};
 mod png_preview;
 mod ssh_transport;
-pub use ssh_transport::{SshCredentials, SshRouteHop, SshRouteResult, MAX_SSH_HOPS};
+pub use ssh_transport::{SshChallenge, SshCredentials, SshPrompt, SshRouteHop, SshRouteResult, MAX_SSH_HOPS};
 mod ssh_diagnostics;
 pub use ssh_diagnostics::{test_ssh_connection, SshDiagnostic, SshDiagnosticAccess};
 mod ssh_tunnel;

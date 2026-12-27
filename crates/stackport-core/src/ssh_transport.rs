@@ -21,8 +21,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{sync::mpsc, time::{timeout, timeout_at, Instant}};
 use zeroize::Zeroizing;
+
+mod interactive;
+pub use interactive::{SshChallenge, SshPrompt};
 
 const MAX_KEY_FILE: u64 = 128 * 1024;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -83,6 +86,8 @@ pub enum SshCredentials {
         password: Zeroizing<String>,
         public_key: String,
     },
+    #[serde(skip)]
+    Interactive { ask: interactive::Ask },
 }
 
 fn secret<'de, D: Deserializer<'de>>(
@@ -242,12 +247,7 @@ impl SshRoute {
         address: SshAddress<'_>,
         credentials: SshCredentials,
     ) -> Result<Self> {
-        let endpoint = timeout(
-            CONNECT_TIMEOUT,
-            connect(manager, address, credentials, self.hops.last(), false, None, Some(&self.public_key)),
-        )
-        .await
-        .map_err(|_| "파일 전용 SSH 연결 시간이 초과되었습니다.")??;
+        let endpoint = connect(manager, address, credentials, self.hops.last(), false, None, Some(&self.public_key)).await?;
         match endpoint {
             Endpoint::Authenticated { connection, public_key } => Ok(Self {
                 connection,
@@ -355,20 +355,7 @@ pub(crate) async fn connect_endpoint(
     capture_unknown: bool,
     remote: Option<Arc<RemoteForward>>,
 ) -> Result<Endpoint> {
-    timeout(
-        CONNECT_TIMEOUT,
-        connect(
-            manager,
-            address,
-            credentials,
-            previous,
-            capture_unknown,
-            remote,
-            None,
-        ),
-    )
-    .await
-    .map_err(|_| "SSH 연결 시간이 초과되었습니다.")?
+    connect(manager, address, credentials, previous, capture_unknown, remote, None).await
 }
 
 pub(crate) async fn connect_pinned(
@@ -395,9 +382,21 @@ async fn connect(
 ) -> Result<Endpoint> {
     let username = ssh::normalize_username(address.username)?;
     let source = previous.map_or(ConnectionSource::Direct, ConnectionSource::Forwarded);
-    match handshake(manager, address, &credentials, source, capture_unknown, remote, expected_key).await? {
+    let expired = if expected_key.is_some() {
+        "파일 전용 SSH 연결 시간이 초과되었습니다."
+    } else {
+        "SSH 연결 시간이 초과되었습니다."
+    };
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    match timeout_at(
+        deadline,
+        handshake(manager, address, &credentials, source, capture_unknown, remote, expected_key),
+    ).await.map_err(|_| expired)?? {
         Handshake::Verified { mut connection, public_key } => {
-            authenticate(&mut connection, &username, credentials).await?;
+            timeout_at(
+                credentials.authentication_deadline(deadline),
+                authenticate(&mut connection, &username, credentials),
+            ).await.map_err(|_| expired)??;
             Ok(Endpoint::Authenticated { connection, public_key })
         }
         Handshake::TrustRequired(host) => Ok(Endpoint::TrustRequired(host)),
@@ -536,6 +535,9 @@ pub(crate) async fn authenticate(
     credentials: SshCredentials,
 ) -> Result<()> {
     let authentication = match credentials {
+        SshCredentials::Interactive { ask } => {
+            return interactive::authenticate(connection, username, ask).await;
+        }
         SshCredentials::Password { password } | SshCredentials::BoundPassword { password, .. } => {
             if password.is_empty() || password.len() > 4096 {
                 return Err("SSH 암호를 확인하세요.".into());
@@ -615,7 +617,7 @@ async fn authenticate_password_prompt(
                 answered = true;
                 vec![password.to_owned()]
             }
-            _ => return Err("서버가 추가 SSH 인증을 요구합니다. 터미널만 연결하고 서버 대화형 인증을 선택하세요.".into()),
+            _ => return Err("서버가 추가 SSH 인증을 요구합니다. 서버 대화형 인증을 선택해 다시 연결하세요.".into()),
         };
         response = connection
             .authenticate_keyboard_interactive_respond(answers)

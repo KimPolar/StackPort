@@ -150,6 +150,11 @@ impl SftpOpenError {
         self.retry_separately
     }
 
+    pub(crate) fn with_manual_reconnect(mut self) -> Self {
+        self.message.push_str(" 별도 SFTP 연결을 선택해 서버 대화형 인증을 다시 진행하세요.");
+        self
+    }
+
     pub(crate) fn with_reconnect_error(mut self, error: String) -> Self {
         let detail = if self.message == error { "같은 오류가 발생했습니다." } else { &error };
         self.message = format!("{} 별도 SFTP 연결에 실패했습니다. {detail}", self.message);

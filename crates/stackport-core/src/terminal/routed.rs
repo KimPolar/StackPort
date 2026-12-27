@@ -40,7 +40,7 @@ struct SftpReconnect {
     host: String,
     port: u16,
     username: String,
-    credentials: SshCredentials,
+    credentials: Option<SshCredentials>,
 }
 
 impl SftpReconnect {
@@ -50,7 +50,8 @@ impl SftpReconnect {
             host: address.host.into(),
             port: address.port,
             username: address.username.into(),
-            credentials: credentials.clone(),
+            // Never retain a prompt callback after the initial SSH login.
+            credentials: (!credentials.is_interactive()).then(|| credentials.clone()),
         }
     }
 
@@ -60,9 +61,12 @@ impl SftpReconnect {
             Err(error) if error.retry_separately() && !shell.is_closed() => error,
             Err(error) => return Err(error),
         };
+        let Some(credentials) = self.credentials else {
+            return Err(rejection.with_manual_reconnect());
+        };
         let address = SshAddress { host: &self.host, port: self.port, username: &self.username };
         let route = shell
-            .reconnect_destination(self.manager, address, self.credentials)
+            .reconnect_destination(self.manager, address, credentials)
             .await;
         let route = match route {
             Ok(route) => route,

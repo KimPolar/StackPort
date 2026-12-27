@@ -310,6 +310,8 @@ mod tests {
             passphrase: Zeroizing::default(),
         };
         assert!(Recovery::new(&address, None, &key, Some(3), true).is_err());
+        let interactive = SshCredentials::interactive(|_| async { Ok(vec![]) });
+        assert!(Recovery::new(&address, None, &interactive, Some(3), true).is_err());
         let plan = || {
             Recovery::new(&address, None, &auth, Some(3), true)
                 .unwrap()
