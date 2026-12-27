@@ -44,20 +44,20 @@ PARTIAL = {
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
-    "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 항목에서 모델·대시보드·SQL 템플릿·백업 계획 열기",
+    "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, SSH 연결과 열린 터미널·원격 파일 세션 이동, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 항목에서 모델·대시보드·SQL 템플릿·백업 계획 열기",
     "SP-UI-003": "개별·그룹으로 연 DB 연결별 탭과 세션 유지·종료, DB 탭 고정·순서 변경·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "도구 간 좌우·상하 및 최대 네 영역 분할·크기 조절, 터미널 탭 간 2·3·4분할, 영역별 교체·확대·복귀와 비율 복원",
     "SP-UI-005": "Windows 터미널 탭의 독립 창 분리·포커스 이동·재결합, 원래 탭과 분리 창의 세션·출력 유지, 창별 F11 전체 화면. 다른 도구 탭의 독립 창 분리는 미구현",
     "SP-AT-004": "Windows에서 실행 중인 터미널의 분할·크기 조절·확대·교체·창 분리와 복귀·동시 입력·종료, 분리 창의 SSH 재연결과 이전 입력 차단, SFTP 경로 분리, 프로세스 재시작 후 영역 복원",
-    "SP-UI-006": "탐색기와 명령 팔레트에서 연결·즐겨찾기·SQL 템플릿·모델·대시보드·백업 계획의 표시 정보 검색, 탐색기의 SQLite·PostgreSQL 객체 검색, 명령 팔레트에서 폴더 경로·조회 조건·감사 기록과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
-    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·데이터 모델·개별 대시보드·백업 계획·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
+    "SP-UI-006": "탐색기와 명령 팔레트에서 연결·열린 세션·즐겨찾기·SQL 템플릿·모델·대시보드·백업 계획의 표시 정보 검색, 탐색기의 SQLite·PostgreSQL 객체 검색, 명령 팔레트에서 폴더 경로·조회 조건·감사 기록과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
+    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·열린 터미널과 파일 세션·즐겨찾기·SQL 템플릿·데이터 모델·개별 대시보드·백업 계획·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·SFTP·FTP·FTPS·RDP 및 9종 DBMS 주소·SQLite 경로 판별, 프로젝트의 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록, 파일 연결의 원격 시작 폴더 열기",
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
     "SP-UI-011": "프로젝트·SQLite 작업, SFTP 파일 작업, SSH·PostgreSQL 연결 및 호스트 키 기록, 작업 공간 SQLite·PostgreSQL 백업 이력의 프로젝트·상태·실행 방식 필터와 계획 재실행",
     "SP-UI-012": "재시작 후 마지막 프로젝트·DB 및 터미널 탭의 순서와 고정·선택 상태·도구 배치·분할 크기·탐색기 상태 복원, 원격 DB와 저장된 SSH·파일 전용 SFTP의 수동 재접속, SSH 경유 순서와 SFTP 연동 선택 복원, 로컬 셸 수동 재시작, 복원을 선택한 RDP와 파일로 저장한 SQL 탭의 수동 다시 열기",
     "SP-UI-013": "DB·SSH 다중 선택, 선택 목록과 가상 그룹의 DB 연결 탭·세션 유지와 SSH 순차 접속, DB·SSH 이름 일괄 편집, DB 일괄 폴더 이동·저장 백업 실행, 종류별 JSON 내보내기, 개별·전체 영향 미리보기와 연결 삭제",
-    "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류 표시, 쿼리 실행·중단·시간 초과·오류와 읽기 전용 표시, 하단 상태 표시줄에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
+    "SP-UI-014": "원격 DB 탭별 연결 전·접속 중·연결됨·접속 오류와 쿼리 상태 표시, 탐색기에 터미널 새 출력·재연결·종료와 파일 연결 구분 표시, 하단에 터미널·RDP·SSH 터널 수와 PostgreSQL 연결 및 DB 실행 상태 표시",
     "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
@@ -100,7 +100,7 @@ PARTIAL = {
     "SP-TM-013": "선택한 탭의 표시된 명령과 Ctrl+C·Ctrl+L 기록, 개인 매크로 편집·저장, 셸별 대상과 운영·관리자 확인 후 재생",
     "SP-TM-014": "명령 변수 치환, 새 출력의 문구와 빈 프롬프트 대기, 단계별 시간 제한·오류 감지·중단 및 재생 기록",
     "SP-TM-015": "로컬 CMD·PowerShell에서 검토한 한 줄을 새 탭에서 한 번 실행, 종료 후 탭 유지 또는 성공 시 닫기, 탭 복원 시 재실행 방지",
-    "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭에 표시하고 확인 시 지움",
+    "SP-TM-016": "비활성 터미널에 새 출력이 있으면 탭·탐색기·명령 팔레트에 표시하고 확인 시 지움",
     "SP-TM-017": "로컬 터미널·앱 종료 시 실행 작업 확인",
     "SP-TM-018": "Git for Windows의 로그인 셸에서 설치된 Unix 도구 사용, 등록된 WSL 배포판 선택, 별도 도구 번들 없음",
     "SP-TM-019": "Windows와 Git Bash·WSL 기본 드라이브 경로 양방향 변환, 파일 탐색에서 현재 폴더 열기, 로컬 탭별 시작 폴더·환경 변수·PATH 지정",
@@ -814,6 +814,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
             if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/BiProjectLibrary.tsx; src/BiLibrary.tsx; tests/bi-dashboard.cjs"
                 evidence += "; src/projectItems.ts; src/useProjectItems.ts; src-tauri/src/backup_schedule.rs; crates/stackport-core/src/backup_schedule/automation.rs; tests/project-items.test.mjs; tests/explorer-project-items.cjs"
+            if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007", "SP-UI-012", "SP-UI-014", "SP-TM-016"}:
+                evidence += "; src/sessionNavigation.ts; src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/session-navigation.test.mjs; tests/explorer-sessions.cjs; tests/sftp-smoke.cjs; tests/ftp-smoke.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"
@@ -1027,7 +1029,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/redis/console.rs; src/RedisConsoleDialog.tsx"
             if requirement_id in {"SP-NS-013", "SP-AT-018"}:
                 evidence += "; crates/stackport-core/src/redis/pubsub.rs; src/RedisPubSubDialog.tsx"
-        if requirement_id in {"SP-DT-020", "SP-DT-022", "SP-DT-024"}:
+        if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007", "SP-UI-012", "SP-UI-014", "SP-TM-016", "SP-DT-020", "SP-DT-022", "SP-DT-024"}:
             evidence = "; ".join(dict.fromkeys(p for p in evidence.split("; ") if p not in {"src/", "src-tauri/"}))
         writer.writerow([requirement_id, title, detail, "partial" if subset else "not_started", subset, evidence])
 print(f"{len(items)} requirements written to {OUTPUT}")
