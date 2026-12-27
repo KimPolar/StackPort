@@ -3,6 +3,9 @@ use crate::Result;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
+mod control;
+pub(super) use control::Control;
+
 const PAGE_SIZE: usize = 50;
 const BLOCKER_LIMIT: usize = 20;
 
@@ -56,6 +59,8 @@ struct ActivitySession {
     more_blockers: bool,
     query: Option<String>,
     query_truncated: bool,
+    cancel_token: Option<String>,
+    terminate_token: Option<String>,
 }
 
 impl PostgresActivityInput {
@@ -70,7 +75,11 @@ impl PostgresActivityInput {
 pub(super) async fn activity(
     client: &mut Client,
     input: PostgresActivityInput,
+    control: Option<&Control>,
 ) -> Result<PostgresActivitySnapshot> {
+    if let Some(control) = control {
+        control.clear()?;
+    }
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -95,10 +104,25 @@ pub(super) async fn activity(
         ActivityFilter::IdleInTransaction => "idle_in_transaction",
     };
     let slow_seconds = f64::from(input.slow_seconds);
+    // A read-only monitor must also work on restricted catalogs. Only select
+    // the additional review columns for explicit control sessions.
+    let review_columns = if control.is_some() {
+        ",
+                backend_start::text, query_start::text, state_change::text, xact_start::text,
+                pg_catalog.pg_postmaster_start_time()::text,
+                backend_type = 'client backend' AND usename = session_user AND current_user = session_user
+                  AND usesysid IN (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user AND NOT rolsuper),
+                pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_cancel_backend(integer)'), 'EXECUTE'),
+                pg_catalog.has_function_privilege(COALESCE(pg_catalog.to_regprocedure('pg_catalog.pg_terminate_backend(integer,bigint)'),
+                  pg_catalog.to_regprocedure('pg_catalog.pg_terminate_backend(integer)')), 'EXECUTE')"
+    } else {
+        ""
+    };
     // PostgreSQL hides backend_type along with query and state for other roles.
-    let rows = tx.query(
+    let statement = format!(
         "WITH sampled AS MATERIALIZED (
            SELECT pid, usename, COALESCE(application_name, '') AS application, state,
+                  backend_start, state_change, usesysid, backend_type,
                   wait_event_type, wait_event, query_start, xact_start,
                   CASE WHEN state = 'active' THEN query END AS visible_query,
                   CASE WHEN wait_event_type = 'Lock' THEN 0 WHEN state = 'active' THEN 1 ELSE 2 END AS priority
@@ -120,10 +144,21 @@ pub(super) async fn activity(
                 CASE WHEN wait_event_type = 'Lock' THEN ARRAY(
                   SELECT DISTINCT blocker FROM pg_catalog.unnest(pg_catalog.pg_blocking_pids(pid)) AS blocking(blocker)
                   ORDER BY blocker LIMIT 21) ELSE ARRAY[]::int[] END,
-                pg_catalog.left(visible_query, 2048), COALESCE(pg_catalog.length(visible_query) > 2048, false)
-         FROM sampled ORDER BY priority, CASE WHEN state = 'active' THEN query_start END NULLS LAST, pid",
-        &[&filter, &slow_seconds, &(PAGE_SIZE as i64 + 1), &(i64::from(input.page) * PAGE_SIZE as i64)],
-    ).await.map_err(pg_error)?;
+                pg_catalog.left(visible_query, 2048), COALESCE(pg_catalog.length(visible_query) > 2048, false){review_columns}
+         FROM sampled ORDER BY priority, CASE WHEN state = 'active' THEN query_start END NULLS LAST, pid"
+    );
+    let rows = tx
+        .query(
+            &statement,
+            &[
+                &filter,
+                &slow_seconds,
+                &(PAGE_SIZE as i64 + 1),
+                &(i64::from(input.page) * PAGE_SIZE as i64),
+            ],
+        )
+        .await
+        .map_err(pg_error)?;
     tx.commit().await.map_err(pg_error)?;
     let sessions = rows
         .iter()
@@ -132,6 +167,10 @@ pub(super) async fn activity(
             let mut blocker_pids: Vec<i32> = field(row, 8)?;
             let more_blockers = blocker_pids.len() > BLOCKER_LIMIT;
             blocker_pids.truncate(BLOCKER_LIMIT);
+            let (cancel_token, terminate_token) = match control {
+                Some(control) => control.review(row)?,
+                None => (None, None),
+            };
             Ok(ActivitySession {
                 pid: field(row, 0)?,
                 username: field(row, 1)?,
@@ -145,6 +184,8 @@ pub(super) async fn activity(
                 more_blockers,
                 query: field(row, 9)?,
                 query_truncated: field(row, 10)?,
+                cancel_token,
+                terminate_token,
             })
         })
         .collect::<Result<_>>()?;

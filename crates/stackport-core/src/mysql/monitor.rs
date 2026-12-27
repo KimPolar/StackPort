@@ -1,8 +1,11 @@
+mod control;
+
 use super::{
     from_row_opt, query, read_message, sql::open_request_connection, Conn, Error, MysqlManager,
     OptsBuilder, Params, Queryable, ReadError, ReadResult, Row, Value, READ,
 };
 use crate::Result;
+use control::{Capability, Reviews};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -24,6 +27,7 @@ const RUNNING: &str = "COMMAND NOT IN ('Sleep', 'Daemon') AND INFO IS NOT NULL";
 pub(super) struct MonitorConnection {
     id: Uuid,
     connection: Conn,
+    reviews: Reviews,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +56,7 @@ pub struct MysqlActivitySnapshot {
     counters: ServerCounters,
     lock_metadata: LockMetadata,
     lock_pairs_truncated: bool,
+    cancellation: Capability,
     sessions: Vec<ActivitySession>,
     has_next: bool,
 }
@@ -106,6 +111,9 @@ struct ActivitySession {
     hidden_blocker: bool,
     sql: Option<String>,
     sql_truncated: bool,
+    #[serde(skip)]
+    identity: Option<control::Identity>,
+    cancel_token: Option<String>,
 }
 
 #[derive(Default)]
@@ -122,6 +130,14 @@ struct LockGraph {
 
 impl MysqlManager {
     pub async fn open_server_monitor(&self, id: &str) -> Result<String> {
+        self.open_server_monitor_with_control(id, false).await
+    }
+
+    pub async fn open_server_monitor_with_control(
+        &self,
+        id: &str,
+        allow_control: bool,
+    ) -> Result<String> {
         let session = self.session(id)?;
         let mut slot = timeout(READ, session.monitor.lock())
             .await
@@ -133,6 +149,7 @@ impl MysqlManager {
         *slot = Some(MonitorConnection {
             id: monitor_id,
             connection,
+            reviews: Reviews::new(allow_control),
         });
         Ok(monitor_id.to_string())
     }
@@ -172,14 +189,23 @@ impl MysqlManager {
             .as_mut()
             .filter(|entry| entry.id == monitor_id)
             .ok_or(MONITOR_CLOSED)?;
+        monitor.reviews.clear();
         match timeout(
             READ,
-            snapshot(&mut monitor.connection, session.engine, input),
+            snapshot(
+                &mut monitor.connection,
+                session.engine,
+                input,
+                monitor.reviews.enabled(),
+            ),
         )
         .await
         {
-            Ok(Ok(value)) => {
+            Ok(Ok(mut value)) => {
                 self.session(id)?;
+                monitor.reviews.issue(&mut value.sessions, &session, |sql| {
+                    matches!(self.sql_parameters(id, sql, true), Ok(0))
+                });
                 Ok(value)
             }
             Ok(Err(error)) => {
@@ -213,11 +239,25 @@ async fn snapshot(
     connection: &mut Conn,
     engine: &str,
     input: MysqlActivityInput,
+    allow_control: bool,
 ) -> ReadResult<MysqlActivitySnapshot> {
     let server = server_info(connection).await?;
     let counters = server_counters(connection).await?;
     let locks = lock_graph(connection, engine, server.performance_schema).await?;
-    let mut sessions = sessions(connection, &input, &locks).await?;
+    let mut cancellation = Capability::requested(
+        allow_control,
+        input.include_sql,
+        engine,
+        server.performance_schema,
+    );
+    let mut sessions = match sessions(connection, &input, &locks, cancellation).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Missing statement metadata must not break ordinary monitoring.
+            cancellation = cancellation.fallback(&error).ok_or(error)?;
+            sessions(connection, &input, &locks, cancellation).await?
+        }
+    };
     let has_next = sessions.len() > PAGE_SIZE;
     sessions.truncate(PAGE_SIZE);
     let sampled_at_ms = SystemTime::now()
@@ -230,6 +270,7 @@ async fn snapshot(
         counters,
         lock_metadata: locks.metadata,
         lock_pairs_truncated: locks.truncated,
+        cancellation,
         sessions,
         has_next,
     })
@@ -355,6 +396,7 @@ async fn sessions(
     connection: &mut Conn,
     input: &MysqlActivityInput,
     locks: &LockGraph,
+    cancellation: Capability,
 ) -> ReadResult<Vec<ActivitySession>> {
     let mut params = Vec::new();
     let filter = match input.filter {
@@ -379,10 +421,11 @@ async fn sessions(
     } else {
         ("NULL".into(), "FALSE".into())
     };
+    let identity = cancellation.projection();
     let text = format!(
         "SELECT ID, COALESCE(LEFT(USER, 128), ''), LEFT(DB, 128), COALESCE(LEFT(COMMAND, 64), ''), LEFT(STATE, 256),
-                COALESCE(TIME, 0), {WAIT_STATE}, {sql}, {truncated}
-         FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND ({filter})
+                COALESCE(TIME, 0), {WAIT_STATE}, {sql}, {truncated}, {identity}
+         FROM information_schema.PROCESSLIST p WHERE ID <> CONNECTION_ID() AND ({filter})
          ORDER BY ID LIMIT {} OFFSET ?", PAGE_SIZE + 1
     );
     params.push(Value::UInt(u64::from(input.page) * PAGE_SIZE as u64));
@@ -396,6 +439,7 @@ async fn sessions(
         bool,
         Option<String>,
         bool,
+        Option<String>,
     );
     let rows: Vec<Activity> = query(connection, &text, Params::Positional(params)).await?;
     Ok(rows
@@ -411,6 +455,7 @@ async fn sessions(
                 state_wait,
                 sql,
                 sql_truncated,
+                identity,
             )| {
                 let lock = locks.waiters.get(&id);
                 ActivitySession {
@@ -432,6 +477,8 @@ async fn sessions(
                     hidden_blocker: lock.is_some_and(|waiters| waiters.hidden),
                     sql,
                     sql_truncated,
+                    identity: identity.as_deref().and_then(|raw| cancellation.parse(raw)),
+                    cancel_token: None,
                 }
             },
         )

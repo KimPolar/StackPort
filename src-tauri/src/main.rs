@@ -3278,8 +3278,14 @@ async fn mysql_structure(mysql: State<'_, stackport_core::MysqlManager>, id: Str
     -> Result<stackport_core::MysqlStructure, String> { mysql.structure(&id, database, table, section, page).await }
 
 #[tauri::command]
-async fn open_mysql_monitor(mysql: State<'_, stackport_core::MysqlManager>, id: String) -> Result<String, String> {
-    mysql.open_server_monitor(&id).await
+async fn open_mysql_monitor(mysql: State<'_, stackport_core::MysqlManager>, id: String, allow_control: Option<bool>) -> Result<String, String> {
+    mysql.open_server_monitor_with_control(&id, allow_control.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn mysql_monitor_action(mysql: State<'_, stackport_core::MysqlManager>, id: String, monitor_id: String, token: String,
+    approval: String, confirmation: String) -> Result<stackport_core::MonitorActionReport, String> {
+    mysql.monitor_action(&id, &monitor_id, &token, &approval, &confirmation).await
 }
 
 #[tauri::command]
@@ -3650,8 +3656,14 @@ async fn wait_postgres_disconnect(postgres: State<'_, PostgresManager>, id: Stri
 }
 
 #[tauri::command]
-async fn open_postgres_monitor(postgres: State<'_, PostgresManager>, id: String, password: Option<PostgresPassword>, use_saved_password: Option<bool>, confirmation: String) -> Result<PostgresSessionInfo, String> {
-    postgres.open_monitor(&id, postgres_authentication(password, use_saved_password, false)?, &confirmation).await
+async fn open_postgres_monitor(postgres: State<'_, PostgresManager>, id: String, password: Option<PostgresPassword>, use_saved_password: Option<bool>, confirmation: String, allow_control: Option<bool>) -> Result<PostgresSessionInfo, String> {
+    postgres.open_monitor_with_control(&id, postgres_authentication(password, use_saved_password, false)?, &confirmation, allow_control.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn postgres_monitor_action(postgres: State<'_, PostgresManager>, id: String, action: String, token: String,
+    approval: String, confirmation: String) -> Result<stackport_core::MonitorActionReport, String> {
+    postgres.monitor_action(&id, &action, &token, &approval, &confirmation).await
 }
 
 #[tauri::command]
@@ -5530,6 +5542,7 @@ fn main() {
             discard_mysql_grid_edit,
             mysql_structure,
             open_mysql_monitor,
+            mysql_monitor_action,
             close_mysql_monitor,
             mysql_server_activity,
             export_mysql,
@@ -5586,6 +5599,7 @@ fn main() {
             close_postgres,
             wait_postgres_disconnect,
             open_postgres_monitor,
+            postgres_monitor_action,
             postgres_server_activity,
             postgres_statement_stats,
             postgres_schemas,

@@ -190,6 +190,7 @@ pub struct MysqlGridQuery {
 }
 
 struct Session {
+    workspace_connection_id: u64,
     connection: AsyncMutex<Option<Conn>>,
     options: Opts,
     sql_mode: sql::SqlMode,
@@ -360,6 +361,7 @@ impl MysqlManager {
             .insert(
                 id.clone(),
                 Arc::new(Session {
+                    workspace_connection_id: u64::from(connection.id()),
                     options: connection.opts().clone(),
                     sql_mode: mode,
                     version,

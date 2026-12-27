@@ -221,6 +221,13 @@ use std::{
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(serde::Serialize)]
+pub struct MonitorActionReport {
+    /// Follow-up sampling no longer found the reviewed operation or session.
+    pub ended: bool,
+    pub audit_warning: bool,
+}
 mod redis;
 mod db_profiles;
 mod mongo;
@@ -1257,6 +1264,10 @@ fn insert_audit(db: &Connection, record: AuditRecord<'_>) -> Result<()> {
         "mongo.export.csv" | "mongo.export.json" => "mongo-readonly-file-no-overwrite",
         "mongo.operation.cancel" | "mongo.operation.cancel.unconfirmed" if record.environment == Some("PROD") => "mongo-own-read-cancel-prod-reviewed",
         "mongo.operation.cancel" | "mongo.operation.cancel.unconfirmed" => "mongo-own-read-cancel-reviewed",
+        "postgres.monitor.cancel" | "postgres.monitor.cancel.unconfirmed" | "mysql.monitor.cancel" | "mysql.monitor.cancel.unconfirmed" if record.environment == Some("PROD") => "monitor-query-cancel-prod-reviewed",
+        "postgres.monitor.cancel" | "postgres.monitor.cancel.unconfirmed" | "mysql.monitor.cancel" | "mysql.monitor.cancel.unconfirmed" => "monitor-query-cancel-reviewed",
+        "postgres.monitor.terminate" | "postgres.monitor.terminate.unconfirmed" if record.environment == Some("PROD") => "monitor-session-terminate-prod-reviewed",
+        "postgres.monitor.terminate" | "postgres.monitor.terminate.unconfirmed" => "monitor-session-terminate-reviewed",
         "mongo.archive.backup" => "mongo-native-archive-no-overwrite",
         "mongo.archive.restore" | "mongo.archive.restore.unconfirmed" if record.environment == Some("PROD") => "mongo-archive-new-collection-prod-reviewed",
         "mongo.archive.restore" | "mongo.archive.restore.unconfirmed" => "mongo-archive-new-collection-reviewed",

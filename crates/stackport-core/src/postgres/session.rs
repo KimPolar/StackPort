@@ -214,6 +214,8 @@ struct Session {
     connection_ended: watch::Receiver<bool>,
     tunnel: Option<DatabaseTunnel>,
     monitor_of: Option<String>,
+    backend_pid: std::sync::OnceLock<i32>,
+    monitor_control: Option<monitor::Control>,
     tls: TlsConnector,
     running_sql: Mutex<Option<sql::RunningSql>>,
     script_notices: sql::script::Notices,
@@ -244,6 +246,7 @@ impl Drop for ScriptConnection<'_> {
 struct MonitorOwner {
     id: String,
     connection_ended: watch::Receiver<bool>,
+    control: Option<monitor::Control>,
 }
 
 struct ArchiveJob {
@@ -426,6 +429,16 @@ impl PostgresManager {
         authentication: impl Into<PostgresAuthentication>,
         confirmation: &str,
     ) -> Result<PostgresSessionInfo> {
+        self.open_monitor_with_control(id, authentication, confirmation, false).await
+    }
+
+    pub async fn open_monitor_with_control(
+        &self,
+        id: &str,
+        authentication: impl Into<PostgresAuthentication>,
+        confirmation: &str,
+        allow_control: bool,
+    ) -> Result<PostgresSessionInfo> {
         let workspace = self.session(id)?;
         if workspace.monitor_of.is_some() {
             return Err("데이터베이스 작업 공간에서 서버 모니터를 여세요.".into());
@@ -435,6 +448,9 @@ impl PostgresManager {
         let owner = MonitorOwner {
             id: id.to_owned(),
             connection_ended: workspace.connection_ended.clone(),
+            control: if allow_control {
+                Some(monitor::Control::new(*workspace.backend_pid.get().ok_or("작업 공간의 PostgreSQL PID를 확인하지 못했습니다.")?))
+            } else { None },
         };
         drop(workspace);
         let tls = self.authorize(&profile, confirmation).await?;
@@ -554,7 +570,9 @@ impl PostgresManager {
             }),
             connection_ended,
             tunnel,
-            monitor_of: owner.map(|owner| owner.id),
+            backend_pid: std::sync::OnceLock::new(),
+            monitor_of: owner.as_ref().map(|owner| owner.id.clone()),
+            monitor_control: owner.and_then(|owner| owner.control),
             tls,
             running_sql: Mutex::default(),
             script_notices,
@@ -890,10 +908,19 @@ impl PostgresManager {
         let session = self.monitor_session(id)?;
         timeout(QUERY_TIMEOUT, async {
             let mut client = session.client.lock().await;
-            monitor::activity(&mut client, input).await
+            monitor::activity(&mut client, input, session.monitor_control.as_ref()).await
         })
         .await
         .map_err(|_| "PostgreSQL 서버 활동을 읽는 시간이 초과되었습니다.")?
+    }
+
+    pub async fn monitor_action(&self, id: &str, action: &str, token: &str, approval: &str, confirmation: &str) -> Result<crate::MonitorActionReport> {
+        let session = self.monitor_session(id)?;
+        let control = session.monitor_control.as_ref().ok_or("명령 제어를 허용한 모니터 연결이 필요합니다.")?;
+        let client = timeout(QUERY_TIMEOUT, session.client.lock()).await
+            .map_err(|_| "앞선 모니터 조회가 끝나지 않았습니다. 다시 확인하세요.")?;
+        control.apply(&client, &self.store, &session.profile, action, token, approval, confirmation,
+            || self.monitor_session(id).map(|_| ())).await
     }
 
     pub async fn statement_stats(
@@ -904,6 +931,9 @@ impl PostgresManager {
         let session = self.monitor_session(id)?;
         timeout(QUERY_TIMEOUT, async {
             let client = session.client.lock().await;
+            if let Some(control) = &session.monitor_control {
+                control.clear()?;
+            }
             statement_stats::stats(&client, input).await
         })
         .await
@@ -2149,11 +2179,13 @@ async fn server_info(
     let client = session.client.lock().await;
     let row = client.query_one(
         "SELECT pg_catalog.current_setting('server_version'), current_database()::text, current_user::text,
-                pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('transaction_read_only')", &[],
+                pg_catalog.current_setting('server_encoding'), pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('transaction_read_only'),
+                pg_catalog.pg_backend_pid()", &[],
     ).await.map_err(pg_error)?;
     if field::<String>(&row, 5)? != "on" {
         return Err("서버에서 읽기 전용 설정을 확인할 수 없습니다.".into());
     }
+    session.backend_pid.set(field(&row, 6)?).map_err(|_| "PostgreSQL 서버 식별 정보를 중복 수신했습니다.")?;
     Ok(PostgresSessionInfo {
         id,
         version: field(&row, 0)?,
