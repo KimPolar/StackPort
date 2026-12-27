@@ -245,7 +245,13 @@ MariaDB의 SELECT 전용 계정에는 키 열과 CHECK를 별도 카탈로그에
 
 **생성 SQL**은 테이블 또는 뷰의 `SHOW CREATE` 결과를 표시합니다. 정의 전체를 읽은 경우 복사하거나 새 UTF-8 SQL 파일로 저장할 수 있습니다. 표시 한도는 262,144자입니다. 뷰의 정의를 읽는 데 필요한 권한이 없으면 해당 구역에 사유를 표시합니다. [MySQL SHOW CREATE VIEW](https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html)
 
-**서버 모니터**는 현재 연결과 같은 사용자 및 TLS 설정으로 별도의 읽기 전용 세션을 엽니다. 서버 버전·문자셋·시간대·기본 스토리지 엔진과 가동 시간, 연결 수·한도·실패, 누적 문장·느린 쿼리·트래픽, 행 잠금 대기와 교착 상태 통계를 표시합니다. 보이는 세션은 50개씩 조회하며 실행 중, 잠금 대기, 지정 시간 이상 실행 중인 세션으로 필터링할 수 있습니다. 시간 열은 서버가 보고한 현재 상태의 경과 시간입니다. 실행 SQL은 사용자가 켤 때만 최대 2,048자를 읽습니다. 수동 갱신 또는 5초마다 갱신할 수 있으며 화면을 나가면 모니터 연결을 닫습니다. [MySQL 세션 목록](https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html) · [MariaDB 세션 목록](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-processlist-table)
+**서버 모니터**는 현재 연결과 같은 사용자 및 TLS 설정으로 별도 세션을 엽니다. 기본값은 읽기 전용입니다. 서버 버전·문자셋·시간대·기본 스토리지 엔진과 가동 시간, 연결 수·한도·실패, 누적 문장·느린 쿼리·트래픽, 행 잠금 대기와 교착 상태 통계를 표시합니다. 보이는 세션은 50개씩 조회하며 실행 중, 잠금 대기, 지정 시간 이상 실행 중인 세션으로 필터링할 수 있습니다. 시간 열은 서버가 보고한 현재 상태의 경과 시간입니다. 실행 SQL은 사용자가 켤 때만 최대 2,048자를 읽습니다. 수동 갱신 또는 5초마다 갱신할 수 있으며 화면을 나가면 모니터 연결을 닫습니다. [MySQL 세션 목록](https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html) · [MariaDB 세션 목록](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-processlist-table)
+
+**명령 제어 허용**으로 모니터를 연결하고 **실행 SQL 가져오기**를 켜면 서버가 같은 사용자명과 접속 호스트로 보고한 일반 SELECT에 **쿼리 취소**가 표시됩니다. 현재 작업 공간의 기본 연결과 모니터 자체, 일부 관리 계정, 잘린 SQL이나 실행을 식별할 수 없는 행은 제외합니다. 별도 실행 연결이나 같은 계정을 공유하는 다른 앱의 쿼리일 수 있습니다.
+
+연결 ID를 입력하세요. 운영 환경에서는 `PROD`도 입력합니다. 확인은 조회 시점부터 60초 동안 한 번만 유효하며 새로 고침하면 만료됩니다. 요청 직전에 연결과 실행 식별자, DB, SQL 지문을 다시 대조합니다. MySQL에서는 Performance Schema의 `threads`와 `events_statements_current` 조회 권한 및 해당 실행의 계측이 필요합니다. [MySQL KILL QUERY](https://dev.mysql.com/doc/refman/8.4/en/kill.html)는 연결 ID를 받으므로 재확인 직후 문장이 바뀌면 다음 쿼리가 중단될 수 있습니다. [MariaDB KILL QUERY ID](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/kill)는 쿼리 ID를 사용합니다. 두 엔진 모두 세션 종료는 요청하지 않습니다.
+
+요청이 접수돼도 실제 종료는 보장되지 않습니다. 후속 조회에서 기존 실행이 사라졌는지 표시하고, 응답을 받지 못하면 결과 미확인으로 안내합니다. 쿼리가 스스로 끝났을 수도 있습니다. 감사 기록에는 SQL 내용과 지문을 남기지 않습니다.
 
 차단 세션은 MySQL의 Performance Schema 데이터 잠금 또는 MariaDB의 InnoDB 잠금 대기 정보에서 읽습니다. 두 엔진 모두 계정에 보이는 세션만 표시합니다. MySQL에서 잠금 테이블을 읽을 수 있어도 계정의 세션 목록에 없는 차단 세션은 식별 정보를 표시하지 않습니다. 잠금 메타데이터를 사용할 수 없으면 그 사유와 세션 상태에 나타나는 잠금 대기를 표시합니다. 한 번에 잠금 관계 1,000개와 세션별 차단 ID 16개까지 읽습니다. [MySQL 데이터 잠금 대기](https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-lock-waits-table.html) · [MariaDB InnoDB 잠금 대기](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-innodb-tables/information-schema-innodb_lock_waits-table)
 
@@ -583,7 +589,11 @@ PostgreSQL **SQL 편집기 → SQL 파일 실행**은 UTF-8 `.sql`을 디스크�
 
 앱은 `template0`에서 고유한 이름의 임시 DB를 만들고 `PUBLIC`의 `CONNECT` 권한을 회수합니다. `pg_restore`가 객체와 데이터를 단일 트랜잭션으로 복원한 뒤에만 확인한 최종 이름을 부여합니다. 이때 PostgreSQL이 이름 충돌을 검사합니다. 복원 역할이 객체를 소유하고 대상의 권한과 기본 테이블스페이스를 사용합니다. 의존성 오류로 트랜잭션이 실패하면 롤백된 임시 DB의 이름을 알려 주며, 연결이 끊기거나 중단 요청과 커밋이 겹친 경우 대상 상태를 다시 확인하도록 안내합니다. 성공 후 TLS로 다시 연결해 사용자 테이블 수를 읽고, 작업 기록에 새 DB 이름과 결과를 남깁니다. Windows 테스트는 앱이 만든 백업을 새 DB에 복원하고 행 값·복합 외래 키·롤백을 확인합니다. 테스트 도구 경로는 `STACKPORT_POSTGRES_TOOLS_DIR`로 지정합니다. [CREATE DATABASE](https://www.postgresql.org/docs/18/sql-createdatabase.html) · [pg_restore 트랜잭션과 옵션](https://www.postgresql.org/docs/18/app-pgrestore.html)
 
-**서버 모니터**는 현재 데이터베이스에 독립적인 읽기 전용 TLS 연결을 엽니다. 암호와 운영 환경 확인을 다시 입력하며 작업 공간이 사용 중인 SSH 터널을 그대로 경유합니다. 작업 공간 연결이 종료되면 모니터 연결도 닫힙니다. 현재 DB 세션을 50개씩 읽고, 실행 중·잠금 대기·느린 실행·열린 트랜잭션 대기로 필터링합니다. 잠금 대기에는 차단 PID가 표시되며 느린 실행의 기준 시간은 1~3600초에서 설정합니다. 현재 역할이 볼 수 있는 실행 SQL을 펼쳐 확인할 수 있습니다. 서버 가동 시간, DB 백엔드 수, 서버 연결 한도, 커밋·롤백, 블록 읽기·버퍼 캐시 적중, 임시 파일 기록, 교착 상태와 통계 초기화 시각을 표시합니다. 수동으로 새로 고치거나 모니터가 표시되는 동안 5초 간격으로 조회할 수 있습니다. [PostgreSQL 활동·통계 조회](https://www.postgresql.org/docs/14/monitoring-stats.html) · [PostgreSQL 잠금 차단 PID](https://www.postgresql.org/docs/14/functions-info.html)
+**서버 모니터**는 현재 데이터베이스에 독립적인 TLS 연결을 엽니다. 기본값은 읽기 전용입니다. 암호와 운영 환경 확인을 다시 입력하며 작업 공간이 사용 중인 SSH 터널을 그대로 경유합니다. 작업 공간 연결이 종료되면 모니터 연결도 닫힙니다. 현재 DB 세션을 50개씩 읽고, 실행 중·잠금 대기·느린 실행·열린 트랜잭션 대기로 필터링합니다. 잠금 대기에는 차단 PID가 표시되며 느린 실행의 기준 시간은 1~3600초에서 설정합니다. 현재 역할이 볼 수 있는 실행 SQL을 펼쳐 확인할 수 있습니다. 서버 가동 시간, DB 백엔드 수, 서버 연결 한도, 커밋·롤백, 블록 읽기·버퍼 캐시 적중, 임시 파일 기록, 교착 상태와 통계 초기화 시각을 표시합니다. 수동으로 새로 고치거나 모니터가 표시되는 동안 5초 간격으로 조회할 수 있습니다. [PostgreSQL 활동·통계 조회](https://www.postgresql.org/docs/14/monitoring-stats.html) · [PostgreSQL 잠금 차단 PID](https://www.postgresql.org/docs/14/functions-info.html)
+
+연결 창의 **명령 제어 허용**을 켜면 같은 데이터베이스에 같은 일반 역할로 로그인한 외부 클라이언트 세션을 제어할 수 있습니다. 작업 공간과 모니터 자체, 앱 이름이 StackPort로 시작하는 세션, 슈퍼유저는 제외합니다. 서버의 역할 및 함수 실행 권한을 확인하며 실행 중인 문장에는 **쿼리 취소**, 연결을 끊을 수 있는 세션에는 **세션 종료**를 표시합니다. 세션을 종료하면 커밋하지 않은 변경은 롤백됩니다.
+
+대상 PID를 입력하세요. 운영 환경에서는 `PROD`도 입력합니다. 확인하는 동안 자동 갱신을 멈춥니다. 확인은 한 번만 유효하며 60초가 지나거나 목록을 다시 읽으면 만료됩니다. [서버에 신호를 보내기](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL) 직전 백엔드 시작 시각, 쿼리 및 트랜잭션 시작 시각, 상태 변경 시각과 역할을 다시 확인합니다. 신호 전송 후 세션 또는 원래 쿼리가 여전히 보이는지 확인하며 응답 유실과 종료 미확인을 따로 안내합니다. 감사 기록에 실행 SQL은 저장하지 않습니다.
 
 모니터의 **누적 쿼리**는 `pg_stat_statements`가 설치되고 사전 로드된 현재 DB의 통계를 40개씩 조회합니다. 최대 실행 시간 하한을 적용하거나 현재 역할로 한정할 수 있고, 호출 횟수·평균·최대·누적 실행 시간으로 정렬합니다. 처리 행 수, 공유·임시 블록과 전체 통계 초기화 시각을 함께 표시합니다. 확장 소유 뷰가 다른 스키마에 설치되어 있어도 해당 위치를 찾아 읽습니다. 다른 역할의 SQL이나 쿼리 ID는 PostgreSQL이 현재 역할에 허용한 경우에만 반환합니다. 확장 설치, 사전 로드, 권한과 뷰 호환성 상태는 누적 쿼리 화면에 표시합니다. [PostgreSQL 누적 쿼리 통계](https://www.postgresql.org/docs/18/pgstatstatements.html)
 
@@ -1354,6 +1364,8 @@ POST 본문에는 `backup.batch.finished` 이벤트, 배치 ID, 결과 상태, �
 
 **작업 기록 → 백업 배치 → 배치 템플릿**에서 템플릿 목록을 엽니다. `Ctrl+Shift+P`로 명령 팔레트를 열고 **백업 배치 템플릿**을 선택하면 목록으로 바로 이동합니다.
 
+목록에서 ↑·↓로 항목을 이동하고 `Home`과 `End`로 처음과 끝에 갈 수 있습니다. `Enter`를 누르면 해당 버전을 미리 보고, `Tab`을 누르면 버전 이력으로 이동합니다. 좁은 창에서는 상단의 선택 상자를 사용하세요. 저장된 템플릿이 없으면 **JSON 가져오기**와 **새 배치 만들기**를 바로 선택할 수 있습니다.
+
 템플릿 목록의 돋보기를 누르거나 `Ctrl+F`를 누르면 최신 버전의 이름으로 찾습니다. 공백으로 나눈 검색어를 모두 포함하는 이름만 표시하고 계획이나 변수 값은 검색하지 않습니다. `Enter`로 첫 결과를 미리 보고 `Esc`로 검색을 닫습니다. 기존 선택이 검색 결과에 없으면 다른 템플릿을 선택하거나 검색을 닫을 때까지 배치에 불러올 수 없습니다.
 
 저장한 백업 계획과 배치 템플릿 화면에서 탐색기에 선택된 개인 또는 프로젝트 범위로 즐겨찾기를 추가할 수 있습니다. 탐색기와 명령 팔레트는 이름과 종류로 검색합니다. 즐겨찾기를 열면 계획 설정 또는 검토한 버전의 배치 미리보기로 이동합니다. 실행과 운영 환경 확인은 기존 화면에서 별도로 진행합니다.
@@ -1833,6 +1845,8 @@ MySQL 8.4.13에서는 TREE 준비가 성공합니다. 이 서버의 JSON 예상 
 
 모니터 검사는 두 엔진에서 실제 행 잠금 대기를 만들고 차단 ID, 실행 시간 필터, SQL 표시 한도 및 권한 제한을 확인합니다. MySQL에서는 잠금 테이블을 읽을 수 있지만 다른 계정의 세션이 보이지 않는 계정도 검증합니다. Windows 화면은 SQL 표시 옵션, 자동 갱신, 모니터를 나간 뒤 객체 화면 복귀를 확인합니다.
 
+`STACKPORT_MYSQL_MONITOR_ACTION_ONLY=1`로 같은 Windows 테스트를 실행하면 별도 TLS 클라이언트가 같은 SQL을 두 번 실행해 이전 확인의 재사용을 검사합니다. SQL 표시 동의, 타 계정 제외, MySQL 메타데이터 권한 회수, PROD 확인, 취소 오류 1317과 동일 연결에서의 다음 조회, 감사 기록 및 화면 너비에 따른 통계 배치를 확인합니다.
+
 PostgreSQL 검사는 PostgreSQL의 `bin` 폴더에 있는 `initdb.exe`, `postgres.exe`, `pg_ctl.exe`, `libpq.dll`과 OpenSSL, Python 3을 사용합니다. 실서버는 격리된 테스트 폴더에서 새로 초기화되고 루프백에만 바인딩됩니다. 테스트 스키마는 `libpq`로 TLS 연결을 열어 생성합니다. Python 실행 파일을 직접 지정하려면 `STACKPORT_TEST_PYTHON`을 설정합니다. 임시 CA와 DNS 이름이 있는 인증서로 직접 연결과 로컬 SSH 터널의 인증서 검증을 확인합니다. PostgreSQL 18.6에서 조회 제한, SQL 쓰기 차단, 매개변수 바인딩과 Latin-1 인코딩 오류, 예상·실제 실행 계획, 서버 취소·시간 제한, SQL 파일, 전체 CSV·JSON 내보내기와 중단·파일 충돌을 검사합니다. [libpq 명령 실행](https://www.postgresql.org/docs/18/libpq-exec.html)
 
 SSH 점프 호스트와 게이트웨이를 각각 루프백에서 실행해 두 호스트 키를 확인하고, 경유 연결에서 PostgreSQL 조회와 서버 취소를 검증합니다. 터널을 중단하거나 점프 연결을 끊었을 때의 안내와 복구 버튼, 중단된 터널 선택 시 연결 제한, 같은 터널을 다시 시작한 뒤 남은 SQL 초안 실행도 확인합니다. 내보내기 매개변수를 입력하는 도중 연결이 끊기면 저장을 중단하고 결과 파일을 만들지 않는지 검사합니다.
@@ -1840,6 +1854,8 @@ SSH 점프 호스트와 게이트웨이를 각각 루프백에서 실행해 두 
 객체 검색 검사는 두 스키마의 동명 객체, 리터럴 `%`와 `_`, 열 주석, 표시 한도보다 긴 SQL 정의 뒤쪽의 일치, 접근 권한이 없는 객체, 종류 필터와 40개 단위 페이지 이동을 확인합니다. 검색 결과에서 해당 구조로 이동한 뒤 데이터 보기를 직접 열어 확인합니다.
 
 서버 모니터 검사는 작업용 세션에서 쿼리를 실행하는 동안 별도의 연결로 실행 시간과 실제 자문 잠금의 차단 PID를 조회합니다. 권한이 다른 역할의 실행 SQL·상태·대기 정보 가림, 모니터의 5초 새로 고침, 작업 연결 종료와 SSH 터널 중단 시 모니터 정리를 확인합니다.
+
+`STACKPORT_PG_MONITOR_ACTION_ONLY=1`로 같은 Windows 테스트를 실행하면 별도 TLS 클라이언트와 임시 클러스터에서 역할 카탈로그와 신호 함수의 권한 제한, 확인 재사용 차단, 취소 후 같은 세션의 재사용, 세션 종료 후 미커밋 변경 롤백, 감사 기록을 확인합니다.
 
 누적 쿼리 검사는 `pg_stat_statements` 서버 모듈과 확장 설치 파일을 사용합니다. 큰따옴표가 포함된 스키마에 확장을 설치하고, 같은 이름의 다른 뷰가 있어도 확장 소유 뷰를 조회하는지 확인합니다. 실제 실행 시간·호출 수·세션 역할, 정렬·페이지·하한, 타 DB 통계 제외, SQL·쿼리 ID 가림, 확장 미설치·사전 로드 누락·권한 부족 안내를 각각 확인합니다.
 

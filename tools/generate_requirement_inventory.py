@@ -160,7 +160,7 @@ PARTIAL = {
     "SP-DB-022": "SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 구조·데이터 조회 및 필터·정렬된 전체 결과 CSV·JSON 내보내기, PostgreSQL 조회 SQL, MySQL·MariaDB·SQL Server 참조 객체 구조 열기, SQL Server 일반 테이블·뷰와 Oracle·Snowflake 테이블·뷰 정의 열기·저장. Snowflake 실제 계정 검증 대기",
     "SP-DB-023": "PostgreSQL 연결의 버전·데이터베이스·사용자·인코딩·시간대와 서버 가동 시간·연결 수·누적 통계, MySQL·MariaDB 버전·문자셋·시간대·기본 스토리지와 연결·문장·트래픽·잠금 지표, MongoDB 버전·가동 시간과 연결 통계",
     "SP-DB-024": "PostgreSQL 독립 읽기 전용 모니터의 세션·실행 SQL·잠금 차단 PID·느린 실행 필터·지표와 pg_stat_statements 누적 통계, MySQL·MariaDB 세션·느린 실행·InnoDB 잠금 대기와 차단 세션, MongoDB 활성 명령·잠금 대기·프로파일러 기록",
-    "SP-DB-025": "PostgreSQL 현재 DB 작업 세션과 MySQL·MariaDB 서버 세션의 권한 범위 실행 SQL·잠금 대기 조회, MongoDB 단독 서버에서 현재 계정의 일반 조회를 재확인 후 취소",
+    "SP-DB-025": "PostgreSQL·MySQL·MariaDB 세션과 SQL·잠금 대기 조회. 명령 제어 허용 시 대상·권한·영향 재확인 후 PostgreSQL 외부 세션 종료와 쿼리 취소, MySQL·MariaDB 일반 SELECT 취소. MongoDB 단독 서버의 현재 계정 일반 조회 취소",
     "SP-DB-026": "두 SQLite 연결에서 객체·열·외래 키·인덱스·트리거·정의 SQL 비교, 생성·삭제·뷰 재정의 초안",
     "SP-DB-028": "SQLite·PostgreSQL의 읽기 전용 SQL 연결, PostgreSQL 그리드의 SELECT·INSERT·UPDATE·DELETE 권한 확인과 편집 제한 안내",
     "SP-DB-029": "PostgreSQL 접속마다 독립적인 세션, 읽기 전용 쿼리 후 롤백과 세션 상태 정리",
@@ -283,6 +283,7 @@ PARTIAL = {
     "SP-ST-001": "화면 설정의 테마·밀도, 터미널 표시·스크롤백·시각적 알림 설정과 재시작 뒤 선택 유지",
     "SP-ST-002": "터미널 글꼴·색상·스크롤백, 내장 SSH 연결별 문자 인코딩, 키 매핑, 붙여넣기 확인·지연 정책, 기기별 출력·로그 기본 폴더",
     "SP-ST-014": "Windows 작업 공간과 선택한 SSH 신뢰 파일을 검증하여 새 폴더에 백업",
+    "SP-SEC-016": "PostgreSQL·MySQL·MariaDB 모니터에서 요청 접수와 후속 조회로 본 종료 여부를 구분하고 응답 유실 시 결과 미확인 안내. MongoDB 모니터에서 취소 요청과 실제 종료를 구분",
     "SP-SEC-007": "Tauri 콘텐츠 보안 정책",
     "SP-SEC-008": "메타데이터·셀 변경 값 바인딩, 일반 SQL 읽기 전용 검사와 SSH 인자 분리·대상 검증",
     "SP-SEC-003": "SFTP 원격 단일·일괄 삭제와 SQLite 셀 변경의 영향·운영 확인, 쓰기 SQL의 범위·연결·환경·위험 유형 표시, MySQL 계열 복원의 원본·새 DB·환경 확인과 기존 이름 충돌 방지",
@@ -424,7 +425,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence = "src/SqlQueryBuilderDialog.tsx; src/SqliteViewSave.tsx; src/sqlQueryBuilder.ts; crates/stackport-core/src/schema_sync/view.rs; tests/desktop-smoke.cjs"
             elif requirement_id in {"SP-DB-017", "SP-DB-020"}:
                 evidence = "tests/postgres-smoke.cjs"
-            elif requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025"}:
+            elif requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025", "SP-SEC-016"}:
                 evidence = "crates/stackport-core/src/postgres/monitor.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresServerMonitor.tsx; tests/postgres-smoke.cjs"
             elif requirement_id == "SP-DB-030":
                 evidence = "crates/stackport-core/src/mysql.rs; crates/stackport-core/src/mysql/capabilities.rs; crates/stackport-core/src/mysql/plan.rs; crates/stackport-core/src/mysql/sql.rs; src/MysqlPlanSupport.tsx; src/MysqlSqlWorkspace.tsx; tests/mysql-smoke.cjs"
@@ -894,8 +895,11 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/relational_object_search.rs; crates/stackport-core/src/snowflake/catalog.rs; src/RelationalWorkspace.tsx; tests/sql-server-smoke.cjs; tests/oracle-smoke.cjs"
             if requirement_id in {"SP-DB-024", "SP-SQ-016"}:
                 evidence += "; crates/stackport-core/src/postgres/statement_stats.rs; src/PostgresStatementStats.tsx"
-            if requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025"}:
+            if requirement_id in {"SP-DB-023", "SP-DB-024", "SP-DB-025", "SP-SEC-016"}:
                 evidence += "; crates/stackport-core/src/mysql/monitor.rs; src/MysqlServerMonitor.tsx; tests/mysql-smoke.cjs"
+            if requirement_id in {"SP-DB-025", "SP-SEC-016"}:
+                evidence += "; crates/stackport-core/src/postgres/monitor/control.rs; crates/stackport-core/src/mysql/monitor/control.rs; src/MonitorActions.tsx; src/auditSearch.ts"
+                evidence += "; tests/postgres-monitor-action.cjs; tests/postgres-monitor-client.py; tests/mysql-monitor-action.cjs"
             if requirement_id in {"SP-DT-010", "SP-DT-011"}:
                 evidence += "; crates/stackport-core/src/table_query.rs; crates/stackport-core/src/postgres/session.rs; src/PostgresWorkspace.tsx; tests/postgres-smoke.cjs"
                 evidence += "; crates/stackport-core/src/table_query_presets.rs; src/TableQueryPresetsDialog.tsx"
@@ -1032,7 +1036,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/mongo/csv_import.rs; src/MongoDocumentImportDialog.tsx; tests/mongo-smoke.cjs"
             if requirement_id in {"SP-NS-007", "SP-BK-009", "SP-BK-013", "SP-BK-014", "SP-BK-017", "SP-SEC-011", "SP-AT-016"}:
                 evidence += "; crates/stackport-core/src/mongo/backup.rs; crates/stackport-core/src/mongo/restore.rs; crates/stackport-core/src/mongo/restore/database.rs; src/MongoArchiveDialog.tsx; tests/mongo-smoke.cjs"
-            if requirement_id in {"SP-NS-008", "SP-DB-023", "SP-DB-024", "SP-DB-025"}:
+            if requirement_id in {"SP-NS-008", "SP-DB-023", "SP-DB-024", "SP-DB-025", "SP-SEC-016"}:
                 evidence += "; crates/stackport-core/src/mongo/monitor.rs; crates/stackport-core/src/mongo/monitor/metrics.rs; crates/stackport-core/src/mongo/monitor/operations.rs; src/MongoServerMonitor.tsx; tests/mongo-smoke.cjs; tests/mongo-monitor.cjs; tests/mongo-monitor-fixture.py"
             if requirement_id == "SP-NS-014":
                 evidence += "; crates/stackport-core/src/redis/monitor.rs; src/RedisServerMonitor.tsx"
