@@ -5,7 +5,40 @@ import { Dialog } from "./Dialog";
 import type { SshEndpoint } from "./terminalDirectory";
 import "./sshInteractive.css";
 
-export type NativeSshMethod = "password" | "private_key" | "keyboard_interactive";
+type Combined = "password_interactive" | "private_key_interactive";
+export type NativeSshMethod = "password" | "private_key" | "keyboard_interactive" | Combined;
+
+export function combinedLogin(method: string): method is Combined {
+  return method === "password_interactive" || method === "private_key_interactive";
+}
+
+export function firstFactor(method: NativeSshMethod) {
+  if (method === "password_interactive") return "password";
+  if (method === "private_key_interactive") return "private_key";
+  return method;
+}
+
+export function AdditionalAuthOptions() {
+  return <optgroup label="추가 인증">
+    <option value="password_interactive">암호 + 서버 대화형 인증</option>
+    <option value="private_key_interactive">개인 키 + 서버 대화형 인증</option>
+  </optgroup>;
+}
+
+export function NativeAuthOptions({ password = "SSH 암호" }: { password?: string }) {
+  return <>
+    <option value="password">{password}</option>
+    <option value="private_key">개인 키 파일</option>
+    <option value="keyboard_interactive">서버 대화형 인증</option>
+    <AdditionalAuthOptions />
+  </>;
+}
+
+export function AdditionalAuthHint({ terminal = false }: { terminal?: boolean }) {
+  return <p className="form-note ssh-interactive-hint">
+    첫 인증 후 서버가 요청하면 인증 코드를 입력합니다.{terminal && " 자동 재연결은 사용하지 않습니다."}
+  </p>;
+}
 export type SshChallenge = {
   id: string;
   name: string;
@@ -32,7 +65,8 @@ export function useSshInteractive() {
 
   useLayoutEffect(() => abandon, []);
 
-  function begin({ username, host, port }: SshEndpoint, stage?: string) {
+  function begin(method: NativeSshMethod, { username, host, port }: SshEndpoint, stage?: string) {
+    if (method !== "keyboard_interactive" && !combinedLogin(method)) return {};
     const session = generation.current;
     const address = host.includes(":") ? `[${host}]` : host;
     const endpoint = `${username}@${address}:${port}`;

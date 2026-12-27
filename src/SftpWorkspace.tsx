@@ -35,7 +35,7 @@ import { archiveSuffix, SftpArchiveDialog, type ArchivePreview, type ArchiveSele
 import { SshRouteDialog } from "./SshRouteDialog";
 import { SshDirectoryDialog, type SshDirectoryRequest } from "./SshDirectoryDialog";
 import { SshPasswordOptions, useSshPassword } from "./SshPasswordOptions";
-import { useSshInteractive, type NativeSshMethod } from "./SshInteractive";
+import { AdditionalAuthHint, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
 import { SshDiagnosticResult, testSshConnection, type SshDiagnostic } from "./SshDiagnosticResult";
 import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDirectory";
 import type { ResumeSftpSelection } from "./WorkspaceResume";
@@ -46,8 +46,8 @@ type Host = { status: string; token: string | null; keys: { algorithm: string; f
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
 type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; tabNumber?: number; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number; initialPath?: string };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
-type PausedTerminal = { message?: string; retrySeparately?: boolean; interactive?: boolean };
-type SeparateConnection = { terminal: TerminalFiles; projectName: string; interactive?: boolean };
+type PausedTerminal = { message?: string; retrySeparately?: boolean; method?: NativeSshMethod };
+type SeparateConnection = { terminal: TerminalFiles; projectName: string; method?: NativeSshMethod };
 type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
 type QueueReconnect = { connection: FileConnection; queue: TransferQueueSelection; target: SshProfile | SshEndpoint; sharedError?: string };
 type ComparisonSelection = { kind: "files"; pair: FolderPair | RemoteFilePair; result: Promise<FolderComparison> }
@@ -350,9 +350,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           projectName: terminalProjectName, separate: session.separate_transport }));
       } catch (error) {
         if (!mounted.current || !currentTerminals.current.has(terminalId)) return;
-        const detail = error as { retry_separately?: boolean; message?: string; suggested_authentication?: string } | null;
+        const detail = error as { retry_separately?: boolean; message?: string; suggested_authentication?: NativeSshMethod } | null;
         pauseTerminal(terminalId, { message: detail?.message ?? String(error), retrySeparately: detail?.retry_separately === true,
-          interactive: detail?.suggested_authentication === "keyboard_interactive" });
+          method: detail?.suggested_authentication });
       } finally {
         pendingAttachments.current.delete(terminalId);
         if (mounted.current) setAttachingIds(new Set(pendingAttachments.current));
@@ -1030,7 +1030,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>
       {pausedReason.retrySeparately && <button type="button" className="secondary small" disabled={connecting || attaching}
-        onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName, interactive: pausedReason.interactive })}>별도 SFTP 연결</button>}
+        onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName, method: pausedReason.method })}>별도 SFTP 연결</button>}
     </div>}
     {resume && !standalone && <section className="results-card files-setup files-resume" aria-label="복원된 SFTP 연결">
       <div className="files-connection"><strong>{resume.name}</strong>
@@ -1229,12 +1229,12 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     {activeFtp && ftpQueue && ftpReconnecting && <FtpConnectDialog reconnect={{ settings: activeFtp.settings, folder: ftpQueue.remoteDirectory }}
       onClose={() => setFtpReconnecting(false)} onOpened={ftpReopened} />}
     {separate && (separate.terminal.route.length > 0 && separate.terminal.profile
-      ? <SshRouteDialog<Session> tool="sftp" target={separate.terminal.profile} profiles={separate.terminal.route} fixedHops initialInteractive={separate.interactive}
+      ? <SshRouteDialog<Session> tool="sftp" target={separate.terminal.profile} profiles={separate.terminal.route} fixedHops initialMethod={separate.method}
         initialHops={separate.terminal.route.map(hop => hop.id)} onBusy={setConnecting} onClose={() => setSeparate(null)}
         onOpened={session => separateOpened(session, separate)} />
       : <Dialog title="별도 SFTP 연결" className="sftp-quick-dialog" busy={connecting} onClose={() => setSeparate(null)}>
         <p className="form-note">터미널을 유지한 채 같은 서버에서 파일 전용 연결을 엽니다.</p>
-        <SftpConnect target={separate.terminal.profile ?? separate.terminal.target} profiles={[]} onConnecting={setConnecting} initialInteractive={separate.interactive}
+        <SftpConnect target={separate.terminal.profile ?? separate.terminal.target} profiles={[]} onConnecting={setConnecting} initialMethod={separate.method}
           onOpened={session => separateOpened(session, separate)} />
       </Dialog>)}
     {resumeDialog && (resumeDialog.hopIds.length
@@ -1305,8 +1305,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
   </section>;
 }
 
-function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery = false, initialInteractive = false }: {
-  initialInteractive?: boolean;
+function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery = false, initialMethod = "password" }: {
+  initialMethod?: NativeSshMethod;
   target: SshProfile | SshEndpoint; profiles: SshProfile[]; onConnecting: (busy: boolean) => void;
   onOpened: (session: Session, route: SshProfile[], username: string) => void | Promise<void>;
   queueRecovery?: boolean;
@@ -1315,7 +1315,8 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   const [info, setInfo] = useState<Host | null>(null);
   const [selected, setSelected] = useState("");
   const [compared, setCompared] = useState(false);
-  const [method, setMethod] = useState<NativeSshMethod>(initialInteractive ? "keyboard_interactive" : "password");
+  const [method, setMethod] = useState<NativeSshMethod>(initialMethod);
+  const first = firstFactor(method);
   const interactive = useSshInteractive();
   const [secret, setSecret] = useState("");
   const [keyPath, setKeyPath] = useState("");
@@ -1329,8 +1330,8 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   const profile = "id" in target ? target : null;
   const host = target.host.includes(":") ? `[${target.host}]` : target.host;
   const production = profile?.environment === "PROD";
-  const password = useSshPassword(method === "password" ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
-  const credentialsReady = method === "password" ? password.useSaved || Boolean(secret)
+  const password = useSshPassword(first === "password" ? profile : null, info?.status === "trusted" ? info.keys[0]?.fingerprint : undefined);
+  const credentialsReady = first === "password" ? password.useSaved || Boolean(secret)
     : method === "keyboard_interactive" || Boolean(keyPath.trim());
   const testReady = !password.clearing && credentialsReady && (!production || confirmation === "PROD") && Boolean(username.trim());
 
@@ -1373,9 +1374,10 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   }
 
   function nativeCredentials() {
-    if (method === "keyboard_interactive") return interactive.begin({ ...target, username: username.trim() });
-    return method === "password" ? password.argumentsFor(secret) :
-      { authentication: { kind: method, path: keyPath, passphrase: secret } };
+    const prompts = interactive.begin(method, { ...target, username: username.trim() });
+    if (first === "keyboard_interactive") return prompts;
+    if (first === "password") return { ...password.argumentsFor(secret), ...prompts };
+    return { authentication: { kind: first, path: keyPath, passphrase: secret }, ...prompts };
   }
 
   function testConnection() {
@@ -1419,10 +1421,9 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     {info?.status === "trusted" && <fieldset className="files-credentials" disabled={busy || password.clearing}>
       <legend className="sr-only">SFTP 사용자 인증</legend>
       <label className="field">인증 방식<select value={method} onChange={event => { setMethod(event.target.value as typeof method); setSecret(""); password.resetChoice(); setConnectionTest(null); setError(""); }}>
-        <option value="password">SSH 암호</option><option value="private_key">개인 키 파일</option>
-        <option value="keyboard_interactive">서버 대화형 인증</option>
+        <NativeAuthOptions />
       </select></label>
-      {method === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
+      {first === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
         <input required value={keyPath} onChange={event => setKeyPath(event.target.value)} />
         <button type="button" className="secondary" onClick={() => void perform(async () => {
           const path = await invoke<string | null>("choose_ssh_identity_file");
@@ -1430,10 +1431,11 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
         })}>키 선택</button>
       </span></label>}
       {method === "keyboard_interactive" ? <p className="form-note ssh-interactive-hint">연결할 때 서버가 요청하는 암호와 인증 코드를 직접 입력합니다.</p>
-      : !password.useSaved && <label className="field">{method === "password" ? "SSH 암호" : "개인 키 암호 (선택)"}
-        <input required={method === "password"} type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={secret} onChange={event => setSecret(event.target.value)} />
+      : !password.useSaved && <label className="field">{first === "password" ? "SSH 암호" : "개인 키 암호 (선택)"}
+        <input required={first === "password"} type="password" autoComplete="off" maxLength={4096} disabled={password.clearing} value={secret} onChange={event => setSecret(event.target.value)} />
       </label>}
-      {profile && method === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
+      {combinedLogin(method) && <AdditionalAuthHint />}
+      {profile && first === "password" && <SshPasswordOptions credentials={password} clearPassword={() => setSecret("")} />}
       {production && <label className="field">운영 환경 확인<input required pattern="PROD" placeholder="PROD" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
       <button type="button" className="secondary small" disabled={!testReady} onClick={testConnection}>연결 테스트</button>
       <button type="submit" className="primary small" disabled={password.clearing}>SFTP 연결</button>

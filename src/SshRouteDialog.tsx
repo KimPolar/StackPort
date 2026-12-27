@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { SshProfile } from "./ssh-profile-types";
-import { useSshInteractive, type NativeSshMethod } from "./SshInteractive";
+import { AdditionalAuthHint, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
 import { SshPasswordOptions, type SshPasswordChoice, type SshPasswordStatus } from "./SshPasswordOptions";
 import { tunnelPath, type SavedSshTunnel } from "./sshTunnel";
 
@@ -18,7 +18,7 @@ const maxHops = 3;
 const emptyCredentials: Credentials = { method: "password", path: "", secret: "" };
 const address = ({ host, port }: Pick<SshProfile, "host" | "port">) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
-export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, initialInteractive = false, queueRecovery = false, onBusy, onClose, onOpened }: ({
+export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initialHops = [], fixedHops = false, initialFiles = true, initialMethod = "password", queueRecovery = false, onBusy, onClose, onOpened }: ({
   tool: "sftp" | "terminal";
   tunnel?: never;
 } | {
@@ -30,7 +30,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   initialHops?: string[];
   fixedHops?: boolean;
   initialFiles?: boolean;
-  initialInteractive?: boolean;
+  initialMethod?: NativeSshMethod;
   queueRecovery?: boolean;
   onBusy: (value: boolean) => void;
   onClose: () => void;
@@ -46,8 +46,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
     const profile = options.find(item => item.id === id);
     return profile ? [{ profile, credentials: emptyCredentials }] : [];
   }));
-  const [credentials, setCredentials] = useState<Credentials>(initialInteractive
-    ? { ...emptyCredentials, method: "keyboard_interactive" } : emptyCredentials);
+  const [credentials, setCredentials] = useState<Credentials>({ ...emptyCredentials, method: initialMethod });
   const [confirmation, setConfirmation] = useState("");
   const [withFiles, setWithFiles] = useState(initialFiles);
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
@@ -96,10 +95,12 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   }
 
   function authenticationArguments(profile: SshProfile, { method, path, secret, passwordChoice }: Credentials, stage: string) {
-    if (method === "keyboard_interactive") return interactive.begin(profile, stage);
-    if (method === "private_key") return { authentication: { kind: "private_key", path, passphrase: secret } };
-    if (passwordChoice?.mode === "saved") return { passwordChoice };
-    return { authentication: { kind: "password", password: secret }, passwordChoice };
+    const prompts = interactive.begin(method, profile, stage);
+    const first = firstFactor(method);
+    if (first === "keyboard_interactive") return prompts;
+    if (first === "private_key") return { authentication: { kind: first, path, passphrase: secret }, ...prompts };
+    if (passwordChoice?.mode === "saved") return { passwordChoice, ...prompts };
+    return { authentication: { kind: first, password: secret }, passwordChoice, ...prompts };
   }
 
   function open(event: FormEvent) {
@@ -190,7 +191,8 @@ function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
   onChoose: (update: (path: string) => void) => Promise<void>;
   onOperation: (action: () => Promise<void>) => Promise<void>;
 }) {
-  const pass = value.method === "password";
+  const first = firstFactor(value.method);
+  const pass = first === "password";
   const { id: profileId, revision } = profile;
   const [review, setReview] = useState<CredentialReview | null>();
   const [message, setMessage] = useState("");
@@ -226,10 +228,9 @@ function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
 
   return <div className="sftp-route-credentials">
     <label className="field">인증 방식<select value={value.method} onChange={event => onChange({ ...emptyCredentials, method: event.target.value as Credentials["method"] })}>
-      <option value="password">SSH 암호</option><option value="private_key">개인 키 파일</option>
-      <option value="keyboard_interactive">서버 대화형 인증</option>
+      <NativeAuthOptions />
     </select></label>
-    {value.method === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
+    {first === "private_key" && <label className="field">개인 키 파일 경로<span className="file-input">
       <input required value={value.path} onChange={event => onChange({ ...value, path: event.target.value })} />
       <button type="button" className="secondary" onClick={() => void onChoose(path => onChange({ ...value, path }))}>키 선택</button>
     </span></label>}
@@ -238,6 +239,7 @@ function CredentialFields({ profile, value, onChange, onChoose, onOperation }: {
       <input required={pass} type="password" autoComplete="off" maxLength={4096} value={value.secret}
         onChange={event => onChange({ ...value, secret: event.target.value, passwordChoice: currentChoice })} />
     </label>}
+    {combinedLogin(value.method) && <AdditionalAuthHint />}
     {pass && <SshPasswordOptions credentials={{ status: review ?? null, useSaved, remember: currentChoice?.mode === "remember",
       setSaved: checked => select("saved", checked), setRemember: checked => select("remember", checked),
       clearing: false, message, forget }} />}
