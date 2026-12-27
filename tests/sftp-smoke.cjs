@@ -134,6 +134,7 @@ function sftpChannel(channel, uploads) {
     else channel.status(id, code.NO_SUCH_FILE);
   });
   channel.on('OPENDIR', (id, requested) => {
+    uploads.openDirectories++;
     if (uploads.denyTreeListing === requested) return channel.status(id, code.PERMISSION_DENIED, '/private/branch-denied');
     if (uploads.denyHomeListing && requested === '/home/stackport') return channel.status(id, code.PERMISSION_DENIED);
     const entries = directories.get(requested) ?? uploads.comparisonDirectories.get(requested);
@@ -383,7 +384,7 @@ async function startHost(host, identity, port = 0, terminal = false) {
     sharedSftpFailure: '', sharedSftpFailures: 0,
     interactiveMode: '', interactiveRequests: 0, interactiveAnswers: 0 };
   const uploads = { files: new Map(), behavior: '', aliases: new Map(), unavailableDirectories: new Set(), comparisonDirectories: new Map(), moves: 0, moveCollision: false,
-    deletions: 0, edits: 0, editRace: null, advertiseEdit: true, advertisePermissions: true,
+    openDirectories: 0, deletions: 0, edits: 0, editRace: null, advertiseEdit: true, advertisePermissions: true,
     permissionDirectories: new Map(), permissionRequests: [] };
   const server = new Server({ hostKeys: [host.privateKey] }, client => {
     clients.add(client);
@@ -1637,6 +1638,29 @@ async function verifyTransferQueue(page, remote, folder, uploads) {
   assert.deepEqual(fs.readFileSync(slowPath), downloadFixtures.get(slow).data);
   assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
   await close(cancelledHash);
+
+  // Resume continues after the paused entry, leaving prior failures for an explicit retry.
+  fs.writeFileSync(localConflict, 'a file with a different length');
+  const paused = await openQueue(remote, '다운로드', ['대시보드.txt', slow, '전송.bin'], 'match_sha256');
+  await row(paused, '대시보드.txt').getByText('실패', { exact: true }).waitFor();
+  await row(paused, slow).getByText('전송 중', { exact: true }).waitFor();
+  await paused.getByRole('button', { name: '일시정지', exact: true }).click();
+  const resume = paused.getByRole('button', { name: '전송 재개', exact: true });
+  await resume.waitFor();
+  assert.ok(await resume.evaluate(button => button === document.activeElement));
+  await row(paused, slow).getByText('건너뜀', { exact: true }).waitFor();
+  assert.ok(await paused.getByLabel('로컬 저장 폴더').isDisabled());
+  assert.ok(await paused.getByLabel('이름 충돌 시').isDisabled());
+  assert.equal(fs.existsSync(path.join(folder, '전송.bin')), false);
+  fs.renameSync(localConflict, path.join(folder, '일시정지 이전.txt'));
+  await resume.click();
+  await row(paused, '전송.bin').getByText('완료', { exact: true }).waitFor();
+  assert.equal(fs.existsSync(localConflict), false);
+  await paused.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+  await row(paused, '대시보드.txt').getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(localConflict), downloadFixtures.get('대시보드.txt').data);
+  assert.deepEqual(fs.readFileSync(path.join(folder, '전송.bin')), downloadFixtures.get('전송.bin').data);
+  await close(paused);
 }
 
 async function verifyArchiveOperations(page, remote, uploads, format) {
@@ -3774,21 +3798,89 @@ async function verifySftpPairQueue(page, left, right, production, development, d
   assert.deepEqual(production.files.get(home + newFile).data, development.files.get(home + newFile).data);
   assert.deepEqual(production.files.get(home + different).data, original);
 
+  const withFirstWriteHeld = async (target, check) => {
+    const held = new Promise(resolve => { target.holdWrite = resolve; });
+    await start('rename', target);
+    const release = await Promise.race([held, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('The first queued SFTP write was not held.')), 5000).unref();
+    })]);
+    try {
+      await check();
+    } finally {
+      release();
+    }
+  };
+
+  // Pause at the file boundary. A fresh approval is required to write the remaining file to PROD.
+  const first = '미리보기.png';
+  const next = '전송.bin';
+  const firstPath = home + '미리보기 (2).png';
+  const nextPath = home + '전송 (2).bin';
+  const existing = [...production.files.keys()];
+  const resume = action('전송 재개');
+  await open(right, [first, next]);
+  const directoryReads = production.openDirectories;
+  await withFirstWriteHeld(production, async () => {
+    await action('일시정지').click();
+    await action('일시정지 취소').click();
+    await action('일시정지').click();
+    await action('일시정지 취소').waitFor();
+    assert.equal(production.files.has(firstPath), false);
+  });
+  await resume.waitFor();
+  await item(first).getByText('완료', { exact: true }).waitFor();
+  await item(next).getByText('대기', { exact: true }).waitFor();
+  const publishedFirst = production.files.get(firstPath);
+  assert.deepEqual(publishedFirst.data, downloadFixtures.get(first).data);
+  assert.deepEqual([...production.files.keys()], [...existing, firstPath]);
+  assert.equal(await policy.inputValue(), 'rename');
+  assert.ok(await policy.isDisabled());
+  assert.equal(await approval.inputValue(), '');
+  assert.ok(await approval.evaluate(input => input === document.activeElement));
+  assert.ok(await resume.isDisabled());
+  try {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.colorScheme === 'light');
+    await queue.screenshot({ path: path.join(root, 'sftp-pair-queue-paused.png') });
+    await page.setViewportSize({ width: 380, height: 460 });
+    await approval.scrollIntoViewIfNeeded();
+    assert.ok(await resume.evaluate(button => {
+      const bar = button.closest('.sftp-queue-footer').getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return box.top >= bar.top && box.bottom <= Math.min(bar.bottom, innerHeight)
+        && box.left >= 0 && box.right <= innerWidth;
+    }), 'Keep the resume button visible when the queue is paused in a short window.');
+    await queue.screenshot({ path: path.join(root, 'sftp-pair-queue-paused-narrow.png') });
+  } finally {
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ colorScheme: null });
+  }
+  await approval.fill('prod');
+  assert.ok(await resume.isDisabled());
+  assert.equal(production.files.has(nextPath), false);
+  await approval.fill('PROD');
+  assert.equal(production.openDirectories, directoryReads, 'Do not lock the SFTP channel for a background refresh while paused.');
+  await resume.click();
+  await item(next).getByText('완료', { exact: true }).waitFor();
+  await close();
+  await left.getByText('전송 (2).bin', { exact: true }).waitFor();
+  assert.equal(production.openDirectories, directoryReads + 1, 'Refresh the destination once when the queue closes.');
+  assert.strictEqual(production.files.get(firstPath), publishedFirst);
+  assert.deepEqual(production.files.get(nextPath).data, downloadFixtures.get(next).data);
+  assert.deepEqual([...production.files.keys()], [...existing, firstPath, nextPath]);
+
+  // Stop takes precedence over a pending pause and cleans up the in-flight write.
   const before = [...development.files.keys()];
   await open(left, ['느린 파일.bin', '전송.bin']);
-  const held = new Promise(resolve => { development.holdWrite = resolve; });
-  await start('rename', development);
-  const release = await Promise.race([held, new Promise((_, reject) => {
-    setTimeout(() => reject(new Error('The first queued SFTP write was not held.')), 5000).unref();
-  })]);
-  try {
+  await withFirstWriteHeld(development, async () => {
+    await action('일시정지').click();
+    await action('일시정지 취소').waitFor();
     await action('전송 중지').click();
     await queue.getByText('복사 중단을 요청했습니다.', { exact: true }).waitFor();
-  } finally {
-    release();
-  }
+  });
   await item('느린 파일.bin').getByText('중단', { exact: true }).waitFor();
   await item('전송.bin').getByText('대기', { exact: true }).waitFor();
+  assert.equal(await resume.count(), 0);
   await close('닫기');
   assert.deepEqual([...development.files.keys()], before);
 

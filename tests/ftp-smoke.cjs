@@ -511,6 +511,14 @@ async function main() {
       await itemStatus(queue, names[1], '대기').waitFor();
       assert.deepEqual(fs.readdirSync(downloadFolder), []);
       await queue.getByRole('button', { name: '남은 파일 전송', exact: true }).click();
+      await queue.getByRole('button', { name: '일시정지', exact: true }).click();
+      const resume = queue.getByRole('button', { name: '전송 재개', exact: true });
+      await resume.waitFor();
+      await itemStatus(queue, names[0], '완료').waitFor();
+      await itemStatus(queue, names[1], '대기').waitFor();
+      assert.deepEqual(fs.readdirSync(downloadFolder), [names[0]]);
+      assert.ok(await queue.getByLabel('로컬 저장 폴더').isDisabled());
+      await resume.click();
       for (const name of names) {
         await itemStatus(queue, name, '완료').waitFor();
         assert.deepEqual(fs.readFileSync(path.join(downloadFolder, name)), fs.readFileSync(path.join(fixture, 'remote', '자료', name)));
