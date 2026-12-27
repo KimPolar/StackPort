@@ -15,7 +15,7 @@ import {
   Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, KeyRound, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
-import type { LinkTarget, WorkspaceLink } from "./workspaceLink";
+import type { ApprovedLink, WorkspaceLink } from "./workspaceLink";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshProfileExchange } from "./SshProfileExchange";
 import { DatabaseProfileExchange } from "./DatabaseProfileExchange";
@@ -42,7 +42,7 @@ import { SqliteRestoreDialog, restoreCounts, type RestoreReport } from "./Sqlite
 import { BackupPlanDialog } from "./BackupPlanDialog";
 import { BackupBatchView, type BackupBatchHandle, type BackupBatchStart } from "./BackupBatchView";
 import type { BackupBatchTemplateLocation } from "./BackupBatchTemplateDialog";
-import { loadBackupPlanTarget, type BackupPlanTarget } from "./backupPlanTarget";
+import { loadBackupPlanTarget, networkBackupPlan, type BackupPlanTarget } from "./backupPlanTarget";
 import { BackupHistoryView, type BackupHistoryViewProps } from "./BackupHistoryView";
 import { SqliteEditDialog, sqliteEditValue, type EditKey, type SqliteEditRequest, type SqliteEditResult } from "./SqliteEditDialog";
 import { GridPasteDialog, type GridPasteRequest, type GridPasteResult } from "./GridPasteDialog";
@@ -279,7 +279,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [projectId, setProjectId] = useState("");
   const [dashboardProject, setDashboardProject] = useState<{ id: string; initialId?: string } | null>(null);
   const [links, setLinks] = useState<{ startup?: WorkspaceLink; invalid?: boolean } | null>(null);
-  const [approvedLink, setApprovedLink] = useState<LinkTarget | null>(null);
+  const [approvedLink, setApprovedLink] = useState<ApprovedLink | null>(null);
   const startupLink = useRef<Promise<WorkspaceLink | null> | null>(null);
   const templateCatalogArgs = useMemo(() => desktop && projectId ? { projectId } : null, [projectId]);
   const [templateCatalogRevision, setTemplateCatalogRevision] = useState(0);
@@ -1730,7 +1730,27 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     return () => { live = false; };
   }, [startupLoaded]);
 
-  function approveLink(item: LinkTarget) {
+  function approveLink(item: ApprovedLink) {
+    const { kind, targetId } = item.link;
+    const switching = projectId !== item.link.projectId;
+    const leavesHistory = kind === "database" || kind === "project" || (switching && auditPosition.batchStart);
+    if (leavesHistory && batchPanel.current?.hasPendingBatch) {
+      throw new Error("백업 배치 작업을 마치거나 편집 내용을 템플릿으로 저장한 뒤 링크를 열어 주세요.");
+    }
+    if (switching || (kind === "database" && targetId !== profileId)) {
+      if (gridEditExitGuard.current || (switching && networkEditGuards.current.size)) {
+        throw new Error("저장하지 않은 데이터 변경이 있습니다. 편집을 마친 뒤 링크를 열어 주세요.");
+      }
+      if (localFileBusy.current || activeQuery.current || (switching && (networkBusy.current.size || Object.keys(postgresActivities).length))) {
+        throw new Error("진행 중인 작업이 있습니다. 작업이 끝난 뒤 링크를 열어 주세요.");
+      }
+    }
+    if (!switching && kind === "database" && item.network) {
+      const tab = databaseTabs.find(tab => tab.id === targetId);
+      if (tab && (tab.engine !== item.engine || lookupNetworkDatabase(tab)?.profile.revision !== item.connectionRevision)) {
+        throw new Error("열려 있는 탭의 연결 설정이 다릅니다. 기존 탭을 닫고 대상을 다시 확인하세요.");
+      }
+    }
     // resolveLink has just checked the current catalog twice. The window's
     // cached list may predate a project created or renamed in another window.
     const project = { id: item.link.projectId, name: item.projectName };
@@ -1740,10 +1760,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setApprovedLink(item);
   }
 
-  const revealLink = useEffectEvent((item: LinkTarget) => {
+  const revealLink = useEffectEvent((item: ApprovedLink) => {
     const { kind, targetId } = item.link;
-    const { profile, ssh } = item;
-    if (profile) setProfiles(current => withReviewedItem(current, profile));
+    const { profile, ssh, network } = item;
     if (ssh) setSshProfiles(current => withReviewedItem(current, ssh));
     switch (kind) {
       case "project":
@@ -1751,8 +1770,26 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         showTool("workspace");
         break;
       case "database":
-        setHistoryOpen(false);
-        selectSqliteProfile(targetId!);
+        if (profile) {
+          setProfiles(current => withReviewedItem(current, profile));
+          selectSqliteProfile(profile.id);
+        } else if (network) {
+          // Reuse a live tab without replacing its session. New tabs stay
+          // disconnected even if a previous group login was pending.
+          if (networkDatabases.get(network.profile.id)?.profile.revision !== network.profile.revision) {
+            switch (network.engine) {
+              case "postgres": setPostgresProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "mysql": setMysqlProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "redis": setRedisProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "mongo": setMongoProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "sqlServer": setSqlServerProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "oracle": setOracleProfiles(current => withReviewedItem(current, network.profile)); break;
+              case "snowflake": setSnowflakeProfiles(current => withReviewedItem(current, network.profile)); break;
+            }
+          }
+          clearDatabaseLoginRequests(new Set([network.profile.id]));
+          selectNetworkProfile(network.engine, network.profile.id);
+        }
         break;
       case "ssh":
         if (item.ssh) openSavedSsh(item.ssh);
@@ -1764,7 +1801,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         showSqlTemplates(null, null, "common", "", targetId!);
         break;
       case "backup":
-        if (item.profile) setFavoritePlan({ projectId, profile: item.profile });
+        if (profile) setFavoritePlan({ projectId, profile });
+        else if (network && network.engine !== "snowflake") setFavoritePlan(networkBackupPlan(network));
         break;
     }
     setApprovedLink(null);

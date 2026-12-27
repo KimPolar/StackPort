@@ -3,17 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowRight, Check, Copy, FileSymlink, Link2 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { displayFilePath } from "./fileBrowse";
-import { linkUri, listLinkTargets, resolveLink, sameLinkTarget, type LinkKind, type LinkTarget, type WorkspaceLink } from "./workspaceLink";
+import { databaseEngineLabels } from "./databaseCatalog";
+import { approveLinkTarget, linkUri, listLinkTargets, resolveLink, sameLinkTarget, type ApprovedLink, type LinkKind, type LinkTarget, type WorkspaceLink } from "./workspaceLink";
 import "./workspaceLink.css";
 
 const labels: Record<LinkKind, string> = {
-  project: "프로젝트", ssh: "SSH 연결", database: "SQLite 연결",
-  query: "SQL 템플릿", dashboard: "대시보드", backup: "SQLite 백업 계획",
+  project: "프로젝트", ssh: "SSH 연결", database: "데이터베이스 연결",
+  query: "SQL 템플릿", dashboard: "대시보드", backup: "백업 계획",
 };
 const actions: Record<LinkKind, string> = {
   project: "작업 공간 탐색기에서 프로젝트를 선택합니다.",
   ssh: "SSH 연결 창에서 인증 정보와 연결 옵션을 확인합니다.",
-  database: "읽기 전용으로 파일을 열고 테이블과 뷰 목록을 불러옵니다.",
+  database: "연결 탭을 엽니다. 서버에 새로 접속하려면 탭에서 연결을 선택하세요.",
   query: "템플릿을 미리 봅니다. SQL은 실행되지 않습니다.",
   dashboard: "저장한 차트 구성을 엽니다. 원본 조회는 별도로 확인합니다.",
   backup: "백업 계획을 검토합니다. 백업은 실행되지 않습니다.",
@@ -23,19 +24,24 @@ type Props = {
   mode?: "standard" | "portable" | "custom";
   startup?: WorkspaceLink;
   invalid?: boolean;
-  open: (item: LinkTarget) => void;
+  open: (item: ApprovedLink) => void;
   close: () => void;
 };
 
 function Target({ item }: { item: LinkTarget }) {
   const kind = item.link.kind;
   return <div className="workspace-link-target">
-    <div><Link2 size={16} aria-hidden /><span>{labels[kind]}</span>
+    <div><Link2 size={16} aria-hidden /><span>{item.engine
+      ? databaseEngineLabels[item.engine] + (kind === "backup" ? " 백업 계획" : " 연결")
+      : labels[kind]}</span>
       {item.environment && <strong data-env={item.environment}>{item.environment}</strong>}
       {item.revision !== undefined && <span>v{item.revision}</span>}
+      {kind === "backup" && item.connectionRevision !== undefined && <span>· 연결 v{item.connectionRevision}</span>}
     </div>
     <h3>{item.name}</h3>
     {kind !== "project" && <p>{item.profile ? displayFilePath(item.detail) : item.detail}</p>}
+    {item.requiresReview && <p>실행 전에 백업 계획을 다시 확인해야 합니다.</p>}
+    {item.requiresDesktopTunnel && <p>백업 실행에 데스크톱 SSH 터널이 필요합니다.</p>}
   </div>;
 }
 
@@ -131,15 +137,11 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
     setBusy(true);
     setError("");
     try {
-      const link = review?.link ?? await invoke<WorkspaceLink>("parse_workspace_link", { input: url.trim() });
-      const current = await resolveLink(link, invoke);
-      if (!review) return setReview(current);
-      if (!sameLinkTarget(review, current)) {
-        setReview(undefined);
-        setError("확인 중에 대상이 변경되었습니다. 대상을 다시 확인하세요.");
-        return;
+      if (review) open(await approveLinkTarget(review, invoke));
+      else {
+        const link = await invoke<WorkspaceLink>("parse_workspace_link", { input: url.trim() });
+        setReview(await resolveLink(link, invoke));
       }
-      open(current);
     } catch (reason) {
       setReview(undefined);
       setError(message(reason));
@@ -157,7 +159,8 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
       {opening ? review ? <section aria-label="열기 전 확인">
         <p className="workspace-link-project">프로젝트 <strong>{review.projectName}</strong></p>
         <Target item={review} />
-        <p>{actions[review.link.kind]}</p>
+        <p>{review.link.kind === "database" && review.engine === "sqlite"
+          ? "읽기 전용으로 파일을 열고 테이블과 뷰 목록을 불러옵니다." : actions[review.link.kind]}</p>
       </section> : !loading && <>
         <label className="field">StackPort 링크
           <input type="text" value={url} placeholder="stackport://open/…" autoComplete="off" spellCheck={false}
@@ -183,7 +186,7 @@ export default function WorkspaceLinkDialog({ projectId, mode, startup, invalid,
             }}>
               {!items.length && <option value={0}>{loading ? "불러오는 중…" : "저장된 항목 없음"}</option>}
               {items.map((entry, i) => <option value={i} key={entry.link.targetId ?? entry.link.projectId}>
-                {entry.name + (entry.environment ? " · " + entry.environment : "")}</option>)}
+                {[entry.name, entry.engine && databaseEngineLabels[entry.engine], entry.environment].filter(Boolean).join(" · ")}</option>)}
             </select>
           </label>
         </div>

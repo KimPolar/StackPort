@@ -21,7 +21,10 @@ type BackupBatchSelection = { projectId: string; connections: BackupBatchConnect
 export type BackupBatchStart =
   | { kind: "template"; location: BackupBatchTemplateLocation | null }
   | ({ kind: "selection" } & BackupBatchSelection);
-export type BackupBatchHandle = { openTemplates: (location: BackupBatchTemplateLocation | null) => void };
+export type BackupBatchHandle = {
+  openTemplates: (location: BackupBatchTemplateLocation | null) => void;
+  hasPendingBatch: boolean;
+};
 type Summary = {
   id: string; name: string; status: keyof typeof batchStatus; cancel_requested: boolean;
   started_at: number; finished_at: number | null; item_count: number; succeeded_count: number;
@@ -96,13 +99,6 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
   const [settings, setSettings] = useState(false);
   const [templateLibrary, setTemplateLibrary] = useState<BackupBatchTemplateLocation | null | false>(start?.kind === "template" ? start.location : false);
   const [templateBlocked, setTemplateBlocked] = useState(false);
-  useImperativeHandle(ref, () => ({
-    openTemplates(location) {
-      onShow();
-      if (submitting) setTemplateBlocked(true);
-      else setTemplateLibrary(location);
-    },
-  }), [onShow, submitting]);
   const [template, setTemplate] = useState<BackupBatchTemplate | null>(null);
   const [unavailablePlans, setUnavailablePlans] = useState<string[]>([]);
   const [historyError, setHistoryError] = useState("");
@@ -132,6 +128,15 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
     }
   });
   const variableDraft = parseBackupVariables(variableText);
+  const hasDraft = creating && (Boolean(variableDraft.error) || draftSignature(batchInput()) !== savedDraft);
+  useImperativeHandle(ref, () => ({
+    hasPendingBatch: submitting || hasDraft,
+    openTemplates(location) {
+      onShow();
+      if (submitting) setTemplateBlocked(true);
+      else setTemplateLibrary(location);
+    },
+  }), [onShow, submitting, hasDraft]);
   const canPreview = !submitting && Boolean(name.trim()) && reviewed.length >= 2 && !needsTemplateReview
     && !missingDependency && !invalidPrefix && !variableDraft.error;
   const currentPreview = creating && preview?.signature === JSON.stringify(batchInput()) ? preview.result : null;
@@ -247,7 +252,7 @@ export function BackupBatchView({ active, onFileBusy, start, onShow, ref }: {
 
   function applyTemplate(loaded: BackupBatchTemplate) {
     if (submitting) return;
-    if (creating && (variableDraft.error || draftSignature(batchInput()) !== savedDraft)) {
+    if (hasDraft) {
       setReplacement(loaded);
     } else editBatchFromLibrary(loaded);
   }

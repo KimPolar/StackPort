@@ -194,7 +194,7 @@ async function verify(page, invoke) {
     ['프로젝트', other.name, target],
     ['대시보드', board.name, dashboardLink],
     ['SQL 템플릿', query.name, queryLink],
-    ['SQLite 연결', profile.name + ' · DEV', target + '/database/' + profile.id],
+    ['데이터베이스 연결', profile.name + ' · SQLite · DEV', target + '/database/' + profile.id],
   ]) {
     await kind.selectOption({ label: type });
     await item.selectOption({ label });
