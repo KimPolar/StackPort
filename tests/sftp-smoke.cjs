@@ -712,6 +712,27 @@ async function verifyRoutedSftp(page, command, identity) {
     await secondSecret.fill('fixture-second');
     await trust('대상 · 경유 대상의 서버 지문 확인', finalHost, () => target.stats.passwords);
     if (withVault) await remember('대상 · 경유 대상').check();
+    assert.equal(target.stats.subsystem, 0);
+    if (!withVault && process.env.STACKPORT_SFTP_ROUTE_ONLY === '1') {
+      assert.equal((await command('diagnostic_journal')).entries.length, 0);
+      target.stats.rejectSftp = true;
+      try {
+        await open.click();
+        await dialog.getByRole('alert').getByText('SFTP_SUBSYSTEM_FAILED', { exact: true }).waitFor();
+        await dialog.getByText(/대상 · 경유 대상.*서브시스템 요청을 거부/).waitFor();
+        const { entries: [entry] } = await command('diagnostic_journal');
+        assert.equal(entry.component, '경유 SFTP');
+        assert.doesNotMatch(JSON.stringify(entry), /경유 대상|경유 서버|fixture-first|fixture-second|fixture-sftp-password/);
+        await dialog.getByRole('button', { name: '진단 기록 보기', exact: true }).click();
+        const journal = page.getByRole('dialog', { name: '진단 기록', exact: true });
+        await journal.getByText(entry.id, { exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+        await journal.waitFor({ state: 'detached' });
+        await verifyHopsClosed(first, second);
+        assert.equal(target.stats.subsystem, 1, 'Opening the failure record must not start a second subsystem.');
+      } finally { target.stats.rejectSftp = false; }
+    }
+    const subsystemsBeforeOpen = target.stats.subsystem;
     await open.click();
     await dialog.waitFor({ state: 'detached' });
     await page.getByRole('region', { name: '원격 파일', exact: true }).getByText('대시보드.txt', { exact: true }).waitFor();
@@ -743,7 +764,7 @@ async function verifyRoutedSftp(page, command, identity) {
       }), /경유 2.*호스트 키/);
       assert.deepEqual([first.stats.attempts, second.stats.attempts, target.stats.passwords], passwordsBefore);
     }
-    assert.equal(target.stats.subsystem, 1);
+    assert.equal(target.stats.subsystem, subsystemsBeforeOpen + 1);
     assert.ok(first.stats.forwards >= 3 && second.stats.forwards >= 2);
     await page.getByRole('button', { name: 'SFTP 연결 끊기' }).click();
     await page.getByRole('button', { name: '경유 서버 사용', exact: true }).waitFor();
@@ -1328,7 +1349,9 @@ async function main() {
       await verifyStandaloneAndLinkedSftp(page, server, profile.name);
       await verifyInitialDirectoryRecovery(page, command, profile, server);
       await verifySeparateSftp(page, command, server);
-      await verifyQuickSftp(page, server, original, identity);
+      await command('set_diagnostic_level', { level: 'all' });
+      try { await verifyQuickSftp(page, server, original, identity); }
+      finally { await command('set_diagnostic_level', { level: 'errors' }); }
       await verifySftpConnectionTest(page, command, profile, server);
       await verifyInteractivePasswordAndFullLayout(page, command, profile, server);
       assert.deepEqual(errors, []);
@@ -2934,6 +2957,12 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
       try {
         assert.equal(session.directory, null);
         assert.match(session.initial_directory_error, expected);
+        const request = behavior.denyListing ? 'OPENDIR' : behavior.failRead ? 'READDIR' : behavior.failClose ? 'CLOSE' : 'REALPATH';
+        assert.equal(session.diagnostic.component, '파일 전용 SFTP');
+        assert.equal(session.diagnostic.recorded, true);
+        assert.equal(session.diagnostic.steps.at(-1).failure.code, 'SFTP_DIRECTORY_FAILED');
+        assert.ok(session.diagnostic.steps.at(-1).phase.endsWith('(' + request + ')'));
+        assert.equal((await command('diagnostic_journal')).entries[0].id, session.diagnostic.id);
         assert.doesNotMatch(session.initial_directory_error, /private|fixture-sftp-password/);
         if (!behavior.failRead && !behavior.failClose) {
           assert.match(session.initial_directory_error, behavior.denyListing ? /\(OPENDIR\)/ : /\(REALPATH\)/);
@@ -3503,6 +3532,7 @@ async function verifyQuickSftp(page, server, host, identity) {
     await connection.getByLabel('운영 환경 확인').fill('PROD');
     await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
     await remote.getByText(/요청한 원격 폴더를 열지 못했습니다/).waitFor();
+    assert.equal(await page.getByRole('button', { name: '진단 기록 보기', exact: true }).count(), 0);
     assert.equal(await remotePath.inputValue(), '/missing-folder');
     assert.equal(await remote.getByRole('table').count(), 0);
     await remotePath.fill('/home/stackport/문서');
@@ -3522,6 +3552,7 @@ async function verifyQuickSftp(page, server, host, identity) {
     await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
     await remote.getByText(/요청한 원격 폴더를 열지 못했습니다.*서버의 시작 폴더를 표시합니다/).waitFor();
+    assert.equal(await page.getByRole('button', { name: '진단 기록 보기', exact: true }).count(), 0);
     assert.equal(await remotePath.inputValue(), '/home/stackport');
     assert.equal(direct.stats.ptys.length, 0);
     await page.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
@@ -3557,6 +3588,13 @@ async function verifySftpConnectionTest(page, command, profile, server) {
     await testConnection.click();
     await result.getByText('SFTP_START_FAILED', { exact: true }).waitFor();
     assert.equal(await result.getByText('미실행', { exact: true }).count(), 1);
+    await files.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await files.getByRole('alert').getByText('SFTP_SUBSYSTEM_FAILED', { exact: true }).waitFor();
+    const { entries: [startup] } = await command('diagnostic_journal');
+    assert.equal(startup.component, '파일 전용 SFTP');
+    assert.equal(startup.steps[0].failure.code, 'SFTP_SUBSYSTEM_FAILED');
+    await files.getByText(startup.id, { exact: true }).waitFor();
+    await secret.fill(password);
   } finally { server.stats.rejectSftp = false; }
 
   server.uploads.denyHomeListing = true;

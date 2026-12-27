@@ -2087,7 +2087,7 @@ async fn open_direct_sftp(
     port: u16,
     username: String,
     authentication: Option<SftpAuthentication>,
-) -> Result<SftpOpened, String> {
+) -> Result<DiagnosticResponse<SftpOpened>, stackport_core::SftpConnectionError> {
     let authentication = prompts.prepare(&window, interactive, authentication).direct()?;
     sftp.open_direct(Arc::clone(ssh.inner()), &host, port, &username, authentication).await
 }
@@ -2119,7 +2119,7 @@ async fn open_sftp(
     confirmation: String,
     authentication: Option<SftpAuthentication>,
     password_choice: Option<SshPasswordChoice>,
-) -> Result<SshConnectionResult<SftpOpened>, String> {
+) -> Result<SshConnectionResult<DiagnosticResponse<SftpOpened>>, stackport_core::SftpConnectionError> {
     let login = prompts.prepare(&window, interactive, authentication);
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
@@ -2141,7 +2141,7 @@ async fn open_routed_sftp(
     authentication: Option<SshCredentials>,
     password_choice: Option<SshPasswordChoice>,
     hops: Vec<SshRouteInput>,
-) -> Result<SshRouteResult<SshConnectionResult<SftpOpened>>, String> {
+) -> Result<SshRouteResult<SshConnectionResult<DiagnosticResponse<SftpOpened>>>, stackport_core::SftpConnectionError> {
     let store = store.inner().clone();
     let ssh = Arc::clone(ssh.inner());
     let target = SshRouteInput { profile, authentication, password_choice, interactive };
@@ -5128,7 +5128,8 @@ fn main() {
             let path = location.directory.join("workspace.sqlite");
             let store = Store::open(path).map_err(std::io::Error::other)?;
             store.activate_column_mask().map_err(std::io::Error::other)?;
-            app.manage(SftpManager::new(store.clone()));
+            let journal = Arc::new(DiagnosticJournal::new(env!("CARGO_PKG_VERSION")));
+            app.manage(SftpManager::new(store.clone(), Arc::clone(&journal)));
             app.manage(ssh_interactive::InteractiveRequests::default());
             app.manage(stackport_core::ftp::FtpManager::default());
             app.manage(SshTunnelManager::new(store.clone()));
@@ -5147,7 +5148,7 @@ fn main() {
             app.manage(tool_packages::ToolPicker::default());
             app.manage(Arc::new(SshManager::new(location.directory.clone())));
             app.manage(Arc::new(NetworkManager::default()));
-            app.manage(Arc::new(DiagnosticJournal::new(env!("CARGO_PKG_VERSION"))));
+            app.manage(journal);
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
             app.manage(location);
             app.manage(StartupLink(std::sync::Mutex::new(workspace_link::startup_link())));

@@ -4,7 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, FolderTree, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
-import { JournalButton, type DiagnosticReceipt } from "./DiagnosticResultNote";
+import { ConnectionError, JournalButton, type DiagnosticReceipt } from "./DiagnosticResultNote";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
 import { displayFilePath, type BrowsePath, type Directory, type DirectoryLocation, type Entry } from "./fileBrowse";
@@ -442,6 +442,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
     }
     standaloneOpened({ ...session, directory, initial_directory_error: directoryError, profile,
+      // A URL path is a separate request after the home directory probe.
+      diagnostic: address.path ? undefined : session.diagnostic,
       initialPath: directory ? undefined : address.path ?? undefined,
       target: profile ? undefined : { host: address.host, port: address.port, username },
       endpoint: `${username}@${networkAddressText(address)}`, projectName, preferStandalone: true }, route);
@@ -1333,7 +1335,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
   const [networkTest, setNetworkTest] = useState<NetworkDiagnostics | null>(null);
   const [connectionTest, setConnectionTest] = useState<SshDiagnostic | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const pending = useRef(false);
   const profile = "id" in target ? target : null;
   const host = target.host.includes(":") ? `[${target.host}]` : target.host;
@@ -1351,7 +1353,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     onConnecting(true);
     setError("");
     try { await action(); }
-    catch (error) { setError(String(error)); }
+    catch (error) { setError(error); }
     finally { interactive.finish(); pending.current = false; setBusy(false); onConnecting(false); }
   }
 
@@ -1405,6 +1407,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     void perform(async () => {
       const credentials = nativeCredentials();
       setSecret("");
+      setNetworkTest(null); setConnectionTest(null);
       const session = profile ? await invoke<Session>("open_sftp", { profile, confirmation, ...credentials })
         : await invoke<Session>("open_direct_sftp", { host: target.host, port: target.port, username: username.trim(), ...credentials });
       await onOpened(session, [], username.trim());
@@ -1458,7 +1461,7 @@ function SftpConnect({ target, profiles, onConnecting, onOpened, queueRecovery =
     {networkTest && <NetworkDiagnosticResult result={networkTest} ssh />}
     {connectionTest && <SshDiagnosticResult result={connectionTest} />}
     {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    <ConnectionError reason={error} />
   </form>{interactive.dialog}{routeDialog && profile && <SshRouteDialog<Session> tool="sftp" target={profile} profiles={profiles} onBusy={onConnecting}
     onClose={() => setRouteDialog(false)} onOpened={(session, hops) => onOpened(session, hops, profile.username)} />}</>;
 }

@@ -6,6 +6,14 @@ import "./diagnosticResultNote.css";
 
 export type DiagnosticReceipt = DiagnosticEntry & { recorded: boolean };
 
+export function ConnectionError({ reason }: { reason: unknown }) {
+  if (!reason) return null;
+  if (typeof reason === "object" && "diagnostic" in reason && "message" in reason) {
+    return <DiagnosticResultNote receipt={reason.diagnostic as DiagnosticReceipt} detail={String(reason.message)} />;
+  }
+  return <p className="form-error" role="alert">{String(reason)}</p>;
+}
+
 export function JournalButton({ id }: { id?: string }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);

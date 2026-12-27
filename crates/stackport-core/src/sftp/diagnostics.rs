@@ -1,6 +1,21 @@
 use super::{DirectoryRequest, SftpOpenError, SftpOpened};
 use crate::{DiagnosticFailure, DiagnosticSample, DiagnosticStage};
 
+// Validation, trust and SSH login still return the original text error.
+// Only a pinned, authenticated transport starts an SFTP diagnostic.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum SftpConnectionError {
+    Setup(String),
+    Startup(Box<crate::DiagnosticResponse<SftpOpenError>>),
+}
+
+impl From<String> for SftpConnectionError {
+    fn from(message: String) -> Self {
+        Self::Setup(message)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum StartupIssue {
     Session,
@@ -63,19 +78,24 @@ impl SftpOpenError {
     }
 
     pub fn linked_diagnostic(&self) -> DiagnosticSample {
+        self.diagnostic("SSH 연동 SFTP")
+    }
+
+    pub(super) fn diagnostic(&self, component: &'static str) -> DiagnosticSample {
         let mut steps = vec![self.issue.stage()];
         if self.reconnect_failed {
             steps.push(StartupIssue::Reconnect.stage());
         }
-        DiagnosticSample {
-            component: "SSH 연동 SFTP",
-            steps,
-        }
+        DiagnosticSample { component, steps }
     }
 }
 
 impl SftpOpened {
     pub fn linked_diagnostic(&self) -> DiagnosticSample {
+        self.diagnostic("SSH 연동 SFTP")
+    }
+
+    pub(super) fn diagnostic(&self, component: &'static str) -> DiagnosticSample {
         let passed = |phase| DiagnosticStage {
             phase,
             elapsed_ms: None,
@@ -91,7 +111,7 @@ impl SftpOpened {
             .map(StartupIssue::stage)
             .unwrap_or_else(|| passed("시작 폴더 읽기"));
         DiagnosticSample {
-            component: "SSH 연동 SFTP",
+            component,
             steps: vec![passed(channel), directory],
         }
     }

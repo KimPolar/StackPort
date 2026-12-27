@@ -5,6 +5,7 @@
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+.files-auth > .diagnostic-result-note { flex-basis: 100%; }
 .ssh-diagnostic-result .diagnostic-result-note {
   border-top: 1px solid var(--divider);
   margin-top: 9px;

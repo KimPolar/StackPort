@@ -10,6 +10,8 @@ mod delete;
 mod download;
 mod diagnostics;
 use diagnostics::StartupIssue;
+pub use diagnostics::SftpConnectionError;
+use crate::{DiagnosticJournal, DiagnosticResponse};
 mod editor;
 mod folder_tree;
 mod inspection;
@@ -198,10 +200,12 @@ impl From<&str> for SftpOpenError {
     }
 }
 
-pub type RoutedSftpOpened = SshRouteResult<SftpOpened>;
+pub type RoutedSftpOpened = SshRouteResult<DiagnosticResponse<SftpOpened>>;
+type ConnectionResult<T> = std::result::Result<T, SftpConnectionError>;
 
 pub struct SftpManager {
     store: Store,
+    journal: Arc<DiagnosticJournal>,
     sessions: Mutex<HashMap<String, Arc<FilesSession>>>,
     permits: Arc<Semaphore>,
     downloads: crate::download_queue::DownloadQueues<download::Checkpoint>,
@@ -242,9 +246,10 @@ impl FilesSession {
 }
 
 impl SftpManager {
-    pub fn new(store: Store) -> Self {
+    pub fn new(store: Store, journal: Arc<DiagnosticJournal>) -> Self {
         Self {
             store,
+            journal,
             sessions: Mutex::new(HashMap::new()),
             permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             downloads: Default::default(),
@@ -265,11 +270,10 @@ impl SftpManager {
         ssh: Arc<SshManager>,
         profile: SshProfile,
         auth: SftpAuthentication,
-    ) -> Result<SftpOpened> {
+    ) -> ConnectionResult<DiagnosticResponse<SftpOpened>> {
         let permit = self.acquire()?;
         let route = ssh_transport::connect_pinned(ssh, (&profile).into(), auth).await?;
-        let ready = start_session(Some(profile), Arc::new(route), true, permit, None).await.map_err(|error| error.message)?;
-        self.insert_session(ready)
+        self.open_standalone(Some(profile), route, permit, None).await
     }
 
     pub async fn open_direct(
@@ -279,13 +283,12 @@ impl SftpManager {
         port: u16,
         username: &str,
         authentication: SftpAuthentication,
-    ) -> Result<SftpOpened> {
+    ) -> ConnectionResult<DiagnosticResponse<SftpOpened>> {
         let permit = self.acquire()?;
         let host = crate::ssh::normalize_host(host)?;
         let username = crate::ssh::normalize_username(username)?;
         let route = ssh_transport::connect_pinned(ssh, SshAddress { host: &host, port, username: &username }, authentication).await?;
-        let ready = start_session(None, Arc::new(route), true, permit, None).await.map_err(|error| error.message)?;
-        self.insert_session(ready)
+        self.open_standalone(None, route, permit, None).await
     }
 
     pub async fn open_routed(
@@ -293,17 +296,36 @@ impl SftpManager {
         ssh: Arc<SshManager>,
         destination: SftpHop,
         hops: Vec<SftpHop>,
-    ) -> Result<RoutedSftpOpened> {
+    ) -> ConnectionResult<RoutedSftpOpened> {
         let permit = self.acquire()?;
         let route = match ssh_transport::connect_route(ssh, &destination.profile, destination.authentication, hops, None).await? {
             SshRouteResult::Open { session } => session,
             SshRouteResult::TrustRequired { stage, host } => return Ok(RoutedSftpOpened::TrustRequired { stage, host }),
         };
         let stage = format!("대상 · {}", destination.profile.name);
-        let ready = start_session(Some(destination.profile), Arc::new(route), true, permit, None).await
-            .map_err(|error| format!("{stage} — {}", error.message))?;
-        let session = self.insert_session(ready)?;
+        let session = self.open_standalone(Some(destination.profile), route, permit, Some(stage)).await?;
         Ok(RoutedSftpOpened::Open { session })
+    }
+
+    async fn open_standalone(
+        &self,
+        profile: Option<SshProfile>,
+        route: SshRoute,
+        permit: OwnedSemaphorePermit,
+        stage: Option<String>,
+    ) -> ConnectionResult<DiagnosticResponse<SftpOpened>> {
+        let probe = self.journal.start();
+        let component = if stage.is_some() { "경유 SFTP" } else { "파일 전용 SFTP" };
+        match start_session(profile, Arc::new(route), true, permit, None).await {
+            Ok(ready) => Ok(probe.finish(self.insert_session(ready)?, |opened| opened.diagnostic(component))),
+            Err(mut error) => {
+                if let Some(stage) = stage {
+                    error.message = format!("{stage} — {}", error.message);
+                }
+                let response = probe.finish(error, |error| error.diagnostic(component));
+                Err(SftpConnectionError::Startup(Box::new(response)))
+            }
+        }
     }
 
     pub(crate) async fn open_on_terminal(

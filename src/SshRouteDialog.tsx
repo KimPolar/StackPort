@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ConnectionError } from "./DiagnosticResultNote";
 import type { SshProfile } from "./ssh-profile-types";
 import { AdditionalAuthHint, combinedLogin, firstFactor, NativeAuthOptions, useSshInteractive, type NativeSshMethod } from "./SshInteractive";
 import { SshAgentKeyField, useSshAgentKeys } from "./SshAgentKeyField";
@@ -52,7 +53,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
   const [withFiles, setWithFiles] = useState(initialFiles);
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [trust, setTrust] = useState<TrustRequest | null>(null);
   const [compared, setCompared] = useState(false);
   const [notice, setNotice] = useState("");
@@ -73,7 +74,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
     pending.current = true;
     setBusy(true); onBusy(true); setError("");
     try { await action(); }
-    catch (reason) { setError(String(reason)); }
+    catch (reason) { setError(reason); }
     finally { interactive.finish(); pending.current = false; setBusy(false); onBusy(false); }
   }
 
@@ -184,7 +185,7 @@ export function SshRouteDialog<Session>({ tool, tunnel, target, profiles, initia
         <div className="dialog-actions"><button type="submit" className="primary" disabled={!canConnect}>{connectLabel}</button></div>
       </fieldset>}
       {busy && <p className="form-note" role="status">요청을 처리하는 중…</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      <ConnectionError reason={error} />
     </form>
   </dialog>{interactive.dialog}</>;
 }

@@ -150,7 +150,7 @@ pub use sftp::{
     inspect_dropped_local_files, list_local_branch, list_local_directory, list_local_tree, preview_local_file, save_merged_text, BrowseDirectory, ComparedFile, DroppedLocalFiles, FileContentComparison, FilePreview, FolderTree, RemotePath,
     SftpAuthentication, SftpBatchDeletePreview, SftpBatchDeleteReport, SftpCollisionPolicy, SftpDeletePreview,
     SftpEditDocument, SftpEditSave, SftpEntryProperties, SftpEntrySource, SftpFolderInspection,
-    RoutedSftpOpened, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
+    RoutedSftpOpened, SftpConnectionError, SftpHop, SftpManager, SftpMutationReport, SftpOpenError, SftpOpened,
     SftpOverwriteInput, SftpOverwritePreview, SftpPermissionChange, SftpRecoveredEdit,
     SftpQueueHealth,
     SftpTransferProgress, SftpTransferReport,
