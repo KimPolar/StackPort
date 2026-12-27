@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity, ArrowLeft, ArrowRight, Network, RefreshCw, RotateCcw, Route } from "lucide-react";
 import { NetworkDiagnosticsPanel } from "./NetworkDiagnosticsPanel";
+import type { TunnelActivity } from "./sshTunnel";
 import { SshTunnelPanel } from "./SshTunnelPanel";
 import type { SshProfile } from "./ssh-profile-types";
 
@@ -24,7 +25,7 @@ function address(endpoint: Endpoint) {
 }
 
 export function NetworkWorkspace({ projectId, profiles, visible, tunnelViewRequest, onTunnelCountChange }: {
-  projectId: string; profiles: SshProfile[]; visible: boolean; tunnelViewRequest: number; onTunnelCountChange: (count: number) => void;
+  projectId: string; profiles: SshProfile[]; visible: boolean; tunnelViewRequest: number; onTunnelCountChange: (activity: TunnelActivity) => void;
 }) {
   const [mode, setMode] = useState<"ports" | "diagnostics" | "tunnels">("ports");
   const [tunnelsVisited, setTunnelsVisited] = useState(false);

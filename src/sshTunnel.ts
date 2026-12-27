@@ -1,4 +1,5 @@
 export type TunnelKind = "local" | "dynamic" | "remote";
+export type TunnelActivity = { running: number; stopping: number; connecting: boolean; clients: number; stale: boolean };
 export type TunnelSettings = { name: string; ssh_profile_id: string; kind: TunnelKind; listen_port: number;
   target_host: string | null; target_port: number | null };
 export type SavedSshTunnel = { id: string; project_id: string; revision: number; settings: TunnelSettings };

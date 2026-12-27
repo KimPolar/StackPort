@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Copy, Pencil, Play, Plus, Square, Trash2, X } from "lucide-react";
 import type { SshProfile } from "./ssh-profile-types";
 import { SshRouteDialog } from "./SshRouteDialog";
+import type { TunnelActivity } from "./sshTunnel";
 import { tunnelKindLabels, tunnelListenAddress, tunnelPath, tunnelTarget, type SavedSshTunnel, type TunnelKind, type TunnelSettings } from "./sshTunnel";
 
 type TunnelStatus = { tunnel: SavedSshTunnel; listen_port: number; gateway: SshProfile; hops: string[];
@@ -17,7 +18,7 @@ export function SshTunnelPanel({ projectId, profiles, visible, onCountChange }: 
   projectId: string;
   profiles: SshProfile[];
   visible: boolean;
-  onCountChange: (count: number) => void;
+  onCountChange: (activity: TunnelActivity) => void;
 }) {
   const [definitions, setDefinitions] = useState<{ project: string; items: SavedSshTunnel[] } | null>(null);
   const [statuses, setStatuses] = useState<TunnelStatus[]>([]);
@@ -65,7 +66,12 @@ export function SshTunnelPanel({ projectId, profiles, visible, onCountChange }: 
     const timer = window.setInterval(() => void refreshStatus(), 1_000);
     return () => { window.clearInterval(timer); statusRequest.current++; };
   }, [visible, connectedCount, refreshStatus]);
-  useEffect(() => { onCountChange(connectedCount + (connecting ? 1 : 0)); }, [connectedCount, connecting, onCountChange]);
+  const stoppingCount = active.filter(item => item.phase === "stopping").length;
+  const clients = active.reduce((count, item) => count + item.clients, 0);
+  const stale = !!statusError;
+  useEffect(() => {
+    onCountChange({ running: connectedCount - stoppingCount, stopping: stoppingCount, connecting, clients, stale });
+  }, [connectedCount, stoppingCount, connecting, clients, stale, onCountChange]);
 
   function updateStatus(status: TunnelStatus) {
     statusRequest.current++;

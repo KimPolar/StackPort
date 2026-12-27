@@ -13,7 +13,7 @@ import {
 } from "./workspaceShortcuts";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Archive, ChartNoAxesCombined, ChevronDown, ChevronRight,
-  Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
+  Activity, Database, FileCode2, FileDown, FileUp, Focus, FolderOpen, HardDrive, History, Layers3, LayoutTemplate, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Keyboard, Link2, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Table2, TerminalSquare, Trash2, Workflow, Play,
 } from "lucide-react";
 import type { ApprovedLink, LinkTab, ProjectBackupPlan, WorkspaceLink } from "./workspaceLink";
@@ -118,6 +118,9 @@ import { WorkspaceGroups } from "./WorkspaceGroups";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
 import type { ModelRequest } from "./ModelWorkspace";
 import { WorkspaceStatus, type QueryActivity } from "./WorkspaceStatus";
+import { OperationsContext } from "./OperationsButton";
+import { OperationsOverview } from "./OperationsOverview";
+import type { TunnelActivity } from "./sshTunnel";
 import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommandId, type FavoriteScope, type NetworkObjectFavorite,
   type PostgresFavorite, type SqlScriptFavoriteDetails, type TaskFavoriteDetails, type TaskFavoriteTarget } from "./workspaceFavorites";
 import { queryPresetDescription, QueryPresetRequestContext, type QueryPresetShortcut } from "./tableQueryShortcuts";
@@ -235,6 +238,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const shortcuts = React.useContext(ShortcutContext);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [operations, setOperations] = useState<"workspace" | "nested" | null>(null);
+  const inspectOperation = useCallback(() => setOperations("nested"), []);
   const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
@@ -282,12 +287,13 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [sftpRecoveryOpen, setSftpRecoveryOpen] = useState(false);
   const [rdpClientCount, setRdpClientCount] = useState(0);
   const [rdpResume, setRdpResume] = useState<ResumeRdpClient[]>([]);
-  const [sshTunnelCount, setSshTunnelCount] = useState(0);
+  const [tunnels, setTunnels] = useState<TunnelActivity>({ running: 0, stopping: 0, connecting: false, clients: 0, stale: false });
+  const sshTunnelCount = tunnels.running + tunnels.stopping + Number(tunnels.connecting);
   const [postgresConnections, setPostgresConnections] = useState<Record<string, PostgresConnection>>({});
   const [catalogSources, setCatalogSources] = useState<Record<string, CatalogSource>>({});
   const [databaseConnectionStatuses, setDatabaseConnectionStatuses] = useState<Record<string, DatabaseConnectionStatus>>({});
   const [catalogObjectRequest, setCatalogObjectRequest] = useState<CatalogObjectRequest | null>(null);
-  const [postgresActivities, setPostgresActivities] = useState<Record<string, Exclude<QueryActivity, null>>>({});
+  const [queryActivities, setQueryActivities] = useState<Record<string, Exclude<QueryActivity, null>>>({});
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const workspaceProfile = useWorkspaceProfile(runtime, preset);
   const [workspaceCopyOpen, setWorkspaceCopyOpen] = useState(false);
@@ -346,7 +352,6 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [postgresProfiles, setPostgresProfiles] = useState<PostgresProfile[]>([]);
   const postgresId = networkProfile?.engine === "postgres" ? networkProfile.id : "";
   const postgresConnection = postgresConnections[postgresId] ?? null;
-  const postgresActivity = postgresActivities[postgresId] ?? null;
   const [postgresAction, setPostgresAction] = useState<PostgresProfileAction | null>(null);
   const postgresProfile = postgresProfiles.find(item => item.id === postgresId && item.project_id === projectId);
   const modelPostgresConnections = useMemo(() => postgresProfiles.flatMap(profile => {
@@ -542,7 +547,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const batchPanel = useRef<BackupBatchHandle>(null);
-  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart; edits?: boolean }>({ request: 0 });
+  const [auditPosition, setAuditPosition] = useState<{ location?: AuditLocation; request: number; batchStart?: BackupBatchStart; edits?: boolean; backupRequest?: number }>({ request: 0 });
   const [editRequest, setEditRequest] = useState<SqliteEditRequest | null>(null);
   const [editReport, setEditReport] = useState<SqliteEditResult | null>(null);
   const [rowChange, setRowChange] = useState<Extract<RowChangeRequest, { engine: "sqlite" }> | null>(null);
@@ -588,9 +593,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     rdpCount.current = count;
     setRdpClientCount(count);
   }, []);
-  const updateTunnelCount = useCallback((count: number) => {
-    tunnelCount.current = count;
-    setSshTunnelCount(count);
+  const updateTunnelCount = useCallback((activity: TunnelActivity) => {
+    tunnelCount.current = activity.running + activity.stopping + Number(activity.connecting);
+    setTunnels(activity);
   }, []);
   const consumeTerminalRequest = useCallback((sequence: number) => {
     setTerminalRequest(current => current?.sequence === sequence ? null : current);
@@ -622,7 +627,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setPostgresConnections(current => updateNetworkSlot(current, id, connection));
   }, []);
   const setNetworkActivity = useCallback((id: string, activity: QueryActivity) => {
-    setPostgresActivities(current => updateNetworkSlot(current, id, activity));
+    setQueryActivities(current => updateNetworkSlot(current, id, activity));
   }, []);
   // Drafts stay in memory: SQL can contain sensitive literals, so the editor
   // must not silently write them to browser storage or workspace metadata.
@@ -646,6 +651,9 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const activeDatabase: DatabaseConnectionRef | undefined = activeNetwork ? { engine: folderEngines[activeNetwork.engine], id: activeNetwork.profile.id } :
     profile ? { engine: "sqlite", id: profile.id } : undefined;
   const connectionTabs = databaseTabs.flatMap(tab => databaseTab(tab, tab.pinned) ?? []);
+  const sqliteActivity: QueryActivity = cancelling ? "cancelling" : querying ? "running" : null;
+  const monitoredTabs = connectionTabs.map(tab => ({ ...tab,
+    activity: tab.engine === "sqlite" && tab.id === profileId && sqliteActivity ? sqliteActivity : queryActivities[tab.id] ?? null }));
   const recentConnectionTabs = recentDatabaseTabs.flatMap(tab => databaseTab(tab) ?? []);
   const networkTabs = databaseTabs.flatMap(tab => lookupNetworkDatabase(tab) ?? []);
   useEffect(() => {
@@ -1810,7 +1818,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       if (gridEditExitGuard.current || (switching && networkEditGuards.current.size)) {
         throw new Error("저장하지 않은 데이터 변경이 있습니다. 편집을 마친 뒤 링크를 열어 주세요.");
       }
-      if (localFileBusy.current || activeQuery.current || (switching && (networkBusy.current.size || Object.keys(postgresActivities).length))) {
+      if (localFileBusy.current || activeQuery.current || (switching && (networkBusy.current.size || Object.keys(queryActivities).length))) {
         throw new Error("진행 중인 작업이 있습니다. 작업이 끝난 뒤 링크를 열어 주세요.");
       }
     }
@@ -2302,6 +2310,14 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     setHistoryOpen(true);
   }
 
+  function showBackupHistory() {
+    showTool("workspace");
+    // Switch the existing history panel in place so a draft batch is not discarded.
+    setAuditPosition(current => historyOpen ? { ...current, backupRequest: (current.backupRequest ?? 0) + 1 }
+      : { request: current.request + 1, backupRequest: 1 });
+    setHistoryOpen(true);
+  }
+
   function openBackupTemplates(location: BackupBatchTemplateLocation | null = null) {
     if (batchPanel.current && toolVisible("workspace")) batchPanel.current.openTemplates(location);
     else showHistory(undefined, { kind: "template", location });
@@ -2427,6 +2443,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     });
     if (desktop) {
       commands.push(
+        { id: "open:operations", title: "작업 현황", group: "작업", keywords: "세션 연결 터널 전송 쿼리 예약 백업 모니터 operations activity monitor", Icon: Activity, run: () => setOperations("workspace") },
+        { id: "open:backup-history", title: "백업 실행 기록", group: "작업", keywords: "예약 결과 이력 backup history", Icon: History, run: showBackupHistory },
         { id: "open:diagnostic-journal", title: "진단 기록", group: "작업", keywords: "연결 테스트 오류 로그 서버 SSH SFTP DB 네트워크 JSON diagnostics logs report", Icon: History, run: () => setDiagnosticsOpen(true) },
         { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: shortcuts.quickTerminal, keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
           run: () => requestAnimationFrame(() => void popup.request("open")) },
@@ -2737,7 +2755,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     })}
     {connectionTabs.filter(tab => tab.engine === "sqlite" && tab.id !== activeDatabase?.id).map(tab =>
       <div key={tab.id} id={databasePanelId(tab.id)} role="tabpanel" aria-label={tab.name} hidden />)}
-    {historyOpen ? <AuditPanel key={auditPosition.request} batchRef={batchPanel} location={auditPosition.location}
+    {historyOpen ? <AuditPanel key={auditPosition.request} batchRef={batchPanel} location={auditPosition.location} backupRequest={auditPosition.backupRequest}
       edits={auditPosition.edits} profileNames={new Map([...profiles, ...postgresProfiles, ...mysqlProfiles]
         .map(profile => [profile.id, "settings" in profile ? profile.settings.name : profile.name]))}
       batchStart={auditPosition.batchStart} onBack={() => setHistoryOpen(false)} backup={{
@@ -3134,6 +3152,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     value={queryPresetRequest?.ready ? { shortcut: queryPresetRequest.shortcut, handled: () => setQueryPresetRequest(null) } : null}>
     <ColorSchemeContext value={colorScheme}>
     <BiProjectContext value={desktop && project ? project : null}>
+    <OperationsContext value={desktop ? inspectOperation : null}>
     <div className="app-shell" data-density={density} data-quick-terminal={popup.layout ? "true" : undefined}>
     <div className="workspace">
       <QuickTerminalBar popup={popup} />
@@ -3217,14 +3236,18 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         storage={desktop ? runtime?.data_mode === "portable" ? "휴대형 작업 공간" : runtime?.data_mode === "custom" ? "지정 작업 공간" : "로컬 작업 공간" : "브라우저 · 게이트웨이 미연결"}
         dataPath={runtime ? displayPath(runtime.data_directory) : undefined}
         terminalTabs={terminalTabCount} rdpWindows={rdpClientCount} tunnels={sshTunnelCount}
-        sqlite={cancelling ? "cancelling" : querying ? "running" : null}
-        backup={backupNotice}
-        postgres={{ connected: postgresConnection !== null, query: postgresActivity }}
+        tabs={monitoredTabs} postgresConnected={postgresConnection !== null}
+        backup={backupNotice} openOperations={() => setOperations("workspace")}
         openTerminal={() => showTool("terminal")} openRdp={() => showTool("rdp")} openTunnels={openTunnels} openPostgres={() => showTool("workspace")} />
     </div>
     {quickConnectOpen && <QuickConnectDialog project={project?.name} findSaved={quickConnectMatches} onProceed={openQuickTarget}
       onWorkspaceLink={startup => { setQuickConnectOpen(false); setLinks({ startup }); }}
       onCreateProject={() => openModal("project")} onClose={() => setQuickConnectOpen(false)} />}
+    {desktop && operations && <OperationsOverview nested={operations === "nested"} onClose={() => setOperations(null)}
+      terminalTabs={terminalTabCount} terminalLive={terminalLiveCount} files={fileSessions} rdpWindows={rdpClientCount}
+      tunnels={tunnels} sessions={sessions} tabs={monitoredTabs} projectName={project?.name}
+      onSession={goToSession} onDatabase={activateDatabaseTab} onBackupHistory={showBackupHistory}
+      onTool={tool => tool === "tunnels" ? openTunnels() : showTool(tool)} />}
     {desktop && diagnosticsOpen && <DiagnosticJournal onClose={() => setDiagnosticsOpen(false)} />}
     {shortcutsOpen && <KeyboardShortcutsDialog desktop={desktop} bindings={shortcuts} onClose={() => setShortcutsOpen(false)}
       onSave={value => {
@@ -3303,7 +3326,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       reopen={sqlFileAction.mode === "open" && sqlFileAction.reopen ? { path: sqlFileAction.reopen.savedPath, encoding: sqlFileAction.reopen.document.encoding } : undefined}
       onClose={() => setSqlFileAction(null)} onBusy={busy => { localFileBusy.current = busy; }}
       onDone={(document, path) => finishSqlFile(sqlFileAction, document, path)} />}
-    {sqliteFileRun && <SqlFileExecutionDialog target={{ engine: "sqlite", profile: sqliteFileRun }}
+    {sqliteFileRun && <SqlFileExecutionDialog target={{ engine: "sqlite", profile: sqliteFileRun }} onSqliteActivity={setNetworkActivity}
       unavailable={sqliteWorkspace && profileId === sqliteFileRun.id ? "" : "SQLite 대상을 다시 선택하세요."}
       onBusy={busy => { localFileBusy.current = busy; }} onClose={() => setSQLiteFileRun(null)}
       onApplied={() => {
@@ -3464,7 +3487,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       selection={databaseExchange.mode === "export" ? databaseExchange.selection : undefined}
       onClose={() => setDatabaseExchange(null)}
       onImported={() => reloadDatabaseProfiles(project.id, () => selectedProject.current === project.id)} />}
-  </div></BiProjectContext></ColorSchemeContext></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
+  </div></OperationsContext></BiProjectContext></ColorSchemeContext></QueryPresetRequestContext></SchemaModelImportContext></WorkspaceGroups></WorkspaceFavoriteContext>;
 }
 
 function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChanged }: {
@@ -3512,12 +3535,13 @@ function SshProfileDialog({ mode, profile, initial, projectId, onClose, onChange
   </form></Dialog>;
 }
 
-function AuditPanel({ location, onBack, backup, batchStart, batchRef, edits, profileNames }: {
+function AuditPanel({ location, onBack, backup, batchStart, batchRef, edits, profileNames, backupRequest }: {
   location?: AuditLocation; onBack: () => void; backup: BackupHistoryViewProps;
-  edits?: boolean; profileNames: Map<string, string>;
+  edits?: boolean; profileNames: Map<string, string>; backupRequest?: number;
   batchStart?: BackupBatchStart; batchRef: React.Ref<BackupBatchHandle>;
 }) {
-  const [view, setView] = useState<"audit" | "backup" | "batch" | "edits">(batchStart ? "batch" : edits ? "edits" : "audit");
+  const [view, setView] = useState<"audit" | "backup" | "batch" | "edits">(backupRequest ? "backup" : batchStart ? "batch" : edits ? "edits" : "audit");
+  useEffect(() => { if (backupRequest) setView("backup"); }, [backupRequest]);
   const [cursors, setCursors] = useState<(number | null)[]>(() => location ? [null, location.sequence + 1] : [null]);
   const [page, setPage] = useState<AuditPage | null>(null);
   const [loading, setLoading] = useState(true);
