@@ -44,7 +44,7 @@ module.exports = async function verifyReconnect({ page, command, profile, server
       await reopen.click();
     }
     await listing.waitFor();
-    await page.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+    await page.getByLabel('SFTP 연결 대상').getByText('SSH 터미널과 공유', { exact: true }).waitFor();
     assert.deepEqual(count(), [passwords + 1, ptys + 1, channels + 1], 'Use one fresh transport for both panels.');
     const selected = tabs.getByRole('tab', { selected: true });
     const name = await selected.getAttribute('aria-label');

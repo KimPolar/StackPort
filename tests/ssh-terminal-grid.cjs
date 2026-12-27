@@ -41,7 +41,7 @@ module.exports = async function verifySshTerminalGrid({ page, command, profile, 
   async function files(directory) {
     await remote.getByText(directory === home ? '대시보드.txt' : '보고서.txt', { exact: true }).waitFor();
     assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), directory);
-    await page.getByText('SSH 터미널과 공유', { exact: true }).waitFor();
+    await page.getByLabel('SFTP 연결 대상').getByText('SSH 터미널과 공유', { exact: true }).waitFor();
   }
 
   async function open() {
