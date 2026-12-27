@@ -657,6 +657,45 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 :is(.file-pair, .folder-pair) .dialog-heading h2 { font-size: 15px; }
 :is(.file-pair, .folder-pair) .files-compare-body { padding: 16px 18px; }
 .folder-pair .files-compare-paths dt { overflow-wrap: anywhere; line-height: 1.55; }
+.folder-pair .files-compare-paths dd { line-height: 1.55; }
+.folder-pair .files-compare-paths + .form-note { margin: 10px 0 12px; word-break: keep-all; }
+.folder-pair .files-compare-hash [data-matches] {
+  padding: 3px 6px;
+  font-weight: 600;
+  border-radius: 4px;
+  color: var(--success-text);
+  background: var(--success-surface);
+}
+.folder-pair .files-compare-hash [data-matches="false"] { color: var(--warning-text); background: var(--warning-surface); }
+@media (max-width: 740px) {
+  .folder-pair .files-compare-results { max-height: none; overflow: visible; scroll-margin-top: 58px; }
+  .folder-pair .files-compare-results :is(table, tbody) { display: block; }
+  .folder-pair .files-compare-results thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .folder-pair .files-compare-results tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 12px;
+    padding-block: 12px;
+    border-top: 1px solid var(--divider);
+  }
+  .folder-pair .files-compare-results tbody :is(th, td) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border: 0;
+    max-width: none;
+    padding: 0;
+  }
+  .folder-pair .files-compare-results tbody :is(th, td:not([data-side])) { grid-column: 1 / -1; }
+  .folder-pair .files-compare-results tbody th { font-size: 13px; }
+  .folder-pair .files-compare-results td[data-side]::before {
+    display: block;
+    content: attr(data-side);
+    font-weight: 600;
+    margin-bottom: 3px;
+    color: var(--text-muted);
+  }
+  .folder-pair .files-compare-hash details { max-width: 100%; min-width: 0; }
+}
 .file-pair-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px 16px; margin-bottom: 14px; }
 .file-pair-inputs .field { grid-template-rows: auto 1fr auto; color: var(--text); min-width: 0; margin: 0; }
 .file-pair-inputs select { height: 34px; text-overflow: ellipsis; }

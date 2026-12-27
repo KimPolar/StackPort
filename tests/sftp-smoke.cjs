@@ -3942,6 +3942,17 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     ]);
     await oneSided.waitFor();
     await folders.screenshot({ path: path.join(root, 'sftp-pair-folders.png') });
+    try {
+      await page.setViewportSize({ width: 380, height: 720 });
+      await mismatch.scrollIntoViewIfNeeded();
+      assert.ok(await folders.evaluate(el => {
+        const list = el.querySelector('.files-compare-results');
+        return el.scrollWidth <= el.clientWidth && list.scrollWidth <= list.clientWidth && list.scrollHeight <= list.clientHeight + 1;
+      }), 'The folder results and expanded hashes fit a narrow window.');
+      await folders.screenshot({ path: path.join(root, 'sftp-pair-folders-narrow.png') });
+    } finally {
+      await page.setViewportSize(viewport);
+    }
     await closeDialog(folders);
 
     await left.getByRole('button', { name: '문서', exact: true }).click();

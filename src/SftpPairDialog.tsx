@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "./Dialog";
+import { SftpFolderLabel } from "./SftpFolderLabel";
 import { listedItemSnapshot } from "./SftpNameDialog";
 import { SftpTransferStatus, useSftpTransfer } from "./SftpTransferStatus";
 import type { PairCopy } from "./sftpPair";
@@ -55,9 +56,7 @@ export function SftpPairDialog({ copy, valid, onClose, onSaved, onExitGuard }: {
           {[from, to].map(server => <div key={server.id}>
             <dt>{server === from ? "원본" : "대상 폴더"}</dt>
             <dd>
-              {server.environment && <span className={`environment ${server.environment.toLowerCase()}`}>{server.environment}</span>}
-              <strong>{server.label}</strong>
-              {server.endpoint && <div>{server.endpoint}</div>}
+              <SftpFolderLabel folder={server} />
               <code dir="auto">{server.path}{server === from && (from.path.endsWith("/") ? "" : "/") + item.name}</code>
             </dd>
           </div>)}

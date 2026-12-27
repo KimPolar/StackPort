@@ -86,7 +86,7 @@ export function FileComparisonResult({ result, labels = defaultComparisonLabels,
   if ("error" in result) return <p className="form-error" role="alert">{result.error}</p>;
   const { difference } = result;
   return <>
-    <span role="status">{result.matches ? "내용 일치" : "내용 다름"}</span>
+    <span role="status" data-matches={result.matches}>{result.matches ? "내용 일치" : "내용 다름"}</span>
     {difference && (difference.kind === "too_large"
       ? <span className="files-compare-date">차이 보기는 양쪽 파일 64 KiB 이하에서 가능합니다.</span>
       : <button type="button" className="secondary small" aria-label={differenceLabel} onClick={() => onDifference(difference)}>차이 보기</button>)}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { SftpFolderLabel } from "./SftpFolderLabel";
 import { displayFilePath, type Entry } from "./fileBrowse";
 import { asFolderTree, compareFileContents, fileComparisonSnapshot, loadFolderComparison, loadFolderTreeComparison,
   type ContentResult, type FileSnapshot, type FolderPair, type FolderTreeComparison, type RemoteFilePair } from "./fileCompare";
@@ -16,11 +17,11 @@ const kindLabels = { directory: "폴더", file: "파일", symlink: "심볼릭 �
 type Visible = "all" | "issues" | "local" | "remote";
 const PAGE_SIZE = 200;
 
-function Metadata({ entries }: { entries: Entry[] }) {
-  if (!entries.length) return <td>—</td>;
-  if (entries.length > 1) return <td>{numbers.format(entries.length)}개 항목</td>;
+function Metadata({ entries, side }: { entries: Entry[]; side: string }) {
+  if (!entries.length) return <td data-side={side}>—</td>;
+  if (entries.length > 1) return <td data-side={side}>{numbers.format(entries.length)}개 항목</td>;
   const [entry] = entries;
-  return <td>
+  return <td data-side={side}>
     <span>{kindLabels[entry.kind]}{entry.kind === "file" && entry.size !== null ? ` · ${numbers.format(BigInt(entry.size))} B` : ""}</span>
     {entry.modified !== null && <div className="files-compare-date">{dates.format(entry.modified * 1000)}</div>}
   </td>;
@@ -73,7 +74,10 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
 
   function goToPage(next: number) {
     setPage(next);
-    resultList.current?.scrollTo({ top: 0 });
+    const list = resultList.current;
+    if (!list) return;
+    if (getComputedStyle(list).overflowY === "visible") list.scrollIntoView({ block: "start" });
+    else list.scrollTo({ top: 0 });
   }
 
   function refresh(includeChildren: boolean) {
@@ -109,10 +113,12 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
     <div className="files-compare-body" aria-busy={!result}>
       {profile && <p className="form-note">동기화 프로필 · {profile.name}</p>}
       <dl className="files-compare-paths">
-        <div><dt>{paired ? "왼쪽 폴더 · " + pair.left.target : "로컬 폴더"}</dt>
-          <dd>{paired ? folders?.local.path ?? pair.left.directory.path : displayFilePath(folders?.local.path ?? pair.local.path)}</dd></div>
-        <div><dt>{paired ? "오른쪽 폴더 · " + pair.right.target : "원격 폴더 · " + pair.target}</dt>
-          <dd>{folders?.remote.path ?? (paired ? pair.right.directory.path : pair.remote.path)}</dd></div>
+        <div><dt>{paired ? "왼쪽 폴더" : "로컬 폴더"}</dt>
+          <dd>{paired && <SftpFolderLabel folder={pair.left} />}
+            {paired ? folders?.local.path ?? pair.left.path : displayFilePath(folders?.local.path ?? pair.local.path)}</dd></div>
+        <div><dt>{paired ? "오른쪽 폴더" : "원격 폴더 · " + pair.target}</dt>
+          <dd>{paired && <SftpFolderLabel folder={pair.right} />}
+            {folders?.remote.path ?? (paired ? pair.right.path : pair.remote.path)}</dd></div>
       </dl>
       <p className="form-note">{recursive
         ? "하위 항목을 루트 기준 상대 경로로 맞춰 유형·크기·수정 시각을 비교합니다."
@@ -126,7 +132,11 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
         <label className="files-compare-scope"><input type="checkbox" checked={recursive} disabled={!result || hashing !== null}
           onChange={event => refresh(event.target.checked)} /> 하위 폴더 포함</label>
         {folders && <>
-          <label>표시 <select aria-label="비교 결과 필터" value={visible} onChange={event => { setVisible(event.target.value as Visible); goToPage(0); }}>
+          <label>표시 <select aria-label="비교 결과 필터" value={visible} onChange={event => {
+            setVisible(event.target.value as Visible);
+            setPage(0);
+            resultList.current?.scrollTo({ top: 0 });
+          }}>
             <option value="issues">차이 및 확인 필요</option><option value="all">전체 항목</option>
             <option value="local">{relationLabels.local}</option><option value="remote">{relationLabels.remote}</option>
           </select></label>
@@ -160,7 +170,7 @@ export function FolderCompareDialog({ pair, initial, profile, production, canSav
                   onDifference={difference => setSelection({ name: row.name, difference })} />}
               </div>}
             </td>
-            <Metadata entries={row.local} /><Metadata entries={row.remote} />
+            <Metadata side={labels.left} entries={row.local} /><Metadata side={labels.right} entries={row.remote} />
           </tr>;
         })}</tbody>
       </table></div>}

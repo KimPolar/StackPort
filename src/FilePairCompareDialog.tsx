@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { SftpFolderLabel } from "./SftpFolderLabel";
+import type { RemoteFolder } from "./sftpPair";
 import { compareFileContents, fileComparisonSnapshot, loadFolderComparison, type ContentResult, type FileSnapshot, type FolderComparison, type FolderPair, type RemoteFilePair } from "./fileCompare";
 import { remoteComparisonLabels } from "./fileDifference";
 import { displayFilePath, type Directory } from "./fileBrowse";
@@ -18,7 +20,8 @@ function listedFiles(directory?: Directory) {
   return files;
 }
 
-function FilePicker({ label, path, files, value, onChange, busy }: {
+function FilePicker({ label, path, folder, files, value, onChange, busy }: {
+  folder?: RemoteFolder;
   label: string;
   path: string;
   files: Map<string, ListedFile>;
@@ -29,7 +32,7 @@ function FilePicker({ label, path, files, value, onChange, busy }: {
   const options = useMemo(() => [...files.values()].sort((left, right) => nameOrder.compare(left.name, right.name)), [files]);
   return <label className="field">
     {label}
-    <span className="file-pair-path" title={path}>{path}</span>
+    <span className="file-pair-path" title={path}>{folder && <SftpFolderLabel folder={folder} />}{path}</span>
     <select aria-label={label} value={value} onChange={event => onChange(event.target.value)} disabled={busy || !options.length}>
       <option value="">{options.length ? "파일 선택" : "선택할 일반 파일 없음"}</option>
       {options.map(file => <option key={file.snapshot.location} value={file.snapshot.location}>{file.name}</option>)}
@@ -91,11 +94,12 @@ export function FilePairCompareDialog({ pair, initial, onClose }: {
       {listing && "errors" in listing && listing.errors.map(error => <p className="form-error" role="alert" key={error}>{error}</p>)}
       {folders && <div className="file-pair-inputs">
         <FilePicker label={paired ? "왼쪽 원격 파일" : "로컬 파일"}
-          path={paired ? `${pair.left.target} · ${folders.local.path}` : displayFilePath(folders.local.path)}
+          folder={paired ? pair.left : undefined} path={paired ? folders.local.path : displayFilePath(folders.local.path)}
           files={local} value={localValue} busy={busy}
           onChange={value => { setLocalValue(value); setResult(null); }} />
         <FilePicker label={paired ? "오른쪽 원격 파일" : "원격 파일"}
-          path={`${paired ? pair.right.target : pair.target} · ${folders.remote.path}`} files={remote} value={remoteValue} busy={busy}
+          folder={paired ? pair.right : undefined} path={paired ? folders.remote.path : `${pair.target} · ${folders.remote.path}`}
+          files={remote} value={remoteValue} busy={busy}
           onChange={value => { setRemoteValue(value); setResult(null); }} />
       </div>}
       {folders && (folders.local.truncated || folders.remote.truncated) &&

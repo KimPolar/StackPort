@@ -83,7 +83,7 @@ function pairLabel(connection: FileConnection) {
   return [profile?.environment, pairName(connection), profile && endpoint].filter(Boolean).join(" · ");
 }
 
-function copyEndpoint(connection: FileConnection, directory: Directory) {
+function remoteFolder(connection: FileConnection, directory: Directory) {
   return { ...directoryLocation(directory), id: connection.id, label: pairName(connection),
     endpoint: connection.profile ? connection.endpoint : "", environment: connection.profile?.environment };
 }
@@ -888,8 +888,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       const { left, right } = pair;
       if (!left.directory || !right.directory) return;
       folders = {
-        left: { id: left.id, target: pairLabel(left), directory: directoryLocation(left.directory) },
-        right: { id: right.id, target: pairLabel(right), directory: directoryLocation(right.directory) },
+        left: remoteFolder(left, left.directory), right: remoteFolder(right, right.directory),
       };
     } else {
       if (!localFolder || !remote?.directory) return;
@@ -1114,7 +1113,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           peerCopy={peer ? { direction: left ? "오른쪽" : "왼쪽", disabled: !peer.directory, open: (directory, item) => {
             if (!peer.directory) return;
             setPairResult(null);
-            setPairCopy({ from: copyEndpoint(connection, directory), to: copyEndpoint(peer, peer.directory), item });
+            setPairCopy({ from: remoteFolder(connection, directory), to: remoteFolder(peer, peer.directory), item });
           } } : undefined}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
           loadBranch={location => invoke("list_sftp_branch", { id: connection.id, location })}

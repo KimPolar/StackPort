@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Directory, DirectoryLocation, Entry } from "./fileBrowse";
 import type { FileDifference } from "./fileDifference";
+import type { RemoteFolder } from "./sftpPair";
 
 export type FolderPair = { id: string; target: string; local: DirectoryLocation; remote: DirectoryLocation; exactRoots?: boolean };
-type SftpSide = { id: string; target: string; directory: DirectoryLocation };
-export type RemoteFilePair = { left: SftpSide; right: SftpSide };
+export type RemoteFilePair = { left: RemoteFolder; right: RemoteFolder };
 type ComparedSides<T> = { local: T; remote: T } | { errors: string[] };
 export type FolderComparison = ComparedSides<Directory>;
 export type FolderTree = { path: string; folders: { relative_path: string; entries: Entry[]; issue: string | null }[] };
@@ -24,7 +24,7 @@ async function loadBoth<T>(localRequest: Promise<T>, remoteRequest: Promise<T>, 
 
 async function loadSftpPair<T>(pair: RemoteFilePair, command: "list_sftp_branch" | "browse_sftp_folder_tree"): Promise<ComparedSides<T>> {
   if (pair.left.id === pair.right.id) return { errors: ["서로 다른 SFTP 연결을 선택하세요."] };
-  const list = ({ id, directory }: SftpSide) => invoke<T>(command, { id, location: directory.location });
+  const list = ({ id, location }: RemoteFolder) => invoke<T>(command, { id, location });
   return loadBoth(list(pair.left), list(pair.right), ["왼쪽", "오른쪽"]);
 }
 
