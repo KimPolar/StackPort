@@ -140,6 +140,10 @@ impl TableQueryDialect {
 }
 
 impl TableQuery {
+    pub(crate) fn all_rows(object: String) -> Self {
+        Self { object, clauses: TableQueryClauses::default() }
+    }
+
     /// Use the browser's validated filter, without sorting or paging the scan.
     /// A missing column requests COUNT(*) so NULL rows are counted as well.
     pub(crate) fn statistics_sql(

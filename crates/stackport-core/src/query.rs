@@ -392,7 +392,7 @@ impl<'a> From<&'a ExportQuery> for QuerySource<'a> {
 enum QueryDelivery<'a> {
     Page(u32),
     BatchPage(&'a mut usize),
-    Dataset,
+    Dataset(Option<&'a super::Profile>),
     Export {
         destination: &'a str,
         format: ExportFormat,
@@ -703,11 +703,59 @@ impl Store {
         query: &ExportQuery,
     ) -> Result<QueryOutcome> {
         let guard = self.queries.claim(token)?;
+        self.read_dataset(&guard.control, profile_id, query, None)
+    }
+
+    /// Resolve the stored reference again for every refresh. The request never
+    /// supplies SQL, a replacement file path, or persistent parameter values.
+    pub fn dashboard_dataset_prepared(
+        &self,
+        token: &str,
+        project_id: &str,
+        id: &str,
+        revision: i64,
+        expected: &super::Profile,
+        parameters: Option<Vec<SqlParameterValue>>,
+    ) -> Result<QueryOutcome> {
+        use super::DashboardSource;
+        let guard = self.queries.claim(token)?;
+        let saved = self.read_dashboard(project_id, id, Some(revision))?;
+        let (profile_id, query) = match saved.summary.source {
+            DashboardSource::Result {} => return Err("결과 표에서 이 구성을 적용하세요.".into()),
+            DashboardSource::SqliteObject { profile_id, object } => {
+                if parameters.is_some() {
+                    return Err("테이블과 뷰에는 매개변수를 지정할 수 없습니다.".into());
+                }
+                (profile_id, ExportQuery::Table { request: TableQuery::all_rows(object) })
+            }
+            DashboardSource::SqliteTemplate { profile_id, template_id, template_revision } => {
+                let template = self.read_sql_template(project_id, &template_id)?;
+                if template.summary.revision != template_revision
+                    || !matches!(template.summary.dialect.as_str(), "sqlite" | "common")
+                {
+                    return Err("SQL 템플릿이 변경되었습니다. 새 조회 결과에서 구성을 다시 저장하세요.".into());
+                }
+                (profile_id, ExportQuery::Sql { sql: template.sql, parameters })
+            }
+        };
+        if expected.project_id != project_id || expected.id != profile_id {
+            return Err("확인한 프로젝트와 연결이 일치하지 않습니다.".into());
+        }
+        self.read_dataset(&guard.control, &profile_id, &query, Some(expected))
+    }
+
+    fn read_dataset(
+        &self,
+        control: &Arc<QueryControl>,
+        profile_id: &str,
+        query: &ExportQuery,
+        reviewed: Option<&super::Profile>,
+    ) -> Result<QueryOutcome> {
         let result = self.query_inner(
             profile_id,
             query.into(),
-            QueryDelivery::Dataset,
-            &guard.control,
+            QueryDelivery::Dataset(reviewed),
+            control,
             QUERY_TIMEOUT,
         );
         // SQLite diagnostics can include source text, values and file paths.
@@ -716,7 +764,7 @@ impl Store {
             Err(QueryFailure::Error(_)) => Err(
                 "데이터 세트를 조회할 수 없습니다. 연결과 읽기 전용 조회 조건을 확인하세요.".into(),
             ),
-            Err(QueryFailure::ParametersRequired(..)) => {
+            Err(QueryFailure::ParametersRequired(..)) if reviewed.is_none() => {
                 Err("매개변수 값을 입력한 뒤 쿼리를 다시 실행하세요.".into())
             }
             other => query_outcome(other),
@@ -777,7 +825,12 @@ impl Store {
         let profile = self.profile(profile_id).map_err(QueryFailure::Error)?;
         control.check()?;
         let path = Path::new(&profile.path);
-        let dataset = matches!(delivery, QueryDelivery::Dataset);
+        if let QueryDelivery::Dataset(Some(expected)) = &delivery {
+            if *expected != &profile {
+                return Err(QueryFailure::Error("연결 정보가 변경되었습니다.".into()));
+            }
+        }
+        let dataset = matches!(delivery, QueryDelivery::Dataset(_));
         let db = match source {
             QuerySource::Sql { .. } if !dataset => open_user_db(path),
             _ => open_schema_db(path),
@@ -812,9 +865,9 @@ impl Store {
         let page = match &delivery {
             QueryDelivery::Page(page) => Some(*page),
             QueryDelivery::BatchPage(_) => Some(0),
-            QueryDelivery::Dataset | QueryDelivery::Export { .. } => None,
+            QueryDelivery::Dataset(_) | QueryDelivery::Export { .. } => None,
         };
-        let dataset = matches!(delivery, QueryDelivery::Dataset);
+        let dataset = matches!(delivery, QueryDelivery::Dataset(_));
         let page_clause = page
             .map(|index| {
                 let offset = i64::from(index) * PAGE_SIZE as i64;
@@ -957,7 +1010,7 @@ impl Store {
                 bytes,
                 "일괄 결과의 메모리 한도에 도달했습니다. 문장을 나누어 실행하세요.",
             )),
-            QueryDelivery::Dataset => Some((&mut dataset_bytes, DATASET_LIMIT)),
+            QueryDelivery::Dataset(_) => Some((&mut dataset_bytes, DATASET_LIMIT)),
             _ => None,
         };
         charge_result(

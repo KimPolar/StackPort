@@ -103,6 +103,25 @@ pub enum SqlTemplateWrite {
 }
 
 impl Store {
+    /// Identify an already saved source without copying the SQL into a dashboard.
+    pub fn dashboard_templates(&self, project_id: &str, sql: &str) -> Result<Vec<SqlTemplateSummary>> {
+        let db = self.connect()?;
+        require_active_project(&db, project_id)?;
+        if sql.is_empty() || sql.len() > MAX_SQL_BYTES {
+            return Ok(Vec::new());
+        }
+        let mut statement = db.prepare(
+            "SELECT id, name, folder, favorite, revision, dialect FROM sql_templates
+             WHERE project_id = ?1 AND dialect IN ('common','sqlite')
+               AND trim(sql, char(9,10,13,32)) = ?2
+             ORDER BY folder COLLATE NOCASE, name COLLATE NOCASE, id",
+        ).map_err(db_error)?;
+        let matches = statement
+            .query_map(params![project_id, sql.trim_matches([' ', '\t', '\n', '\r'])], read_summary)
+            .map_err(db_error)?;
+        matches.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
     pub fn list_sql_templates(&self, project_id: &str) -> Result<Vec<SqlTemplateSummary>> {
         let db = self.connect()?;
         require_active_project(&db, project_id)?;
