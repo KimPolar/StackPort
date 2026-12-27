@@ -4011,6 +4011,16 @@ async fn list_sftp_directory(
 }
 
 #[tauri::command]
+async fn sftp_entry_properties(
+    sftp: State<'_, SftpManager>,
+    id: String,
+    parent: String,
+    location: String,
+) -> Result<stackport_core::SftpEntryProperties, String> {
+    sftp.entry_properties(&id, parent, location).await
+}
+
+#[tauri::command]
 async fn sftp_queue_health(
     sftp: State<'_, SftpManager>,
     id: String,
@@ -5522,6 +5532,7 @@ fn main() {
             open_direct_sftp,
             open_routed_sftp,
             list_sftp_directory,
+            sftp_entry_properties,
             sftp_queue_health,
             verify_sftp_queue_reconnection,
             preview_sftp_file,
