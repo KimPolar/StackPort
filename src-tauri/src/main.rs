@@ -19,6 +19,7 @@ mod workspace_shortcut;
 use stackport::data_location::{DataLocation, DataMode, RuntimeInfo};
 
 use stackport_core::{database_exchange, oracle, snowflake, sql_server, RelationalObjectSearch};
+use stackport_core::{DiagnosticJournal, DiagnosticLevel, DiagnosticPreview, DiagnosticResponse, DiagnosticSnapshot};
 use stackport_core::{PostgresAuthentication, PostgresCredentialStatus};
 use stackport_core::{TerminalSnippet, TerminalSnippetWrite};
 use stackport_core::{TerminalMacro, TerminalMacroWrite};
@@ -276,25 +277,61 @@ async fn disconnect_rdp(rdp: State<'_, Arc<RdpManager>>, id: String) -> Result<(
 }
 
 #[tauri::command]
+fn diagnostic_journal(journal: State<'_, Arc<DiagnosticJournal>>) -> Result<DiagnosticSnapshot, String> {
+    journal.snapshot()
+}
+
+#[tauri::command]
+fn set_diagnostic_level(journal: State<'_, Arc<DiagnosticJournal>>, level: DiagnosticLevel) -> Result<DiagnosticSnapshot, String> {
+    journal.set_level(level)
+}
+
+#[tauri::command]
+fn clear_diagnostic_journal(journal: State<'_, Arc<DiagnosticJournal>>) -> Result<DiagnosticSnapshot, String> {
+    journal.clear()
+}
+
+#[tauri::command]
+fn preview_diagnostic_report(journal: State<'_, Arc<DiagnosticJournal>>, ids: Vec<uuid::Uuid>) -> Result<DiagnosticPreview, String> {
+    journal.preview(ids)
+}
+
+#[tauri::command]
+async fn save_diagnostic_report(
+    journal: State<'_, Arc<DiagnosticJournal>>,
+    token: uuid::Uuid,
+    destination: String,
+) -> Result<(), String> {
+    let journal = Arc::clone(journal.inner());
+    worker(move || journal.save(token, &destination)).await
+}
+
+#[tauri::command]
 async fn run_route_diagnostic(
+    journal: State<'_, Arc<DiagnosticJournal>>,
     network: State<'_, Arc<NetworkManager>>,
     target: String,
     tool: RouteTool,
     family: RouteFamily,
-) -> Result<RouteDiagnostic, String> {
+) -> Result<DiagnosticResponse<RouteDiagnostic>, String> {
+    let probe = journal.start();
     let network = Arc::clone(network.inner());
-    worker(move || network.probe_route(&target, tool, family)).await
+    let result = worker(move || network.probe_route(&target, tool, family)).await?;
+    Ok(probe.finish(result, |route| route.diagnostic_sample(tool)))
 }
 
 #[tauri::command]
 async fn run_web_diagnostic(
+    journal: State<'_, Arc<DiagnosticJournal>>,
     network: State<'_, Arc<NetworkManager>>,
     address: String,
     method: WebMethod,
     samples: u8,
-) -> Result<WebDiagnostic, String> {
+) -> Result<DiagnosticResponse<WebDiagnostic>, String> {
+    let probe = journal.start();
     let network = Arc::clone(network.inner());
-    worker(move || network.probe_web(&address, method, samples)).await
+    let result = worker(move || network.probe_web(&address, method, samples)).await?;
+    Ok(probe.finish(result, WebDiagnostic::diagnostic_sample))
 }
 
 #[tauri::command]
@@ -1730,21 +1767,27 @@ async fn inspect_ssh_host(
 
 #[tauri::command]
 async fn diagnose_ssh_network(
+    journal: State<'_, Arc<DiagnosticJournal>>,
     network: State<'_, Arc<NetworkManager>>,
     host: String,
     port: u16,
-) -> Result<NetworkDiagnostics, String> {
+) -> Result<DiagnosticResponse<NetworkDiagnostics>, String> {
+    let probe = journal.start();
     let network = Arc::clone(network.inner());
-    worker(move || network.diagnose(&host, port)).await
+    let result = worker(move || network.diagnose(&host, port)).await?;
+    Ok(probe.finish(result, NetworkDiagnostics::diagnostic_sample))
 }
 
 #[tauri::command]
 async fn test_database_connection(
+    journal: State<'_, Arc<DiagnosticJournal>>,
     network: State<'_, Arc<NetworkManager>>,
     target: stackport_core::DatabaseTestTarget,
     confirmation: String,
-) -> Result<stackport_core::DatabaseDiagnostic, String> {
-    stackport_core::test_database_connection(Arc::clone(network.inner()), target, &confirmation).await
+) -> Result<DiagnosticResponse<stackport_core::DatabaseDiagnostic>, String> {
+    let probe = journal.start();
+    let result = stackport_core::test_database_connection(Arc::clone(network.inner()), target, &confirmation).await?;
+    Ok(probe.finish(result, stackport_core::DatabaseDiagnostic::diagnostic_sample))
 }
 
 #[tauri::command]
@@ -1921,6 +1964,7 @@ enum SshDiagnosticTarget {
 #[tauri::command]
 async fn test_ssh_connection(
     window: tauri::WebviewWindow,
+    journal: State<'_, Arc<DiagnosticJournal>>,
     prompts: State<'_, ssh_interactive::InteractiveRequests>,
     interactive: Option<tauri::ipc::JavaScriptChannelId>,
     store: State<'_, Store>,
@@ -1930,7 +1974,8 @@ async fn test_ssh_connection(
     authentication: Option<SshCredentials>,
     password_choice: Option<SshPasswordChoice>,
     access: stackport_core::SshDiagnosticAccess,
-) -> Result<stackport_core::SshDiagnostic, String> {
+) -> Result<DiagnosticResponse<stackport_core::SshDiagnostic>, String> {
+    let probe = journal.start();
     let login = prompts.prepare(&window, interactive, authentication);
     let manager = Arc::clone(ssh.inner());
     let (host, port, username, credentials) = match target {
@@ -1945,7 +1990,8 @@ async fn test_ssh_connection(
             (profile.host, profile.port, profile.username, destination.authentication)
         }
     };
-    stackport_core::test_ssh_connection(Arc::clone(network.inner()), manager, host, port, username, credentials, access).await
+    let result = stackport_core::test_ssh_connection(Arc::clone(network.inner()), manager, host, port, username, credentials, access).await?;
+    Ok(probe.finish(result, stackport_core::SshDiagnostic::diagnostic_sample))
 }
 
 #[tauri::command]
@@ -5096,6 +5142,7 @@ fn main() {
             app.manage(tool_packages::ToolPicker::default());
             app.manage(Arc::new(SshManager::new(location.directory.clone())));
             app.manage(Arc::new(NetworkManager::default()));
+            app.manage(Arc::new(DiagnosticJournal::new(env!("CARGO_PKG_VERSION"))));
             app.manage(Arc::new(RdpManager::new(location.directory.clone())));
             app.manage(location);
             app.manage(StartupLink(std::sync::Mutex::new(workspace_link::startup_link())));
@@ -5140,6 +5187,11 @@ fn main() {
             open_rdp,
             list_rdp_clients,
             disconnect_rdp,
+            diagnostic_journal,
+            set_diagnostic_level,
+            clear_diagnostic_journal,
+            preview_diagnostic_report,
+            save_diagnostic_report,
             run_route_diagnostic,
             run_web_diagnostic,
             export_terminal_output,
