@@ -567,6 +567,24 @@ dialog.restore-dialog { width: min(560px, calc(100vw - 32px)); }
 .files-filter input::-webkit-search-cancel-button { appearance: none; }
 .files-filter .icon-button { width: 23px; height: 23px; flex-shrink: 0; }
 .files-note { margin-inline: 12px; }
+.files-path-recovery {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin: 8px 12px 12px;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.files-path-recovery > svg { color: var(--text-accent); }
+.files-path-recovery p { margin: 4px 0 10px; color: var(--text-muted); }
 .files-table-wrap { flex: 1; min-height: 0; overflow: auto; }
 .files-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .files-table th, .files-table td { text-align: start; padding: 7px 8px; white-space: nowrap; border-top: 1px solid var(--divider); }

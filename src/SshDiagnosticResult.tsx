@@ -35,7 +35,7 @@ const recovery: Record<Phase, string> = {
   authentication: "사용자 이름과 인증 방식을 확인하세요. 서버에 인증 시도 제한이 있다면 해제된 뒤 다시 시도하세요.",
   channel: "서버에서 세션 채널을 허용하는지 확인하세요. 동시 세션 한도에 도달했다면 기존 세션을 닫은 뒤 다시 시도하세요.",
   subsystem: "서버에서 SFTP를 사용하도록 설정했는지, 이 계정에서 허용하는지 확인한 뒤 다시 시도하세요.",
-  directory: "서버의 시작 폴더와 이 계정의 목록 조회 권한을 확인하세요.",
+  directory: "SFTP 인증에는 성공했습니다. 시작 폴더에 접근할 수 없다면 연결 후 원격 파일 경로에 다른 폴더를 입력하세요.",
 };
 
 export function SshDiagnosticResult({ result }: { result: SshDiagnostic }) {

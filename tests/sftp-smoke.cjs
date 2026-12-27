@@ -95,9 +95,12 @@ function sftpChannel(channel, uploads) {
     channel.handle(id, handle);
   }
   channel.on('REALPATH', (id, requested) => {
-    if (requested === '.' && uploads.homeResolution === 'unsupported') return channel.status(id, code.OP_UNSUPPORTED);
-    if (requested === '.' && uploads.homeResolution === 'invalid') return channel.name(id, [directory('')]);
-    const resolved = requested === '.' ? '/home/stackport' : uploads.aliases.get(requested) ?? requested;
+    const home = uploads.homeResolution;
+    home?.requests.push(requested);
+    if (requested === '.' && home?.dotError) return channel.status(id, home.dotError);
+    if (requested === '.' && home?.invalid) return channel.name(id, [directory('')]);
+    if (requested === '' && home?.emptyError) return channel.status(id, home.emptyError);
+    const resolved = requested === '.' || (requested === '' && home) ? '/home/stackport' : uploads.aliases.get(requested) ?? requested;
     if ((directories.has(resolved) || uploads.comparisonDirectories.has(resolved) || lookup(resolved)) && !uploads.unavailableDirectories.has(resolved)) channel.name(id, [directory(resolved)]);
     else channel.status(id, code.NO_SUCH_FILE);
   });
@@ -109,16 +112,28 @@ function sftpChannel(channel, uploads) {
       .map(([name, fixture]) => ({ filename: path.posix.basename(name), longname: name, attrs: fixture.attrs }));
     const nested = Array.from(uploads.comparisonDirectories.keys()).filter(name => path.posix.dirname(name) === requested)
       .map(name => ({ ...directory(path.posix.basename(name)), attrs: directoryAttrs(name) }));
-    newHandle(id, { entries: [...entries, ...added, ...nested] });
+    const home = requested === '/home/stackport' && uploads.homeResolution;
+    newHandle(id, { entries: [...entries, ...added, ...nested], home });
   });
   channel.on('READDIR', (id, handle) => {
-    const entries = handles.get(handle.toString('hex'))?.entries;
+    const opened = handles.get(handle.toString('hex'));
+    const entries = opened?.entries;
     if (!entries) return channel.status(id, code.FAILURE);
+    if (opened.home?.failRead && ++opened.home.reads === 3) {
+      return channel.status(id, code.PERMISSION_DENIED, '/private/partial-list');
+    }
     if (!entries.length) return channel.status(id, code.EOF);
     channel.name(id, entries.splice(0, 2));
   });
   channel.on('CLOSE', (id, handle) => {
     const opened = handles.get(handle.toString('hex'));
+    if (opened?.home) {
+      opened.home.closes++;
+      if (opened.home.failClose) {
+        handles.delete(handle.toString('hex'));
+        return channel.status(id, code.FAILURE, '/private/failed-close');
+      }
+    }
     if (opened?.writable && uploads.editRace) {
       const change = uploads.editRace;
       uploads.editRace = null;
@@ -2595,33 +2610,79 @@ async function verifySavedSshPassword(page, command, profile, server, identity, 
   }
 }
 
+async function withHomeResolution(server, behavior, expectedPaths, check) {
+  const { passwords, subsystem } = server.stats;
+  const requests = [];
+  server.uploads.homeResolution = { ...behavior, requests, reads: 0, closes: 0 };
+  server.uploads.denyHomeListing = behavior.denyListing;
+  try {
+    await check();
+    assert.deepEqual(requests, expectedPaths, 'Only initial home resolution may retry REALPATH with an empty path.');
+    if (behavior.failRead || behavior.failClose) assert.equal(server.uploads.homeResolution.closes, 1);
+    assert.equal(server.stats.passwords - passwords, 1);
+    assert.equal(server.stats.subsystem - subsystem, 1);
+  } finally {
+    delete server.uploads.homeResolution;
+    delete server.uploads.denyHomeListing;
+  }
+}
+
 async function verifyInitialDirectoryRecovery(page, command, profile, server) {
-  const before = { ...server.stats };
   const args = { profile, confirmation: 'PROD', authentication: { kind: 'password', password } };
-  for (const [mode, expected] of [['unsupported', /요청을 지원하지 않습니다/], ['invalid', /올바른 원격 경로를 반환하지 않았습니다/]]) {
-    server.uploads.homeResolution = mode;
+  const home = '/home/stackport';
+  const documents = home + '/문서';
+  await withHomeResolution(server, { dotError: code.NO_SUCH_FILE }, ['.', '', documents, home, '/missing'], async () => {
     const session = await command('open_sftp', args);
     try {
-      assert.equal(session.directory, null);
-      assert.match(session.initial_directory_error, expected);
-      const directory = await command('list_sftp_directory', { id: session.id, path: { kind: 'text', value: '/home/stackport/문서' } });
-      assert.deepEqual(directory.entries.map(entry => entry.name), ['보고서.txt']);
+      assert.equal(session.initial_directory_error, undefined);
+      assert.equal(session.directory.path, home);
+      const list = path => command('list_sftp_directory', { id: session.id, path });
+      const child = session.directory.entries.find(entry => entry.name === '문서');
+      const directory = await list({ kind: 'token', value: child.location });
+      assert.equal(directory.path, documents);
+      assert.equal((await list({ kind: 'token', value: directory.parent })).location, session.directory.location);
+      await assert.rejects(list({ kind: 'text', value: '/missing' }), /경로가 없거나/);
     } finally {
       await command('close_sftp', { id: session.id });
-      delete server.uploads.homeResolution;
     }
-  }
-  server.uploads.denyHomeListing = true;
-  const standalone = await command('open_sftp', args);
-  try {
-    assert.equal(standalone.directory, null);
-    assert.match(standalone.initial_directory_error, /접근을 거부/);
-    const directory = await command('list_sftp_directory', { id: standalone.id, path: { kind: 'text', value: '/home/stackport/문서' } });
-    assert.deepEqual(directory.entries.map(entry => entry.name), ['보고서.txt']);
-  } finally {
-    await command('close_sftp', { id: standalone.id });
+  });
+
+  await withHomeResolution(server, { dotError: code.FAILURE }, ['.', ''], async () => {
+    const report = await command('test_ssh_connection', {
+      target: { kind: 'saved', profile, confirmation: args.confirmation }, access: 'sftp', authentication: args.authentication,
+    });
+    assert.deepEqual(report.steps.at(-1), { phase: 'directory', status: 'passed' });
+  });
+
+  for (const [behavior, paths, expected] of [
+    [{ dotError: code.OP_UNSUPPORTED, emptyError: code.OP_UNSUPPORTED }, ['.', '', documents], /요청을 지원하지 않습니다/],
+    [{ dotError: code.OP_UNSUPPORTED, emptyError: code.NO_SUCH_FILE }, ['.', '', documents], /요청을 지원하지 않습니다/],
+    [{ dotError: code.FAILURE, emptyError: code.PERMISSION_DENIED }, ['.', '', documents], /접근을 거부/],
+    [{ invalid: true }, ['.', documents], /올바른 원격 경로를 반환하지 않았습니다/],
+    [{ dotError: code.PERMISSION_DENIED }, ['.', documents], /접근을 거부/],
+    [{ denyListing: true }, ['.', documents], /접근을 거부/],
+    [{ failRead: true }, ['.', documents], /\(READDIR\).*접근을 거부/],
+    [{ failClose: true }, ['.', documents], /\(CLOSE\).*완료하지 못했습니다/],
+  ]) {
+    await withHomeResolution(server, behavior, paths, async () => {
+      const session = await command('open_sftp', args);
+      try {
+        assert.equal(session.directory, null);
+        assert.match(session.initial_directory_error, expected);
+        assert.doesNotMatch(session.initial_directory_error, /private|fixture-sftp-password/);
+        if (!behavior.failRead && !behavior.failClose) {
+          assert.match(session.initial_directory_error, behavior.denyListing ? /\(OPENDIR\)/ : /\(REALPATH\)/);
+        }
+        const directory = await command('list_sftp_directory', { id: session.id, path: { kind: 'text', value: documents } });
+        assert.deepEqual(directory.entries.map(entry => entry.name), ['보고서.txt']);
+      } finally {
+        await command('close_sftp', { id: session.id });
+      }
+    });
   }
 
+  const before = { ...server.stats };
+  server.uploads.denyHomeListing = true;
   const workspace = page.getByRole('region', { name: '파일 탐색', exact: true });
   const remote = workspace.getByRole('region', { name: '원격 파일', exact: true });
   const ssh = page.getByRole('dialog', { name: 'SSH 연결', exact: true });
@@ -2639,12 +2700,17 @@ async function verifyInitialDirectoryRecovery(page, command, profile, server) {
   await warning.waitFor();
   assert.equal(await remote.getByRole('table').count(), 0);
   const address = remote.getByLabel('원격 파일 경로');
+  await remote.getByText('SFTP 인증 완료', { exact: true }).waitFor();
+  await remote.screenshot({ path: path.join(root, 'sftp-home-recovery.png') });
+  await remote.getByRole('button', { name: '다른 경로 입력' }).click();
+  assert.equal(await address.evaluate(input => document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length), true);
   await address.fill('/home/stackport/문서');
   await address.press('Enter');
   await remote.getByText('보고서.txt', { exact: true }).waitFor();
   await warning.waitFor({ state: 'detached' });
-  assert.equal(server.stats.passwords - before.passwords, 4);
-  assert.equal(server.stats.subsystem - before.subsystem, 4);
+  assert.equal(await remote.getByRole('button', { name: '다른 경로 입력' }).count(), 0);
+  assert.equal(server.stats.passwords - before.passwords, 1);
+  assert.equal(server.stats.subsystem - before.subsystem, 1);
 
   page.once('dialog', confirmation => confirmation.accept());
   await page.getByRole('button', { name: /SSH \d+ .*터미널 닫기/ }).click();
@@ -3138,6 +3204,20 @@ async function verifyQuickSftp(page, server, host, identity) {
   assert.equal(await remotePath.inputValue(), '/home/stackport/문서');
   assert.equal(server.stats.ptys.length, ptys);
 
+  await withHomeResolution(server, { denyListing: true }, ['.', '/missing-folder', '/home/stackport/문서'], async () => {
+    await open(`sftp://stackport@127.0.0.1:${server.port}/missing-folder`, '운영 파일 서버 PROD');
+    await connection.getByLabel('SSH 암호', { exact: true }).fill(password);
+    await connection.getByLabel('운영 환경 확인').fill('PROD');
+    await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
+    await remote.getByText(/요청한 원격 폴더를 열지 못했습니다/).waitFor();
+    assert.equal(await remotePath.inputValue(), '/missing-folder');
+    assert.equal(await remote.getByRole('table').count(), 0);
+    await remotePath.fill('/home/stackport/문서');
+    await remotePath.press('Enter');
+    await remote.getByText('보고서.txt', { exact: true }).waitFor();
+    assert.equal(await remote.getByRole('alert').count(), 0);
+  });
+
   const direct = await startHost(host, identity);
   try {
     await open(`sftp://localhost:${direct.port}/missing-folder`, 'SFTP 연결 준비');
@@ -3148,7 +3228,7 @@ async function verifyQuickSftp(page, server, host, identity) {
     await connection.getByLabel('SSH 암호', { exact: true }).fill(password);
     await connection.getByRole('button', { name: 'SFTP 연결', exact: true }).click();
     await remote.getByText('대시보드.txt', { exact: true }).waitFor();
-    await remote.getByText(/요청한 원격 폴더를 열지 못했습니다/).waitFor();
+    await remote.getByText(/요청한 원격 폴더를 열지 못했습니다.*서버의 시작 폴더를 표시합니다/).waitFor();
     assert.equal(await remotePath.inputValue(), '/home/stackport');
     assert.equal(direct.stats.ptys.length, 0);
     await page.getByRole('button', { name: 'SFTP 연결 끊기', exact: true }).click();
@@ -3190,6 +3270,9 @@ async function verifySftpConnectionTest(page, command, profile, server) {
   try {
     await testConnection.click();
     await result.getByText('SFTP_DIRECTORY_FAILED', { exact: true }).waitFor();
+    await result.getByText(/폴더 열기 \(OPENDIR\)/).waitFor();
+    await result.getByText(/SFTP 인증에는 성공했습니다/).waitFor();
+    assert.doesNotMatch(await result.innerText(), /home\/stackport|fixture-sftp-password/);
     assert.equal(await result.locator('dd[data-status="passed"]').count(), 3);
   } finally { server.uploads.denyHomeListing = false; }
 
@@ -3224,9 +3307,11 @@ async function verifyStandaloneAndLinkedSftp(page, server, profileName) {
   await ssh.getByRole('button', { name: '지문 확인' }).click();
   await ssh.getByLabel('SSH 암호', { exact: true }).fill(password);
   await ssh.getByLabel('운영 환경 확인: PROD 입력').fill('PROD');
-  await ssh.getByRole('button', { name: '연결', exact: true }).click();
-  await shared.waitFor();
-  await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  await withHomeResolution(server, { dotError: code.OP_UNSUPPORTED }, ['.', ''], async () => {
+    await ssh.getByRole('button', { name: '연결', exact: true }).click();
+    await shared.waitFor();
+    await remote.getByText('대시보드.txt', { exact: true }).waitFor();
+  });
   assert.equal(server.stats.passwords - passwordsBefore, 2, 'Only one login for each of the standalone and terminal connections.');
   assert.equal(server.stats.subsystem - subsystemsBefore, 2);
 

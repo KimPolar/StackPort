@@ -37,7 +37,7 @@ import { emptySftpRecoveryStatus, type SftpRecoveryEntry, type SftpRecoveryStatu
 type Session = { id: string; recovery_identity: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
-type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; tabNumber?: number; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number };
+type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; tabNumber?: number; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number; initialPath?: string };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
 type PausedTerminal = { message?: string; retrySeparately?: boolean };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string };
@@ -379,7 +379,8 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
         directory = await invoke<Directory>("list_sftp_directory", { id: session.id, path: { kind: "text", value: address.path } });
         directoryError = undefined;
       } catch (cause) {
-        directoryError = `요청한 원격 폴더를 열지 못했습니다. ${String(cause)}`;
+        const recovery = directory ? "서버의 시작 폴더를 표시합니다." : "원격 경로를 확인하고 다시 시도하세요.";
+        directoryError = `요청한 원격 폴더를 열지 못했습니다. ${recovery} ${String(cause)}`;
       }
     }
     if (standalone) {
@@ -391,6 +392,7 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       }
     }
     standaloneOpened({ ...session, directory, initial_directory_error: directoryError, profile,
+      initialPath: directory ? undefined : address.path ?? undefined,
       target: profile ? undefined : { host: address.host, port: address.port, username },
       endpoint: `${username}@${networkAddressText(address)}`, projectName, preferStandalone: true }, route);
     setFtpVisible(false);
@@ -993,13 +995,13 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
       {[...(standalone ? [standalone] : []), ...linkedConnections.values()].map(connection => {
         const visible = !activeFtp && connection.id === remoteId;
         return <DirectoryPane key={connection.id} id={visible ? "remote-files" : undefined} visible={visible} active={activePane === "remote"}
-          title="원격 파일" initial={connection.directory} initialError={connection.initial_directory_error}
+          title="원격 파일" initial={connection.directory} initialError={connection.initial_directory_error} initialPath={connection.initialPath}
           load={path => invoke("list_sftp_directory", { id: connection.id, path })}
           terminalPath={visible ? remoteTerminalPath : null} followPaused={followPaused || Boolean(activeDrop)}
           onOpenTerminal={visible && inputTerminal && !closing && !connecting ? folder => setDirectoryRequest({
             terminal: inputTerminal, connectionId: connection.id, folder: directoryLocation(folder),
           }) : undefined}
-          onFolder={directory => updateConnection(connection, current => ({ ...current, directory, initial_directory_error: undefined }))}
+          onFolder={directory => updateConnection(connection, current => ({ ...current, directory, initial_directory_error: undefined, initialPath: undefined }))}
           refresh={connection.refresh ?? 0}
           onNameAction={chooseNameAction}
           onDestination={chooseDestination}
@@ -1294,9 +1296,9 @@ function compareEntries(left: Entry, right: Entry, { key, direction }: FileSort)
   return (sizeOrTimeA < sizeOrTimeB ? -order : sizeOrTimeA > sizeOrTimeB ? order : byName);
 }
 
-function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
+function DirectoryPane({ id, visible = true, active, title, load, initial, initialError, initialPath, chooseFolder, onFolder, onPreview, onNameAction, onDestination, onMove, onDelete, onBatchDelete, onArchive, onEdit, onInspect, onPermissions, onFileDrag, drop, nativeUploadDrop, action, refresh, terminalPath, onOpenTerminal, followPaused, followAvailable = true }: {
   id?: string; visible?: boolean; active: boolean; title: string; load: (path: BrowsePath) => Promise<Directory>; initial?: Directory | null;
-  initialError?: string; chooseFolder?: boolean;
+  initialError?: string; initialPath?: string; chooseFolder?: boolean;
   onPreview?: (file: FileSelection) => void;
   onNameAction?: (action: SftpNameAction) => void;
   onInspect?: (directory: Directory) => void;
@@ -1317,7 +1319,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
   terminalPath: string | null; followPaused: boolean; followAvailable?: boolean;
 }) {
   const [directory, setDirectory] = useState<Directory | null>(initial ?? null);
-  const [value, setValue] = useState(initial ? displayFilePath(initial.path) : initialError ? "." : "");
+  const [value, setValue] = useState(initial ? displayFilePath(initial.path) : initialPath ?? (initialError ? "." : ""));
   const [history, setHistory] = useState<DirectoryHistory>(() => ({
     visits: initial ? [directoryLocation(initial)] : [], index: initial ? 0 : -1,
   }));
@@ -1422,6 +1424,11 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
     if (target) void navigate({ kind: "token", value: target.location }, index);
   }
 
+  function selectAddress() {
+    pathInput.current?.focus();
+    pathInput.current?.select();
+  }
+
   if (!visible) return null;
   const previous = history.visits[history.index - 1];
   const next = history.visits[history.index + 1];
@@ -1435,8 +1442,7 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
       travel(event.key === "ArrowLeft" ? -1 : 1);
     } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "l") {
       event.preventDefault();
-      pathInput.current?.focus();
-      pathInput.current?.select();
+      selectAddress();
     }
   }}>
     <div className="panel-heading"><div><PaneIcon size={15} aria-hidden /><strong>{title}</strong>
@@ -1507,7 +1513,16 @@ function DirectoryPane({ id, visible = true, active, title, load, initial, initi
     </div>}
     {deletion && <p className="form-note files-note">파일과 빈 폴더를 한 번에 {maxSftpBatchDeleteItems}개까지 선택할 수 있습니다.</p>}
     {busy && <p className="form-note files-note" role="status">폴더를 읽는 중…</p>}
-    {error && <p className="form-error files-note" role="alert">{error}</p>}
+    {error && (initialError && !directory && !chooseFolder
+      ? <div className="files-path-recovery" role="alert">
+        <FolderSearch size={19} aria-hidden />
+        <div>
+          <strong>SFTP 인증 완료</strong>
+          <p>{error}</p>
+          <button type="button" className="secondary small" onClick={selectAddress}>다른 경로 입력</button>
+        </div>
+      </div>
+      : <p className="form-error files-note" role="alert">{error}</p>)}
     {directory?.truncated && <p className="form-note files-note">처음 2,000개 항목을 표시합니다. 하위 폴더는 경로를 입력해 열 수 있습니다.</p>}
     {directory && <div className="files-table-wrap"><table className="files-table" aria-label={`${title} 목록`}>
       <thead><tr>{selectedItems && <th scope="col" className="files-selection-cell"><span className="sr-only">{deletion ? "삭제 선택" : "전송 선택"}</span></th>}
