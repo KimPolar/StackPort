@@ -15,7 +15,7 @@ type Props = {
   unit: string;
   color: string;
   labels: boolean;
-  onSelect: (key: string, additive: boolean) => void;
+  onSelect: (key: string, additive: boolean, extend: boolean) => void;
   selected: ReadonlySet<string>;
   title: string;
   dark: boolean;
@@ -114,11 +114,11 @@ export function BiChart({ kind, points, axisNames, unit, color, labels, onSelect
     const tooltip = clean(point.label) + " · " + (point.approximate ? "≈" : "") + point.value + suffix + detail;
     return <g key={point.key} role="button" tabIndex={0} aria-pressed={active(point)} aria-label={tooltip}
       style={{ cursor: "pointer", outlineOffset: "-2px" }}
-      onClick={event => onSelect(point.key, event.shiftKey || event.ctrlKey || event.metaKey)}
+      onClick={event => onSelect(point.key, event.ctrlKey || event.metaKey, event.shiftKey)}
       onKeyDown={event => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        if (!event.repeat) onSelect(point.key, event.shiftKey || event.ctrlKey || event.metaKey);
+        if (!event.repeat) onSelect(point.key, event.ctrlKey || event.metaKey, event.shiftKey);
       }}>
       <title>{tooltip}</title>
       {children}

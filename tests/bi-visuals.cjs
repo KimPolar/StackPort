@@ -137,6 +137,12 @@ async function verify(page, invoke, filename, db) {
   assert.equal(await marks(left).nth(1).evaluate(node => node === document.activeElement), true);
   await page.keyboard.press('Shift+Enter');
   await dashboard.getByText('2개 그룹 선택', { exact: true }).waitFor();
+  await marks(left).nth(4).click({ modifiers: ['Shift'] });
+  await dashboard.getByText('5개 그룹 선택', { exact: true }).waitFor();
+  await marks(left).nth(2).press('Shift+Space');
+  await dashboard.getByText('3개 그룹 선택', { exact: true }).waitFor();
+  assert.deepEqual(await marks(left).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed') === 'true')),
+    [true, true, true, false, false, false, false, false]);
   await button(left, '(126.98, 37.57) · 4').press('Enter');
   await button(left, '데이터 검증').click();
   const report = role(page, 'dialog', '데이터 검증');

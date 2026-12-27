@@ -14,6 +14,7 @@ import { BiDiagnostics, BiInspector, chartSettings, scopes, type ChartSpec, type
 import { BiExport, type BiExportRequest, type ExportChart } from "./BiExport";
 import { columnName, filterIndices, filterKey, inferGrouping, optionsFor, type BiSnapshot, type BiSource, type Parameter } from "./biData";
 import { analyze, chartFilter } from "./biAnalysis";
+import { selectPoint, type ChartSelection } from "./biSelection";
 import { useBiDataset } from "./useBiDataset";
 import "./biDashboard.css";
 
@@ -113,7 +114,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
   const layout = layoutKey(charts, filterColumns, fields);
   const [baseline, setBaseline] = useState(layout);
   const dirty = !!project && baseline !== layout;
-  const [selection, setSelection] = useState<{ id: number; keys: Set<string> } | null>(null);
+  const [selection, setSelection] = useState<ChartSelection | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [building, setBuilding] = useState<number | null>(null);
   const [diagnosing, setDiagnosing] = useState<number | null>(null);
@@ -154,12 +155,6 @@ function Dashboard({ source, state, data: raw, pause, close }: {
     const next = charts.filter(entry => entry.id !== id);
     next.splice(position, 0, chart);
     setCharts(next);
-  }
-  function choose(id: number, key: string, additive: boolean) {
-    const keys = new Set(additive && selection?.id === id ? selection.keys : []);
-    if (keys.has(key) || (!additive && selection?.id === id && selection.keys.size === 1 && selection.keys.has(key))) keys.delete(key);
-    else keys.add(key);
-    setSelection(keys.size ? { id, keys } : null);
   }
   function openExport(item?: Report) {
     const items: ExportChart[] = [];
@@ -321,7 +316,9 @@ function Dashboard({ source, state, data: raw, pause, close }: {
                 unit={chart.kind === "histogram" ? "행" : chart.unit}
                 axisNames={chart.dimension !== null && chart.axis !== undefined
                   ? { x: columnName(data, chart.dimension), y: columnName(data, chart.axis) } : undefined}
-                onSelect={(key, additive) => choose(id, key, additive)} selected={selection?.id === id ? selection.keys : new Set()} />
+                onSelect={(key, additive, extend) => setSelection(previous =>
+                  selectPoint(previous, id, summary.groups.map(point => point.key), key, additive, extend))}
+                selected={selection?.id === id ? selection.keys : new Set()} />
             </div>
             <footer><span>{chart.kind === "box" || chart.kind === "range" ? "전체 평균" : "전체 집계값"} <strong
               title={summary.total ?? undefined}>{summary.approximate && "≈ "}{summary.total ?? "없음"} {chart.kind === "histogram" ? "행" : chart.unit}</strong></span>
@@ -341,7 +338,7 @@ function Dashboard({ source, state, data: raw, pause, close }: {
       <span>{data.scope === "dataset" ? "SQLite 읽기 전용" : "화면에 불러온 행만 분석"} · {raw.columns.length}열
         {!!fields.length && " · 계산 필드 " + fields.length + "개"}{!!rounded && " · 계산 반올림 " + number(rounded) + "셀"}
         {!!data.omitted && " · 마스킹 " + data.omitted + "열 제외"}{!!missing && " · 분석 불가 " + number(missing) + "셀"}</span>
-      <span>Ctrl 또는 Shift로 여러 그룹 선택 · 필터 값은 창을 닫으면 삭제</span>
+      <span>Ctrl 개별 선택 · Shift 범위 선택 · 필터 값은 창을 닫으면 삭제</span>
     </footer>
     {report && <BiDiagnostics report={report} data={data} count={indices.length} initial={selection?.id === report.chart.id ? selected[0]?.key : undefined}
       filterNames={filterNames.join(" · ")} close={() => { setDiagnosing(null); pause(false); }} />}
