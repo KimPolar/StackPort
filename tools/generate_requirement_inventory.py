@@ -44,13 +44,13 @@ PARTIAL = {
     "SP-AU-016": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 백업 계획의 파일별 보존 만료일, 검토한 만료 파일 삭제와 결과 이력",
     "SP-AT-017": "Windows SQLite·PostgreSQL 달력 예약 실행·중지, SQLite 미리보기·재시작 후 지난 예약 실행, 두 엔진의 실패 알림·재시도, PostgreSQL 복원·SSH 경로 검증, Redis TLS 예약 실행·중지와 RDB 격리 복원, MongoDB TLS 예약과 별도 데이터베이스 복원, SQL Server TLS 예약·즉시 실행과 예약 백업 세트 복원, Oracle 예약·즉시 실행과 예약 덤프의 별도 스키마 복원",
     "SP-UI-001": "프로젝트 관리 메뉴에서 이름 변경·복제·보관·재활성화·삭제, 프로젝트별 데이터베이스 하위 폴더와 연결 배치 및 복제",
-    "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 대시보드 목록과 버전 열기",
+    "SP-UI-002": "통합 데이터베이스 목록의 사용자 폴더·경로 검색·행별 엔진 표시·명세 9종 엔진 선택형 등록, 별도 SSH 그룹, SQLite 객체 탐색 및 PostgreSQL 검색 결과에서 테이블·뷰 열기, 프로젝트 항목에서 모델·대시보드·SQL 템플릿·백업 계획 열기",
     "SP-UI-003": "개별·그룹으로 연 DB 연결별 탭과 세션 유지·종료, DB 탭 고정·순서 변경·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 연결별 SQL 다중 탭, Windows 터미널 탭 전환·고정·순서 변경·복제·최근 닫은 탭 다시 열기·고정하지 않은 탭 일괄 닫기, 터미널·RDP 세션 수 표시",
     "SP-UI-004": "도구 간 좌우·상하 및 최대 네 영역 분할·크기 조절, 터미널 탭 간 2·3·4분할, 영역별 교체·확대·복귀와 비율 복원",
     "SP-UI-005": "Windows 터미널 탭의 독립 창 분리·포커스 이동·재결합, 원래 탭과 분리 창의 세션·출력 유지, 창별 F11 전체 화면. 다른 도구 탭의 독립 창 분리는 미구현",
     "SP-AT-004": "Windows에서 실행 중인 터미널의 분할·크기 조절·확대·교체·창 분리와 복귀·동시 입력·종료, 분리 창의 SSH 재연결과 이전 입력 차단, SFTP 경로 분리, 프로세스 재시작 후 영역 복원",
-    "SP-UI-006": "탐색기에서 연결과 즐겨찾기·SQLite 객체 필터링 및 PostgreSQL 객체 검색, 명령 팔레트에서 고정 연결·객체·폴더 경로·SQL 템플릿·저장된 모델 이름·조회 조건·감사 기록 검색과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색, 저장한 대시보드 이름 검색",
-    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·데이터 모델·저장한 대시보드 목록·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
+    "SP-UI-006": "탐색기와 명령 팔레트에서 연결·즐겨찾기·SQL 템플릿·모델·대시보드·백업 계획의 표시 정보 검색, 탐색기의 SQLite·PostgreSQL 객체 검색, 명령 팔레트에서 폴더 경로·조회 조건·감사 기록과 활성 DB의 테이블·뷰·MongoDB 컬렉션·Redis 키 이름 검색",
+    "SP-UI-007": "Ctrl+Shift+P 명령 팔레트, 도구·프로젝트·저장 연결·즐겨찾기·SQL 템플릿·데이터 모델·개별 대시보드·백업 계획·저장된 조회 조건·감사 기록·DB 객체·Redis 키 열기와 최근 명령 우선 표시",
     "SP-UI-008": "Windows 상단·단축키에서 SSH·SFTP·FTP·FTPS·RDP 및 9종 DBMS 주소·SQLite 경로 판별, 프로젝트의 저장 연결 재사용, 새 대상 양식 채우기와 SSH 등록, 파일 연결의 원격 시작 폴더 열기",
     "SP-UI-009": "명세 9종 DB·SSH 연결, 관계형 테이블·뷰, MongoDB 컬렉션·뷰, 연결 폴더·SQL 템플릿·로컬 SQL 파일·저장된 조회 조건·백업 계획과 배치 템플릿을 개인 또는 프로젝트 범위로 고정하고 탐색기·명령 팔레트에서 열기, 복제 가능한 프로젝트 즐겨찾기 재매핑",
     "SP-UI-010": "프로젝트별 가상 그룹 만들기·이름 변경·삭제, DB·SSH 연결과 지원 DB 객체의 다중 그룹 분류 및 탐색기 검색·다시 열기, 프로젝트 복제 시 그룹과 멤버 재매핑",
@@ -813,6 +813,7 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; crates/stackport-core/src/table_query_presets/shortcuts.rs; src/TableQueryPresetsDialog.tsx; tests/query-preset-shortcuts-smoke.cjs"
             if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/BiProjectLibrary.tsx; src/BiLibrary.tsx; tests/bi-dashboard.cjs"
+                evidence += "; src/projectItems.ts; src/useProjectItems.ts; src-tauri/src/backup_schedule.rs; crates/stackport-core/src/backup_schedule/automation.rs; tests/project-items.test.mjs; tests/explorer-project-items.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"
