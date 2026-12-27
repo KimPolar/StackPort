@@ -389,6 +389,44 @@ async function main() {
       await dismissQueue(queue);
     };
 
+    if (process.env.STACKPORT_FTP_SESSION_ONLY === '1') {
+      const sessions = page.locator('#explorer-sessions');
+      const opened = [];
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.hostname === 'ipc.localhost' && url.pathname === '/open_ftp') opened.push(url.pathname);
+      });
+      for (const mode of ['ftp', 'explicit_tls', 'implicit_tls']) {
+        await withFixture(mode, async (port, fixture) => {
+          const label = mode === 'ftp' ? 'FTP' : 'FTPS';
+          await fill(mode, port);
+          if (mode === 'ftp') await connect.getByLabel('평문 전송을 허용합니다').check();
+          else {
+            await connect.getByText('전송 설정', { exact: true }).click();
+            await connect.getByLabel('추가 신뢰 CA 인증서 (선택)').fill(path.join(fixture, 'ca.pem'));
+          }
+          await start.click();
+          await enterFolder();
+          const count = opened.length;
+          const row = sessions.getByRole('button', { name: label + ' 파일 탐색으로 이동', exact: true });
+          await row.waitFor();
+          assert.doesNotMatch(await sessions.evaluate(node => node.outerHTML), /fixture|127\.0\.0\.1|자료|다운로드/);
+          await page.getByRole('button', { name: 'SFTP 보기', exact: true }).click();
+          await row.click();
+          await remote.getByText('다운로드.bin', { exact: true }).waitFor();
+          assert.equal(await remote.getByLabel('원격 파일 경로', { exact: true }).inputValue(), '/자료');
+          assert.equal(await row.getAttribute('aria-current'), 'true');
+          assert.equal(opened.length, count, 'Switching must not open another FTP session');
+          await close(label);
+          await sessions.waitFor({ state: 'detached' });
+        });
+      }
+      assert.equal(opened.length, 3);
+      assert.deepEqual(pageErrors, []);
+      console.log('FTP, explicit and implicit FTPS workspace sessions switched without reconnecting and retained the selected directory.');
+      return;
+    }
+
     await withFixture('ftp', async (port, fixture) => {
       await fill('ftp', port);
       assert.equal(await start.isDisabled(), true);
