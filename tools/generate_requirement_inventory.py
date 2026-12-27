@@ -20,11 +20,11 @@ PARTIAL = {
     "SP-BI-009": "SQLite 전체 조회 시 수동·주기 갱신, 실패 시 이전 결과 안내와 자동 갱신 중지",
     "SP-BI-010": "창을 채우는 보기 모드에서 원본 선택과 차트 편집 도구 숨김",
     "SP-BI-012": "SQLite 조회 시간·크기·행·열 제한과 중복 실행 방지, 조회 소요 시간 표시",
-    "SP-BI-013": "차트와 대시보드 PNG, 표시 그룹·두 축·구간별 행 수·사분위수·수염·이상치 수를 포함하는 차트별 CSV",
+    "SP-BI-013": "차트 PNG·SVG, 대시보드 PNG·A4 가로 PDF, 표시 그룹과 두 축·구간별 행 수·사분위수·수염·이상치 수의 CSV·XLSX 집계표",
     "SP-BI-014": "로컬 프로젝트별 대시보드와 계산 규칙 생성·검색·버전 추가·이전 버전 열기·복사·삭제, 조회 데이터·SQL·매개변수·필터 값 제외",
-    "SP-BI-015": "마스킹 열 제외, SQLite 원래 매개변수 바인딩 재사용, CSV 수식 보호",
+    "SP-BI-015": "마스킹 열 제외, SQLite 매개변수 바인딩 재사용, CSV·XLSX 수식 보호 및 SVG·PDF 도형 검증",
     "SP-BI-016": "공통 필터·시간대·집계 및 제외 행 수 확인, 그룹·좌표 쌍·구간별 원본 행 검토와 분포 통계",
-    "SP-AT-020": "Windows SQLite 원본 SQL과 연속 계산·월별 합계·지점별 집계·필터·갱신·CSV 대조, 21종 전환과 마스킹·PNG·저장 후 복원 검증",
+    "SP-AT-020": "Windows SQLite 원본 SQL과 연속 계산·월별 합계·지점별 집계·필터·갱신·CSV·XLSX 대조, SVG 21종과 마스킹·PNG·PDF·저장 후 복원 검증",
     "SP-BK-012": "Windows SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB 저장 폴더·파일 이름 규칙과 미리보기·보존 만료일·용량 확인, 단발·반복 예약, 최대 실행 시간·실행 취소·예약 중지·즉시 실행·이력·만료 파일 삭제, PostgreSQL 직접 TLS 또는 검토한 로컬 SSH 경로, Redis 단독 서버 전체 논리 DB의 RDB 백업과 MongoDB 데이터베이스 압축 아카이브, SQL Server 서버 디스크의 검증된 COPY_ONLY 백업 계획·세트 이력, Oracle 스키마 Data Pump 예약 덤프와 SHA-256 검증",
     "SP-AU-001": "앱에 저장된 SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 연결의 검증된 백업 및 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 데이터 사전 생성을 수동 또는 예약 실행",
     "SP-AU-003": "SQLite·PostgreSQL·MySQL·MariaDB·Redis·MongoDB·SQL Server·Oracle 백업 및 SQLite·PostgreSQL·MySQL·MariaDB·SQL Server·Oracle·Snowflake 데이터 사전의 단발·분 간격 반복, IANA 시간대를 지정한 5필드 cron, 서머타임과 제외 날짜 처리, 제외·밀린 예약 이력",
@@ -360,6 +360,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                     evidence += "; src/biCategoryGeometry.ts; src/biCoordinateGeometry.ts; tests/bi-category-geometry.test.mjs; tests/bi-coordinate-geometry.test.mjs"
                 if requirement_id in {"SP-BI-013", "SP-BI-015", "SP-AT-020"}:
                     evidence += "; src/BiExport.tsx; crates/stackport-core/src/result_export/chart.rs; crates/stackport-core/tests/bi_chart_csv.rs; tests/column-mask-native.cjs"
+                    evidence += "; src/biScene.ts; crates/stackport-core/src/bi_artwork.rs; crates/stackport-core/src/bi_artwork/scene.rs; crates/stackport-core/src/result_export/chart/workbook.rs"
+                    evidence += "; crates/stackport-core/tests/bi_artwork.rs; crates/stackport-core/tests/bi_chart_xlsx.rs; tests/bi-export.cjs"
             elif requirement_id in {"SP-NS-001", "SP-NS-003", "SP-NS-006"}:
                 evidence = "crates/stackport-core/src/mongo.rs; crates/stackport-core/src/mongo/query.rs; src/MongoWorkspace.tsx; tests/mongo-smoke.cjs"
                 if requirement_id == "SP-NS-003":
