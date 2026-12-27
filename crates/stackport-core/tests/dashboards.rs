@@ -48,6 +48,116 @@ fn calculated_layout() -> Value {
     item
 }
 
+fn controlled_layout() -> Value {
+    let mut item = calculated_layout();
+    let layout = &mut item["layout"];
+    layout["filter_columns"] = json!([0, 1, 2, 6, 7]);
+    layout["controls"] = json!([
+        {"column":0, "mode":"date", "name":""},
+        {"column":1, "mode":"number", "name":"Price"},
+        {"column":2, "mode":"value", "name":""},
+        {"column":6, "mode":"number", "name":"price"},
+        {"column":7, "mode":"value", "name":"🧾".repeat(24)}
+    ]);
+    item
+}
+
+#[test]
+fn filter_controls_round_trip_beside_legacy_revisions_and_reject_tampering() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
+    let store = Store::open(&path).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    let legacy = calculated_layout();
+    let mut empty = legacy.clone();
+    empty["layout"]["controls"] = json!([]);
+    let saved = store.save_dashboard(&project, input(&empty)).unwrap();
+    assert_eq!(
+        serde_json::to_value(saved.layout).unwrap(),
+        legacy["layout"]
+    );
+    let id = saved.summary.id;
+    let mut item = controlled_layout();
+    item["id"] = json!(id);
+    item["revision"] = json!(1);
+    store.save_dashboard(&project, input(&item)).unwrap();
+    let reopened = Store::open_existing(&path).unwrap();
+    for (revision, expected) in [(1, &legacy), (2, &item)] {
+        let saved = reopened
+            .read_dashboard(&project, &id, Some(revision))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(saved.layout).unwrap(),
+            expected["layout"]
+        );
+    }
+
+    let db = Connection::open(&path).unwrap();
+    for (key, value) in [("lower", json!("private")), ("mode", json!("number"))] {
+        let mut bad = item["layout"].clone();
+        bad["controls"][4][key] = value;
+        db.execute(
+            "UPDATE dashboard_revisions SET layout=?1 WHERE dashboard_id=?2 AND revision=2",
+            rusqlite::params![bad.to_string(), id],
+        )
+        .unwrap();
+        assert!(reopened.read_dashboard(&project, &id, None).is_err());
+        assert!(reopened.read_dashboard(&project, &id, Some(1)).is_ok());
+    }
+}
+
+#[test]
+fn controls_accept_only_display_settings_on_unique_compatible_filter_columns() {
+    for key in [
+        "values", "keys", "lower", "upper", "range", "selected", "sql",
+    ] {
+        let mut item = controlled_layout();
+        item["layout"]["controls"][0][key] = json!("private");
+        assert!(
+            serde_json::from_value::<DashboardInput>(item).is_err(),
+            "{key}"
+        );
+    }
+    for key in ["column", "mode", "name"] {
+        let mut item = controlled_layout();
+        item["layout"]["controls"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        assert!(
+            serde_json::from_value::<DashboardInput>(item).is_err(),
+            "{key}"
+        );
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("workspace.sqlite")).unwrap();
+    let project = store.create_project("Analysis").unwrap().id;
+    for (path, value) in [
+        ("/0/column", json!(1)), // Duplicate.
+        ("/0/column", json!(5)), // Valid calculated field, absent from filter_columns.
+        ("/0/column", json!(10)),
+        ("/0/mode", json!("script")),
+        ("/3/mode", json!("date")),   // Numeric window.
+        ("/4/mode", json!("number")), // Text condition.
+        ("/0/name", json!("Price")),
+        ("/0/name", json!(" 시작일")),
+        ("/0/name", json!("종료일\u{3000}")),
+        ("/0/name", json!("\u{feff}금액")),
+        ("/0/name", json!("주문\n금액")),
+        ("/0/name", json!("🧾".repeat(25))),
+    ] {
+        let mut item = controlled_layout();
+        *item["layout"]["controls"].pointer_mut(path).unwrap() = value;
+        assert!(
+            store.save_dashboard(&project, input(&item)).is_err(),
+            "{path}"
+        );
+    }
+    let mut sparse = controlled_layout();
+    sparse["layout"]["controls"] = json!([{"column":2, "mode":"value", "name":"서버"}]);
+    store.save_dashboard(&project, input(&sparse)).unwrap();
+}
+
 #[test]
 fn calculated_fields_round_trip_and_tampered_revisions_fail_closed() {
     let temp = tempfile::tempdir().unwrap();

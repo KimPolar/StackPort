@@ -36,6 +36,7 @@ const STALE: &str = "대시보드가 변경되었거나 삭제되었습니다. �
 const INVALID: &str = "대시보드 구성을 확인할 수 없습니다.";
 const BAD_FIELD: &str = "대시보드의 열 구성이 올바르지 않습니다.";
 const BAD_CHART: &str = "차트 설정이 올바르지 않습니다.";
+const BAD_CONTROL: &str = "공통 필터의 열, 방식과 이름을 확인하세요.";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -73,12 +74,22 @@ pub struct DashboardChart {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct DashboardControl {
+    pub column: usize,
+    pub mode: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DashboardLayout {
     pub columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<fields::CalculatedField>,
     pub charts: Vec<DashboardChart>,
     pub filter_columns: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<DashboardControl>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,6 +158,33 @@ impl DashboardChart {
 }
 
 impl DashboardLayout {
+    fn validate_controls(&self, text_fields: &HashSet<usize>) -> Result<()> {
+        // A control describes one existing filter column. Selections and bounds
+        // belong to the open dashboard and must not be stored in the revision.
+        let mut available: HashSet<_> = self.filter_columns.iter().copied().collect();
+        let mut names = HashSet::new();
+        for control in &self.controls {
+            let valid_mode = match control.mode.as_str() {
+                "value" => true,
+                "number" => !text_fields.contains(&control.column),
+                "date" => {
+                    control.column < self.columns.len() || text_fields.contains(&control.column)
+                }
+                _ => false,
+            };
+            let name = control.name.as_str();
+            if !available.remove(&control.column)
+                || !valid_mode
+                || !plain_text(name, 48)
+                || name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') != name
+                || (!name.is_empty() && !names.insert(name))
+            {
+                return Err(BAD_CONTROL.into());
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
         let sources = self.columns.len();
         let len = sources + self.fields.len();
@@ -169,6 +207,7 @@ impl DashboardLayout {
         }
         let mut used: HashSet<_> = self.filter_columns.iter().copied().collect();
         let text_fields = fields::validate(&self.fields, sources, &mut used)?;
+        self.validate_controls(&text_fields)?;
         for chart in &self.charts {
             if !plain_text(&chart.title, 60)
                 || !plain_text(&chart.unit, 12)
