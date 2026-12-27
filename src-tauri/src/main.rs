@@ -29,7 +29,8 @@ use stackport_core::{
     SqliteDataSyncPlanInput, SqliteDataSyncPreview, SqliteDataSyncReport, SqliteDataSyncSelection, SqliteDataTable, SqliteSyncSides,
 };
 use stackport_core::{
-    ArchivedProject, AuditPage, BackupReport, CsvOptions, DatabaseObject, DiagramTable, EditInput, EditKey, EditPreview, EditResult, ExportQuery,
+    ArchivedProject, AuditPage, BackupReport, CsvOptions, Dashboard, DashboardInput, DashboardSummary,
+    DatabaseObject, DiagramTable, EditInput, EditKey, EditPreview, EditResult, ExportQuery,
     EditCellChange, EditRowPreview, EditRowResult,
     EditGridChange, EditGridPreview, EditGridResult, EditGridSession,
     parse_json_import, parse_json_paste, JsonImportTable,
@@ -4543,6 +4544,45 @@ async fn delete_terminal_snippet(
 }
 
 #[tauri::command]
+async fn list_dashboards(store: State<'_, Store>, project_id: String) -> Result<Vec<DashboardSummary>, String> {
+    let store = store.inner().clone();
+    worker(move || store.list_dashboards(&project_id)).await
+}
+
+#[tauri::command]
+async fn read_dashboard(store: State<'_, Store>, project_id: String, id: String, revision: Option<i64>) -> Result<Dashboard, String> {
+    let store = store.inner().clone();
+    worker(move || store.read_dashboard(&project_id, &id, revision)).await
+}
+
+#[tauri::command]
+async fn save_dashboard(store: State<'_, Store>, project_id: String, input: DashboardInput) -> Result<Dashboard, String> {
+    let store = store.inner().clone();
+    worker(move || store.save_dashboard(&project_id, input)).await
+}
+
+#[tauri::command]
+async fn delete_dashboard(store: State<'_, Store>, project_id: String, id: String, revision: i64) -> Result<(), String> {
+    let store = store.inner().clone();
+    worker(move || store.delete_dashboard(&project_id, &id, revision)).await
+}
+
+#[tauri::command]
+async fn dashboard_templates(store: State<'_, Store>, project_id: String, sql: String) -> Result<Vec<SqlTemplateSummary>, String> {
+    let store = store.inner().clone();
+    worker(move || store.dashboard_templates(&project_id, &sql)).await
+}
+
+#[tauri::command]
+async fn read_dashboard_dataset(
+    store: State<'_, Store>, token: String, project_id: String, id: String, revision: i64,
+    profile: Profile, parameters: Option<Vec<SqlParameterValue>>,
+) -> Result<QueryOutcome, String> {
+    let store = store.inner().clone();
+    worker(move || store.dashboard_dataset_prepared(&token, &project_id, &id, revision, &profile, parameters)).await
+}
+
+#[tauri::command]
 async fn list_sql_templates(store: State<'_, Store>, project_id: String) -> Result<Vec<SqlTemplateSummary>, String> {
     let store = store.inner().clone();
     worker(move || store.list_sql_templates(&project_id)).await
@@ -5498,6 +5538,12 @@ fn main() {
             save_terminal_snippet,
             delete_terminal_snippet,
             list_sql_templates,
+            list_dashboards,
+            read_dashboard,
+            save_dashboard,
+            delete_dashboard,
+            dashboard_templates,
+            read_dashboard_dataset,
             list_table_query_presets,
             list_query_preset_shortcuts,
             resolve_query_preset_shortcut,

@@ -70,6 +70,7 @@ export const auditOperationNames: Record<string, string> = {
   "mongo.namespace.unconfirmed": "MongoDB 컬렉션·뷰 변경 결과 미확인",
   "table_query_preset.create": "조회 조건 저장", "table_query_preset.replace": "조회 조건 갱신", "table_query_preset.delete": "조회 조건 삭제",
   "sql_template.delete": "SQL 템플릿 삭제",
+  "dashboard.create": "대시보드 생성", "dashboard.update": "대시보드 버전 추가", "dashboard.delete": "대시보드 삭제",
   "sql_parameter_set.create": "SQL 매개변수 세트 저장",
   "sql_parameter_set.update": "SQL 매개변수 세트 갱신",
   "sql_parameter_set.delete": "SQL 매개변수 세트 삭제",
