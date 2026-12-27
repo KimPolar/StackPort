@@ -3888,6 +3888,62 @@ async function verifySftpPair(page, command, profile, destination, identity) {
     assert.deepEqual([...source.uploads.files.keys()], [target, returnPath]);
     assert.deepEqual([...destination.uploads.files.keys()], [target]);
 
+    const folders = page.getByRole('dialog', { name: '폴더 비교', exact: true });
+    const table = folders.getByRole('table', { name: '폴더 비교 결과', exact: true });
+    const row = name => table.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+    const filter = folders.getByLabel('비교 결과 필터');
+    const refresh = folders.getByRole('button', { name: '다시 비교', exact: true });
+    const sync = folders.getByRole('button', { name: '동기화 계획', exact: true });
+    const oneSided = row(returnName).getByText('오른쪽에만 있음', { exact: true });
+    const home = path.posix.dirname(target);
+    const checkRoots = async () => {
+      // Reject a redirected left root and an inaccessible right root without showing stale rows.
+      destination.uploads.aliases.set(home, home + '/문서');
+      source.uploads.homeResolution = { requests: [], denyStatOnce: home };
+      try {
+        await refresh.click();
+        await folders.getByRole('alert').filter({ hasText: /왼쪽 폴더.*폴더 경로가 바뀌었습니다/ }).waitFor();
+        await folders.getByRole('alert').filter({ hasText: /오른쪽 폴더.*접근을 거부/ }).waitFor();
+        assert.equal(source.uploads.homeResolution.denyStatOnce, undefined, 'The root must be checked with LSTAT.');
+        assert.equal(await table.count(), 0);
+        assert.doesNotMatch(await folders.textContent(), /private\/denied-stat/);
+      } finally {
+        destination.uploads.aliases.delete(home);
+        delete source.uploads.homeResolution;
+      }
+      await refresh.click();
+      await oneSided.waitFor();
+    };
+    await workspace.getByRole('button', { name: '폴더 비교', exact: true }).click();
+    await oneSided.waitFor();
+    assert.equal(await sync.count(), 0);
+    await checkRoots();
+    await filter.selectOption({ label: '왼쪽에만 있음' });
+    await folders.getByText('이 조건에 해당하는 항목이 없습니다.', { exact: true }).waitFor();
+    await filter.selectOption({ label: '오른쪽에만 있음' });
+    await oneSided.waitFor();
+    assert.equal(await table.getByRole('rowheader').count(), 1);
+    await filter.selectOption('all');
+    assert.equal(await row('문서/보고서.txt').count(), 0);
+    await folders.getByRole('checkbox', { name: '하위 폴더 포함', exact: true }).check();
+    await row('문서/보고서.txt').getByText('크기·수정 시각 일치', { exact: true }).waitFor();
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['상대 경로', '비교 결과', '왼쪽', '오른쪽']);
+    assert.equal(await sync.count(), 0);
+    await checkRoots();
+    const mismatch = row(name);
+    await mismatch.getByText('크기·수정 시각 일치', { exact: true }).waitFor();
+    await mismatch.getByRole('button', { name: name + ' 내용 비교', exact: true }).click();
+    await mismatch.getByText('내용 다름', { exact: true }).waitFor();
+    await filter.selectOption('issues');
+    await mismatch.getByText('SHA-256', { exact: true }).click();
+    assert.deepEqual(await mismatch.locator('details dt').allTextContents(), ['왼쪽', '오른쪽']);
+    assert.deepEqual(await mismatch.locator('details dd code').allTextContents(), [
+      digest, createHash('sha256').update(fixture.data).digest('hex'),
+    ]);
+    await oneSided.waitFor();
+    await folders.screenshot({ path: path.join(root, 'sftp-pair-folders.png') });
+    await closeDialog(folders);
+
     await left.getByRole('button', { name: '문서', exact: true }).click();
     await left.getByText('보고서.txt', { exact: true }).waitFor();
     await pair.click();
