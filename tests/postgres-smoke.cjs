@@ -3678,6 +3678,13 @@ async function verifyPostgresSqlFile(browser, fixture) {
     await start(file);
     await modal.getByRole('progressbar', { name: 'SQL 파일 읽기 진행률' }).waitFor();
     await modal.getByText(/% 읽음 · 2개 문장 처리/).waitFor();
+    await modal.getByRole('button', { name: '작업 현황', exact: true }).click();
+    const operations = page.getByRole('dialog', { name: '작업 현황', exact: true });
+    const row = operations.locator('.operations-db-row').filter({ hasText: 'SQL 파일 대상' });
+    await row.getByText('쿼리 실행 중', { exact: true }).waitFor();
+    assert.doesNotMatch(await operations.innerHTML(), /pg_sleep|fixture 대용량|fixture-administrator-password/);
+    await page.keyboard.press('Escape');
+    await operations.waitFor({ state: 'detached' });
     await modal.getByRole('button', { name: '실행 중단', exact: true }).click();
     await rolledBack();
     assert.equal((await contents()).length, 3);
