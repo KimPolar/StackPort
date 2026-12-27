@@ -26,6 +26,7 @@ import type { ConnectionName } from "./ConnectionRenameDialog";
 import type { ConnectionProfileTarget } from "./connectionTarget";
 import { folderEngines, type DatabaseConnectionRef } from "./DatabaseFolderDialog";
 import { DatabaseProfileTest } from "./DatabaseProfileTest";
+import { DatabaseProfileFields } from "./DatabaseProfileFields";
 import { DatabasePicker, databaseChoices } from "./DatabasePicker";
 import { DatabaseConnectionTabs, databasePanelId, type DatabaseConnectionStatus, type DatabaseConnectionTab, type DatabaseTabRef } from "./DatabaseConnectionTabs";
 import { movePinnedTab, togglePinnedTab } from "./pinnedTabs";
@@ -507,6 +508,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const [parameterRequest, setParameterRequest] = useState<{ target: SqlQueryTarget; parameters: SqlParameter[]; parameterScope: string; scope?: SqlHistoryScope } | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const sqliteProfileForm = modal === "profile" || modal === "duplicateProfile";
+  const sqliteNameInput = useRef<HTMLInputElement>(null);
   const modalSaving = useRef(false);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
@@ -3219,18 +3221,26 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       onTerminal={desktop ? value => { setTerminalAppearance(value); return saveTerminalAppearance(value); } : undefined} />}
     {databasePicker && project && <DatabasePicker choices={newDatabaseChoices()}
       onQuickConnect={desktop ? () => setQuickConnectOpen(true) : undefined} onClose={() => setDatabasePicker(false)} />}
-    {modal && <Dialog title={{ project: "새 프로젝트", profile: "SQLite 연결 추가", duplicateProfile: "SQLite 연결 복제", rename: "프로젝트 이름 변경", duplicateProject: "프로젝트 복제", archiveProject: "프로젝트 보관", deleteProject: "프로젝트 삭제", deleteProfile: "연결 삭제", backup: "SQLite 백업" }[modal]} onClose={() => setModal(null)} busy={saving}><form onSubmit={submitForm} aria-busy={saving}>
-      {(modal === "project" || modal === "rename" || sqliteProfileForm || modal === "duplicateProject") && <label className="field">이름<input autoFocus required value={name} onChange={e => setName(e.target.value)} placeholder={sqliteProfileForm ? "예: 로컬 데이터베이스" : "프로젝트 이름"} /></label>}
+    {modal && <Dialog title={{ project: "새 프로젝트", profile: "SQLite 연결 추가", duplicateProfile: "SQLite 연결 복제", rename: "프로젝트 이름 변경", duplicateProject: "프로젝트 복제", archiveProject: "프로젝트 보관", deleteProject: "프로젝트 삭제", deleteProfile: "연결 삭제", backup: "SQLite 백업" }[modal]}
+      className={sqliteProfileForm ? "database-profile-dialog" : ""} initialFocus={sqliteProfileForm ? sqliteNameInput : undefined}
+      onClose={() => setModal(null)} busy={saving}><form onSubmit={submitForm} aria-busy={saving}>
+      {(modal === "project" || modal === "rename" || modal === "duplicateProject") && <label className="field">이름<input autoFocus required value={name} onChange={e => setName(e.target.value)} placeholder="프로젝트 이름" /></label>}
       {modal === "duplicateProject" && <p className="form-note"><strong>{project?.name}</strong>의 연결 설정, SQL 템플릿, 매개변수 세트와 MongoDB 파이프라인을 복제합니다. 복제한 연결은 같은 데이터베이스와 SSH 대상에 접속합니다.</p>}
       {modal === "archiveProject" && <p className="confirm-copy"><strong>{project?.name}</strong>을 활성 목록에서 숨깁니다. 연결 정의와 파일은 보존되며 보관된 프로젝트 목록에서 다시 활성화할 수 있습니다.</p>}
-      {sqliteProfileForm && <>
-        <label className="field">SQLite 파일 경로<span className="file-input"><input required disabled={saving} value={path} onChange={e => setPath(e.target.value)} placeholder="기존 데이터베이스 파일 선택" />
-          <button type="button" className="secondary" disabled={saving} onClick={async () => { try { const chosen = await call<string | null>("choose_sqlite_file"); if (chosen) setPath(chosen); } catch (e) { setFormError(errorText(e)); } }}>찾아보기</button></span></label>
-        <label className="field">환경<select disabled={saving} value={environment} onChange={e => setEnvironment(e.target.value as Profile["environment"])}><option>DEV</option><option>STAGING</option><option>PROD</option></select></label>
+      {sqliteProfileForm && <DatabaseProfileFields disabled={saving}>
+        <div className="database-profile-row">
+          <label className="field">이름<input ref={sqliteNameInput} required value={name} onChange={e => setName(e.target.value)} placeholder="예: 로컬 데이터베이스" /></label>
+          <label className="field">환경<select value={environment} onChange={e => setEnvironment(e.target.value as Profile["environment"])}><option>DEV</option><option>STAGING</option><option>PROD</option></select></label>
+        </div>
+        <div className="field"><label htmlFor="sqlite-profile-path">SQLite 파일 경로</label>
+          <span className="file-input"><input id="sqlite-profile-path" required spellCheck={false} value={path} onChange={e => setPath(e.target.value)} placeholder="기존 데이터베이스 파일 선택" />
+            <button type="button" className="secondary" onClick={async () => { try { const chosen = await call<string | null>("choose_sqlite_file"); if (chosen) setPath(chosen); } catch (e) { setFormError(errorText(e)); } }}><FolderOpen size={15} aria-hidden />찾아보기</button>
+          </span>
+        </div>
         <p className="form-note">{modal === "duplicateProfile"
           ? "복제한 연결은 이 경로의 SQLite 파일을 사용합니다. 다른 파일을 연결하려면 경로를 바꾸세요."
           : "기존 파일만 열 수 있습니다. SQL은 읽기 전용이며 지원되는 셀은 별도 미리보기와 승인 후 수정할 수 있습니다."}</p>
-      </>}
+      </DatabaseProfileFields>}
       {modal === "backup" && <><p className="confirm-copy">원본: <strong>{profile?.name}</strong><br />{profile && displayPath(profile.path)}</p><label className="field">새 백업 파일 경로<span className="file-input"><input required disabled={saving} value={path} onChange={e => setPath(e.target.value)} placeholder="절대 경로를 입력하세요" /><button type="button" className="secondary" disabled={saving} onClick={async () => { try { const folder = await call<string | null>("choose_backup_directory"); if (folder) setPath(`${folder}${folder.endsWith("\\") || folder.endsWith("/") ? "" : folder.includes("\\") ? "\\" : "/"}stackport-backup.sqlite`); } catch (e) { setFormError(errorText(e)); } }}>폴더 선택</button></span></label><p className="form-note">전체 데이터베이스를 백업하고 무결성을 검사합니다. 기존 파일은 덮어쓰지 않습니다. 백업은 암호화되지 않으므로 저장 폴더의 접근 권한을 확인하세요.</p></>}
       {modal === "deleteProject" && <p className="confirm-copy"><strong>{project?.name}</strong> 프로젝트와 SQLite 연결 {profiles.length}개, SSH 연결 {sshProfiles.length}개, SQL 초안과 템플릿, 모델과 모델 이력을 삭제합니다. 원본 데이터베이스 파일과 SSH 호스트 키 신뢰 기록, 열린 SSH 세션은 유지됩니다.</p>}
       {modal === "deleteProfile" && <p className="confirm-copy"><strong>{profile?.name}</strong> 연결 정의와 SQL 초안을 삭제합니다. 원본 데이터베이스 파일은 삭제되지 않습니다.</p>}

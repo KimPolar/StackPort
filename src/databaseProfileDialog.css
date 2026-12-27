@@ -1,0 +1,116 @@
+.dialog.database-profile-dialog {
+  --database-inset: 18px;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.dialog.database-profile-dialog[open],
+.dialog.database-profile-dialog > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+
+.database-profile-dialog .dialog-heading {
+  flex: none;
+  padding: 10px var(--database-inset);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-strong);
+}
+
+.database-profile-dialog .postgres-profile-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 12px;
+  padding: 14px var(--database-inset);
+}
+
+.database-profile-scroll {
+  min-height: 0;
+  overflow: auto;
+  scroll-padding: 12px;
+}
+
+.database-profile-dialog .database-profile-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 12px;
+}
+
+.database-profile-dialog .database-profile-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.database-profile-dialog .database-profile-transport {
+  grid-template-columns: 164px minmax(0, 1fr);
+  border-top: 1px solid var(--divider);
+  padding-top: 12px;
+}
+
+.database-profile-dialog .field { min-width: 0; margin: 0; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+.database-profile-dialog .field :is(input, select) { height: 33px; padding-inline: 8px; font-size: 13px; }
+.database-profile-dialog .file-input button { flex: none; padding: 5px 10px; }
+.database-profile-dialog .form-note { margin: 0; }
+
+.database-profile-pair > .form-note, .database-profile-transport .form-note {
+  display: flex;
+  align-self: end;
+  align-items: center;
+  gap: 7px;
+  min-height: 33px;
+}
+.database-profile-transport .form-note { color: var(--warning-text); }
+.database-profile-transport svg { flex: none; }
+
+.database-profile-dialog summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  width: fit-content;
+  border-radius: 4px;
+  color: var(--text-accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.database-profile-dialog summary:hover { background: var(--surface-hover); }
+.database-profile-dialog summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.database-profile-dialog details[open] summary svg { transform: rotate(90deg); }
+.database-profile-dialog details .form-note { margin-top: 4px; }
+.database-profile-dialog details .field { margin-top: 10px; }
+
+.database-profile-dialog .form-error {
+  flex: none;
+  max-height: 18dvh;
+  margin: 0;
+  padding: 8px var(--database-inset);
+  background: var(--danger-surface);
+  overflow: auto;
+}
+
+.database-profile-dialog .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 10px var(--database-inset);
+  border-top: 1px solid var(--divider);
+  background: var(--surface-raised);
+}
+.database-profile-dialog .dialog-actions button { min-height: 33px; padding: 5px 12px; }
+
+@media (max-width: 500px) {
+  .dialog.database-profile-dialog { --database-inset: 12px; }
+  .database-profile-dialog :is(.database-profile-transport, .database-profile-pair) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 380px) {
+  .database-profile-dialog .database-profile-row { grid-template-columns: minmax(0, 1fr); }
+  .database-profile-dialog .dialog-actions button { padding-inline: 8px; }
+}
+@media (max-height: 480px) {
+  .database-profile-dialog :is(.dialog-heading, .dialog-actions) { padding-block: 6px; }
+}

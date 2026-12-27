@@ -1,6 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { TriangleAlert } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { DatabaseCertificateField, DatabaseProfileFields } from "./DatabaseProfileFields";
 import { DatabaseProfileTest } from "./DatabaseProfileTest";
 import { profileActionVerb, profileSubmitVerb, type ProfileAction } from "./profileActions";
 
@@ -26,6 +28,7 @@ export function MongoProfileDialog({ action, projectId, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
+  const nameInput = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
   const title = "MongoDB 연결 " + profileActionVerb[action.kind];
   const input = { ...values, ca_path: values.tls ? values.ca_path || null : null,
@@ -57,25 +60,30 @@ export function MongoProfileDialog({ action, projectId, onClose, onSaved }: {
     } catch (cause) { setError(String(cause)); }
   }
 
-  return <Dialog title={title} busy={busy} onClose={onClose}>
+  return <Dialog title={title} className={deleting ? "" : "database-profile-dialog"} initialFocus={deleting ? undefined : nameInput}
+    busy={busy} onClose={onClose}>
     <form onSubmit={event => void save(event)} aria-busy={busy}>
       {deleting ? <p className="confirm-copy"><strong>{action.profile.settings.name}</strong>의 저장된 연결 설정을 삭제합니다.</p> :
-        <fieldset className="postgres-profile-fields" disabled={busy}>
-          <label className="field">연결 이름<input autoFocus required maxLength={80} value={values.name} onChange={event => update("name", event.target.value)} /></label>
+        <DatabaseProfileFields disabled={busy}>
+          <div className="database-profile-row">
+            <label className="field">연결 이름<input ref={nameInput} required maxLength={80} value={values.name} onChange={event => update("name", event.target.value)} /></label>
+            <label className="field">환경<select value={values.environment} onChange={event => update("environment", event.target.value as MongoSettings["environment"])}>
+              <option>DEV</option><option>STAGING</option><option>PROD</option></select></label>
+          </div>
           <label className="field">MongoDB 연결 주소<input required maxLength={4096} autoComplete="off" spellCheck={false}
             placeholder="mongodb://localhost:27017" value={values.uri} onChange={event => update("uri", event.target.value)} /></label>
-          <label className="field">사용자 이름 (선택)<input maxLength={256} value={values.username ?? ""} onChange={event => update("username", event.target.value || null)} /></label>
-          {values.username && <label className="field">인증 데이터베이스 (선택)<input maxLength={63} placeholder="admin"
-            value={values.auth_database ?? ""} onChange={event => update("auth_database", event.target.value || null)} /></label>}
-          <label className="field">환경<select value={values.environment} onChange={event => update("environment", event.target.value as MongoSettings["environment"])}>
-            <option>DEV</option><option>STAGING</option><option>PROD</option></select></label>
-          <label className="field">전송 방식<select value={values.tls ? "tls" : "tcp"} onChange={event => update("tls", event.target.value === "tls")}>
-            <option value="tls">TLS · 인증서 검증</option><option value="tcp">일반 TCP</option></select></label>
-          {values.tls ? <label className="field">CA 인증서 경로 (선택)<span className="file-input">
-            <input value={values.ca_path ?? ""} onChange={event => update("ca_path", event.target.value)} />
-            <button type="button" className="secondary" aria-label="CA 인증서 파일 선택" onClick={() => void chooseCa()}>파일 선택</button>
-          </span></label> : <p className="form-note">일반 TCP는 암호와 데이터를 평문으로 전송합니다.</p>}
-        </fieldset>}
+          <div className={values.username ? "database-profile-row database-profile-pair" : undefined}>
+            <label className="field">사용자 이름 (선택)<input maxLength={256} spellCheck={false} value={values.username ?? ""} onChange={event => update("username", event.target.value || null)} /></label>
+            {values.username && <label className="field">인증 데이터베이스 (선택)<input maxLength={63} placeholder="admin" spellCheck={false}
+              value={values.auth_database ?? ""} onChange={event => update("auth_database", event.target.value || null)} /></label>}
+          </div>
+          <div className="database-profile-row database-profile-transport">
+            <label className="field">전송 방식<select value={values.tls ? "tls" : "tcp"} onChange={event => update("tls", event.target.value === "tls")}>
+              <option value="tls">TLS · 인증서 검증</option><option value="tcp">일반 TCP</option></select></label>
+            {values.tls ? <DatabaseCertificateField value={values.ca_path} onChange={value => update("ca_path", value)} onChoose={chooseCa} /> :
+              <p className="form-note" role="status"><TriangleAlert aria-hidden size={15} />일반 TCP는 암호와 데이터를 평문으로 전송합니다.</p>}
+          </div>
+        </DatabaseProfileFields>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         {!deleting && <DatabaseProfileTest target={{ engine: "mongo", settings: input }} disabled={busy} />}
