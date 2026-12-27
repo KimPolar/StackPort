@@ -4,6 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, Cable, Copy, Download, Eye, File, FileArchive, FileDiff, FilePenLine, FileQuestionMark, FolderInput, FolderOpen, FolderPlus, FolderSearch, FolderSync, FolderTree, GitCompareArrows, HardDrive, History, Info, Link, Pencil, RefreshCw, Search, Server, TerminalSquare, Trash2, Unplug, Upload, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { JournalButton, type DiagnosticReceipt } from "./DiagnosticResultNote";
 import { FtpConnectDialog, FtpTransferDialog, type FtpConnection, type FtpTransferResult } from "./FtpDialogs";
 import { FtpMutationDialog, type FtpMutationSelection } from "./FtpMutationDialog";
 import { displayFilePath, type BrowsePath, type Directory, type DirectoryLocation, type Entry } from "./fileBrowse";
@@ -42,12 +43,12 @@ import type { SshEndpoint, TerminalDirectory, TerminalFiles } from "./terminalDi
 import type { ResumeSftpSelection } from "./WorkspaceResume";
 import { emptySftpRecoveryStatus, type SftpRecoveryEntry, type SftpRecoveryStatus } from "./useSftpDraftCheckpoint";
 
-type Session = { id: string; recovery_identity: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean };
+type Session = { id: string; recovery_identity: string; directory: Directory | null; initial_directory_error?: string; credential_warning?: string; separate_transport?: boolean; diagnostic?: DiagnosticReceipt };
 type Host = { status: string; token: string | null; keys: { algorithm: string; fingerprint: string }[] };
 type DirectoryHistory = { visits: DirectoryLocation[]; index: number };
 type FileConnection = Session & { endpoint: string; profile?: SshProfile; target?: SshEndpoint; route: SshProfile[]; projectName: string; terminalId?: string; tabNumber?: number; separate?: boolean; preferStandalone?: boolean; resumePriorityTerminal?: string; refresh?: number; initialPath?: string };
 export type SftpOpenRequest = { address: QuickSftpTarget; profile?: SshProfile };
-type PausedTerminal = { message?: string; retrySeparately?: boolean; method?: NativeSshMethod };
+type PausedTerminal = { message?: string; retrySeparately?: boolean; method?: NativeSshMethod; diagnosticId?: string };
 type SeparateConnection = { terminal: TerminalFiles; projectName: string; method?: NativeSshMethod };
 type ResumeConnection = { profile: SshProfile; profiles: SshProfile[]; hopIds: string[]; projectName: string };
 type QueueReconnect = { connection: FileConnection; queue: TransferQueueSelection; target: SshProfile | SshEndpoint; sharedError?: string };
@@ -351,9 +352,9 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
           projectName: terminalProjectName, separate: session.separate_transport }));
       } catch (error) {
         if (!mounted.current || !currentTerminals.current.has(terminalId)) return;
-        const detail = error as { retry_separately?: boolean; message?: string; suggested_authentication?: NativeSshMethod } | null;
+        const detail = error as { retry_separately?: boolean; message?: string; suggested_authentication?: NativeSshMethod; diagnostic?: DiagnosticReceipt } | null;
         pauseTerminal(terminalId, { message: detail?.message ?? String(error), retrySeparately: detail?.retry_separately === true,
-          method: detail?.suggested_authentication });
+          method: detail?.suggested_authentication, diagnosticId: detail?.diagnostic?.recorded ? detail.diagnostic.id : undefined });
       } finally {
         pendingAttachments.current.delete(terminalId);
         if (mounted.current) setAttachingIds(new Set(pendingAttachments.current));
@@ -1027,11 +1028,15 @@ export function SftpWorkspace({ projectName, profiles, onExitGuard, onRequestExi
     {!pair && !activeFtp && <>
     {attaching && <p className="form-note" role="status">SSH 세션에서 원격 파일을 여는 중…</p>}
     {remote?.credential_warning && <p className="form-note" role="status">{remote.credential_warning}</p>}
+    {remote?.initial_directory_error && remote.diagnostic?.recorded && <div className="files-header-actions">
+      <JournalButton id={remote.diagnostic.id} />
+    </div>}
     {!linked && terminalFiles && terminalFiles.terminalId === linkedTerminal && pausedReason && <div className="files-header-actions">
       <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => resumeTerminal(terminalFiles.terminalId)}>SSH 세션의 SFTP 다시 열기</button>
       {pausedReason.retrySeparately && <button type="button" className="secondary small" disabled={connecting || attaching}
         onClick={() => setSeparate({ terminal: terminalFiles, projectName: terminalProjectName, method: pausedReason.method })}>별도 SFTP 연결</button>}
+      {pausedReason.diagnosticId && <JournalButton id={pausedReason.diagnosticId} />}
     </div>}
     {resume && !standalone && <section className="results-card files-setup files-resume" aria-label="복원된 SFTP 연결">
       <div className="files-connection"><strong>{resume.name}</strong>

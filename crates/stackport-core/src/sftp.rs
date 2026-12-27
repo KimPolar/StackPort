@@ -8,6 +8,8 @@ mod compare;
 mod copy;
 mod delete;
 mod download;
+mod diagnostics;
+use diagnostics::StartupIssue;
 mod editor;
 mod folder_tree;
 mod inspection;
@@ -131,6 +133,8 @@ pub struct SftpOpened {
     pub directory: Option<BrowseDirectory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_directory_error: Option<String>,
+    #[serde(skip)]
+    initial_issue: Option<StartupIssue>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub separate_transport: bool,
 }
@@ -141,11 +145,19 @@ pub struct SftpOpenError {
     #[serde(skip_serializing_if = "Option::is_none")]
     suggested_authentication: Option<&'static str>,
     message: String,
+    #[serde(skip)]
+    issue: StartupIssue,
+    #[serde(skip)]
+    reconnect_failed: bool,
 }
 
 impl SftpOpenError {
     fn rejected(message: impl Into<String>) -> Self {
-        Self { retry_separately: true, suggested_authentication: None, message: message.into() }
+        Self { retry_separately: true, ..Self::from(message.into()) }
+    }
+
+    fn at(self, issue: StartupIssue) -> Self {
+        Self { issue, ..self }
     }
 
     pub(crate) fn retry_separately(&self) -> bool {
@@ -162,6 +174,7 @@ impl SftpOpenError {
     }
 
     pub(crate) fn with_reconnect_error(mut self, error: String) -> Self {
+        self.reconnect_failed = true;
         let detail = if self.message == error { "같은 오류가 발생했습니다." } else { &error };
         self.message = format!("{} 별도 SFTP 연결에 실패했습니다. {detail}", self.message);
         self
@@ -174,7 +187,8 @@ impl SftpOpenError {
 
 impl From<String> for SftpOpenError {
     fn from(message: String) -> Self {
-        Self { retry_separately: false, suggested_authentication: None, message }
+        Self { retry_separately: false, suggested_authentication: None, message,
+            issue: StartupIssue::Session, reconnect_failed: false }
     }
 }
 
@@ -319,18 +333,18 @@ impl SftpManager {
             .map_err(|_| "열린 SFTP 연결이 너무 많습니다. 사용하지 않는 연결을 닫으세요.".into())
     }
 
-    fn insert_session(&self, (session, initial): (FilesSession, Result<BrowseDirectory>)) -> Result<SftpOpened> {
+    fn insert_session(&self, (session, initial): (FilesSession, InitialDirectory)) -> Result<SftpOpened> {
         let id = Uuid::new_v4().to_string();
         let recovery_identity = session.recovery_identity();
         self.sessions
             .lock()
             .map_err(|_| "SFTP 연결 목록을 열 수 없습니다.")?
             .insert(id.clone(), Arc::new(session));
-        let (directory, initial_directory_error) = match initial {
-            Ok(directory) => (Some(directory), None),
-            Err(error) => (None, Some(error)),
+        let (directory, initial_directory_error, initial_issue) = match initial {
+            Ok(directory) => (Some(directory), None, None),
+            Err(error) => (None, Some(error.message), Some(error.issue)),
         };
-        Ok(SftpOpened { id, recovery_identity, directory, initial_directory_error, separate_transport: false })
+        Ok(SftpOpened { id, recovery_identity, directory, initial_directory_error, initial_issue, separate_transport: false })
     }
 
     pub async fn list(&self, id: &str, requested: RemotePath) -> Result<BrowseDirectory> {
@@ -395,13 +409,13 @@ pub(crate) async fn prepare_session(
     let deadline = Instant::now() + START_TIMEOUT;
     let mut channel = timeout_at(deadline, route.connection.channel_open_session())
         .await
-        .map_err(|_| "SFTP용 SSH 채널을 여는 중 응답 시간이 초과되었습니다.")?
+        .map_err(|_| SftpOpenError::from("SFTP용 SSH 채널을 여는 중 응답 시간이 초과되었습니다.").at(StartupIssue::ChannelTimeout))?
         .map_err(|error| match error {
             russh::Error::ChannelOpenFailure(_) => SftpOpenError::rejected(
                 "서버가 SFTP용 SSH 채널을 거부했습니다. 서버의 동시 세션 제한을 확인하세요.",
             ),
             _ => SftpOpenError::from("SFTP용 SSH 채널을 열 수 없습니다."),
-        })?;
+        }.at(StartupIssue::Channel))?;
     let started = timeout_at(deadline, async {
         channel.request_subsystem(true, "sftp").await
             .map_err(|_| "서버에 SFTP를 요청할 수 없습니다.")?;
@@ -414,31 +428,54 @@ pub(crate) async fn prepare_session(
                 _ => return Err(SftpOpenError::rejected("SFTP 서브시스템을 시작하기 전에 SSH 채널이 닫혔거나 예상하지 못한 응답을 받았습니다.")),
             }
         }
-    }).await.unwrap_or_else(|_| Err("서버의 SFTP 서브시스템 승인 응답 시간이 초과되었습니다.".into()));
+    }).await.map_or_else(
+        |_| Err(SftpOpenError::from("서버의 SFTP 서브시스템 승인 응답 시간이 초과되었습니다.").at(StartupIssue::SubsystemTimeout)),
+        |result| result.map_err(|error| error.at(StartupIssue::Subsystem)),
+    );
     if let Err(error) = started {
         let _ = timeout(Duration::from_secs(1), channel.close()).await;
         return Err(error);
     }
     let files = RawSftpSession::new(channel.into_stream());
     let version = timeout_at(deadline, transfer::request(files.init())).await
-        .map_err(|_| "SFTP 프로토콜 시작 응답 시간이 초과되었습니다.")?
+        .map_err(|_| SftpOpenError::from("SFTP 프로토콜 시작 응답 시간이 초과되었습니다.").at(StartupIssue::ProtocolTimeout))?
         .map_err(|error| {
             let timed_out = matches!(error, SftpError::Timeout);
             let message = format!("SFTP 서브시스템은 승인되었지만 프로토콜을 시작하지 못했습니다. {}", file_error(error));
-            if timed_out { message.into() } else { SftpOpenError::rejected(message) }
+            if timed_out { SftpOpenError::from(message).at(StartupIssue::ProtocolTimeout) }
+            else { SftpOpenError::rejected(message).at(StartupIssue::Protocol) }
         })?;
     if version.version != 3 {
-        return Err(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version).into());
+        return Err(SftpOpenError::from(format!("서버가 SFTP 버전 {}을 반환했습니다. StackPort는 SFTP 버전 3을 지원합니다.", version.version))
+            .at(StartupIssue::Version));
     }
     Ok(PreparedSftp { files, version })
 }
 
-pub(crate) async fn test_start_directory(prepared: &PreparedSftp) -> Result<()> {
-    timeout(BROWSE_TIMEOUT, read_start_directory(&prepared.files))
-        .await
-        .map_err(|_| "SFTP 시작 폴더 응답 시간이 초과되었습니다.")?
-        .map(|_| ())
-        .map_err(String::from)
+type InitialDirectory = std::result::Result<BrowseDirectory, SftpOpenError>;
+
+pub(crate) async fn test_start_directory(prepared: &PreparedSftp) -> std::result::Result<(), SftpOpenError> {
+    initial_directory(&prepared.files).await?.map(|_| ())
+}
+
+// Both tests and live sessions retain the request that failed. A rejected
+// home directory may still leave a usable file channel for another path.
+async fn initial_directory(files: &RawSftpSession) -> std::result::Result<InitialDirectory, SftpOpenError> {
+    match timeout(BROWSE_TIMEOUT, read_start_directory(files)).await {
+        Ok(Ok(directory)) => Ok(Ok(directory)),
+        Ok(Err(error)) => {
+            let recoverable = error.can_browse_another_path();
+            let request = match &error {
+                DirectoryError::InvalidCanonicalPath => DirectoryRequest::Resolve,
+                DirectoryError::Request(request, _) => *request,
+            };
+            let mut failure = SftpOpenError::from(error.describe(true)).at(StartupIssue::Directory(request));
+            if recoverable { return Ok(Err(failure)); }
+            failure.message = format!("SFTP 시작 폴더를 열 수 없습니다. {}", failure.message);
+            Err(failure)
+        }
+        Err(_) => Err(SftpOpenError::from("SFTP 시작 폴더 응답 시간이 초과되었습니다.").at(StartupIssue::DirectoryTimeout)),
+    }
 }
 
 async fn start_session(
@@ -447,17 +484,12 @@ async fn start_session(
     owns_transport: bool,
     permit: OwnedSemaphorePermit,
     prepared: Option<PreparedSftp>,
-) -> std::result::Result<(FilesSession, Result<BrowseDirectory>), SftpOpenError> {
+) -> std::result::Result<(FilesSession, InitialDirectory), SftpOpenError> {
     let PreparedSftp { files, version } = match prepared {
         Some(prepared) => prepared,
         None => prepare_session(&ssh).await?,
     };
-    let initial = match timeout(BROWSE_TIMEOUT, read_start_directory(&files)).await {
-        Ok(Ok(directory)) => Ok(directory),
-        Ok(Err(error)) if error.can_browse_another_path() => Err(error.describe(true)),
-        Ok(Err(error)) => return Err(format!("SFTP 시작 폴더를 열 수 없습니다. {}", String::from(error)).into()),
-        Err(_) => return Err("SFTP 시작 폴더 응답 시간이 초과되었습니다.".into()),
-    };
+    let initial = initial_directory(&files).await?;
     Ok((
         FilesSession {
             profile,
@@ -481,7 +513,7 @@ async fn start_session(
     ))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum DirectoryRequest {
     Resolve,
     Open,

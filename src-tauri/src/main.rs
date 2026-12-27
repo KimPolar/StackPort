@@ -2066,9 +2066,14 @@ fn stop_ssh_recovery(terminals: State<'_, Arc<TerminalManager>>, id: String) -> 
 async fn open_terminal_sftp(
     terminals: State<'_, Arc<TerminalManager>>,
     sftp: State<'_, SftpManager>,
+    journal: State<'_, Arc<DiagnosticJournal>>,
     terminal_id: String,
-) -> Result<SftpOpened, stackport_core::SftpOpenError> {
-    terminals.open_sftp(sftp.inner(), &terminal_id).await
+) -> Result<DiagnosticResponse<SftpOpened>, DiagnosticResponse<stackport_core::SftpOpenError>> {
+    let probe = journal.start();
+    match terminals.open_sftp(sftp.inner(), &terminal_id).await {
+        Ok(opened) => Ok(probe.finish(opened, SftpOpened::linked_diagnostic)),
+        Err(error) => Err(probe.finish(error, stackport_core::SftpOpenError::linked_diagnostic)),
+    }
 }
 
 #[tauri::command]

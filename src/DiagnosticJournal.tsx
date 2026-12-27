@@ -134,7 +134,7 @@ export function DiagnosticJournal({ onClose, initialId }: { onClose: () => void;
         </div>
       </div>}
       <div className="journal-footer">
-        <p><ShieldCheck size={15} aria-hidden />연결 테스트와 네트워크 진단 기록은 앱을 종료하면 사라집니다. 외부로 전송하지 않습니다.</p>
+        <p><ShieldCheck size={15} aria-hidden />연결 테스트, SSH 연동 SFTP, 네트워크 진단을 기록합니다. 기록은 앱 종료 시 사라지며 외부로 전송하지 않습니다.</p>
         {journal?.entries.length ? <>
           <label>저장 범위
             <select disabled={busy} value={all ? "all" : "selected"} onChange={event => setAll(event.target.value === "all")}>

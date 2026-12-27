@@ -29,7 +29,12 @@ enum Phase {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
     Passed,
-    Failed { code: &'static str, detail: String },
+    Failed {
+        code: &'static str,
+        detail: String,
+        #[serde(skip)]
+        request: Option<&'static str>,
+    },
 }
 
 #[derive(Serialize)]
@@ -58,12 +63,18 @@ impl SshDiagnostic {
         };
         let mut steps = self.network.diagnostic_steps(false);
         steps.extend(self.steps.iter().map(|step| DiagnosticStage {
-            phase: match step.phase {
-                Phase::Handshake => "SSH 키 교환 및 지문 검증",
-                Phase::Authentication => "사용자 인증",
-                Phase::Channel => "SSH 세션 채널",
-                Phase::Subsystem => "SFTP 서브시스템",
-                Phase::Directory => "시작 폴더 읽기",
+            phase: match &step.outcome {
+                Outcome::Failed {
+                    request: Some(name),
+                    ..
+                } => name,
+                _ => match step.phase {
+                    Phase::Handshake => "SSH 키 교환 및 지문 검증",
+                    Phase::Authentication => "사용자 인증",
+                    Phase::Channel => "SSH 세션 채널",
+                    Phase::Subsystem => "SFTP 서브시스템",
+                    Phase::Directory => "시작 폴더 읽기",
+                },
             },
             elapsed_ms: Some(step.elapsed_ms),
             failure: match &step.outcome {
@@ -94,12 +105,24 @@ impl SshDiagnostic {
             Outcome::Failed {
                 code,
                 detail: detail.into(),
+                request: None,
+            },
+        );
+    }
+
+    fn sftp_failed(&mut self, phase: Phase, code: &'static str, error: crate::SftpOpenError) {
+        self.record(
+            phase,
+            Outcome::Failed {
+                code,
+                request: Some(error.diagnostic_phase()),
+                detail: error.into_message(),
             },
         );
     }
 }
 
-fn ssh_failure(code: &str) -> DiagnosticFailure {
+pub(crate) fn ssh_failure(code: &str) -> DiagnosticFailure {
     let (code, retry, action) = match code {
         "SSH_HANDSHAKE_FAILED" => ("SSH_HANDSHAKE_FAILED", "서버 설정·지문 확인 필요",
             "SSH 포트와 키 교환 설정을 확인하세요. 지문이 바뀌었다면 서버 관리자에게 받은 값과 대조하세요."),
@@ -211,14 +234,14 @@ pub async fn test_ssh_connection(
                         report.passed(Phase::Subsystem);
                         match sftp::test_start_directory(&prepared).await {
                             Ok(()) => report.passed(Phase::Directory),
-                            Err(detail) => {
-                                report.failed(Phase::Directory, "SFTP_DIRECTORY_FAILED", detail)
-                            }
+                            Err(detail) => report.sftp_failed(
+                                Phase::Directory,
+                                "SFTP_DIRECTORY_FAILED",
+                                detail,
+                            ),
                         }
                     }
-                    Err(error) => {
-                        report.failed(Phase::Subsystem, "SFTP_START_FAILED", error.into_message())
-                    }
+                    Err(error) => report.sftp_failed(Phase::Subsystem, "SFTP_START_FAILED", error),
                 },
             }
         }
