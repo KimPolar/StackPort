@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, Keyboard, RotateCcw, ShieldCheck, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { FolderOpen, Keyboard, PanelsTopLeft, RotateCcw, ShieldCheck, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { ToolPreferencesPanel } from "./ToolPreferencesPanel";
+import type { ToolPreferences } from "./toolPreferences";
 import { ColumnMaskPanel } from "./ColumnMaskPanel";
 import { Dialog } from "./Dialog";
 import type { ColorScheme, ThemePreference, WorkspaceDensity } from "./appearance";
@@ -14,11 +16,14 @@ const sections = [
   { key: "terminal", name: "터미널", Icon: SquareTerminal },
   { key: "input", name: "입력", Icon: Keyboard },
   { key: "mask", name: "열 마스킹", Icon: ShieldCheck },
+  { key: "tools", name: "작업 도구", Icon: PanelsTopLeft },
 ] as const;
 type Section = typeof sections[number]["key"];
 
-export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose, onShortcuts }: {
+export function AppearanceDialog({ initialSection, theme, density, colorScheme, terminal, inputSettings, onInputSettings, onTheme, onDensity, onTerminal, onClose, onShortcuts, tools, onTools }: {
   initialSection: Section;
+  tools: ToolPreferences;
+  onTools: (value: ToolPreferences) => boolean;
   theme: ThemePreference;
   density: WorkspaceDensity;
   colorScheme: ColorScheme;
@@ -254,6 +259,10 @@ export function AppearanceDialog({ initialSection, theme, density, colorScheme, 
     </div>}
     {onTerminal && <ColumnMaskPanel id={id} visible={section === "mask"} busy={savingMask} setBusy={setSavingMask}
       onDirty={setDirtyMask} discard={discardMask} onResume={() => setDiscardMask(false)} onDiscard={onClose} />}
+    {onTerminal && <div className="appearance-panel" role="tabpanel" id={id + "-tools"}
+      aria-labelledby={id + "-tab-tools"} hidden={section !== "tools"}>
+      <ToolPreferencesPanel value={tools} onChange={onTools} />
+    </div>}
     {section === "input" && <div className="appearance-footer">
       {inputError
         ? <p className="form-error" role="alert">입력 설정을 저장할 수 없어 현재 창에만 적용됩니다.</p>

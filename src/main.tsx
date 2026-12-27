@@ -112,6 +112,7 @@ import { WorkspaceExitDialog } from "./WorkspaceExitDialog";
 import { SqlRecoveryDialog } from "./SqlRecoveryDialog";
 import { useSqlDraftRecovery, type SqlRecoveryDraft } from "./useSqlDraftRecovery";
 import { WorkspaceNavigation, workspaceTools, type WorkspacePage } from "./WorkspaceNavigation";
+import { defaultToolPreferences, readToolPreferences, saveToolPreferences, subscribeToolPreferences, suggestedTools } from "./toolPreferences";
 import { WorkspaceExplorer, type ExplorerProjectAction, type ExplorerSshAction } from "./WorkspaceExplorer";
 import { WorkspaceGroups } from "./WorkspaceGroups";
 import { SchemaModelImportContext } from "./schemaModelNavigation";
@@ -122,7 +123,7 @@ import { useWorkspaceFavorites, WorkspaceFavoriteContext, workspaceTargetCommand
 import { queryPresetDescription, QueryPresetRequestContext, type QueryPresetShortcut } from "./tableQueryShortcuts";
 import { WorkspacePanes, WorkspaceSplitControls } from "./WorkspaceSplit";
 import {
-  editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, toolPane,
+  editTool, paneTools, removePaneTool, replacePaneTool, resizePane, splitPane, startupLayout, toolPane,
   type SplitDirection, type WorkspaceLayout,
 } from "./WorkspaceLayout";
 import { restoreLayout, saveLayout, useWorkspaceResume, type ResumeDatabaseSelection, type ResumeRdpClient, type ResumeRecord, type ResumeSftpSelection, type ResumeTerminalSelection } from "./WorkspaceResume";
@@ -236,7 +237,10 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
   const toolFocus = useRef(new Map<string, WeakRef<HTMLElement>>());
   const [theme, setTheme] = useState(initialTheme);
   const [density, setDensity] = useState(readDensityPreference);
-  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | "mask" | null>(null);
+  const [appearanceSection, setAppearanceSection] = useState<"general" | "terminal" | "mask" | "tools" | null>(null);
+  const [tools, setTools] = useState(() => desktop ? readToolPreferences() : defaultToolPreferences);
+  const startupTool = useRef(tools.startup);
+  useEffect(() => desktop ? subscribeToolPreferences(setTools) : undefined, []);
   const [terminalAppearance, setTerminalAppearance] = useState(readTerminalAppearance);
   const [terminalInput, setTerminalInput] = useState(readTerminalInput);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
@@ -750,6 +754,8 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
     void Promise.allSettled([call<Project[]>("list_projects"), call<ResumeRecord>("get_workspace_resume")]).then(([projectResult, resume]) => {
       if (!live) return;
       const saved = resume.status === "fulfilled" ? resume.value.state : null;
+      const previous = saved ? restoreLayout(saved.layout, () => ++nextSplit.current) : toolPane("workspace");
+      const restored = startupLayout(previous, startupTool.current);
       if (projectResult.status === "fulfilled") {
         const next = projectResult.value;
         const restoredProject = next.find(item => item.id === saved?.project_id);
@@ -764,7 +770,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           project_id: initialProject || null,
           profile_id: initialProfile,
           explorer_open: saved?.explorer_open ?? true,
-          layout: saved?.layout ?? toolPane("workspace"),
+          layout: saveLayout(restored),
           database_selection: initialSelection,
           terminal_selection: saved?.terminal_selection ?? null,
           sftp_selection: saved?.sftp_selection ?? null,
@@ -776,18 +782,17 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       }
       if (resume.status === "rejected") setResumeReadError(true);
       if (saved) {
-        const restored = restoreLayout(saved.layout, () => ++nextSplit.current);
         setExplorerOpen(saved.explorer_open);
         setTerminalResume(saved.terminal_selection ?? null);
         setSftpResume(saved.sftp_selection ?? null);
         setRdpResume(saved.rdp_selection ?? []);
         setSqlTabSets(restoreSqlTabSets(saved.sql_tabs ?? null));
         setTerminalCounts({ tabs: saved.terminal_selection?.tabs.length ?? 0, live: 0, logs: 0 });
-        const pages = new Set<WorkspacePage>(["workspace", ...paneTools(restored)]);
-        if (saved.terminal_selection?.tabs.length) pages.add("terminal");
-        setLoadedPages(pages);
-        setLayout(restored);
       }
+      const pages = new Set<WorkspacePage>(["workspace", ...paneTools(restored)]);
+      if (saved?.terminal_selection?.tabs.length) pages.add("terminal");
+      setLoadedPages(pages);
+      setLayout(restored);
       setStartupLoaded(true);
     });
     return () => { live = false; };
@@ -1700,7 +1705,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
       applyLayout(toolPane(page));
       return;
     }
-    const second = page === "workspace" ? "terminal" : "workspace";
+    const second = suggestedTools(tools, [page])[0];
     if (second === "workspace") setHistoryOpen(false);
     const pair = splitPane(++nextSplit.current, lastPair.current.direction, layout, toolPane(second));
     applyLayout({ ...pair, size: lastPair.current.size });
@@ -1708,7 +1713,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
 
   function addPane(target: WorkspacePage, direction: SplitDirection) {
     if (toolsInLayout.length >= 4) return;
-    const next = workspaceTools.find(tool => !toolVisible(tool.id))?.id;
+    const next = suggestedTools(tools, toolsInLayout)[0];
     if (!next) return;
     if (next === "workspace") setHistoryOpen(false);
     const divider = splitPane(++nextSplit.current, direction, toolPane(target), toolPane(next));
@@ -1722,7 +1727,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
 
   function openGrid() {
     if (!toolVisible("workspace")) setHistoryOpen(false);
-    const available = workspaceTools.map(tool => tool.id).filter(tool => !toolVisible(tool));
+    const available = suggestedTools(tools, toolsInLayout);
     const [first, second, third, fourth] = [...toolsInLayout, ...available].slice(0, 4).map(toolPane);
     const top = splitPane(++nextSplit.current, "side", first, second);
     const bottom = splitPane(++nextSplit.current, "side", third, fourth);
@@ -2417,6 +2422,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         { id: "open:quick-terminal", title: "빠른 터미널", group: "작업", detail: shortcuts.quickTerminal, keywords: "팝업 트레이 항상 위 quick terminal popup", Icon: TerminalSquare,
           run: () => requestAnimationFrame(() => void popup.request("open")) },
         { id: "open:terminal-appearance", title: "터미널 화면 설정", group: "작업", keywords: "글꼴 글자 크기 색상표 커서 스크롤백 terminal font cursor scrollback", Icon: TerminalSquare, run: () => setAppearanceSection("terminal") },
+        { id: "open:tool-preferences", title: "작업 도구 설정", group: "작업", detail: "화면 설정", keywords: "도구 모음 순서 숨김 더보기 시작 도구 toolbar startup", Icon: PanelsTopLeft, run: () => setAppearanceSection("tools") },
         { id: "open:column-mask", title: "열 마스킹", group: "작업", detail: "화면 설정", keywords: "개인정보 가리기 보호 데이터베이스 열 이름 column mask privacy", Icon: ShieldCheck, run: () => setAppearanceSection("mask") },
         { id: "open:terminal-snippets", title: "터미널 명령 스니펫", group: "작업", keywords: "명령어 템플릿 변수 terminal command snippets", Icon: TerminalSquare, run: () => {
           showTool("terminal");
@@ -3149,6 +3155,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
           aria-label={explorerOpen ? "탐색기 접기" : "탐색기 펼치기"}
           onClick={() => setExplorerOpen(open => !open)}>{explorerOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</button>
         <WorkspaceNavigation page={page} desktop={desktop} historyOpen={page === "workspace" && historyOpen}
+          preferences={tools} onCustomize={() => setAppearanceSection("tools")}
           terminalCount={terminalTabCount} rdpCount={rdpClientCount} onSelect={openPage} />
         {desktop && <WorkspaceSplitControls layout={layout} tools={toolsInLayout} onToggle={toggleSplit} onSelect={changePaneTool}
           onDirectionChange={direction => setLayout(current => current.kind === "split" ? { ...current, direction } : current)}
@@ -3217,6 +3224,7 @@ function App({ onShortcuts }: { onShortcuts: (bindings: ShortcutMap) => void }) 
         return true;
       }} />}
     {appearanceSection && <AppearanceDialog initialSection={appearanceSection} theme={theme} density={density}
+      tools={tools} onTools={value => { setTools(value); return saveToolPreferences(value); }}
       onShortcuts={() => setShortcutsOpen(true)}
       colorScheme={colorScheme} terminal={terminalAppearance} onClose={() => setAppearanceSection(null)}
       inputSettings={terminalInput} onInputSettings={value => { setTerminalInput(value); return saveTerminalInput(value); }}

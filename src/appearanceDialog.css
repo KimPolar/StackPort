@@ -27,9 +27,11 @@
 
 .appearance-tabs button {
   display: inline-flex;
+  justify-content: center;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
-  padding: 8px 13px;
+  padding: 8px 10px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -133,6 +135,11 @@
 }
 
 .appearance-footer button { flex: none; }
+@media (max-width: 514px) {
+  .appearance-tabs { gap: 2px; overflow-x: auto; }
+  .appearance-tabs button { padding-inline: 7px; }
+  .appearance-tabs button svg { display: none; }
+}
 @media (max-width: 460px) {
   .dialog.appearance-dialog { --appearance-inset: 14px; }
   .appearance-dialog .appearance-general .field { grid-template-columns: minmax(0, 1fr); gap: 8px; }

@@ -1,0 +1,81 @@
+.tool-preferences .field.tool-startup {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.tool-startup label,
+.tool-order-heading h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.tool-startup select { min-width: 0; }
+.tool-startup p { grid-column: 1 / -1; }
+
+.tool-order-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--divider);
+  color: var(--text-muted);
+}
+
+.tool-preferences ol {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.tool-preferences li {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 38px;
+  padding-inline: 10px 6px;
+}
+
+.tool-preferences li + li { border-top: 1px solid var(--divider); }
+.tool-preferences li:first-child { border-radius: 6px 6px 0 0; }
+.tool-preferences li:last-child { border-radius: 0 0 6px 6px; }
+.tool-preferences li:hover { background: var(--surface-inset); }
+.tool-preferences li:focus-within { background: var(--surface-selected); }
+.tool-preferences li .icon-button:focus-visible { outline-offset: -2px; }
+.tool-preferences li > span { margin-inline-end: 6px; color: var(--text-muted); }
+.tool-preferences li > label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-height: 37px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tool-preferences label input { margin: 0 3px 0 0; }
+.tool-preferences li label svg { flex: none; color: var(--text-accent); }
+.tool-preferences li[data-shown="false"] label,
+.tool-preferences li[data-shown="false"] label svg { color: var(--text-muted); font-weight: 400; }
+.tool-preferences label:has(input:disabled) { cursor: not-allowed; }
+.tool-order-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.tool-order-footer p { flex: 1 1 200px; }
+.tool-order-footer button { margin-inline-start: auto; }
+
+@media (max-width: 460px) {
+  .tool-preferences .field.tool-startup { grid-template-columns: auto minmax(0, 1fr); }
+  .tool-preferences li { padding-inline: 8px 4px; gap: 1px; }
+  .tool-preferences li > label { gap: 6px; }
+}
