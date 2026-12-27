@@ -61,7 +61,7 @@ PARTIAL = {
     "SP-UI-018": "프로젝트·SSH·DB 연결·SQL 템플릿·데이터 모델·대시보드·백업 계획의 로컬 링크, DB·SSH 탭에서 링크 만들기, Windows 바로가기 파일, 선택적 사용자별 URL 연결과 데스크톱 앱 실행 인수",
     "SP-UI-019": "SQL 탭·모델 문서·SFTP 편집기와 앱을 닫을 때 미저장 변경 확인, 파일 또는 모델 버전 저장, 초안 보관과 복구",
     "SP-UI-015": "라이트·다크·시스템 테마, 터미널 글꼴·크기·색상표 미리보기, 컴팩트 밀도, 분할·초안·터미널을 유지하는 집중 모드, 탐색기 펼치기·접기",
-    "SP-UI-016": "작업 공간·도구 전환·터미널의 사용자 지정 단축키와 충돌 확인·해제·복원, 포커스에 따른 터미널·DB 연결·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
+    "SP-UI-016": "작업 공간·도구 전환·터미널 단축키의 충돌 확인·변경·해제·복원, Ctrl+Shift+E와 방향키로 탐색기 검색·폴더 이동, 터미널·DB·SQL 문서 탭 전환, Shift+F10 탭 관리, 분할 창 크기 조절",
     "SP-UI-017": "F1 단축키 도움말과 키 조합·기능·사용 위치별 검색, DB 엔진과 문서 모드에 따른 SQL 실행 범위 표시. SSH·SFTP와 DB 연결 화면에서 DNS·TCP 진단, 연결 실패 단계별 안내",
     "SP-UI-020": "SSH·SFTP와 DB 연결 테스트 결과에서 실패 단계의 기술 코드와 원인 표시, 네트워크 및 SSH·SFTP 실패 재시도 안내",
     "SP-CN-001": "프로젝트별 SQLite 파일, SSH·PostgreSQL·Redis 호스트·포트·사용자·이름·환경 저장과 Redis DB 번호·TLS 설정, DB 연결의 프로젝트별 폴더 배치",
@@ -816,6 +816,8 @@ with OUTPUT.open("w", encoding="utf-8-sig", newline="") as target:
                 evidence += "; src/projectItems.ts; src/useProjectItems.ts; src-tauri/src/backup_schedule.rs; crates/stackport-core/src/backup_schedule/automation.rs; tests/project-items.test.mjs; tests/explorer-project-items.cjs"
             if requirement_id in {"SP-UI-002", "SP-UI-006", "SP-UI-007", "SP-UI-012", "SP-UI-014", "SP-TM-016"}:
                 evidence += "; src/sessionNavigation.ts; src/WorkspaceExplorer.tsx; src/TerminalWorkspace.tsx; src/SftpWorkspace.tsx; tests/session-navigation.test.mjs; tests/explorer-sessions.cjs; tests/sftp-smoke.cjs; tests/ftp-smoke.cjs"
+            if requirement_id in {"SP-UI-006", "SP-UI-016", "SP-UI-017"}:
+                evidence += "; src/explorerNavigation.ts; tests/explorer-keyboard.cjs"
             if requirement_id in {"SP-UI-006", "SP-UI-007"}:
                 evidence += "; src/WorkspaceExplorer.tsx; src/SqlTemplateLibrary.tsx; tests/database-folders-smoke.cjs; tests/postgres-smoke.cjs; tests/sql-file-smoke.cjs"
                 evidence += "; src/catalogPalette.ts; src/RelationalWorkspace.tsx; src/MysqlWorkspace.tsx; tests/mysql-smoke.cjs; tests/snowflake-editor-smoke.cjs; tests/mongo-smoke.cjs; tests/redis-smoke.cjs"
